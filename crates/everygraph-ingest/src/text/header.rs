@@ -11,6 +11,7 @@ use std::fmt;
 
 use super::detect::Line;
 use super::head::count;
+use super::nameless::is_mark;
 use super::options::{FirstLine, has_no_name};
 use super::parse::each_field;
 use crate::ids::are_types;
@@ -230,39 +231,46 @@ pub(crate) fn ends_of_types<'n>(
     })
 }
 
-/// A type of node for one end of the edges that has the name of a column of another role.
+/// A type of node for one end of the edges that has the name of another column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrossedType {
     /// The name of that column.
     pub column: String,
-    /// What it is read as.
-    pub role: &'static str,
+    /// What it is read as; `None` where it is no end, no weight and no time.
+    pub role: Option<&'static str>,
     /// Whether the type is that of the sources.
     pub of_source: bool,
     /// The names of types that these columns can have, where the ends have names for them.
     pub right: Option<[String; 2]>,
+    /// The places of the source and of the target, from 0.
+    pub ends: [usize; 2],
+    /// The names of all the columns.
+    pub names: Vec<String>,
 }
 
 impl fmt::Display for CrossedType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { column, role, .. } = self;
+        let column = &self.column;
         let end = if self.of_source { "source" } else { "target" };
-        write!(
-            f,
-            "its {role} is the column {column}, and the type of the {end} is named {column}"
-        )
+        match self.role {
+            Some(role) => write!(f, "its {role} is the column {column}")?,
+            None => write!(f, "its column {column} is no end of an edge")?,
+        }
+        write!(f, ", and the type of the {end} is named {column}")
     }
 }
 
 /// The types of node of the `ends`, the source and the target among the columns `names`, `types`
 /// being those given: in that order, or in the other where no end was `asked` for and
-/// [`ends_of_types`] followed the direction of the names. `others` are the weight and the time.
+/// [`ends_of_types`] followed the direction of the names. `others` are the weight and the time. An
+/// end that was not asked for has no type with the name of any other column: that may be the end
+/// that was meant.
 pub(crate) fn types_of_ends<'n>(
     types: &[String; 2],
     (ends, others): ([usize; 2], [Option<usize>; 2]),
     names: impl Iterator<Item = &'n str> + Clone,
-    asked: bool,
-) -> Result<[String; 2], CrossedType> {
+    asked: [bool; 2],
+) -> Result<[String; 2], Box<CrossedType>> {
     let is = |of_type: &str, at: usize| {
         let mut name = names.clone().skip(at);
         name.next()
@@ -271,7 +279,7 @@ pub(crate) fn types_of_ends<'n>(
     let [source, target] = types;
     let is_of_other =
         [0, 1].map(|end| is(&types[end], ends[1 - end]) && !is(&types[end], ends[end]));
-    if is_of_other == [true; 2] && !asked {
+    if is_of_other == [true; 2] && asked == [false; 2] {
         return Ok([target.clone(), source.clone()]);
     }
     let roles = |end: usize| {
@@ -281,20 +289,26 @@ pub(crate) fn types_of_ends<'n>(
             (others[1], "time"),
         ]
     };
-    let crossed = [0, 1].into_iter().find_map(|end| {
-        let mut roles = roles(end).into_iter();
-        let role = roles.find(|(at, _)| at.is_some_and(|at| is(&types[end], at)))?;
-        (!is(&types[end], ends[end])).then_some((end, role.1))
-    });
-    let Some((of, role)) = crossed else {
-        return Ok(types.clone());
-    };
     // A name goes to its own column; one that no column has, to the end that is left.
     let own = |end: usize| types.iter().find(|name| is(name, ends[end]));
     let is_free = |name: &&String| {
         names
             .clone()
             .all(|column| !column.eq_ignore_ascii_case(name))
+    };
+    let is_crossed = |&end: &usize| !is(&types[end], ends[end]);
+    let of_role = [0, 1].into_iter().filter(is_crossed).find_map(|end| {
+        let mut roles = roles(end).into_iter();
+        let role = roles.find(|(at, _)| at.is_some_and(|at| is(&types[end], at)))?;
+        Some((end, Some(role.1)))
+    });
+    let of_no_end = || {
+        let mut found = [0, 1].into_iter().filter(is_crossed);
+        let end = found.find(|&end| !asked[end] && !is_free(&&types[end]))?;
+        Some((end, None))
+    };
+    let Some((of, role)) = of_role.or_else(of_no_end) else {
+        return Ok(types.clone());
     };
     let right = [0, 1].map(|end| {
         let left = || own(1 - end).map(|_| &types[1 - end]);
@@ -305,24 +319,29 @@ pub(crate) fn types_of_ends<'n>(
         name.or_else(|| names.clone().nth(ends[end]))
             .unwrap_or_default()
     });
-    Err(CrossedType {
+    Err(Box::new(CrossedType {
         column: types[of].clone(),
         role,
         of_source: of == 0,
         right: are_types(&right).then(|| right.map(str::to_owned)),
-    })
+        ends,
+        names: names.clone().map(str::to_owned).collect(),
+    }))
 }
 
 /// The types of node of the source and of the target as [`types_of_ends`] gives them; where it
-/// refuses them, those that its message offers, if any.
+/// refuses them for the role of a column, those that its message offers, if any. Each answer gives
+/// both ends, so the name of a column that is no end is then a type as any other.
 pub(crate) fn types_in_order<'n>(
     types: &[String; 2],
     columns: ([usize; 2], [Option<usize>; 2]),
     names: impl Iterator<Item = &'n str> + Clone,
-    asked: bool,
+    asked: [bool; 2],
 ) -> [String; 2] {
-    types_of_ends(types, columns, names, asked)
-        .unwrap_or_else(|crossed| crossed.right.unwrap_or_else(|| types.clone()))
+    types_of_ends(types, columns, names, asked).unwrap_or_else(|crossed| {
+        let right = crossed.right.filter(|_| crossed.role.is_some());
+        right.unwrap_or_else(|| types.clone())
+    })
 }
 
 /// What the first of the records `lines` is, whether a header and how that is known, the fields
@@ -335,10 +354,12 @@ pub(crate) fn types_in_order<'n>(
 ///    header.
 /// 2. It has a figure, a number or a date, and no word: a row.
 /// 3. It is the only line, its quotes are out of place, or one of its ends is a figure: a row.
-/// 4. One of its ends is an end of a row too: a row.
+/// 4. One of its ends is an end of a row too, or a column has one mark in it and in every row, as
+///    the `->` of `anna -> bruno`: a row.
 /// 5. It has a word in a column where every row has a figure, or no digit where every row has
 ///    one: a header.
-/// 6. An end of it has a digit where that end of a row has one, as in `user1`: a row.
+/// 6. An end of it has a digit where that end of a row has one, as in `user1`, and none of its
+///    ends is empty: a row.
 /// 7. It has a figure: a row.
 /// 8. Else its words do not say it: a header where a mark separates the fields, which is what a
 ///    program writes, and a row where blanks do, which is what a person writes.
@@ -367,9 +388,13 @@ pub(super) fn first_line<'a>(
     // Of each column: whether every row has a figure, some row one, and an end a digit.
     let mut figures = vec![(true, false); first.len()];
     let mut end_digit = false;
+    let mut same_mark: Vec<bool> = first.iter().map(|value| is_mark(value)).collect();
     for line in lines {
         every_digit &= digit(line);
         for (at, value) in fields_of(line, delimiter).iter().enumerate() {
+            if first.get(at).is_some_and(|mark| mark != value) {
+                same_mark[at] = false;
+            }
             if ends.contains(&at) && !value.is_empty() {
                 let is_first = |&end: &usize| first.get(end).is_some_and(|name| name == value);
                 end_again |= ends.iter().any(is_first);
@@ -383,7 +408,9 @@ pub(super) fn first_line<'a>(
     }
     let words_over_figures =
         (first.iter().zip(&figures)).any(|(name, &(every, some))| every && some && is_word(name));
-    if end_again || end_digit && !words_over_figures {
+    // Without an end it is no valid row, and `user1,,` may be names.
+    let lacks_end = (ends.iter()).any(|&end| first.get(end).is_some_and(|value| value.is_empty()));
+    if end_again || same_mark.contains(&true) || end_digit && !words_over_figures && !lacks_end {
         (false, FirstLine::Guessed)
     } else if has_figure {
         (words_over_figures, FirstLine::Guessed)

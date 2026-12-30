@@ -437,7 +437,7 @@ impl Shown<'_> {
             .collect();
         let names = self.names(nodes);
         // What names the row: the type of its node, where the graph has types, and its identifier.
-        let (of_row, ids) = self.leading(nodes);
+        let (of_row, words) = self.leading(nodes);
         let mut widths: Vec<usize> = names.iter().map(String::len).collect();
         self.each_batch(
             nodes,
@@ -452,7 +452,7 @@ impl Shown<'_> {
             },
             corrupt,
         )?;
-        let (picked, hidden) = self.fitting(&names, &mut widths, (of_row, &ids));
+        let (picked, hidden) = self.fitting(&names, &mut widths, (of_row, &words));
         let line = |cells: &[String]| Line(cells, &picked, &widths, of_row).to_string();
         let mut out = Pipe::new(out);
         let header = style.dim(&line(&names));
@@ -462,7 +462,7 @@ impl Shown<'_> {
             |batch| {
                 for j in 0..batch.ids.len() {
                     let mut row = self.cells(batch, j, Some(&decimals));
-                    for &k in &ids {
+                    for &k in words.iter().flatten() {
                         row[k] = shorten(&row[k], widths[k], style);
                     }
                     out.send(|out| writeln!(out, "{}", line(&row)))?;
@@ -476,29 +476,32 @@ impl Shown<'_> {
     }
 
     /// The first columns, that say what a row is of: how many there are, and which of them have the
-    /// identifiers of nodes. A row of another table than one of the nodes is of those that its
+    /// types of nodes and which their identifiers. A row of another table than one of the nodes is of those that its
     /// first columns name, or of the group that the first one numbers.
-    fn leading<S: ByteSource>(&self, nodes: &Nodes<'_, S>) -> (usize, Vec<usize>) {
+    fn leading<S: ByteSource>(&self, nodes: &Nodes<'_, S>) -> (usize, [Vec<usize>; 2]) {
         let is_node = |(_, column, _): &(_, &Column, _)| matches!(column, Column::Node(_));
         let named = match self.by_node() {
             true => 1,
             false => self.table.columns().take_while(is_node).count(),
         };
-        let each = 1 + usize::from(nodes.dictionary().has_types());
-        let ids = (1..=named).map(|k| k * each - 1).collect();
-        ((named * each).max(1), ids)
+        if !nodes.dictionary().has_types() {
+            return (named.max(1), [Vec::new(), (0..named).collect()]);
+        }
+        let types = (0..named).map(|k| 2 * k).collect();
+        let ids = (0..named).map(|k| 2 * k + 1).collect();
+        ((2 * named).max(1), [types, ids])
     }
 
     /// Which of the columns `names`, `widths` wide, the terminal form shows, and in which
-    /// order, with the names of the others: what a row is of ([`leading`](Self::leading)), the column that
-    /// ranks the rows, the others up to the first that does not fit 80 columns, and the rank. The
-    /// identifiers of nodes are shortened as far as the columns shown need, to no fewer than
-    /// [`SHORTEST`] characters (W-4).
+    /// order, with the names of the others: what a row is of ([`leading`](Self::leading)), the
+    /// column that ranks the rows, the others up to the first that does not fit 80 columns, and the rank. The
+    /// identifiers of nodes and the names of their types are shortened as far as the columns shown
+    /// need, the identifiers first, to no fewer than [`SHORTEST`] characters each (W-4).
     fn fitting(
         &self,
         names: &[String],
         widths: &mut [usize],
-        (of_row, ids): (usize, &[usize]),
+        (of_row, words): (usize, &[Vec<usize>; 2]),
     ) -> (Vec<usize>, Vec<String>) {
         let first = self.order.map(First::column);
         let schema = self.table.schema();
@@ -507,7 +510,7 @@ impl Shown<'_> {
         let ranks = (of_row..names.len()).find(|&k| Some(names[k].as_str()) == first);
         let rank = self.order.map(|_| names.len() - 1);
         let whole = widths.to_vec();
-        for &k in ids {
+        for &k in words.iter().flatten() {
             widths[k] = widths[k].min(SHORTEST);
         }
         let mut picked: Vec<usize> = (0..of_row).chain(ranks).collect();
@@ -526,12 +529,14 @@ impl Shown<'_> {
         }
         hidden.extend(others.map(|k| names[k].clone()));
         picked.extend(rank);
-        // The identifiers share what is left.
+        // The types share what is left, then the identifiers.
         let mut left = WIDTH.saturating_sub(total);
-        for (i, &k) in ids.iter().enumerate() {
-            let more = (whole[k] - widths[k]).min(left / (ids.len() - i));
-            widths[k] += more;
-            left -= more;
+        for alike in words {
+            for (i, &k) in alike.iter().enumerate() {
+                let more = (whole[k] - widths[k]).min(left / (alike.len() - i));
+                widths[k] += more;
+                left -= more;
+            }
         }
         (picked, hidden)
     }

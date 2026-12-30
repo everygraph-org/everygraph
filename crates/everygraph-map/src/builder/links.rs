@@ -90,7 +90,12 @@ fn pair_of(cell: u64) -> (bool, usize) {
 }
 
 /// The bytes of a row beside its records: where it starts, and how many it has.
-pub(super) const ROW: u64 = 12;
+const ROW: u64 = 12;
+
+/// The bytes of `rows` rows of `records` records of `record` bytes together.
+pub(super) fn rows_bytes(rows: u64, records: u64, record: u64) -> u64 {
+    records * record + ROW * rows + 8
+}
 
 /// The bytes of a record of `amounts` in a row, and in a run.
 pub(super) fn record_bytes(amounts: &Amounts<'_>, directed: bool) -> (u64, usize) {

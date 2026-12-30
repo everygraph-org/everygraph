@@ -22,6 +22,7 @@ pub use engine::{
     PlainCopy, PythonCall, Refused, because, call_error, cannot, refusal, refused,
     refused_document, refused_read, threads_note, unsupported,
 };
+pub(crate) use input::if_last_has_no_name;
 pub use input::{
     OtherName, busy, corrupt, internal, invalid_input, names_not_utf8, names_with_nul, no_files,
     no_format, no_node_type, no_order, nodes_of_text, not_converged, not_opened, one_text_column,

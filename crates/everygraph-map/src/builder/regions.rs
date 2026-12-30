@@ -153,16 +153,13 @@ impl Regions {
                 main[g] = nodes.main();
             }
         };
-        // The regions that are open, each in the one before.
-        let mut open: Vec<(u32, Standing)> = Vec::new();
-        let mut shut = |open: &mut Vec<(u32, Standing)>| {
-            if let Some((g, nodes)) = open.pop() {
-                close(g as usize, &nodes);
-                if let Some((_, around)) = open.last_mut() {
-                    around.join(&nodes);
-                }
+        let mut shut = |g: usize, nodes: Standing, around: Option<&mut Standing>| {
+            close(g, &nodes);
+            if let Some(around) = around {
+                around.join(&nodes);
             }
         };
+        let mut walk = Walk::new(self);
         const BATCH: usize = 1 << 14;
         for from in (0..self.leaves.len()).step_by(BATCH) {
             let some = BATCH.min(self.leaves.len() - from);
@@ -170,33 +167,73 @@ impl Regions {
                 (from + r.start..from + r.end).map(own).collect::<Vec<_>>()
             });
             for (leaf, nodes) in made.into_iter().flatten() {
-                let first = self.first[leaf as usize] as usize;
-                while open
-                    .last()
-                    .is_some_and(|&(g, _)| !self.positions(g as usize).contains(&first))
-                {
-                    shut(&mut open);
-                }
-                let mut path = vec![(leaf, nodes)];
-                let deepest = open.last().map(|o| o.0);
-                let mut g = leaf;
-                while g != 0 {
-                    g = self.parent[g as usize];
-                    if Some(g) == deepest {
-                        break;
-                    }
-                    path.push((g, Standing::default()));
-                }
-                open.extend(path.into_iter().rev());
+                *walk.enter(leaf as usize, Standing::default, &mut shut) = nodes;
             }
         }
-        while !open.is_empty() {
-            shut(&mut open);
-        }
+        walk.end(&mut shut);
         column(writer, "regions.main", MOST * self.count(), |i| {
             main[i / MOST][i % MOST]
         })?;
         Ok(main)
+    }
+}
+
+/// A walk over the leaves in map order that adds something up: it keeps what it has of the regions
+/// that are open, each in the one before. The walk is over at [`end`](Self::end).
+pub(super) struct Walk<'a, T> {
+    regions: &'a Regions,
+    open: Vec<(u32, T)>,
+}
+
+impl<'a, T> Walk<'a, T> {
+    pub(super) fn new(regions: &'a Regions) -> Self {
+        Self {
+            regions,
+            open: Vec::new(),
+        }
+    }
+
+    /// What there is of `leaf`, the last one entered or the next, and `none` when it is new. A
+    /// region whose last leaf is before it goes to `shut`, with what there is of the one around.
+    pub(super) fn enter(
+        &mut self,
+        leaf: usize,
+        none: impl Fn() -> T,
+        shut: &mut impl FnMut(usize, T, Option<&mut T>),
+    ) -> &mut T {
+        let first = self.regions.positions(leaf).start;
+        while let Some(&(g, _)) = self.open.last() {
+            if self.regions.positions(g as usize).contains(&first) {
+                break;
+            }
+            self.shut(shut);
+        }
+        let deepest = self.open.last().map(|o| o.0);
+        let from = self.open.len();
+        let mut g = id(leaf);
+        while Some(g) != deepest {
+            self.open.push((g, none()));
+            if g == 0 {
+                break;
+            }
+            g = self.regions.parent[g as usize];
+        }
+        self.open[from..].reverse();
+        let last = self.open.len() - 1;
+        &mut self.open[last].1
+    }
+
+    fn shut(&mut self, shut: &mut impl FnMut(usize, T, Option<&mut T>)) {
+        if let Some((g, own)) = self.open.pop() {
+            shut(g as usize, own, self.open.last_mut().map(|o| &mut o.1));
+        }
+    }
+
+    /// Every region that is still open goes to `shut`.
+    pub(super) fn end(mut self, shut: &mut impl FnMut(usize, T, Option<&mut T>)) {
+        while !self.open.is_empty() {
+            self.shut(shut);
+        }
     }
 }
 

@@ -1381,7 +1381,7 @@ def values_of(vals, name, layer, held):
 def statistics(vals, name, layer, held):
     """What § 5.6 defines over the nodes at the map positions `held`, from their values:
     the count, and the bins or None; for numbers also the sum, the least and the largest
-    value. `m2` is of `check_statistics`: the whole-file check does not have it."""
+    value, and the spread."""
     of = lambda a: vals.get(f"layers.{name}.{a}")
     element, values = LAYER_TYPES[layer["type"]], values_of(vals, name, layer, held)
     out = {"count": len(values), "hist": None}
@@ -1393,6 +1393,8 @@ def statistics(vals, name, layer, held):
         total = sum(map(Fraction, values), Fraction(0))
         out["sum"] = rounded(total) if element in (F32, F64) else int(total)
         out["min"], out["max"] = min(values, default=0), max(values, default=0)
+        squares = sum((Fraction(v) ** 2 for v in values), Fraction(0))
+        out["m2"] = rounded(squares - total ** 2 / max(len(values), 1))
     for v in values if out["hist"] is not None else ():
         out["hist"][v if lows is None else bisect_right(lows, v) - 1] += 1
     return out
@@ -1436,7 +1438,7 @@ def check_layers(m, vals, children):
                 need(all(v < len(layer["legend"]) for k, v in zip(known, values) if k),
                      f"{what}: a kind that is not in the legend")
             want = statistics(vals, name, layer, range(n))
-            for key in ("min", "max", "sum", "hist"):
+            for key in ("min", "max", "sum", "m2", "hist"):
                 need(rows[0].get(key) == want.get(key), f"{what}: the root's {key} is not that of the nodes")
             for r, first in enumerate(vals.get("regions.first", [])):
                 need(rows[r]["count"] == sum(known[first:first + nn[r]]), f"{what}: the count of region {r} disagrees")
@@ -1465,20 +1467,13 @@ def check_layers(m, vals, children):
 
 def check_statistics(m, vals):
     """Every statistic of every region of a full map, from the values of its nodes: what
-    the whole-file check leaves out below the root, and `m2` within 10^-9 of its value
-    (§ 2.4)."""
+    the whole-file check leaves out below the root (§ 2.4)."""
     for name, layer in m.metadata.layers.items():
         for r, first in enumerate(vals.get("regions.first", [])):
             held = range(first, first + vals["regions.nodes"][r])
             want, has = statistics(vals, name, layer, held), stored(vals, name, layer, r)
-            if "sum" in want:
-                # Of the values as stored, without a decimal's scale.
-                exact = [Fraction(v) for v in values_of(vals, name, layer, held)]
-                mean = sum(exact, Fraction(0)) / max(len(exact), 1)
-                want["m2"] = rounded(sum((v - mean) ** 2 for v in exact))
             for key, v in want.items():
-                good = math.isclose(has[key], v, rel_tol=1e-9) if key == "m2" else has[key] == v
-                need(good, f"layer {name}: {key} of region {r} is {has[key]}, and its nodes give {v}")
+                need(has[key] == v, f"layer {name}: {key} of region {r} is {has[key]}, and its nodes give {v}")
 
 
 def drawn_from(above, z, x, y, m):

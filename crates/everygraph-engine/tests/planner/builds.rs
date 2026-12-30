@@ -303,7 +303,9 @@ fn shapes() -> impl Strategy<Value = InputShape> {
 /// 300,000 identifiers named as [`names`] says, shaped as [`shapes`] says, directed with
 /// and without the in-adjacency, on 1 to 8 threads. Rows into one identifier come by the
 /// 100,000 at least, with the in-adjacency that holds them: the transposition's cut
-/// binds.
+/// binds. A build reads its rows once for each type that they give, and from its least budget it
+/// may be refused once for each: the more rows, the fewer types, so that a case reads 25,000,000
+/// rows or so for them, as the largest inputs without types do.
 fn inputs() -> impl Strategy<Value = Case> {
     (
         (
@@ -329,6 +331,12 @@ fn inputs() -> impl Strategy<Value = Case> {
                 let (rows, directed, in_adjacency) = match shape.hubs {
                     Some(Hubs::In) => (rows.max(100_000 + rows % 200_000), true, true),
                     _ => (rows, directed, in_adjacency),
+                };
+                let names = match names {
+                    Names::TypesOfRows(types) => {
+                        Names::TypesOfRows(types.min((25_000_000 / rows).isqrt()))
+                    }
+                    names => names,
                 };
                 Case {
                     rows,

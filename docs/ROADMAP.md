@@ -194,7 +194,7 @@ function at a time, each for any graph.
 | `map` and `open` on the command line | #722 |
 | Selection and panel: a node, a region, buttons and keys | #72 |
 | The whole map planned as one, proved on Friendster | #1034 |
-| Layers, names, colours, sizes, the user's own groups | #1031, #1126 |
+| Layers, names, colours, sizes, the user's own groups | #1126 |
 | A node found by its name; the last choices of the format, made after real maps were opened | #70, #459 |
 | Search, colours and the figure of a view, in the viewer | #1129 |
 | Links that stay readable on large real maps | #1145 |
@@ -304,13 +304,13 @@ The blocks before the trial of the package (#450), beside the queues below:
 | Entry points of the map | the same crates, between two themes of the queue above | #722 · #1033 · #1039 · #76 |
 | Ingest | `everygraph-ingest` | #1022 · #1142 · #1025 · #984 · #839 · #439 · #752 · #1029 · #1112 · #1201 · #720. When Python is free: #83, #85 |
 | Groups | `everygraph-community`; the oracle | the early end of a level (the bug of #455) · #1134 in the long queue · #60 · #1059 · #281 · #1197 · #259 and #1052. Beside them, on the oracle: #61 and #455 · #456 |
-| Map | `everygraph-map` | #1047 · #1034 · #1031 and #1126 · #70 and #459 · #75 and #196 · #1062 |
+| Map | `everygraph-map` | #1047 · #1034 · #1126 · #70 and #459 · #75 and #196 · #1062 |
 | Viewer | `viewer/` | #72 · #1129 · #1145 · #1061 · #1127 · #197 and #77 · #78 |
 | Proof and release | `bench/`, the workflows, `docs/` | #450 and #852 · #1045 · #525 · #621 and #442 · #53 and #54 · #1125 · #99 · #467 · #100 · #1064 and #101 · #105 |
 
 **The longest chains to 0.1:**
 
-- the map: #1047 ─► #722 ─► #1033, with #1031 ─► #75, with #196 ─► #462;
+- the map: #1047 ─► #722 ─► #1033, with #75 and #196 ─► #462;
 - a person's own data: #1025 ─► #450 ─► #1131;
 - the pre-release: #1047 ─► #722, with #840, #455 and #450 ─► #1045;
 - groups larger than the memory: #434, with #1134 ─► #60 ─► #457;

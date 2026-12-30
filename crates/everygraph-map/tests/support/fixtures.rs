@@ -2640,6 +2640,11 @@ fn disagreeing(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw, su
         let sum = i128::from_le_bytes(at(small, "layers.l1.region.sum", 0)) + 1;
         poke(small, "layers.l1.region.sum", 0, &sum.to_le_bytes())
     });
+    raw("layer-root-m2", "the root's m2", {
+        // By the last bit, as another order of the sums can give.
+        let m2 = u64::from_le_bytes(at(small, "layers.l1.region.m2", 0)) + 1;
+        poke(small, "layers.l1.region.m2", 0, &m2.to_le_bytes())
+    });
     raw("layer-kinds-swapped", "the root's hist", {
         small.clone().array("layers.l2.hist", |a| {
             a.bytes.chunks_mut(16).for_each(|b| b.rotate_left(8));
