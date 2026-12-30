@@ -48,6 +48,7 @@ pub use metadata::{
     Metadata, Origin, Source, Step, TimeUnit, Weight, Window, ZoomRule,
 };
 pub(crate) use metadata::{MAX_BINS, MAX_TEXT};
+pub(crate) use pmtiles::OnCurve;
 pub use pmtiles::{tile_id, tile_of_id};
 pub use read::MapReader;
 pub(crate) use sections::TABLE_ENTRIES;
