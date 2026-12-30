@@ -143,6 +143,21 @@ fn a_node_is_named_with_its_type_where_two_have_its_identifier() {
     ] {
         assert!(said.contains(part), "{said}");
     }
+    // The graph file has the name of the node.
+    std::fs::copy(dir.join("g.eg"), dir.join("1")).unwrap();
+    let said = stderr(&run(&dir, &["run", "bfs", "1", "1"]));
+    assert!(said.contains("    everygraph run bfs 1 film:1"), "{said}");
+    // A film whose name has the form of a user.
+    let other = graph("form", "user,film\nanna,user:7\nanna,Alien\n", &TYPES);
+    let out = run(&other, &["run", "bfs", "g.eg", "user:7"]);
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    for part in [
+        "g.eg has a film user:7.",
+        "    everygraph run bfs g.eg film:user:7",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
     // With the options of the call, of which one has the same value.
     let asked = ["--top", "1", "--dry-run", "1", "--memory", "1GB"];
     let out = run(&dir, &[&["run", "bfs", "g.eg"][..], &asked].concat());
