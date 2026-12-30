@@ -173,7 +173,7 @@ pub use request::{
 };
 pub use stage::{Estimate, Phase, PlanHolder, Stage};
 use stage::{OPENING, RESULT, total};
-pub use view::{ViewForm, materialized_bytes, view_form};
+pub use view::{materialized_bytes, view_form};
 
 use crate::represent::{self, Derived, Kept};
 use crate::run;

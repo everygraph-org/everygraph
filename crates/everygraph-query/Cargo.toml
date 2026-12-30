@@ -13,8 +13,6 @@ publish.workspace = true
 [dependencies]
 # A library does not decide whether threads exist (CONTRIBUTING.md, "Crates").
 everygraph-core = { path = "../everygraph-core", default-features = false }
-# The planner's rule for the form of a view (`planner::view_form`).
-everygraph-engine = { path = "../everygraph-engine" }
 everygraph-format = { path = "../everygraph-format" }
 # The identifier dictionary, for the resolution of external ids.
 everygraph-ingest = { path = "../everygraph-ingest" }
