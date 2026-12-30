@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// What the tools beside the map share: their elements, and the ways to go to a thing.
+// What the tools share: their elements, and the ways to go to a thing.
 
 import type { MapHandle } from "../core/map.ts";
+import { only } from "../view/selection.ts";
 import { fit, type Camera, type Disc, type Entity } from "../view/view.ts";
+import { NOTICE, type ClauseSaid } from "../words.ts";
 
 export function make<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text = "", ...inside: Node[]): HTMLElementTagNameMap[K] {
   const element = document.createElement(tag);
@@ -26,9 +28,47 @@ const NODE_PX = 7;
 export const viewOf = ({ size }: MapHandle, discs: readonly Disc[]): Camera =>
   fit(discs, size, Math.min(MARGIN, size.width / 8, size.height / 8));
 
-/** Selects a region or a node, and flies there. */
-export function goTo(map: MapHandle, entity: Entity, at: Disc): void {
+/** The view of a region, or a node in the middle of the view. */
+export function placeOf(map: MapHandle, { kind }: Entity, at: Disc): Camera {
   const { goal } = map.state;
   const near = at.r === 0 ? goal.zoom : Math.max(goal.zoom, Math.log2(NODE_PX / at.r / 256));
-  map.set({ selection: entity, goal: entity.kind === "region" && at.r > 0 ? viewOf(map, [at]) : { x: at.x, y: at.y, zoom: near } }, "step");
+  return kind === "region" && at.r > 0 ? viewOf(map, [at]) : { x: at.x, y: at.y, zoom: near };
 }
+
+/** Selects a region or a node, and flies there. */
+export const goTo = (map: MapHandle, entity: Entity, at: Disc): void =>
+  map.set({ selection: only(entity), goal: placeOf(map, entity, at) }, "step");
+
+/** What each clause of the selection is called; undefined while one is not known. */
+export function calledAll(map: MapHandle): ClauseSaid[] | undefined {
+  const { selection } = map.state;
+  const all = selection.flatMap(({ value, join }) => {
+    const called = map.called(value);
+    return called === undefined ? [] : [{ called, join }];
+  });
+  return all.length < selection.length ? undefined : all;
+}
+
+/** Goes nearer to the middle of the view, or further from it. */
+export function zoomBy(map: MapHandle, by: number): void {
+  const { goal } = map.state;
+  map.set({ goal: { ...goal, zoom: goal.zoom + by } }, "move");
+}
+
+/** Goes on with what a reader asked for when it is read, or says that it was not; of what comes too late nothing is done or said. */
+export async function whenRead<T>(map: MapHandle, how: "step" | "move", reading: Promise<T>, then: (read: T) => void): Promise<void> {
+  const isWanted = map.begin(how);
+  let read: T;
+  try {
+    read = await reading;
+  } catch (e) {
+    // The map was stopped.
+    if (isWanted() && !(e instanceof DOMException && e.name === "AbortError")) map.set({ notice: NOTICE.unread }, "move");
+    return;
+  }
+  if (isWanted()) then(read);
+}
+
+/** The keyboard goes back to the map, from a button that goes away under it. */
+export const focusMap = (from: HTMLElement): void =>
+  (from.getRootNode() as ShadowRoot).querySelector<HTMLElement>(".gestures")?.focus({ preventScroll: true });

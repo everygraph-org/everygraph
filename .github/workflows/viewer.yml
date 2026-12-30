@@ -31,8 +31,14 @@ concurrency:
 
 jobs:
   check:
+    name: check (${{ matrix.browser }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The first one takes 8 to 12 minutes, by the runner that it gets.
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,11 +57,11 @@ jobs:
         run: viewer/check.sh install || { sleep 10; viewer/check.sh install; }
       - uses: ./.github/actions/gate
         with:
-          only: viewer
+          only: viewer-${{ matrix.browser }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: browser-tests
+          name: browser-tests-${{ matrix.browser }}
           path: viewer/out/browser/
           if-no-files-found: ignore
 

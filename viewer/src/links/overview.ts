@@ -4,7 +4,7 @@
 import type { Measure } from "../format/metadata.ts";
 import type { Source } from "../source/source.ts";
 import { linkCount } from "../words.ts";
-import { less, plusBoth, restOf, type Amounts, type Both } from "./amounts.ts";
+import { less, plusBoth, restOf, widthsOf, type Amounts, type Both } from "./amounts.ts";
 import { contentsOf } from "./contents.ts";
 import type { Held, Overview, Placed, Sized } from "./line.ts";
 import { kindOf, mergedIn } from "./names.ts";
@@ -22,8 +22,8 @@ const bySize = (a: Region, b: Region): number => b.to - b.from - (a.to - a.from)
 export async function sizesOf(tree: Tree, measure: Measure, id: number): Promise<Sizes> {
   const { regions, holders } = await tree.inside(id);
   const array = `measures.${measure.name}.internal`;
-  const [[own], ...inside] = await Promise.all([tree.values(array, id, id + 1), ...holders.map(({ from, to }) => tree.values(array, from, to))]) as [[Amount], ...Amount[][]];
-  const all = new Map(holders.flatMap(({ from }, i) => inside[i]!.map((amount, j) => [from + j, amount] as const)));
+  const [[own], ...inside] = await Promise.all([tree.values(array, id, id + 1), ...holders.map(({ first, last }) => tree.values(array, first, last))]) as [[Amount], ...Amount[][]];
+  const all = new Map(holders.flatMap(({ first }, i) => inside[i]!.map((amount, j) => [first + j, amount] as const)));
   return { own, of: regions.map((region) => all.get(region.id)!) };
 }
 
@@ -66,11 +66,13 @@ async function heldIn(source: Source, tree: Tree, amounts: Amounts, inside: Insi
   };
   const all = Object.values(parts).reduce<Both>((sum, part) => (part === null ? sum : plusBoth(sum, part)), nothing);
   const isShared = amounts.isShared(all, true);
+  const { least, most, of } = widthsOf(amounts.counted);
+  const widths: Held["widths"] = { ends: [{ amount: least, px: of(least) }, { amount: most, px: of(most) }], measure: amounts.counted };
   // A circle of many small groups is not one group, nor is a node.
   const ofGroups = pairs?.filter(({ a, b }) => kinds[a] === "group" && kinds[b] === "group") ?? null;
   const by = isShared ? "amount" : "links";
   return {
-    ...parts, all, pairs: ofGroups && ofGroups.length, measure: amounts.main, isShared,
+    ...parts, all, pairs: ofGroups && ofGroups.length, measure: amounts.main, isShared, widths,
     strongest: (ofGroups ?? []).toSorted((p, q) => (p[by] > q[by] ? -1 : p[by] < q[by] ? 1 : p.a - q.a || p.b - q.b)).slice(0, MOST_PAIRS)
       .map(({ a, b, links, amount }) => ({ ends: [placed(regions[a]!), placed(regions[b]!)], links, amount })),
   };

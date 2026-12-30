@@ -11,7 +11,7 @@ import * as words from "../../src/words.ts";
 import { withMadeTiles } from "../made.ts";
 import { answerRange, mapBytes, type Server } from "../server.ts";
 import { tilesOfFile } from "./file.ts";
-import { atRest, captionIs, colours, drawn, isEmpty, moved, seenColours, text } from "./map.ts";
+import { LABELS, atRest, captionIs, colours, drawn, isEmpty, moved, seenColours, text } from "./map.ts";
 import { test } from "./page.ts";
 
 const DIST = new URL("../../dist/", import.meta.url);
@@ -21,7 +21,7 @@ test("the smallest maps are drawn whole, and each says what it has", async ({ vi
   for (const [name, caption, nodes] of [
     ["empty", "0 nodes · 0 links", 0], ["one-node", "1 node · 0 links", 1], ["two-nodes", "2 nodes · 1 link", 2],
     ["no-edge", "3 nodes · 0 links", 3], ["many", "9 nodes too small to draw · 9 nodes · 0 links", 0],
-    ["summary", "groups of fewer than 5 nodes are merged · 47 nodes · 130 links", 0],
+    ["summary", `${LABELS.given} · groups of fewer than 5 nodes are merged · 47 nodes · 130 links`, 0],
   ] as const) {
     await drawn(viewer, server, name);
     await captionIs(viewer, first + caption);
@@ -121,7 +121,7 @@ test("while a tile is not there the caption says so, and says it when one fails"
   server.answer = (...args) => void held.push(args);
   await viewer.evaluate(() => window.map.set({ camera: { x: 0.8, y: 0.56, zoom: 4 } }, "move"));
   await expect.poll(() => held.length).toBeGreaterThan(0);
-  const said = (more: string): string => `Distance is not a measurement${more} · 47 nodes · 130 links`;
+  const said = (more: string): string => `Distance is not a measurement · ${LABELS.given}${more} · 47 nodes · 130 links`;
   await captionIs(viewer, said(" · loading"));
   server.answer = (_, response) => void response.writeHead(503).end();
   for (const [, response] of held) response.writeHead(503).end();

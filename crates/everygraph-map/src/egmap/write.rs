@@ -622,7 +622,7 @@ impl<K: ByteSink> MapWriter<K> {
             return Err(invalid("a map without the tile of zoom 0"));
         };
         self.sections.sort_by(|a, b| a.name.cmp(&b.name));
-        let text = metadata.to_json().to_string();
+        let text = metadata.to_text();
         if text.len() > MAX_DECODED_BYTES {
             return Err(invalid("the metadata is larger than 1 MiB"));
         }

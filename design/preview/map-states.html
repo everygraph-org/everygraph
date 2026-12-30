@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Idea: the map for the keyboard, a screen reader and a magnified screen</title>
+<title>Idea: the list of the groups beside the focus, and a screen reader</title>
 <!-- Static drawings with invented data; colours and sizes come from design/system/tokens.css. -->
 <link rel="stylesheet" href="../system/fonts.css">
 <link rel="stylesheet" href="../system/tokens.css">
@@ -19,8 +19,6 @@ a { color: var(--accent-ink); text-underline-offset: 3px; }
 .muted { color: var(--muted); }
 .num, kbd, code { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-variant-ligatures: none; font-size: 0.95em; }
 kbd { display: inline-block; min-width: 20px; padding: 1px 5px; text-align: center; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: var(--radius-xs, 3px); }
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-@media (max-width: 900px) { .pair { grid-template-columns: 1fr; } }
 figure { margin: 0; border: 1px solid var(--line); border-radius: var(--radius-md, 6px); overflow: hidden; background: var(--surface); }
 figcaption { padding: 10px 12px; border-top: 1px solid var(--line); font-size: var(--text-sm); }
 figcaption b { font-weight: var(--weight-semibold); }
@@ -29,49 +27,31 @@ figcaption b { font-weight: var(--weight-semibold); }
 .disc.b { border-color: var(--d6); background: color-mix(in srgb, var(--d6) 12%, transparent); }
 .disc.sub { border-width: 1.5px; }
 .disc.focus { outline: 2px solid var(--focus); outline-offset: 3px; }
-.lab { position: absolute; font-size: var(--text-sm); text-shadow: 0 0 3px var(--map-bg), 0 0 3px var(--map-bg); white-space: nowrap; }
-.ctx { position: absolute; padding: 4px 8px; border-radius: var(--radius-sm, 4px); background: var(--surface); border: 1px solid var(--line-strong); font-size: var(--text-sm); box-shadow: var(--shadow-pop, none); white-space: nowrap; }
-.strip { position: absolute; left: 0; right: 0; bottom: 0; padding: 5px 10px; font-size: var(--text-xs); background: var(--surface); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side { position: absolute; top: 0; right: 0; bottom: 0; width: 46%; background: var(--surface); border-left: 1px solid var(--line); padding: 10px 12px; font-size: var(--text-sm); overflow: hidden; }
 .side h4 { margin: 0 0 6px; font-size: var(--text-sm); font-weight: var(--weight-semibold); }
 table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); }
 th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); }
 td.n, th.n { text-align: right; }
 tr.cur td { background: var(--accent-soft); }
-.btn { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: var(--radius-sm, 4px); border: 1px solid var(--line-strong); background: var(--surface); font-size: var(--text-sm); }
 .say { font-family: var(--font-mono); font-size: var(--text-sm); border-left: 2px solid var(--line-strong); padding: 2px 0 2px 10px; margin: 4px 0; }
 </style>
 </head>
 <body>
 <main>
-<h1>The map for the keyboard, a screen reader and a magnified screen</h1>
-<p class="muted">An idea for what is not built (<a href="https://github.com/everygraph-org/everygraph/issues/197">#197</a>, <a href="https://github.com/everygraph-org/everygraph/issues/72">#72</a>). A direction, not an obligation: the builder may do better. The data are invented. The keys and the rules that hold are in <a href="../DECISIONS.md">DECISIONS.md</a>, “The keyboard and the screen reader”.</p>
+<h1>The list of the groups beside the focus, and a screen reader</h1>
+<p class="muted">An idea for what is not built (<a href="https://github.com/everygraph-org/everygraph/issues/197">#197</a>). A direction, not an obligation: the builder may do better. The data are invented. The keys and the rules that hold are in <a href="../DECISIONS.md">DECISIONS.md</a>, “The keyboard and the screen reader”.</p>
 
-<h2 id="v1">V1. The name beside the focus</h2>
-<p>A person who magnifies the screen sees a small part of it: the caption and the panel are out of view. So a tag beside the focused region says its name, its exact count and its position among its siblings. It is there while a region has the keyboard focus, and under the pointer after a short rest. It follows the ring and never covers it. It is the sentence that a screen reader hears.</p>
-<figure style="max-width:560px">
-  <div class="canvas">
-    <div class="disc" style="left:30px;top:24px;width:200px;height:200px"></div>
-    <div class="disc sub focus" style="left:70px;top:70px;width:90px;height:90px"></div>
-    <div class="disc b" style="left:250px;top:60px;width:150px;height:150px"></div>
-    <div class="lab" style="left:262px;top:122px">Bridges <span class="num">1,204,118</span></div>
-    <div class="ctx" style="left:40px;top:172px"><b>Deposit addresses</b> · <span class="num">4,118,306</span> nodes · 2 of 14 in Exchanges</div>
-    <div class="strip">Distance is not a measurement · 212,418,907 nodes · 1,830,397,917 edges</div>
-  </div>
-  <figcaption>Not in the caption: at a zoom of 400 % the caption is out of view, which is the problem.</figcaption>
-</figure>
-
-<h2 id="v2">V2. The focus ring and the list of siblings</h2>
-<p>Every region can be reached and described without the picture. A person who sees the screen and uses the keyboard has the ring on the map, and in the panel the siblings of the focused region: a table that a header sorts, with the focused one marked. It is the structure that a screen reader walks, shown. A helper who sees and a person who listens are then in the same place.</p>
+<h2 id="v2">The focus ring and the list of siblings</h2>
+<p>Every group can be reached and described without the picture. A person who sees the screen and uses the keyboard has the ring on the map, and in the panel the siblings of the focused group: a table that a header sorts, with the focused one marked. It is the structure that a screen reader walks, shown. A helper who sees and a person who listens are then in the same place.</p>
 <figure style="max-width:560px">
   <div class="canvas">
     <div class="disc" style="left:16px;top:30px;width:190px;height:190px"></div>
     <div class="disc sub focus" style="left:52px;top:74px;width:86px;height:86px"></div>
     <div class="disc sub" style="left:128px;top:120px;width:56px;height:56px"></div>
     <div class="side">
-      <h4>Inside Exchanges · 14 regions</h4>
+      <h4>Inside Exchanges · 14 groups</h4>
       <table>
-        <tr><th>Region</th><th class="n">Nodes</th><th class="n">Leave it</th></tr>
+        <tr><th>Group</th><th class="n">Nodes</th><th class="n">Leave it</th></tr>
         <tr><td>Hot wallets</td><td class="n num">6,902,114</td><td class="n num">41 %</td></tr>
         <tr class="cur"><td>Deposit addresses</td><td class="n num">4,118,306</td><td class="n num">12 %</td></tr>
         <tr><td>#3</td><td class="n num">1,377,020</td><td class="n num">63 %</td></tr>
@@ -87,29 +67,9 @@ tr.cur td { background: var(--accent-soft); }
 <p>A move says what changed, in few words. The level is said only when it changes. <kbd>?</kbd> says the whole description; a setting says it on every move.</p>
 <p class="say">To a sibling: “Deposit addresses. 4,118,306 nodes. 2 of 14.”</p>
 <p class="say">Down a level: “Level 3, inside Deposit addresses. Hot deposits. 902,455 nodes. 1 of 9.”</p>
-<p class="say"><kbd>?</kbd>: “Deposit addresses, a community, 2 of 14 inside Exchanges, level 2 of 6. 4,118,306 nodes. 12 % of its links leave it; the strongest connection is to Hot wallets, 1,902,774 edges. Zooming in shows 9 regions.”</p>
+<p class="say"><kbd>?</kbd>: “Deposit addresses, a group, 2 of 14 inside Exchanges, level 2 of 6. 4,118,306 nodes. 12 % of its links leave it; the strongest connection is to Hot wallets, 1,902,774 links. Zooming in shows 9 groups.”</p>
 <p class="say">Of the interface, in words that no data has: “End of the list.”</p>
 <p class="muted">Open: an ARIA tree or a live region. A small comparison in Chromium and Firefox of what each announces decides it (#197).</p>
-
-<h2 id="notices">Two notices over a map that stays</h2>
-<div class="pair">
-<figure>
-  <div class="canvas">
-    <div class="disc" style="left:60px;top:30px;width:190px;height:190px"></div>
-    <div class="disc b" style="left:270px;top:60px;width:130px;height:130px"></div>
-    <div class="ctx" style="left:16px;top:12px;white-space:normal;max-width:420px">This link was made on another map (<span class="num">transfers-2023</span>). The place it points to may not exist here: showing the whole map. <span class="btn" style="height:24px;margin-left:6px">Dismiss</span></div>
-    <div class="strip">Distance is not a measurement · 212,418,907 nodes · 1,830,397,917 edges</div>
-  </div>
-  <figcaption><b>A link made on another map</b> (#72). A link holds the map's short identifier, so the viewer knows it. It shows the whole map and says why.</figcaption>
-</figure>
-<figure>
-  <div class="canvas">
-    <div class="ctx" style="left:50%;top:50%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:10px">Nothing here <span class="btn" style="height:28px">Show #4 · <span class="num">3,312</span>&nbsp;nodes</span></div>
-    <div class="strip">Distance is not a measurement · 875,713 nodes · 4,322,051 edges</div>
-  </div>
-  <figcaption><b>An empty view</b> (#72). One way back, to the innermost region around the view. It goes away by itself when something comes into view. The view never jumps by itself.</figcaption>
-</figure>
-</div>
 </main>
 </body>
 </html>

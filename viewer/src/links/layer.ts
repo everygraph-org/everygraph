@@ -7,9 +7,9 @@ import { CLOSER } from "../format/directory.ts";
 import { NEVER, type Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
 import { linkCount, writtenAmount } from "../words.ts";
-import { addWays, Amounts, plusBoth, restOf, turned, type Both, type Joint, type Ways } from "./amounts.ts";
+import { addWays, Amounts, plusBoth, restOf, turned, widthsOf, type Both, type Joint, type Ways } from "./amounts.ts";
 import { allOpen, contentsOf, linksOf, outerOf, readAhead, singleAt, type AllOpen, type Contents, type Joined, type Outer, type Own, type Single } from "./contents.ts";
-import { Known } from "./known.ts";
+import { Known, type AnyKnown } from "./known.ts";
 import { ABOVE, INK, LIT_INK, type Area, type Drawn, type End, type Line, type Far, type LineRule, type Lit, type Loop, type Mark, type Name, type Tiles } from "./line.ts";
 import { sizesOf } from "./overview.ts";
 import { Places } from "./places.ts";
@@ -69,7 +69,6 @@ interface Group extends Contents {
 const MOST_NODES = 16_384;
 /** No region is open at a smaller radius: of one node, and of two members or more. */
 const LEAST_OPEN_PX = { one: 8, more: 12 } as const;
-const WIDTH = { least: 1.5, tenfold: 0.8, most: 4.5 } as const;
 /** Where all lines of a region are equal. */
 const EQUAL_INK = 0.55;
 /** So many of the strongest ends say their amounts. */
@@ -114,8 +113,7 @@ class Layer extends Places {
   readonly #sizes: Known<Sizes>;
   readonly #amounts: Amounts;
   #view: View | null = null;
-  readonly #least: number;
-  readonly #most: number;
+  readonly #widthOf: (amount: Amount) => number;
   /** The amounts of the links of the map. */
   readonly #links: { readonly least: Amount; readonly most: Amount };
 
@@ -132,11 +130,8 @@ class Layer extends Places {
     this.#allOpen = new Known((id) => allOpen(source, tree, id, this.#limit), changed);
     this.#groups = new Known(async (id, stop) =>
       ordered(await contentsOf(source, tree, amounts, await tree.inside(id), stop)), changed);
-    const { between_nodes: links, between_regions: bands } = amounts.counted;
-    const extents = [links, bands].filter((extent) => extent !== null);
-    this.#least = Math.min(...extents.map(({ least }) => Number(least)));
-    this.#most = Math.max(...extents.map(({ most }) => Number(most)));
-    this.#links = links ?? { least: 0, most: 0 };
+    this.#widthOf = widthsOf(amounts.counted).of;
+    this.#links = amounts.counted.between_nodes ?? { least: 0, most: 0 };
   }
 
   override of({ tiles, zoom, area }: Tiles): Drawn {
@@ -223,7 +218,7 @@ class Layer extends Places {
     return sums;
   }
 
-  protected override get all(): readonly Known<unknown>[] {
+  protected override get all(): readonly AnyKnown[] {
     return [...super.all, this.#groups, this.#allOpen, this.#outer, this.#own, this.#singles, this.#sizes];
   }
 
@@ -250,12 +245,14 @@ class Layer extends Places {
     /** As the tiles have it, which know how large a node is drawn. */
     const endOf = ({ kind, id }: Name, { x, y, r }: { readonly x: number; readonly y: number; readonly r: number | null }): End =>
       (kind === "region" ? here.regions : here.nodes).get(id)?.end ?? { kind, id, x, y, r: r ?? 0, isNode: r === null };
-    const lit = (me: End, reached: Reached[], total: NonNullable<Lit["total"]>): Lit => this.#litOf(me, reached, seen, endOf, total);
+    const lit = (me: End, reached: Reached[], total: NonNullable<Lit["total"]>, inside: Lit["inside"]): Lit => ({ ...this.#litOf(me, reached, seen, endOf, total), inside });
     if (kind === "region") {
       const [inside, outer] = [this.insides.get(id), this.#outer.get(id)];
       const reached = outer && ofRegion(id, outer.row, seen);
       if (inside === undefined || outer === undefined || reached === undefined) return null;
-      return lit(endOf(name, discOf(inside.region)), reached, outer.total);
+      // A loop is inside, and may have what no list says.
+      const isShared = this.#amounts.isShared(plusBoth(outer.inside, outer.total), true);
+      return lit(endOf(name, discOf(inside.region)), reached, outer.total, { ...outer.inside, isShared });
     }
     const own = this.#own.get(id);
     if (own === undefined) return null;
@@ -272,12 +269,12 @@ class Layer extends Places {
       const { main, links, mainWays } = joint(link);
       [total, ways] = [plusBoth(total, { links: linkCount(links), amount: main }), addWays(ways, mainWays)];
     }
-    return lit(me, reached, { ...total, ways });
+    return lit(me, reached, { ...total, ways }, null);
   }
 
   /** What is lit without a link. */
   get #nothing(): Lit {
-    return { degree: null, me: null, isHere: true, lines: [], dashes: 0, amounts: [], ends: [], total: null, unlisted: { links: linkCount(0), amount: 0n }, measure: this.#amounts.main, isShared: false };
+    return { degree: null, me: null, isHere: true, lines: [], dashes: 0, amounts: [], ends: [], total: null, inside: null, unlisted: { links: linkCount(0), amount: 0n }, measure: this.#amounts.main, isShared: false };
   }
 
   #litOf(
@@ -346,10 +343,7 @@ class Layer extends Places {
   }
 
   #line(a: Pick<Present, "end">, b: Pick<Present, "end">, { amount, ways, main }: Joint, { first, until, bow, ink, depth, isDash = false }: Form): Line {
-    const [least, most] = [this.#least, this.#most];
-    const top = least > 0 ? Math.min(WIDTH.tenfold * Math.log10(most / least), WIDTH.most) : WIDTH.most;
-    const part = least < most ? (Number(amount) - least) / (most - least) : 0;
-    const width = WIDTH.least + top * Math.sqrt(Math.sqrt(part));
+    const width = this.#widthOf(amount);
     const plain: Mark = !(a.end.isNode && b.end.isNode) && width >= DOT_FROM ? "dot" : "none";
     return {
       ends: [a.end, b.end], bow, width, ink, depth, isDash, amount: main,

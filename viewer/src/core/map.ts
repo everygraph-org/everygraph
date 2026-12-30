@@ -12,16 +12,19 @@ import { INK, LIT_INK, type Area, type Drawn, type Far, type Line, type LineLaye
 import { add, restOf } from "../links/amounts.ts";
 import type { Main, Split } from "../links/names.ts";
 import type { Amount } from "../links/rule.ts";
-import type { Sums } from "../links/sums.ts";
+import { isInBox, type Sums } from "../links/sums.ts";
+import type { Thing, Way } from "../links/things.ts";
+import type { Together } from "../links/together.ts";
 import { Loader } from "../load/loader.ts";
 import { Parents, readAhead } from "../load/parents.ts";
 import { Tries } from "../load/tries.ts";
-import { linesFor, ringsFor, sceneOf, type Discs, type Lines, type Rings, type Scene } from "../scene/scene.ts";
+import { linesFor, ringsFor, sceneOf, type Discs, type Lines, type Ringed, type Rings, type Scene } from "../scene/scene.ts";
 import type { Source } from "../source/source.ts";
-import { nameOf, short, writtenAmount, type Called } from "../words.ts";
+import { nameOf, writtenAmount, type Called } from "../words.ts";
+import { clean, isSameSelection, oneOf, resolved } from "../view/selection.ts";
 import {
   fade, fit, flight, isSameThing, kept, NODE_PX, scaleOf, toMap, toScreen, type Camera, type Entity, type Flight, type Limits, type Size,
-  type Disc, type ViewState, zoomIn,
+  type Disc, type Pointed, type ViewState, zoomIn,
 } from "../view/view.ts";
 
 /** Where an entity is on the screen: a node as large as it is drawn. */
@@ -39,12 +42,12 @@ export interface Marker extends Plate {
   readonly end: Far | null;
 }
 
-/** What is selected, with all its links. */
+/** The one thing that is selected, with all its links. */
 export interface Selected extends Lit {
   readonly entity: Entity;
   /** Undefined while it is not known. */
   readonly called: Called | undefined;
-  /** The strongest first; undefined while a name is not known. */
+  /** Those of its links, the strongest first, or its own; undefined while a name is not known. */
   readonly markers: readonly Marker[] | undefined;
   /** Of its links, how much has a line, how much is in the markers, and how much is in the list of its ends alone. */
   readonly drawn: Amount;
@@ -65,15 +68,17 @@ export interface Shown {
   readonly degree: bigint | null;
   /** How much of the graph the lines show; null while the view moves or loads, where a part of it failed, and for a map without links. */
   readonly sums: Sums | null;
-  /** Null while nothing is selected, or its links are not known. */
+  /** Null while not one thing is selected, or its links are not known. */
   readonly selected: Selected | null;
+  /** On the border: those of the one thing that is selected, or of several each that is outside the view. */
+  readonly markers: readonly Marker[];
   /** Whether all that the view needs is there, or failed. */
   readonly isSettled: boolean;
   /** Why a part of it is not there. */
   readonly failure: unknown;
 }
 
-/** A camera alone moves the view there; a goal alone flies there. */
+/** A camera alone moves the view there; a goal alone flies there. A pointer is the focus of the keyboard only if it says so. */
 export type Change = Partial<ViewState>;
 
 export interface MapHandle {
@@ -87,24 +92,47 @@ export interface MapHandle {
   readonly limits: Limits;
   /** The pictures are computed without a graphics card. */
   readonly isSoftware: boolean;
+  /** The browser took the graphics away, until it gives them back. */
+  readonly isLost: boolean;
   /** A step is one to go back to; a move goes on with the last one. */
   set(change: Change, how: "step" | "move"): void;
+  /**
+   * Begins a change that waits for what is read: the function that it gives says whether that may still
+   * be made. After a later step it may not, nor after a later one of these that is a step.
+   */
+  begin(how: "step" | "move"): () => boolean;
+  /** Calls the listener at each step with the state before it, until the function that it gives is called. */
+  onStep(listener: (before: ViewState) => void): () => void;
   /** Calls the listener after each picture, and when what is asked for changes, until the function that it gives is called. */
   on(listener: () => void): () => void;
   /** The regions of the whole map and what joins them; undefined until it is known, and then the listeners are called, as for all below. Null for a map without a node. */
   readonly overview: Overview | null | undefined;
   /** The regions that hold the middle of the view, or of the one that it flies to, and fill a part of it, from the outermost one in; none while the whole map is in view. */
   readonly way: readonly Placed[] | undefined;
+  /** The innermost region of at least this radius that holds the middle of the view; null for the whole map. */
+  around(least: number): Placed | null | undefined;
   /** What a region or a node is called. */
   called(entity: Entity): Called | undefined;
+  /** Where it is in the tree of the map, also what is not drawn; the region 0 is the whole map. */
+  thing(entity: Entity): Thing | undefined;
+  /** Its disc, as the tiles have it or else as the tree has it, which knows no radius of a node. */
+  disc(entity: Entity): Disc | undefined;
+  /** What is there from a thing or the whole map in the tree; null for nothing. */
+  next(entity: Entity, way: Way): Promise<Thing | null>;
+  /** The discs of all that is in the region around it, itself among them, or of that region; none stands for the whole map. */
+  beside(entity: Entity): Promise<readonly Disc[]>;
+  /** The thing that an address calls so; null when the map has none. */
+  find(key: string): Promise<Thing | null>;
+  /** The nodes of the selection, each once, and how much is in them and leaves them. */
+  readonly together: Together | undefined;
   /** The outermost region that holds a node and not all of them, 0 for none. */
   homeOf(node: number): number | undefined;
   /** The main nodes of a region. */
   mains(region: number): readonly Main[] | undefined;
   /** How strong the split of a region into smaller ones is, 0 for the whole map; null where nobody computed it. */
   split(region: number): Split | null | undefined;
-  /** What is seen at a point of the map, in pixels from its top left. */
-  at(x: number, y: number): Entity | Line | null;
+  /** What is seen at a point of the map, in pixels from its top left; undefined while the browser has the graphics, which alone know it. */
+  at(x: number, y: number): Entity | Line | null | undefined;
 }
 
 /** A tool fills its place, and gives what ends it. */
@@ -171,13 +199,18 @@ class DrawnMap implements MapHandle {
   /** The part of it that the map has. */
   readonly #stage: HTMLElement;
   readonly #labels: Labels;
-  readonly #renderer: Renderer;
+  /** Null while the browser has taken its graphics away. */
+  #renderer: Renderer | null;
+  readonly isSoftware: boolean;
   readonly #links: LineLayer | undefined;
   readonly #loader: Loader;
   readonly #parents: Parents;
   readonly #tries = new Tries(() => this.#askAgain());
   readonly #homeDiscs: ReturnType<typeof homeDiscs>;
   readonly #listeners = new Set<() => void>();
+  readonly #steps = new Set<(before: ViewState) => void>();
+  /** How many steps were made or begun: what was begun before the last one comes too late. */
+  #begun = 0;
   readonly #ends: (() => void)[] = [];
   readonly #duration: number;
   readonly #labelMs: number;
@@ -195,6 +228,8 @@ class DrawnMap implements MapHandle {
   #lit: { readonly lit: Lit & { readonly list: Lines | null }; readonly camera: Camera } | null | undefined;
   /** The selection with its markers; undefined until it is asked for. */
   #selected: Selected | null | undefined;
+  /** The markers of several things in the view of this camera; undefined until they are asked for. */
+  #markers: { readonly list: readonly Marker[]; readonly camera: Camera } | undefined;
   /** The rings over this scene; null until they are asked for. */
   #rings: Rings | null = null;
   #placed: readonly LabelPlace[] = [];
@@ -217,6 +252,7 @@ class DrawnMap implements MapHandle {
     this.source = source;
     this.#place = place;
     this.#renderer = renderer;
+    this.isSoftware = renderer.isSoftware;
     this.#homeDiscs = homeDiscs(source, top);
     this.#labels = new Labels(canvases[1].getContext("2d")!);
     const stage = document.createElement("div");
@@ -228,7 +264,8 @@ class DrawnMap implements MapHandle {
     const { colours, style, duration, labelMs, hasContrast } = lookOf(place);
     [this.#colours, this.#style, this.#duration, this.#labelMs, this.#hasContrast] = [colours, style, duration, labelMs, hasContrast];
     this.#seenInk = leastInk(colours.canvas, colours.ink);
-    this.#state = { camera: this.home, goal: this.home, pointer: null, selection: null, links: "automatic" };
+    const { home } = this;
+    this.#state = { camera: home, goal: home, pointer: null, isFocus: false, selection: [], links: "automatic", notice: null };
     const changed = (): void => {
       this.#scene = null;
       this.#tries.see(this.#isMissing);
@@ -255,7 +292,22 @@ class DrawnMap implements MapHandle {
     };
     document.addEventListener("visibilitychange", seen);
     window.addEventListener("online", online);
+    const [ground] = canvases;
+    const lost = (event: Event): void => {
+      // Without this the browser never gives them back.
+      event.preventDefault();
+      this.#renderer = null;
+      this.#draw();
+    };
+    // All that is on the screen follows from the state and the tiles, which are here.
+    const restored = (): void => {
+      this.#renderer = Renderer.on(ground);
+      this.#draw();
+    };
+    ground.addEventListener("webglcontextlost", lost);
+    ground.addEventListener("webglcontextrestored", restored);
     this.#ends.push(
+      () => ground.removeEventListener("webglcontextlost", lost), () => ground.removeEventListener("webglcontextrestored", restored),
       () => sizes.disconnect(), () => document.fonts.removeEventListener("loadingdone", fonts),
       () => document.removeEventListener("visibilitychange", seen), () => window.removeEventListener("online", online),
     );
@@ -266,7 +318,7 @@ class DrawnMap implements MapHandle {
     }
     // The tools took their room.
     this.#size = this.#measure();
-    this.#state = { ...this.#state, camera: this.home, goal: this.home };
+    this.set({ camera: this.home }, "move");
     this.#ask();
     this.#draw();
   }
@@ -285,14 +337,14 @@ class DrawnMap implements MapHandle {
   get #closest(): number {
     return this.source.about.maxZoom + CLOSER;
   }
-  get isSoftware(): boolean {
-    return this.#renderer.isSoftware;
+  get isLost(): boolean {
+    return this.#renderer === null;
   }
   get shown(): Shown {
     return this.#shown ??= this.#see();
   }
 
-  set({ camera, goal, pointer, selection, links }: Change, _how: "step" | "move"): void {
+  set({ camera, goal, pointer, isFocus = false, selection, links, notice }: Change, how: "step" | "move"): void {
     const { limits } = this;
     const before = this.#state;
     if (camera !== undefined) {
@@ -312,12 +364,12 @@ class DrawnMap implements MapHandle {
       this.#asked = -Infinity;
       this.#ask();
     }
-    if (pointer !== undefined && !isSameThing(pointer, before.pointer)) {
-      this.#state = { ...this.#state, pointer };
+    if (pointer !== undefined && (!isSameThing(pointer, before.pointer) || isFocus !== before.isFocus)) {
+      this.#state = { ...this.#state, pointer, isFocus };
       this.#forgetPointed();
     }
-    if (selection !== undefined && !isSameThing(selection, before.selection)) {
-      this.#state = { ...this.#state, selection };
+    if (selection !== undefined && !isSameSelection(clean(selection), before.selection)) {
+      this.#state = { ...this.#state, selection: clean(selection) };
       this.#forgetPointed();
       if (this.#state.links !== "automatic") this.#scene = null;
     }
@@ -325,7 +377,25 @@ class DrawnMap implements MapHandle {
       this.#state = { ...this.#state, links };
       this.#scene = null;
     }
-    if (this.#state !== before) this.#draw();
+    if (notice !== undefined && notice !== before.notice) this.#state = { ...this.#state, notice };
+    // What changes nothing is no step: what is still read for a link may come after it.
+    if (this.#state === before) return;
+    if (how === "step") {
+      this.#begun++;
+      for (const listener of [...this.#steps]) listener(before);
+    }
+    this.#draw();
+  }
+
+  begin(how: "step" | "move"): () => boolean {
+    if (how === "step") this.#begun++;
+    const begun = this.#begun;
+    return () => begun === this.#begun;
+  }
+
+  onStep(listener: (before: ViewState) => void): () => void {
+    this.#steps.add(listener);
+    return () => void this.#steps.delete(listener);
   }
 
   on(listener: () => void): () => void {
@@ -333,11 +403,12 @@ class DrawnMap implements MapHandle {
     return () => void this.#listeners.delete(listener);
   }
 
-  at(x: number, y: number): Entity | Line | null {
+  at(x: number, y: number): Entity | Line | null | undefined {
     const over = this.#placed.findLast(({ left, top, width, height }) =>
       left <= x && x <= left + width && top <= y && y <= top + height);
     const said = over && { kind: over.label.kind, id: over.label.id };
     if (said !== undefined && !over!.isOnBox) return said;
+    if (this.#renderer === null) return said;
     const scene = this.#theScene();
     const found = this.#renderer.pick(scene, this.#theFrame(false), x, y);
     // A box lies over nodes, which the pointer still reaches.
@@ -357,7 +428,44 @@ class DrawnMap implements MapHandle {
     // Who sees the whole map is in none of its groups, however large the one in the middle is.
     const [across, down] = [width / 2 / k, height / 2 / k];
     if (this.#homeDiscs.every(({ x, y, r }) => Math.abs(x - goal.x) + r <= across && Math.abs(y - goal.y) + r <= down)) return [];
-    return this.#links === undefined ? [] : this.#links.way(goal, WAY_PART * Math.min(across, down));
+    return this.#links === undefined ? [] : this.#links.way(goal, WAY_PART * Math.min(across, down), this.#paths);
+  }
+
+  /** The regions that are around what is selected, or it. */
+  get #paths(): readonly number[] {
+    return this.#state.selection.flatMap(({ value }) => this.thing(value)?.path ?? []);
+  }
+
+  around(least: number): Placed | null | undefined {
+    const way = this.#links === undefined ? [] : this.#links.way(this.#state.goal, least, []);
+    return way && (way.at(-1) ?? null);
+  }
+
+  thing(entity: Entity): Thing | undefined {
+    return this.#links?.thing(entity);
+  }
+
+  disc(entity: Entity): Disc | undefined {
+    return this.#under(entity) ?? this.thing(entity)?.at;
+  }
+
+  next(entity: Entity, way: Way): Promise<Thing | null> {
+    return this.#links?.next(entity, way) ?? Promise.resolve(null);
+  }
+
+  beside(entity: Entity): Promise<readonly Disc[]> {
+    return this.#links?.beside(entity) ?? Promise.resolve([]);
+  }
+
+  find(key: string): Promise<Thing | null> {
+    return this.#links?.find(key) ?? Promise.resolve(null);
+  }
+
+  get together(): Together | undefined {
+    const { selection } = this.#state;
+    const things = selection.flatMap(({ value }) => this.thing(value) ?? []);
+    if (things.length < selection.length) return undefined;
+    return this.#links?.together(things, resolved(selection.map(({ join }) => join), things.map(({ from, to }) => [from, to])));
   }
 
   homeOf(node: number): number | undefined {
@@ -386,7 +494,7 @@ class DrawnMap implements MapHandle {
     clearTimeout(this.#asking);
     clearTimeout(this.#resting);
     this.#listeners.clear();
-    this.#renderer.stop();
+    this.#renderer?.stop();
     this.#place.replaceChildren();
   }
 
@@ -402,6 +510,7 @@ class DrawnMap implements MapHandle {
     const [{ camera, goal }, home, size] = [this.#state, this.home, this.#measure()];
     if (size.width === this.#size.width && size.height === this.#size.height) return;
     this.#size = size;
+    this.#forgetPointed();
     // The whole map stays whole.
     this.set({ camera: isSame(goal, home) ? this.home : this.#flight === null ? camera : goal }, "move");
     // Also where the camera is the same, the picture and its tiles are of another size.
@@ -469,9 +578,9 @@ class DrawnMap implements MapHandle {
       this.#last = camera;
       clearTimeout(this.#resting);
       if (isCoarse) this.#resting = window.setTimeout(() => this.#draw(), REST_MS);
-      this.#renderer.draw(scene, this.#theFrame(isCoarse));
+      this.#renderer?.draw(scene, this.#theFrame(isCoarse));
     }
-    this.#placed = this.#labels.draw(scene.labels, this.#style, now, this.#labelMs, this.#theFrame(false), this.#under(scene), this.#theLit()?.amounts ?? [], this.#theSelected()?.markers);
+    this.#placed = this.#labels.draw(scene.labels, this.#style, now, this.#labelMs, this.#theFrame(false), this.#under(this.#state.pointer), this.#theLit()?.amounts ?? [], this.#theMarkers());
     if (this.#labels.isMoving) this.#next();
     this.#tell();
   }
@@ -480,7 +589,8 @@ class DrawnMap implements MapHandle {
     this.#shown = null;
     for (const listener of [...this.#listeners]) listener();
     // Not when the scene is made: a pointer can ask for that too, and the tools have asked for nothing then.
-    if (this.#isSceneNew) this.#links?.sweep();
+    // Who was told that this loads, or that it failed, is told again.
+    if (this.#isSceneNew && this.#links?.sweep()) this.#next();
     this.#isSceneNew = false;
     // What they asked for may be on its way now.
     this.#shown = null;
@@ -491,7 +601,7 @@ class DrawnMap implements MapHandle {
       const { held } = this.#loader;
       const { links, selection } = this.#state;
       // Those of the selection come from them, also while they are not drawn.
-      const drawn = links === "automatic" || selection !== null ? this.#links?.of(held) : undefined;
+      const drawn = links === "automatic" || selection.length > 0 ? this.#links?.of(held) : undefined;
       this.#scene = sceneOf(held.tiles, this.source.about, this.#parents.of, (links === "automatic" ? drawn : undefined) ?? NO_LINES,
         this.#hasContrast ? raised(INK, this.#seenInk) : undefined);
       this.#parents.read();
@@ -506,6 +616,7 @@ class DrawnMap implements MapHandle {
     this.#lit = undefined;
     this.#rings = null;
     this.#selected = undefined;
+    this.#markers = undefined;
   }
 
   /** The part of the map that a camera has. */
@@ -520,8 +631,9 @@ class DrawnMap implements MapHandle {
     // Which ends are in the view depends on the view.
     if (this.#lit && this.#lit.camera !== camera) this.#forgetPointed();
     if (this.#lit === undefined) {
-      const what = selection ?? (links === "automatic" ? pointer : null);
-      const lit = (what && this.#links?.lit(what.kind === "line" ? what.ends : what, this.#box(), zoomIn(camera))) ?? null;
+      const what = oneOf(selection) ?? (links === "automatic" ? pointer : null);
+      // Also for nothing: what was asked for the thing before is left then.
+      const lit = this.#links?.lit(what?.kind === "line" ? what.ends : what, this.#box(), zoomIn(camera)) ?? null;
       const isHidden = links === "none";
       // The others keep their ink where none can be lit.
       const list = lit === null || isHidden || lit.degree !== null || !lit.isHere ? null : linesFor(lit.lines, raised(LIT_INK, this.#seenInk), true);
@@ -534,7 +646,8 @@ class DrawnMap implements MapHandle {
   #theSelected(): Selected | null {
     const lit = this.#theLit();
     if (this.#selected !== undefined) return this.#selected;
-    const { selection: entity, camera, links } = this.#state;
+    const { selection, camera, links } = this.#state;
+    const entity = oneOf(selection);
     if (entity === null || lit === null || lit.me === null) return this.#selected = null;
     const { me, isHere, ends, measure } = lit;
     const away = isHere && links !== "none" ? ends.filter(({ where }) => where === "away") : [];
@@ -542,15 +655,7 @@ class DrawnMap implements MapHandle {
     const said: { readonly entity: Entity; readonly at: Disc; readonly end: Far | null }[] = !isHere ? [{ entity, at: me, end: null }]
       : away.slice(0, mostMarkers(away.map(({ part }) => part), inView, this.#size)).map((end) => ({ entity: end.name, at: end.at, end }));
     const names = said.map(({ entity }) => this.called(entity));
-    const middle = isHere ? me : camera;
-    const plates = said.map(({ entity, at, end }, i) => {
-      const called = names[i];
-      const name = called === undefined ? "" : short(nameOf(called));
-      const text = end === null ? name : `${name}  ${writtenAmount(end.amount, measure.scale)}`;
-      return { entity, called, end, text, at: toScreen(camera, this.#size, at.x, at.y), ...this.#labels.plateOf(text, this.#style) };
-    });
-    const boxes = markerBoxes(plates, toScreen(camera, this.#size, middle.x, middle.y), this.#size);
-    const markers = plates.flatMap(({ entity, called, end, text }, i): Marker[] => (boxes[i] && called ? [{ entity, called, end, text, ...boxes[i] }] : []));
+    const markers = this.#markersOf(said, isHere ? me : camera, measure.scale);
     const whole = lit.total?.amount ?? 0n;
     const sumOf = (all: readonly Far[]): Amount => all.reduce<Amount>((sum, { amount }) => add(sum, amount), typeof whole === "bigint" ? 0n : 0);
     const [drawn, marked] = [sumOf(ends.filter(({ where }) => where === "here")), sumOf(markers.flatMap(({ end }) => end ?? []))];
@@ -560,22 +665,59 @@ class DrawnMap implements MapHandle {
     };
   }
 
-  /** The disc of what is under the pointer. */
-  #under({ regions, nodes }: Scene): Under | null {
-    const { pointer } = this.#state;
-    if (pointer === null || pointer.kind === "line") return null;
-    const discs = pointer.kind === "node" ? nodes : regions;
-    const at = discs.id.indexOf(pointer.id);
-    return at < 0 ? null : { ...pointer, ...discAt(discs, at) };
+  /** At the border, where the ways from a point of the map to some ends leave the view. */
+  #markersOf(ends: readonly { readonly entity: Entity; readonly at: Disc; readonly end: Far | null }[], middle: Pick<Disc, "x" | "y">, scale?: number): Marker[] {
+    const { camera } = this.#state;
+    const plates = ends.map(({ entity, at, end }) => {
+      const called = this.called(entity);
+      const name = called === undefined ? "" : nameOf(called, true);
+      const text = end === null ? name : `${name}  ${writtenAmount(end.amount, scale)}`;
+      return { entity, called, end, text, at: toScreen(camera, this.#size, at.x, at.y), ...this.#labels.plateOf(text, this.#style) };
+    });
+    const boxes = markerBoxes(plates, toScreen(camera, this.#size, middle.x, middle.y), this.#size);
+    return plates.flatMap(({ entity, called, end, text }, i): Marker[] => (boxes[i] && called ? [{ entity, called, end, text, ...boxes[i] }] : []));
+  }
+
+  /** Those of the one thing that is selected, or of several each that is outside the view. */
+  #theMarkers(): readonly Marker[] {
+    const { selection, camera } = this.#state;
+    if (selection.length < 2) return this.#theSelected()?.markers ?? [];
+    if (this.#markers?.camera !== camera) {
+      const isIn = isInBox(this.#box());
+      const away = selection.flatMap(({ value }) => {
+        const thing = this.thing(value);
+        return thing === undefined || isIn(thing.isNode ? { ...thing.at, r: null } : thing.at) ? [] : [{ entity: value, at: thing.at, end: null }];
+      });
+      this.#markers = { list: this.#markersOf(away, camera), camera };
+    }
+    return this.#markers.list;
+  }
+
+  #ringed(entity: Entity, isNode: boolean, isDashed: boolean): Ringed[] {
+    const at = this.disc(entity);
+    return at === undefined ? [] : [{ ...entity, x: at.x, y: at.y, r: at.r, isNode, isDashed }];
+  }
+
+  /** The disc of what the tiles have. */
+  #under(entity: Pointed | null): Under | null {
+    if (entity === null || entity.kind === "line") return null;
+    const { regions, nodes } = this.#theScene();
+    const discs = entity.kind === "node" ? nodes : regions;
+    const at = discs.id.indexOf(entity.id);
+    return at < 0 ? null : { ...entity, ...discAt(discs, at) };
   }
 
   #theFrame(isCoarse: boolean): Frame {
     const all = this.#theLit();
     const lit = all?.list ?? null;
+    const { pointer, selection } = this.#state;
     return {
       camera: this.#state.camera, size: this.#size, ratio: window.devicePixelRatio,
       colours: this.#colours, isCoarse, lit, leastInk: this.#hasContrast ? this.#seenInk : 0,
-      rings: this.#rings ??= ringsFor(this.#theScene(), this.#state.pointer, lit?.list ?? [], this.#state.selection && (all?.me ?? null)),
+      rings: this.#rings ??= ringsFor(
+        this.#theScene(), (pointer !== null && pointer.kind !== "line" && this.#ringed(pointer, pointer.kind === "node", false)[0]) || null, lit?.list ?? [],
+        selection.flatMap(({ value, join }) => this.#ringed(value, this.thing(value)?.isNode ?? value.kind === "node", join === "and not")),
+      ),
     };
   }
 
@@ -612,7 +754,7 @@ class DrawnMap implements MapHandle {
     return {
       regions: seen(regions, "region"), nodes: seen(nodes, "node"), labels: this.#placed, plates: this.#labels.plates,
       lines: lines.list.filter(({ first, last, isDash, ends }) => first <= zoom && zoom < last && !isDash && ends.every(isEndIn)),
-      degree: this.#theLit()?.degree ?? null, selected, isSettled, failure,
+      degree: this.#theLit()?.degree ?? null, selected, markers: this.#theMarkers(), isSettled, failure,
       sums: isSettled && failure === undefined && this.#flight === null ? sums : null,
     };
   }

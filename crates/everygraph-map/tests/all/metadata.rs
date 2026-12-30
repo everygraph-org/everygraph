@@ -62,7 +62,7 @@ fn the_metadata_reads_back_as_it_was_written() {
         // Its summary keeps the kinds and the names, and no fingerprint.
         let short = check(&summary(map, 4));
         assert_eq!(short.source.graph, None);
-        let text = short.to_json().to_string();
+        let text = short.to_text();
         assert!(!text.contains("digest") && !text.contains("\"key\""));
         // In the order of the bytes, whatever the crates built with this one ask for.
         let keys = ["attribution", "description", "format", "layers", "levels"];
@@ -226,7 +226,8 @@ fn names_to_come_are_left_out_and_said() {
     assert!(reader.partners().is_none());
     assert_eq!(m.main_measure().unwrap().kind, MeasureKind::Pairs);
     // What it shows of them.
-    let source = &m.to_json()["source"];
+    let text: serde_json::Value = serde_json::from_str(&m.to_text()).unwrap();
+    let source = &text["source"];
     let layout = json!({"curvature": -1, "kind": "hyperbolic"});
     assert_eq!(source["layout"], layout);
     let from = json!({"digest": 7, "from": "federation"});

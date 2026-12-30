@@ -15,7 +15,10 @@ One line of JSON for each; a refusal is `{"error": …}` in the place of the val
 The damage is drawn from fixed seeds. It puts a value at the edge of a rule in one field, so
 that a test that is off by one, or not there, reads what this reader refuses.
 
-Usage: python3 -I expected.py EGMAP_PY DIRECTORY
+With `each`, only the first two, of every file of the directory whatever its name: the first
+of one that breaks no rule, the second of any other.
+
+Usage: python3 -I expected.py EGMAP_PY DIRECTORY [each]
 """
 
 import base64
@@ -500,6 +503,11 @@ def damage(name):
     m.close()
 
 
+if sys.argv[3:] == ["each"]:
+    for path in sorted(MAPS.iterdir()):
+        dump = tried(lambda: egmap.dump(path))
+        say(map=path.name, **(told(path) if "error" in dump else {"dump": dump}))
+    sys.exit()
 for path in sorted(MAPS.glob("*.egmap")):
     if path.name.startswith("refused-"):
         say(map=path.name, **told(path))

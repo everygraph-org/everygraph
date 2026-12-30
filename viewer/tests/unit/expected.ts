@@ -40,10 +40,10 @@ const parsed = JSON.parse as (
 const parseSaid = (text: string): unknown => parsed(text, (_, value, { source }) =>
   (typeof value === "number" && /^-?[0-9]+$/.test(source!) ? BigInt(source!) : value));
 
-const linesOf = (file: string) => createInterface({ input: createReadStream(new URL(file, OUT)) });
+const linesOf = (file: string | URL) => createInterface({ input: createReadStream(new URL(file, OUT)) });
 
-export async function* expected(): AsyncGenerator<Expected> {
-  for await (const line of linesOf("expected.jsonl")) yield parseSaid(line) as Expected;
+export async function* expected(file: string | URL = "expected.jsonl"): AsyncGenerator<Expected> {
+  for await (const line of linesOf(file)) yield parseSaid(line) as Expected;
 }
 
 /** The whole dump of one map. No other line is parsed, which would take seconds. */

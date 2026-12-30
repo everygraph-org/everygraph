@@ -44,8 +44,8 @@ KEPT = {
     "with_columns": "#840", "has_edge": "#840", "common_neighbors": "#840",
     "edges_between": "#840", "with_events": "#840", "build_directed": "#840",
     "pair_values": "#840", "multiplicity": "#840", "event_sums": "#840",
-    # The map file: the viewer's figures, and the refusal of another graph.
-    "main_measure": "#72", "is_of": "#74",
+    # The map file: the figures of a selection in Python, and the refusal of another graph.
+    "main_measure": "#1039", "is_of": "#74",
     # The tests and the benchmark of the map read every tile with it.
     "for_each_tile": "the tests of the map",
     # A breadth-first search from many sources, which gets its entry in the registry.
