@@ -41,14 +41,14 @@ at the end (#100).
 - **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
   takes one mechanism from every issue that has some. At least two of the four themes are of these.
   - *A budget that is named always works* (#298, #874, #1022, #1027). What a plan counts is in (#1182),
-    and one refusal for an opening (#1187, #874 closed). In work: first #1205 and the memory of a
+    and one refusal for an opening (#1187, #874 closed). In review, #1219: #1205 and the memory of a
     Parquet file with very many row groups that no reservation counts (a bug box of #1022, a broken
     guarantee), then the disk (#1022) from the branch `1022-disk` (design: `scratch/lane298/disk-design2.txt`;
     the page for a person: `design/preview/disk.md` there). Then the open boxes of #298.
   - *Text and identifiers* (`everygraph-ingest`): #984. The rule for a column without a name is closed and in
     `dev` (#1190): a rare form that is still wrong is a box. The types of node and format 0.3 are in (#1191).
     The types of each row, `--top N --node-type T` and the question for an end that may be a measure or a date
-    are in (#1207). #1210 is in work: `0 -> 1`, `0: 1`, a header without its last name (read, with a note),
+    are in (#1207). #1210 is in its fix round: `0 -> 1`, `0: 1`, a header without its last name (read, with a note),
     hashes of git and codes such as `CSE 101`, which #1207 refuses. After it a second small one, and #984 closes.
   - *Results and options* is done (#1024, #1178).
   - *The trial on three systems*: the default budget is in (#852). #450 is last.
@@ -60,22 +60,22 @@ at the end (#100).
   after #839 (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until then a
   trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
   box of #100: the branch `measure-blocks` and `scratch/blocks-data` stay for it.
-- **The map:** #1031 (colours and names from a column or a result; #1212, a draft) is in work on
-  `everygraph-map`, with four gaps in the tests of #1204 (boxes of #621); then #70 (the index of the names).
-  #1209 (paths, rings and grids that cross themselves) comes after #455.
+- **The map:** #1212 (#1031: colours and names from a column or a result) is in the check of its fixes. #70 (the
+  index of the names, format 0.4 of the map file) is in work on top of it. #1209 (paths, rings and grids that cross
+  themselves) comes after #455.
 - **#840** (#1214, a draft): `everygraph query` with five questions, and the same from Python.
-- **#434** starts when `everygraph-engine` is free (#1208 and #1214 hold it) and a lane that compiles ends: five
-  are the most.
-- **The viewer,** the longest chain to 0.1 (#72, #1039, #76, #462): #1211 (#72 with #1032) has one must-fix left
-  (a click while a link is read drops the link). On top of it #1217, a draft (#1129: search, colours, a figure).
-- **#455:** #1208 (three iterations, no limit on the levels) had 3 must-fix. The new default is worse than the old
-  one at a high resolution, and the Constant Potts Model has the same bug at ordinary ones. The repair goes into
-  #1208: a node can leave for a community of its own, only as many join as gain together, and a result is never
-  worth less than single nodes or than one community. Then the default is tried again on seeds that nothing has
-  used, by the rule as it is; if it fails, it does not go in. The second pull request has `--quality
-  low|normal|high` in place of `--iterations`, and the order of the visits.
-- **Red on `dev`:** #1215 (a limit of a test on the bytes read, too tight for 4 threads: in #1214) and #1205 (the
-  smallest budget of a build, wrong by 0.01 % on one random input: the ingest lane).
+- **#434** starts when `everygraph-engine` is free (#1214 and #1210 hold it in review), and a lane that compiles ends:
+  five are the most.
+- **The viewer,** the longest chain to 0.1 (#72, #1039, #76, #462): #1211 is in (#1032 closed, two boxes of #72
+  left). #1217, a draft (#1129: search, colours, a figure), closes one of them.
+- **#455:** three iterations by default and no result below single nodes or below one community are in (#1208). The
+  second pull request (branch `455-the-default-and-the-quality-mode`, worktree `wt-455-quality`) has the same rule for
+  a graph of several parts, `--quality low|normal|high` in place of `--iterations`, the quality beside the other tools
+  and the order of the visits.
+- **Red on `dev`, and it holds `main` at #1213:** `a_process_above_its_budget_says_what_the_rest_is` wants a note that
+  some machines of GitHub never have; the cause is not known. A small pull request makes the test read the peak from the
+  system and print its figures, and lets the hosted gate run all the tests after a red one. Also #1215 (a limit on the
+  bytes read, too tight for 4 threads: in #1214) and the first cause of #1205 (in #1219).
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.
