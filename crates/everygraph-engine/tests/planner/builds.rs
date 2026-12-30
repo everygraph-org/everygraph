@@ -87,6 +87,9 @@ pub(super) enum Names {
     /// Integers from 0, each row with the types of its ends, of this many: a node of each type may
     /// have one number.
     TypesOfRows(u64),
+    /// Integers of 64 bits with nothing in common, half of them negative; with `types` above 0,
+    /// each row has the types of its ends, of this many.
+    Wide { types: u64 },
 }
 
 impl Names {
@@ -185,11 +188,14 @@ impl Case {
         };
         let mut text = Vec::new();
         let has_types = matches!(self.names, Names::Types);
-        let types_of_rows = matches!(self.names, Names::TypesOfRows(_));
-        if shape.weight || shape.time || has_types || types_of_rows {
+        let types_of_rows = match self.names {
+            Names::TypesOfRows(types) | Names::Wide { types } => types,
+            _ => 0,
+        };
+        if shape.weight || shape.time || has_types || types_of_rows > 0 {
             text.extend_from_slice(match self.names {
                 Names::Types => b"user film",
-                Names::TypesOfRows(_) => b"source_type source target_type target",
+                _ if types_of_rows > 0 => b"source_type source target_type target",
                 _ => b"source target",
             });
             if shape.weight {
@@ -220,6 +226,13 @@ impl Case {
                     let type_of = |node: u64| node * 7 % types;
                     format!("type{} {s} type{} {t}", type_of(s), type_of(t + row))
                 }
+                Names::Wide { types } => {
+                    let [from, to] = [s, t].map(|node| mixed(node).cast_signed());
+                    match types {
+                        0 => format!("{from} {to}"),
+                        _ => format!("type{} {from} type{} {to}", s % types, t % types),
+                    }
+                }
             };
             text.extend_from_slice((line + &columns(row)).as_bytes());
         }
@@ -242,9 +255,14 @@ impl Case {
     }
 }
 
+/// 64 bits that follow from `x` and from no other number.
+pub(super) fn mixed(x: u64) -> u64 {
+    (x + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)
+}
+
 /// The input the planner reads of `text`, read in blocks of `block` bytes, built with
 /// `options`.
-fn input_of(
+pub(super) fn input_of(
     text: &[u8],
     block: usize,
     options: everygraph_ingest::build::BuildOptions,

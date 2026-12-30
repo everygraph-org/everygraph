@@ -28,8 +28,9 @@ use super::{
 };
 use crate::ids::{
     Collected, DENSE_BITS_PER_KEY, Detector, IdColumnType, Key, KeyKind, KeyLengths, Keys,
-    SAMPLE_SIZE, Sampled as SampledKeys, Set, SetBytes, Stored, Working, bitmap_limit,
-    bitmap_tried, dense_enough, hashed_in, hashed_least, held_by, resident_least, working_for,
+    LONGEST_ADDRESS, MAX_KEY_BYTES, SAMPLE_SIZE, Sampled as SampledKeys, Set, SetBytes, Stored,
+    Working, bitmap_limit, bitmap_tried, dense_enough, hashed_in, hashed_least, held_by,
+    resident_least, sections_least, working_for,
 };
 use crate::table::{BlockSizes, Column, EdgeTable, Edges, SAMPLED_ROWS, Say};
 use crate::text::{IdType, ReaderBytes, SAMPLED, SCRATCH_IN_MEMORY, sampled_blocks};
@@ -61,11 +62,13 @@ pub struct Sample {
     pub(crate) names: (Option<usize>, Option<usize>),
     /// The rows from an identifier to itself, when the sample is the whole input; else 0.
     pub(crate) loops: u64,
+    /// The rows read for [`distinct`](SampledIds::distinct) identifiers, of those that the build
+    /// takes: the input has them, whatever the others are.
+    seen: Seen,
     /// The rows of the identifiers most often seen in every part of the input sampled.
     pub(crate) hubs: Hubs,
-    /// Of a compressed input that is not decompressed yet, the least bytes of its plain copy, and
-    /// about how many it has.
-    pub(crate) copy: [u64; 2],
+    /// Of a compressed input that is not decompressed yet, about the bytes of its plain copy.
+    pub(crate) copy: u64,
     /// The identifiers of each set of the dictionary: one without types of node.
     pub sets: Vec<SampledIds>,
     /// Whether the sets are those of types of node.
@@ -79,6 +82,14 @@ pub struct Sample {
     pub(crate) before: BuildNeed,
 }
 
+/// Rows of the input that were read for a sample.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    rows: u64,
+    /// Of them, those from an identifier to itself.
+    loops: u64,
+}
+
 /// The identifiers of a set of the dictionary, as sampled before the build.
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -88,6 +99,8 @@ pub struct SampledIds {
     pub(crate) of_rows: (u64, u64),
     /// Distinct identifiers in the rows sampled: no more than the input's.
     pub distinct: u64,
+    /// The fewest bytes that these take in the sections of the set ([`sections_least`]).
+    sections: u64,
     /// The input's distinct identifiers: [`distinct`](Self::distinct) when the rows
     /// sampled are the whole input, else the upper end of an estimate from how often they
     /// are seen in them (Chao's estimate of the identifiers they are drawn from).
@@ -128,8 +141,9 @@ impl Sample {
             block: table.block_sizes(),
             names: (name(columns.weight), name(columns.time)),
             loops: 0,
+            seen: Seen::default(),
             hubs: Hubs::default(),
-            copy: [0; 2],
+            copy: 0,
             sets: match columns.node_types {
                 Some(_) => vec![SampledIds::of_each_row(1); 2],
                 None => vec![SampledIds::of_each_row(2)],
@@ -170,10 +184,9 @@ impl Sample {
         self
     }
 
-    /// The same sample, of a compressed input whose plain text has no fewer bytes than the first of
-    /// `copy`, and about as many as the second.
+    /// The same sample, of a compressed input whose plain text has about `copy` bytes.
     #[must_use]
-    pub fn compressed(self, copy: [u64; 2]) -> Self {
+    pub fn compressed(self, copy: u64) -> Self {
         Self { copy, ..self }
     }
 
@@ -190,7 +203,7 @@ impl Sample {
             }
             return self;
         };
-        self.reader.copy = self.reader.copy.max(self.copy[1]);
+        self.reader.copy = self.reader.copy.max(self.copy);
         let nodes = self.rows.div_ceil(4).min(1 << 32);
         let of_each = nodes.div_ceil(widen(self.sets.len()));
         for (set, ids) in self.sets.iter_mut().zip(ids) {
@@ -211,26 +224,34 @@ impl Sample {
         self.blocks.saturating_mul(8)
     }
 
+    /// What was read of the input, as an input of its own.
+    fn seen(&self) -> Self {
+        let Seen { rows, loops } = self.seen;
+        let mut seen = Self {
+            rows,
+            loops,
+            node_rows: 0,
+            guess: None,
+            ..self.clone()
+        };
+        for set in &mut seen.sets {
+            set.nodes = set.distinct;
+        }
+        seen
+    }
+
     /// The same input at `end` of what this sample shows of it. Integers that the sample shows
     /// dense stay in a bitmap at the most, which has as many bits for each as one may.
     fn at(&self, end: files::End) -> Self {
         let mut sample = self.clone();
-        let rows = match end {
-            files::End::Least => self.between[0],
-            files::End::Likely => return sample.likely(),
-            files::End::Most => self.between[1],
-        };
-        sample.rows = rows;
-        sample.reader.copy = self.reader.copy.max(self.copy[0]);
+        if end == files::End::Likely {
+            return sample.likely();
+        }
+        sample.rows = self.between[1];
         for set in &mut sample.sets {
-            let ends = in_rows(set.of_rows, rows).saturating_add(self.node_rows);
-            let nodes = match end {
-                files::End::Least => set.distinct,
-                _ => ends.min(1 << 32),
-            };
-            let dense = |&largest: &u64| {
-                dense_enough(set.nodes, u32::try_from(largest).ok()) && end == files::End::Most
-            };
+            let ends = in_rows(set.of_rows, sample.rows).saturating_add(self.node_rows);
+            let nodes = ends.min(1 << 32);
+            let dense = |&largest: &u64| dense_enough(set.nodes, u32::try_from(largest).ok());
             if set.largest.filter(dense).is_some() {
                 let largest = nodes.saturating_mul(DENSE_BITS_PER_KEY).min(1 << 32);
                 set.largest = largest.checked_sub(1);
@@ -239,14 +260,6 @@ impl Sample {
             set.lengths = set.lengths.scaled(nodes);
         }
         sample
-    }
-
-    /// The least that the files of its dictionary take.
-    fn stored_least(&self) -> Stored {
-        let sets = self.sets.iter();
-        sets.fold(Stored::default(), |all, set| {
-            all.then(Stored::least(&set.lengths, set.largest))
-        })
     }
 
     /// About what the files of its dictionary take, made with `options` within `ledger` bytes.
@@ -401,7 +414,7 @@ impl Sample {
                 (keys, Detector::new(ids.column()))
             })
             .collect();
-        let mut loops = 0;
+        let mut of_first = Seen::default();
         read(first, &mut |edges| {
             let mut of_rows = sets.of_rows(edges);
             for row in 0..edges.len().min(SAMPLE_SIZE) {
@@ -413,7 +426,8 @@ impl Sample {
                 let [of_source, of_target] = of_rows.of(row)?;
                 sampled_of[of_source].0.push(source);
                 sampled_of[of_target].0.push(target);
-                loops += u64::from((of_source, source) == (of_target, target));
+                of_first.rows += 1;
+                of_first.loops += u64::from((of_source, source) == (of_target, target));
                 Ok(())
             })
         })?;
@@ -525,7 +539,8 @@ impl Sample {
             whole,
             between,
             sets,
-            loops: if whole { loops } else { 0 },
+            loops: if whole { of_first.loops } else { 0 },
+            seen: of_first,
             hubs: lists,
             before: if input.before.least > taken.least {
                 input.before
@@ -563,8 +578,9 @@ impl SampledIds {
                 lengths.add(k & LENGTH);
             }
         });
-        if let Some(width) = kind.width() {
-            lengths = KeyLengths::uniform(seen.distinct, widen(width));
+        let width = kind.width().map(widen);
+        if let Some(width) = width {
+            lengths = KeyLengths::uniform(seen.distinct, width);
         }
         let (largest, bitmap) = match ids {
             IdType::String => (None, SetBytes::default()),
@@ -589,6 +605,7 @@ impl SampledIds {
         let ids = Self {
             of_rows: (0, 0),
             distinct: seen.distinct,
+            sections: sections_least(&lengths, width, largest),
             nodes: seen.distinct,
             largest,
             about: seen.distinct,
@@ -621,23 +638,43 @@ fn text_of(keys: Keys<'_>, row: usize) -> u64 {
 /// The length of a text identifier in the low bits of its hash ([`each_row`]).
 const LENGTH: u64 = (1 << 17) - 1;
 
-/// Calls `f` with each row of `edges`, its source and its target, as a `u64` each in the
-/// order of its own kind: signed integers with their sign bit flipped, text as a hash with
-/// its length in its low bits.
+/// Calls `f` with each row of `edges` that the build takes, its source and its target, as a `u64`
+/// each in the order of its own kind: signed integers with their sign bit flipped, text as a hash
+/// with its length in its low bits. An address names the same in capitals
+/// ([`KeyKind::is_address`]).
 fn each_row(
     edges: &Edges<'_>,
     mut f: impl FnMut(usize, u64, u64) -> Result<(), BuildError>,
 ) -> Result<(), BuildError> {
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
-    let text = |k: &[u8]| hasher.hash_one(k) & !LENGTH | widen(k.len()).min(LENGTH);
+    let hash = |k: &[u8]| hasher.hash_one(k) & !LENGTH | widen(k.len());
+    let text = |k: &[u8]| {
+        let mut lower = [0; LONGEST_ADDRESS];
+        let is_long = k.len() >= 16 || matches!(k, [b'0', b'x' | b'X', ..]);
+        let has_digits = |k: &[u8]| {
+            k.iter()
+                .all(|c| c.is_ascii_hexdigit() || b"xX-".contains(c))
+        };
+        match lower.get_mut(..k.len()) {
+            Some(lower) if is_long && has_digits(k) => {
+                lower.copy_from_slice(k);
+                lower.make_ascii_lowercase();
+                hash(lower)
+            }
+            _ => hash(k),
+        }
+    };
     let signed = |k: i64| u64::from_ne_bytes(k.to_ne_bytes()) ^ (1 << 63);
     let key = |keys: &Keys<'_>, row| match keys.key(row) {
-        Key::UInt(k) => k,
-        Key::Int(k) => signed(k),
-        Key::Bytes(k) => text(k),
+        Key::UInt(k) => Some(k),
+        Key::Int(k) => Some(signed(k)),
+        // A longer one names no node.
+        Key::Bytes(k) => (k.len() <= MAX_KEY_BYTES).then(|| text(k)),
     };
     for row in 0..edges.len() {
-        f(row, key(&edges.source, row), key(&edges.target, row))?;
+        if let [Some(source), Some(target)] = [&edges.source, &edges.target].map(|k| key(k, row)) {
+            f(row, source, target)?;
+        }
     }
     Ok(())
 }

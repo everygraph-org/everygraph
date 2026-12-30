@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 use everygraph_io::partial;
 
 use super::{Call, Disk, LOCK, MANIFEST, Manifest, Spec, Store as _, directories};
-use crate::build::Files;
+use crate::build::{BuildPhase, Files};
 
 /// Scratch that no run will find again, or not soon (R-10): a `.everygraph-*`
 /// directory of `root` other than `ours`, with no live owner.
@@ -73,19 +73,25 @@ pub fn others(root: &Path, ours: &Path) -> Vec<StaleScratch> {
 
 /// What a stopped run of the job `spec` left on its disks, its scratch in `root` and the graph
 /// that it had begun, where that goes to the file `output`: the job uses them again or removes
-/// them before it writes. Nothing is changed.
+/// them before it writes. `None` where it kept its identifiers: then the job writes fewer files
+/// than a plan counts that begins at the input, and its cut comes first and counts those. Nothing
+/// is changed.
 #[must_use]
-pub fn left(root: &Path, spec: &Spec, output: Option<&Path>) -> Files {
-    let of_job = |dir: &PathBuf| {
-        let fingerprint = spec.fingerprint();
-        Disk.owned(dir)
-            && manifest(dir).is_some_and(|m| m.fingerprint == format!("{fingerprint:032x}"))
-    };
-    let scratch = (directories(root, spec.fingerprint()).take_while(|dir| dir.exists()))
-        .find(of_job)
-        .map_or(0, |dir| bytes(&dir, on_disk));
+pub fn left(root: &Path, spec: &Spec, output: Option<&Path>) -> Option<Files> {
+    let fingerprint = format!("{:032x}", spec.fingerprint());
+    let ours = (directories(root, spec.fingerprint()).take_while(|dir| dir.exists()))
+        .filter(|dir| Disk.owned(dir))
+        .find_map(|dir| {
+            let manifest = manifest(&dir).filter(|m| m.fingerprint == fingerprint)?;
+            Some((dir, manifest))
+        });
+    let kept = |manifest: &Manifest, phase| manifest.done.iter().any(|d| d.phase == phase);
+    if (ours.as_ref()).is_some_and(|(_, manifest)| kept(manifest, BuildPhase::Identifiers)) {
+        return None;
+    }
+    let scratch = ours.map_or(0, |(dir, _)| bytes(&dir, on_disk));
     let begun = output.and_then(|path| std::fs::symlink_metadata(partial(path)).ok());
-    Files::of(scratch, begun.as_ref().map_or(0, on_disk))
+    Some(Files::of(scratch, begun.as_ref().map_or(0, on_disk)))
 }
 
 fn regular(path: &Path) -> bool {

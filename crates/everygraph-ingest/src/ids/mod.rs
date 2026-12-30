@@ -134,7 +134,7 @@ pub use build::{
 };
 pub(crate) use build::{
     DENSE_BITS_PER_KEY, PASSES, Sampled, Stored, Working, bitmap_limit, dense_enough, hashed_in,
-    hashed_least,
+    hashed_least, sections_least,
 };
 pub(crate) use dense::SetBytes;
 pub(crate) use dict::held_by;
@@ -142,7 +142,7 @@ pub use dict::{
     Dictionary, Found, MAX_NAME, MAX_SETS, Named, NodeType, NodeTypes, SETS, are_types,
     is_type_name,
 };
-pub(crate) use kind::{Detector, UUID_TEXT, check_stored, write_uuid};
+pub(crate) use kind::{Detector, LONGEST_ADDRESS, UUID_TEXT, check_stored, write_uuid};
 pub use kind::{IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
 pub(crate) use lengths::KeyLengths;
 pub(crate) use scratch::{Buf, buf};

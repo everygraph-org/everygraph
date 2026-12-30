@@ -155,7 +155,7 @@ impl BuildPlan {
         };
         let room = self.room_on_disk();
         let files = |of: fn(Files) -> u64| {
-            let (low, high) = (of(room.least), room.most.map_or(NO_BOUND, of));
+            let (low, high) = (of(room.least.get()), room.most.map_or(NO_BOUND, of));
             Estimate {
                 value: of(room.likely).clamp(low, high),
                 low,

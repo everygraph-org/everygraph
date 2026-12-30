@@ -25,7 +25,7 @@ pub use needs::Collected;
 use needs::replanned;
 pub(crate) use needs::{
     DENSE_BITS_PER_KEY, Sampled, Stored, Working, bitmap_least, bitmap_limit, dense_enough,
-    hashed_in, hashed_least, hashed_resident,
+    hashed_in, hashed_least, hashed_resident, sections_least,
 };
 pub use phases::Distinct;
 

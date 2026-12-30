@@ -14,7 +14,7 @@ use everygraph_ingest::ids::Scratch;
 use everygraph_ingest::native::{self, Disk, Job, Output as To, Spec, Store};
 use everygraph_oracle::scratch::Dir;
 
-use super::builds::{Case, InputShape, Names, text_options};
+use super::builds::{Case, InputShape, Names, input_of, mixed, text_options};
 use super::*;
 
 /// The files that a job has on its disk, counted as they are written, renamed and removed: the
@@ -219,22 +219,19 @@ struct Written {
     scratch: [u64; 2],
 }
 
-/// The build of `case` within `budget` bytes.
-fn build_of(case: &Case, budget: u64) -> Written {
-    let (text, input) = case.input();
+/// The build of `input`, made of `text` in blocks of `block` bytes, within `budget` bytes on
+/// `cores` threads.
+fn build_of((text, input): &(Vec<u8>, BuildInput), block: usize, on: (usize, u64)) -> Written {
+    let (cores, budget) = on;
     let machine = Machine {
-        cores: threads(case.cores),
+        cores: threads(cores),
         ..machine()
     };
-    let plan = planner::build(&input, &machine, &request(budget, Force::default())).unwrap();
-    assert!(plan.fits(), "{case:?} at {budget}");
+    let plan = planner::build(input, &machine, &request(budget, Force::default())).unwrap();
+    assert!(plan.fits(), "on {on:?}");
     let (plan, claim) =
         (plan.admit(&planner::process_ledger(budget, Pages::HEAP).unwrap())).unwrap();
-    let reader = open_with_chunk(
-        MemorySource::new(&text[..]),
-        &text_options(&text),
-        case.block,
-    );
+    let reader = open_with_chunk(MemorySource::new(&text[..]), &text_options(text), block);
     let reader = reader.unwrap();
     let held = Dir::new(env!("CARGO_TARGET_TMPDIR"), "disk-of-a-build");
     let watch = Watch::default();
@@ -262,7 +259,7 @@ fn build_of(case: &Case, budget: u64) -> Written {
         &checkpoint,
         &|| true,
     )
-    .unwrap_or_else(|e| panic!("{case:?} at {budget}: {e:?} {:?}", checkpoint.refusal()));
+    .unwrap_or_else(|e| panic!("on {on:?}: {e:?} {:?}", checkpoint.refusal()));
     let watched = watch.lock();
     Written {
         took: watched.most,
@@ -275,6 +272,12 @@ fn build_of(case: &Case, budget: u64) -> Written {
         ],
         scratch: [watched.most.scratch, job.most_scratch()],
     }
+}
+
+/// Whether each of the figures of `low` is at most that of `high`.
+fn within(low: Files, high: Files) -> bool {
+    let each = |files: Files| [files.scratch, files.output, files.both];
+    (each(low).iter().zip(each(high))).all(|(&low, high)| low <= high)
 }
 
 /// The scratch of a build and its graph file take no less than the least that its plan says before
@@ -319,8 +322,10 @@ fn the_files_of_a_build_take_what_its_plan_says() {
         (Names::TEXT, InputShape::PLAIN, true, true),
         (long, summed, true, true),
         (Names::TypesOfRows(3), columns, true, true),
+        (Names::Wide { types: 0 }, columns, false, false),
+        (Names::Wide { types: 2 }, InputShape::PLAIN, true, true),
     ] {
-        let case = Case {
+        let of = Case {
             rows: 200_000,
             nodes: 40_000,
             block: 1 << 19,
@@ -330,9 +335,10 @@ fn the_files_of_a_build_take_what_its_plan_says() {
             shape,
             cores: 1,
         };
+        let input = of.input();
         for (cores, budget) in [(1, 1 << 30), (1, 28 << 20), (4, 1 << 30), (4, 48 << 20)] {
-            let case = Case { cores, ..case };
-            let written = build_of(&case, budget);
+            let case = Case { cores, ..of };
+            let written = build_of(&input, case.block, (cores, budget));
             for (what, [took, said]) in [("wrote", written.wrote), ("held", written.scratch)] {
                 let again = (took / 50).max(64 << 10);
                 assert!(
@@ -347,11 +353,7 @@ fn the_files_of_a_build_take_what_its_plan_says() {
             for (when, took, said) in of {
                 let what = format!("{case:?} at {budget}, {when}: {took:?} of {said:?}");
                 let most = said.most.unwrap();
-                let each = |f: Files| [f.scratch, f.output, f.both];
-                let within = |low: Files, high: Files| {
-                    (each(low).iter().zip(each(high))).all(|(&low, high)| low <= high)
-                };
-                assert!(within(said.least, took), "{what}");
+                assert!(within(said.least.get(), took), "{what}");
                 assert!(within(took, most), "{what}");
                 assert!(most.both <= most.scratch + most.output, "{what}");
                 // In tenths, and beside them what the budget holds of the items more or less.
@@ -371,6 +373,105 @@ fn the_files_of_a_build_take_what_its_plan_says() {
                     "{what}"
                 );
                 assert!(near(said.likely.output, took.output, [9, 12]), "{what}");
+            }
+        }
+    }
+}
+
+/// The least that a plan says of the files of a build is written whatever the rows are, before the
+/// read, of a sample that saw all of them or their start, and at the cut. The inputs are those that
+/// take less than others of as many rows: integers of 64 bits, with and without types; addresses,
+/// each also in capitals; neighbours that are near; rows that are loops; long names; and rows that
+/// are ten times as long where no sample reads them. The source of truth is each byte that the job
+/// has on its disk ([`Watch`]). It fails when the least counts rows that no sample read, an
+/// identifier that comes again, a byte for a key that has none, the likely bytes of an entry, a
+/// loop, or the sections of a dictionary more than twice while they are copied; and when it counts
+/// next to nothing.
+#[test]
+fn the_least_that_a_plan_says_of_its_files_is_written() {
+    use everygraph_ingest::build::{BuildOptions, GraphOptions};
+    const ROWS: u64 = 120_000;
+    let of = |row: u64, end: u64| mixed(2 * row + end) % 40_000;
+    let wide = |types| {
+        let case = Case {
+            rows: ROWS,
+            nodes: 40_000,
+            block: 1 << 19,
+            directed: true,
+            in_adjacency: true,
+            names: Names::Wide { types },
+            shape: InputShape::PLAIN,
+            cores: 1,
+        };
+        case.input().0
+    };
+    let lines = |header: &str, row: &dyn Fn(u64) -> String| {
+        let rows = (0..ROWS).map(row).map(|row| row + "\n");
+        (header.to_owned() + &rows.collect::<String>()).into_bytes()
+    };
+    let addresses = lines("", &|i| {
+        let address = |end| {
+            let digits = format!("{:040x}", mixed(of(i, end)));
+            match (i + end) % 2 {
+                0 => digits.to_uppercase(),
+                _ => digits,
+            }
+        };
+        format!("0x{} 0x{}", address(0), address(1))
+    });
+    let near = lines("", &|i| {
+        let from = of(i, 0);
+        format!("{from} {}", from + 1 + mixed(i) % 9)
+    });
+    let loops = lines("", &|i| match i % 2 {
+        0 => format!("{} {}", 7_000_000_000 + i, 7_000_000_000 + i),
+        _ => format!("{} {}", i % 8, 8 + i % 16),
+    });
+    let names = lines("", &|i| {
+        let name = |end| format!("{:0200x}", mixed(of(i, end)));
+        format!("{} {}", name(0), name(1))
+    });
+    // A sample of blocks of 512 KiB reads the first rows, and some after the middle.
+    let grown = lines("source target weight time note\n", &|i| {
+        let is_seen = i < 30_000 || (60_000..75_000).contains(&i);
+        let note = "x".repeat(if is_seen { 1 } else { 200 });
+        format!("{} {} 0.5 7 {note}", of(i, 0), of(i, 1))
+    });
+    // With the tenths of the scratch that the least is, of a sample that saw every row: next to
+    // nothing for neighbours that are near and for notes that are not in the scratch.
+    for (what, text, tenths) in [
+        ("integers", wide(0), 4),
+        ("integers with types", wide(5), 9),
+        ("addresses", addresses, 5),
+        ("near", near, 0),
+        ("loops", loops, 4),
+        ("names", names, 9),
+        ("grown", grown, 0),
+    ] {
+        const WHOLE: usize = 64 << 20;
+        for (directed, block, on) in [
+            (true, 1 << 19, (1, 1 << 30)),
+            (true, 1 << 19, (2, 40 << 20)),
+            (false, 1 << 19, (2, 40 << 20)),
+            (false, WHOLE, (1, 1 << 30)),
+        ] {
+            let graph = GraphOptions {
+                directed,
+                ..GraphOptions::default()
+            };
+            let input = input_of(&text, block, BuildOptions::new(graph, threads(1)));
+            let written = build_of(&(text.clone(), input), block, on);
+            let least = [written.said, written.counted].map(|room| room.least.get());
+            let said = format!(
+                "{what}, directed {directed}, blocks of {block}, on {on:?}: {least:?} of {:?} \
+                 and {:?}",
+                written.took, written.after_cut
+            );
+            assert!(within(least[0], written.took), "{said}");
+            assert!(within(least[1], written.after_cut), "{said}");
+            if block == WHOLE {
+                let of_all = tenths * written.took.scratch;
+                assert!(10 * least[0].scratch >= of_all, "{said}");
             }
         }
     }

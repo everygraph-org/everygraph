@@ -157,21 +157,6 @@ impl Stored {
         }
     }
 
-    /// The least of the dictionary of the keys of `lengths`, the largest `largest` if they are
-    /// integers the bitmap holds: its sections, twice while they are copied. The hash function,
-    /// the runs and the buckets of keys that are hashed are not counted.
-    pub(crate) fn least(lengths: &KeyLengths, largest: Option<u64>) -> Self {
-        let (keys, bytes) = (lengths.keys(), lengths.bytes());
-        let built = match largest {
-            Some(largest) => (keys * 8).min(largest / 8),
-            None => keys * 16 + bytes,
-        };
-        Self {
-            building: 2 * built,
-            built,
-        }
-    }
-
     /// Of the dictionary of the keys of `lengths`, before `read` keys are read on `workers`
     /// workers, in the form that the dense rule gives them, the largest `largest` if they
     /// are integers the bitmap holds.
@@ -185,18 +170,19 @@ impl Stored {
         })
     }
 
-    /// About the files of the same dictionary, whose workers have `ledger` bytes for their
-    /// tables, and spill no more than `again` of the keys that they read.
+    /// About the files of the same dictionary, read by up to so many `workers` that have `room`
+    /// bytes, and that spill no more than `again` of the keys that they read.
     pub(crate) fn likely(
         lengths: &KeyLengths,
         largest: Option<u64>,
         (read, again, workers): (u64, u64, u64),
-        ledger: u64,
+        room: u64,
     ) -> Self {
         Self::formed(lengths, largest, |resident| {
-            let table = KeyTable::bytes_for(lengths.keys(), lengths.bytes()).1;
-            let tables = [ledger / workers.max(1), table];
-            let spilled = likely_spilled(lengths.keys(), read / workers.max(1), tables);
+            let workers = workers.clamp(1, worker_cap(room));
+            let table = (room / workers).saturating_sub(SKETCHED_BASE);
+            let full = KeyTable::full_at(lengths.keys(), lengths.bytes(), table);
+            let spilled = likely_spilled(lengths.keys(), read / workers, full);
             let spilled = lengths.scaled(workers.saturating_mul(spilled).min(again));
             let runs = runs_bytes(&spilled, workers);
             Self::hashed(lengths, resident, false, Some(runs))
@@ -224,19 +210,33 @@ impl Stored {
     }
 }
 
+/// The fewest bytes that the keys of `lengths`, of this `width` if they have one, take in the
+/// sections of their set, whatever other keys it has (`docs/spec/eg-ids.md` § 2): a key and its id,
+/// and where it ends if there is no one width; or, of integers that a bitmap may hold, the largest
+/// `largest`, a bit for each up to that.
+pub(crate) fn sections_least(
+    lengths: &KeyLengths,
+    width: Option<u64>,
+    largest: Option<u64>,
+) -> u64 {
+    let of_each = if width.is_some() { 4 } else { 4 + 8 };
+    let hashed = lengths.bytes() + lengths.keys() * of_each;
+    largest.map_or(hashed, |largest| hashed.min(largest / 8))
+}
+
 /// About how many keys a worker spills that reads `read` of `keys` keys, were each as likely as
-/// another: its table has the first bytes given, where all the keys take the second. A key that
-/// comes back before the table is full is spilled once.
+/// another: its table is full with `held` of them. A key that comes back before that is spilled
+/// once.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "an estimate"
 )]
-fn likely_spilled(keys: u64, read: u64, [held, all]: [u64; 2]) -> u64 {
+fn likely_spilled(keys: u64, read: u64, held: u64) -> u64 {
     // A table that is not full before the end has these; one that holds a part of the keys is full
     // after so many reads.
-    let part = held as f64 / all.max(1) as f64;
+    let part = held.max(1) as f64 / keys.max(1) as f64;
     let full = if part < 1.0 {
         read as f64 * part / -math::ln(1.0 - part)
     } else {
