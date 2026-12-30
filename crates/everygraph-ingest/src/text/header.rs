@@ -13,6 +13,7 @@ use super::detect::Line;
 use super::head::count;
 use super::options::{FirstLine, has_no_name};
 use super::parse::each_field;
+use crate::ids::are_types;
 
 /// The names, in any case, of a source and a target column that say a direction. Those of the
 /// first [`PREFIXES`] pairs may go on: `from_account` and `to_account`.
@@ -44,19 +45,102 @@ fn rest_of<'n>(name: &'n str, word: &str) -> Option<&'n str> {
     (start.eq_ignore_ascii_case(word) && goes_on).then_some(rest)
 }
 
+/// What the header of a file for `neo4j-admin` says that a column has, `:START_ID(User)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// The nodes that the edges leave.
+    Start,
+    /// The nodes that they come to.
+    End,
+    /// The nodes of a table of nodes.
+    Node,
+}
+
+/// What the column `name` has, and the group of its identifiers where it has one: those of two
+/// groups are nodes of two types.
+fn role_of(name: &str) -> Option<(Role, Option<&str>)> {
+    let (_, role) = name.split_once(':')?;
+    // More options are after the group: `{label:User}`.
+    let role = role.split_once('{').map_or(role, |(role, _)| role).trim();
+    let (word, group) = role.split_at(role.find('(').unwrap_or(role.len()));
+    let known = [
+        ("START_ID", Role::Start),
+        ("END_ID", Role::End),
+        ("ID", Role::Node),
+    ];
+    let (_, role) = (known.into_iter()).find(|(known, _)| known.eq_ignore_ascii_case(word))?;
+    match group.strip_prefix('(').map(|group| group.strip_suffix(')')) {
+        None => Some((role, None)),
+        Some(group) => Some((role, Some(group?.trim()))),
+    }
+}
+
+/// The source and the target among the columns of these `names`, by their roles.
+fn ends_by_role<'n>(names: impl Iterator<Item = &'n str> + Clone) -> Option<[usize; 2]> {
+    let of = |role| {
+        names
+            .clone()
+            .position(|name| role_of(name).is_some_and(|(is, _)| is == role))
+    };
+    Some([of(Role::Start)?, of(Role::End)?])
+}
+
+/// The types of node of two columns of these names, where the header gives their identifiers two
+/// groups. A group without a name, or with one that no type can have, is called after its column.
+pub(crate) fn types_by_role(ends: [&str; 2]) -> Option<[String; 2]> {
+    const OWN: [&str; 2] = ["START_ID", "END_ID"];
+    let [(_, source), (_, target)] = [role_of(ends[0])?, role_of(ends[1])?];
+    let groups = [source.unwrap_or(OWN[0]), target.unwrap_or(OWN[1])];
+    let names = if are_types(&groups) { groups } else { OWN };
+    (source != target).then(|| names.map(str::to_owned))
+}
+
+/// The columns that give the type of node of the `ends` of each row, as an export writes them: each
+/// before its end, `source_type` before `source`.
+pub(crate) fn types_before<'n>(
+    ends: [usize; 2],
+    names: impl Iterator<Item = &'n str> + Clone,
+) -> Option<[usize; 2]> {
+    let before = |end: usize| {
+        let at = end.checked_sub(1)?;
+        is_type_of(names.clone().nth(at)?, names.clone().nth(end)?).then_some(at)
+    };
+    Some([before(ends[0])?, before(ends[1])?])
+}
+
+/// Whether a column of this `name` gives the type of each node in the column `nodes`: `user_type` of
+/// `user`.
+pub(super) fn is_type_of(name: &str, nodes: &str) -> bool {
+    rest_of(name, nodes).is_some_and(|rest| rest.eq_ignore_ascii_case("_type"))
+}
+
+/// The column of these `names` that has the nodes of a table of nodes, where none has the ends of an
+/// edge.
+pub(crate) fn of_nodes<'n>(names: impl Iterator<Item = &'n str> + Clone) -> Option<&'n str> {
+    let is_node = |name: &&str| role_of(name).is_some_and(|(role, _)| role == Role::Node);
+    names
+        .clone()
+        .find(is_node)
+        .filter(|_| pairs(names).next().is_none())
+}
+
 /// Whether two columns of these names say a direction, from the source to the target.
-pub(super) fn say_direction(source: &str, target: &str) -> bool {
+pub(crate) fn say_direction(source: &str, target: &str) -> bool {
+    if ends_by_role([source, target].into_iter()) == Some([0, 1]) {
+        return true;
+    }
     DIRECTIONS.iter().enumerate().any(|(k, &(from, to))| {
         let rests = rest_of(source, from).zip(rest_of(target, to));
         rests.is_some_and(|(a, b)| a.eq_ignore_ascii_case(b) && (a.is_empty() || k < PREFIXES))
     })
 }
 
-/// The pairs of columns of these `names` that say a direction, in the order of [`DIRECTIONS`],
-/// the exact names first.
+/// The pairs of columns of these `names` that say a direction: by their [`Role`]s, then in the order
+/// of [`DIRECTIONS`], the exact names first.
 fn pairs<'n>(
     names: impl Iterator<Item = &'n str> + Clone,
 ) -> impl Iterator<Item = [usize; 2]> + Clone {
+    let by_role = ends_by_role(names.clone());
     let named = names.clone();
     let named = move |name: &str| named.clone().position(|n| n.eq_ignore_ascii_case(name));
     let longer = move |(from, to): (&'static str, &'static str)| {
@@ -72,13 +156,17 @@ fn pairs<'n>(
                 Some([at, columns.clone().position(same)?])
             })
     };
-    (DIRECTIONS.into_iter())
+    let named_pairs = (DIRECTIONS.into_iter())
         .filter_map(move |(from, to)| Some([named(from)?, named(to)?]))
-        .chain(DIRECTIONS.into_iter().take(PREFIXES).flat_map(longer))
+        .chain(DIRECTIONS.into_iter().take(PREFIXES).flat_map(longer));
+    by_role.into_iter().chain(named_pairs)
 }
 
 /// The pair of columns of these `names` that says a direction and has the column `at`.
 fn pair_of<'n>(names: impl Iterator<Item = &'n str> + Clone, at: usize) -> Option<[usize; 2]> {
+    if let Some(ends) = ends_by_role(names.clone()).filter(|ends| ends.contains(&at)) {
+        return Some(ends);
+    }
     let name = names.clone().nth(at)?;
     DIRECTIONS.iter().enumerate().find_map(|(k, &(from, to))| {
         let other = |own: &str, other: &str| {
@@ -142,61 +230,99 @@ pub(crate) fn ends_of_types<'n>(
     })
 }
 
-/// A type of node for one end of the edges that has the name of the column of the other end.
+/// A type of node for one end of the edges that has the name of a column of another role.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrossedType {
     /// The name of that column.
     pub column: String,
-    /// Whether it is the source.
-    pub is_source: bool,
+    /// What it is read as.
+    pub role: &'static str,
+    /// Whether the type is that of the sources.
+    pub of_source: bool,
+    /// The names of types that these columns can have, where the ends have names for them.
+    pub right: Option<[String; 2]>,
 }
 
 impl fmt::Display for CrossedType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [own, other] = match self.is_source {
-            true => ["source", "target"],
-            false => ["target", "source"],
-        };
-        let name = &self.column;
+        let Self { column, role, .. } = self;
+        let end = if self.of_source { "source" } else { "target" };
         write!(
             f,
-            "its {own} is the column {name}, and the type of the {other} is named {name}"
+            "its {role} is the column {column}, and the type of the {end} is named {column}"
         )
     }
 }
 
-/// The types of node of the source and of the target, which are columns of the names `ends`, `types`
+/// The types of node of the `ends`, the source and the target among the columns `names`, `types`
 /// being those given: in that order, or in the other where no end was `asked` for and
-/// [`ends_of_types`] followed the direction of the names.
-pub(crate) fn types_of_ends(
+/// [`ends_of_types`] followed the direction of the names. `others` are the weight and the time.
+pub(crate) fn types_of_ends<'n>(
     types: &[String; 2],
-    ends: [&str; 2],
+    (ends, others): ([usize; 2], [Option<usize>; 2]),
+    names: impl Iterator<Item = &'n str> + Clone,
     asked: bool,
 ) -> Result<[String; 2], CrossedType> {
-    let is_of_other = [0, 1].map(|end| {
-        let is = |name: &str| types[end].eq_ignore_ascii_case(name);
-        is(ends[1 - end]) && !is(ends[end])
-    });
+    let is = |of_type: &str, at: usize| {
+        let mut name = names.clone().skip(at);
+        name.next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(of_type))
+    };
+    let [source, target] = types;
+    let is_of_other =
+        [0, 1].map(|end| is(&types[end], ends[1 - end]) && !is(&types[end], ends[end]));
     if is_of_other == [true; 2] && !asked {
-        let [source, target] = types.clone();
-        return Ok([target, source]);
+        return Ok([target.clone(), source.clone()]);
     }
-    match is_of_other.iter().position(|&is| is) {
-        None => Ok(types.clone()),
-        Some(end) => Err(CrossedType {
-            column: ends[1 - end].to_owned(),
-            is_source: end == 1,
-        }),
-    }
+    let roles = |end: usize| {
+        [
+            (Some(ends[1 - end]), ["target", "source"][end]),
+            (others[0], "weight"),
+            (others[1], "time"),
+        ]
+    };
+    let crossed = [0, 1].into_iter().find_map(|end| {
+        let mut roles = roles(end).into_iter();
+        let role = roles.find(|(at, _)| at.is_some_and(|at| is(&types[end], at)))?;
+        (!is(&types[end], ends[end])).then_some((end, role.1))
+    });
+    let Some((of, role)) = crossed else {
+        return Ok(types.clone());
+    };
+    // A name goes to its own column; one that no column has, to the end that is left.
+    let own = |end: usize| types.iter().find(|name| is(name, ends[end]));
+    let is_free = |name: &&String| {
+        names
+            .clone()
+            .all(|column| !column.eq_ignore_ascii_case(name))
+    };
+    let right = [0, 1].map(|end| {
+        let left = || own(1 - end).map(|_| &types[1 - end]);
+        let free = Some(&types[end])
+            .filter(is_free)
+            .or_else(|| left().filter(is_free));
+        let name = own(end).or(free).map(String::as_str);
+        name.or_else(|| names.clone().nth(ends[end]))
+            .unwrap_or_default()
+    });
+    Err(CrossedType {
+        column: types[of].clone(),
+        role,
+        of_source: of == 0,
+        right: are_types(&right).then(|| right.map(str::to_owned)),
+    })
 }
 
 /// The types of node of the source and of the target as [`types_of_ends`] gives them; where it
-/// refuses them, those that its message offers.
-pub(crate) fn types_in_order(types: &[String; 2], ends: [&str; 2], asked: bool) -> [String; 2] {
-    types_of_ends(types, ends, asked).unwrap_or_else(|_| {
-        let [source, target] = types.clone();
-        [target, source]
-    })
+/// refuses them, those that its message offers, if any.
+pub(crate) fn types_in_order<'n>(
+    types: &[String; 2],
+    columns: ([usize; 2], [Option<usize>; 2]),
+    names: impl Iterator<Item = &'n str> + Clone,
+    asked: bool,
+) -> [String; 2] {
+    types_of_ends(types, columns, names, asked)
+        .unwrap_or_else(|crossed| crossed.right.unwrap_or_else(|| types.clone()))
 }
 
 /// What the first of the records `lines` is, whether a header and how that is known, the fields
@@ -380,10 +506,13 @@ fn has_known_name(first: &[&[u8]]) -> bool {
             .iter()
             .any(|v| v.eq_ignore_ascii_case(name.as_bytes()))
     };
-    let of_pandas = |name: &&[u8]| {
-        std::str::from_utf8(name).is_ok_and(|name| !name.trim().is_empty() && has_no_name(name))
-    };
-    alone.any(has) || says_pair(first) || first.iter().any(of_pandas)
+    let of_pandas = |name: &str| !name.trim().is_empty() && has_no_name(name);
+    let mut names = first
+        .iter()
+        .filter_map(|name| std::str::from_utf8(name).ok());
+    alone.any(has)
+        || names.any(|name| role_of(name).is_some() || of_pandas(name))
+        || says_pair(first)
 }
 
 /// Whether the line `first` is made of the names `named`: it has one of them, when it is the
@@ -409,7 +538,7 @@ fn is_figure(value: &[u8]) -> bool {
 }
 
 /// Whether a value stands for none: it is empty, or what a program writes for that.
-fn is_none(value: &[u8]) -> bool {
+pub(super) fn is_none(value: &[u8]) -> bool {
     const NONE: [&str; 12] = [
         "", "-", "?", "na", "n/a", "#n/a", "n.a.", "n.d.", "nan", "null", "none", "\\n",
     ];

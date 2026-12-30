@@ -281,10 +281,14 @@ fn refused_parquet() -> Vec<BuildError> {
                 of_nodes: true,
             },
             ParquetError::NoColumnLeft(2),
+            ParquetError::OfNodes(column.clone()),
+            ParquetError::TypesAndNodes,
             ParquetError::SameColumn(column.clone()),
             ParquetError::CrossedType(CrossedType {
                 column: column.clone(),
-                is_source: true,
+                role: "source",
+                of_source: false,
+                right: None,
             }),
             ParquetError::FractionOfTime(column.clone()),
             ParquetError::UnitOfDates(column.clone()),
@@ -445,10 +449,13 @@ fn refused_inputs() -> Vec<BuildError> {
         },
         TextError::NoColumnLeft(2),
         TextError::NoColumnLeft(3),
+        TextError::OfNodes(name.clone()),
         TextError::SameColumn(name.clone()),
         TextError::CrossedType(CrossedType {
             column: name.clone(),
-            is_source: false,
+            role: "target",
+            of_source: true,
+            right: None,
         }),
     ]);
     let mut out: Vec<BuildError> = texts.into_iter().map(BuildError::Text).collect();

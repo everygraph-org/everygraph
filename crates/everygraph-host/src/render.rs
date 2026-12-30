@@ -12,7 +12,7 @@ use everygraph_engine::weights::Total;
 use everygraph_ingest::build::{Duplicates, Report, SelfLoops};
 use everygraph_ingest::ids;
 use everygraph_ingest::parquet::Place;
-use everygraph_ingest::text::{Comments, IdType, Layout, RowNames, TimeUnit, Times};
+use everygraph_ingest::text::{Comments, IdType, Layout, RowNames, TimeUnit, Times, TypesFrom};
 use serde_json::Value;
 
 use crate::build::{Asked, Prepared, types_option};
@@ -160,11 +160,19 @@ impl Input {
         });
         let two_types = types.map(|types| {
             let [source, target] = &types.names;
-            let declared = match types.declared {
-                true => " (the first line of the file says bip)",
-                false => "",
+            let declared = match types.from {
+                TypesFrom::Comment => " (the first line of the file says bip)",
+                TypesFrom::Header => " (from the column names)",
+                TypesFrom::Caller => "",
             };
             format!("two types: {source} and {target}{declared}")
+        });
+        let of_rows = layout.types.map(|types| {
+            let [source, target] = types.map(|at| column(layout, at));
+            match source == target {
+                true => format!("types of node from {source}"),
+                false => format!("types of node from {source} and {target}"),
+            }
         });
         let types_to_name = layout.one_set.then(|| {
             let names = [layout.source, layout.target].map(|at| layout.column_name(at));
@@ -178,6 +186,8 @@ impl Input {
             ("target", Some(layout.target)),
             ("weight", layout.weight),
             ("time", layout.time),
+            ("type of the source", layout.types.map(|[of, _]| of)),
+            ("type of the target", layout.types.map(|[_, of]| of)),
         ];
         let used: Vec<usize> = roles.iter().filter_map(|&(_, at)| at).collect();
         let ignored: Vec<String> = (0..layout.columns)
@@ -206,7 +216,7 @@ impl Input {
             rows,
             ids,
             node_table,
-            nodes: two_types.or(one_set),
+            nodes: two_types.or(of_rows).or(one_set),
             types_to_name,
             reading: input.reading.clone(),
             numbers: numbers.filter(|said| !said.is_empty()),
@@ -457,12 +467,11 @@ pub fn changes(
         n => Some(many.replacen('N', &count(n), 1)),
     });
     let lowered = (remarks.lowered).then(|| LOWERED.to_owned());
-    let nodes = layout.node_types.as_ref().zip(report.sources);
-    let nodes = nodes.map(|(types, sources)| {
-        let [source, target] = &types.names;
-        let targets = count(report.nodes - sources);
-        format!("nodes: {} {source}, {targets} {target}", count(sources))
-    });
+    let types = report.types.iter();
+    let types: Vec<String> = types
+        .map(|(name, nodes)| format!("{} {name}", count(*nodes)))
+        .collect();
+    let nodes = (!types.is_empty()).then(|| format!("nodes: {}", types.join(", ")));
     let weights = weights.map(weight_text);
     let said = nodes.into_iter().chain(weights).chain(lowered).chain(notes);
     (dropped, said.collect())

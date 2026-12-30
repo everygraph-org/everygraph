@@ -6,7 +6,7 @@ import { expect, type Page } from "@playwright/test";
 import type { Selection } from "../../src/view/selection.ts";
 import { MOST_CLAUSES } from "../../src/view/address.ts";
 import type { Camera } from "../../src/view/view.ts";
-import { NOTICE, PANEL } from "../../src/words.ts";
+import { BAR, NOTICE, PANEL } from "../../src/words.ts";
 import type { EverygraphMap } from "../../src/page/viewer.ts";
 import { answerRange, mapBytes, rangeOf, type Server } from "../server.ts";
 import { test } from "./page.ts";
@@ -196,6 +196,42 @@ test("what is read for a link, a step or an attribute changes nothing after the 
     await new Promise(requestAnimationFrame);
   });
   expect(await stateOf(page)).toMatchObject({ selection: [{ value: { kind: "region", id: 1 } }], goal });
+});
+
+test("a click on an empty place, the button and the key for the whole map leave a link that is still read, where they change nothing", async ({ page, server }) => {
+  await serves(server, LONG);
+  const map = page.getByRole("application");
+  const acts = {
+    "a click on an empty place": () => map.click({ position: { x: 20, y: 20 } }),
+    "the button": () => page.getByRole("button", { name: BAR.all }).click(),
+    "the key": () => map.press("0"),
+  };
+  for (const [what, act] of Object.entries(acts)) {
+    server.asked.length = 0;
+    await opened(page, server);
+    const go = holds(server);
+    await page.goto("about:blank");
+    await asks(server, () => page.goto(`${server.url}/viewer.html?map=maps/meeting.egmap#select=n799`));
+    await expect(heading(page)).toHaveText("2 groups");
+    await act();
+    go();
+    await expect(heading(page), what).toHaveText("799");
+    await expect(page, what).toHaveURL(new RegExp(`#select=n799&${FIGURES}$`));
+  }
+  for (const [what, act] of Object.entries(acts)) {
+    server.asked.length = 0;
+    await page.goto(`${server.url}/`);
+    await page.evaluate(async () => {
+      await import("/viewer.js" as string);
+      document.body.innerHTML = `<everygraph-map src="maps/meeting.egmap" style="width: 1200px"></everygraph-map>`;
+    });
+    await expect(heading(page)).toHaveText("2 groups");
+    const go = holds(server);
+    await asks(server, () => element(page).evaluate((one) => one.setAttribute("select", "n799")));
+    await act();
+    go();
+    await expect(heading(page), `${what}, in an element`).toHaveText("799");
+  }
 });
 
 test("a link has as many things as one can wait for, and it is said when there are more", async ({ page, server }) => {

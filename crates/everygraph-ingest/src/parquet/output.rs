@@ -12,7 +12,10 @@ use super::{ParquetOptions, ParquetTable};
 use crate::table;
 #[cfg(doc)]
 use crate::text::OnInvalid;
-use crate::text::{CrossedType, Reading, beyond_columns, nameless, no_column_left, same_column};
+use crate::text::{
+    CrossedType, Doubt, NOT_A_TYPE, Reading, beyond_columns, doubtful, nameless, no_column_left,
+    same_column, table_of_nodes,
+};
 
 /// Why a row is not valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +25,8 @@ pub enum ProblemKind {
     Null,
     /// The identifier has no bytes, as an empty field of a text.
     Empty,
+    /// The value names no type of node ([`is_type_name`](crate::ids::is_type_name)).
+    NotAType,
     /// The time is too far from 1970 to be held in its unit.
     TimeOutOfRange,
     /// The number does not fit in an `i64`, in a time column without a unit.
@@ -48,6 +53,7 @@ impl fmt::Display for Problem {
         match self.kind {
             ProblemKind::Null => write!(f, "{column} is null"),
             ProblemKind::Empty => write!(f, "{column} is empty"),
+            ProblemKind::NotAType => write!(f, "{column} {NOT_A_TYPE}"),
             ProblemKind::TimeOutOfRange => write!(f, "{column} is too far from 1970"),
             ProblemKind::OutsideI64 => {
                 write!(f, "{column} is not between {} and {}", i64::MIN, i64::MAX)
@@ -172,6 +178,8 @@ pub enum ParquetError {
     /// Fewer than two of so many columns are left for the source and the target: the others
     /// were asked for in another role.
     NoColumnLeft(usize),
+    /// An end of the edges is one only by its place, and it seldom has nodes.
+    Doubtful(Box<Doubt>),
     /// A column without a name may be an end of each edge, or not: the table by each.
     Nameless(Vec<Reading>),
     /// This column was asked for as the source and as the target: every row would be a
@@ -179,6 +187,11 @@ pub enum ParquetError {
     SameColumn(String),
     /// A type of node has the name of the column of the other end.
     CrossedType(CrossedType),
+    /// The columns of the edges give the types of the nodes, by their names or by their values, and a
+    /// table of nodes, which does not say the type of each, is read with them.
+    TypesAndNodes,
+    /// This column has the identifiers of a table of nodes, `:ID`, and none has the ends of an edge.
+    OfNodes(String),
     /// No unit was given for this time column of floating-point numbers.
     FractionOfTime(String),
     /// A unit was given for this column, whose type of times has its own.
@@ -250,9 +263,14 @@ impl fmt::Display for ParquetError {
                 position, columns, ..
             } => f.write_str(&beyond_columns(*position, *columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
+            Self::Doubtful(doubt) => f.write_str(&doubtful(doubt)),
             Self::Nameless(_) => f.write_str(&nameless(None, 0)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::CrossedType(crossed) => crossed.fmt(f),
+            Self::TypesAndNodes => f.write_str(
+                "its columns give types of node, and a table of nodes does not say the type of each",
+            ),
+            Self::OfNodes(column) => f.write_str(&table_of_nodes(column)),
             Self::FractionOfTime(column) => {
                 write!(f, "{column} has numbers with a fraction, and no unit")
             }

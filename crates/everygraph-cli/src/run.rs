@@ -14,6 +14,7 @@
 
 use std::fs::File;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -66,6 +67,7 @@ pub(crate) struct Args {
     graph: PathBuf,
     top: Option<usize>,
     by: Option<String>,
+    node_type: Option<String>,
     dry_run: bool,
     on: Threads,
     common: Common,
@@ -101,6 +103,7 @@ fn parse(matches: &ArgMatches, verb: Verb) -> Result<Args, clap::Error> {
             .ok_or_else(missing)?,
         top: sub.get_one::<usize>("top").copied(),
         by: sub.get_one::<String>("by").cloned(),
+        node_type: sub.get_one::<String>("node-type").cloned(),
         dry_run: verb == Verb::Explain
             || sub.try_get_one::<bool>("dry-run").ok().flatten() == Some(&true),
         on: Threads::from_arg_matches(sub)?,
@@ -154,6 +157,34 @@ impl Args {
     /// Whether they are printed aligned, for a person at a terminal.
     fn aligned(&self) -> bool {
         self.common.out.is_none() && !self.common.json && crate::render::stdout().terminal
+    }
+
+    /// The rows printed are the first of these, of the result that `schema` describes, a row for each
+    /// of `nodes`: those of the type that `--node-type` names, else all; `None` where that is not
+    /// asked for.
+    fn of_type<S: ByteSource>(
+        &self,
+        schema: &Schema,
+        nodes: &Nodes<'_, S>,
+    ) -> Result<Option<Range<usize>>, Failure> {
+        let Some(name) = &self.node_type else {
+            return Ok(None);
+        };
+        let dictionary = nodes.dictionary();
+        let is_by_node =
+            schema.domain == Domain::Nodes && !matches!(schema.first, First::Groups(_));
+        let named = dictionary.of_type(name).filter(|_| is_by_node);
+        named
+            .map(|named| {
+                let nodes = named.nodes();
+                Some(nodes.start as usize..nodes.end as usize)
+            })
+            .ok_or_else(|| {
+                let types: Vec<_> = dictionary.types().collect();
+                let rows = is_by_node.then_some(&types[..]);
+                let message = message::no_node_type(name, rows);
+                Failure::of_class(message).on_existing_file()
+            })
     }
 
     /// What ranks the rows printed of the result `schema` describes: `--by`, else what it
@@ -407,6 +438,8 @@ struct Opened<'a, 'g> {
     op: &'a Call,
     /// What ranks the rows printed.
     order: Option<First>,
+    /// The nodes of the type asked for ([`Args::of_type`]).
+    of_type: Option<Range<usize>>,
     parts: &'a DataParts<'g, MmapSource>,
     plan: Plan,
     /// The most bytes that the file of `--out` takes.
@@ -459,6 +492,7 @@ fn planned<T>(
     let ids = nodes.form();
     let ids = ids.map_err(|e| graph::unread(&args.graph, limits, e))?;
     let size = (graph.nodes(), graph.edges(), file.shape());
+    let of_type = args.of_type(&op.result(file.shape()), &nodes)?;
     let (request, out, order) = request(args, &op, &ids, size, asked)?;
     let session = run::Session::new();
     let clock = CallClock::start();
@@ -481,6 +515,7 @@ fn planned<T>(
         nodes: &nodes,
         op: &op,
         order,
+        of_type,
         parts: &parts,
         plan,
         out,
@@ -510,6 +545,7 @@ fn carry_out(
         nodes,
         op,
         order,
+        of_type,
         parts,
         plan,
         out: out_bytes,
@@ -625,7 +661,8 @@ fn carry_out(
     let shown = (args.prints())
         .then(|| {
             let table = groups.as_ref().unwrap_or(&output);
-            shown(table, args, order, (memory, limits))
+            let among = of_type.unwrap_or(0..table.rows());
+            shown(table, args, (order, among), (memory, limits))
         })
         .transpose()?;
     if let Some(out) = &common.out {
@@ -1185,26 +1222,27 @@ fn shown_rows(args: &Args, rows: usize) -> usize {
     shown.min(rows)
 }
 
-/// The rows of `table` to show, as many as [`shown_rows`] says: the first by `order`, as
-/// Python's `top` gives them (`docs/api-sketch.md` § 2.12), or those of the table. The order
-/// of the rows is held in `memory`, within `limits`.
+/// The rows of `table` to show, as many of those `among` as [`shown_rows`] says: the first by
+/// `order`, as Python's `top` gives them (`docs/api-sketch.md` § 2.12), or those of the table. The
+/// order of the rows is held in `memory`, within `limits`.
 fn shown<'o>(
     table: &'o Table,
     args: &Args,
-    order: Option<First>,
+    (order, among): (Option<First>, Range<usize>),
     (memory, limits): (&Memory, Limits),
 ) -> Result<Shown<'o>, Failure> {
-    let n = shown_rows(args, table.rows());
+    let n = shown_rows(args, among.len());
     let rows = match order {
         Some(first) if table.schema().domain == Domain::Nodes => {
-            let ranked = table.top(first, n, memory);
+            let ranked = table.top(first, &among, n, memory);
             Rows::Chosen(ranked.map_err(|e| failure::overrun("--top", limits, &e, false))?)
         }
-        _ => Rows::First(n),
+        _ => Rows::First(among.start..among.start + n),
     };
     Ok(Shown {
         table,
         rows,
+        among,
         order,
         limits,
     })
@@ -1224,9 +1262,10 @@ fn footer(args: &Args, op: &Call, shown: &Shown<'_>, hidden: &[String], kept: Op
         Some(First::Lowest(column)) => format!(", the lowest {column} first"),
         Some(First::Groups(_)) | None => String::new(),
     };
-    let rows = counted(shown.table.rows() as u64, "row", "rows");
+    let rows = counted(shown.among.len() as u64, "row", "rows");
+    let of_type = (args.node_type.as_ref()).map_or_else(String::new, |name| format!(" of {name}"));
     let mut rows = vec![format!(
-        "{} of {rows} shown{first}",
+        "{} of {rows}{of_type} shown{first}",
         count(shown.rows.len() as u64)
     )];
     let weight = op.args().column();
@@ -1371,7 +1410,7 @@ impl Done<'_> {
         });
         let after = json!({
             "rows_returned": self.shown.rows.len(),
-            "rows_total": self.shown.table.rows(),
+            "rows_total": self.shown.among.len(),
             "stored_in": self.stored_in,
             "whole": args.common.out.is_none().then(|| json!({
                 "rows": self.output.rows(),

@@ -18,6 +18,7 @@ use xxhash_rust::xxh3::xxh3_64;
 use super::columns::FromRow;
 use super::layout::Lengths;
 use super::needs::{Identifiers, Known, MappedRows, TALLIES, tallies_bytes};
+use super::types::{Found, Sets};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
 use crate::ids::{
     Batches, Buf, Collected, DictionaryError, IdColumnType, InvalidKeys, Key, KeyKind, KeySource,
@@ -25,7 +26,7 @@ use crate::ids::{
 };
 #[cfg(doc)]
 use crate::table::BlockSizes;
-use crate::table::{Counts, EdgeTable, Edges, Say, Tallies, Tally as _};
+use crate::table::{Columns, Counts, EdgeTable, Edges, Say, Tallies, Tally as _};
 use crate::text::{HEADER, IdType, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY};
 
 /// The input as the sets of the dictionary read it ([`SetKeys`]). It
@@ -44,12 +45,9 @@ pub(super) struct TableKeys<'r, E: EdgeTable> {
     loops: AtomicU64,
     /// The threads the build goes on with.
     threads: AtomicUsize,
-    /// The type and, once some identifiers were found not to fit it, the kind of the source and
-    /// of the target of a row.
-    columns: [IdColumnType; 2],
-    kinds: OnceLock<[KeyKind; 2]>,
-    /// Whether they are nodes of two types.
-    has_types: bool,
+    read: Columns,
+    /// The kind of each set, once some identifiers were found not to fit it.
+    kinds: OnceLock<Vec<KeyKind>>,
     progress: &'r dyn Progress,
 }
 
@@ -66,7 +64,6 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
         let reserved = in_flight
             .memory
             .reserve(TALLIES, MemoryKind::Anonymous, bytes)?;
-        let columns = table.columns();
         Ok(Self {
             table,
             in_flight,
@@ -77,25 +74,53 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
             rows: AtomicU64::new(0),
             loops: AtomicU64::new(0),
             threads: AtomicUsize::new(threads.get()),
-            columns: columns.ids.map(IdType::column),
+            read: table.columns(),
             kinds: OnceLock::new(),
-            has_types: columns.node_types.is_some(),
             progress,
         })
     }
 
-    /// Gives no more the rows whose source or target does not fit its one of `kinds`: such a row
-    /// is not read, its other identifier is no node for it, and nothing is remarked of it.
-    pub(super) fn only(&self, kinds: [KeyKind; 2]) {
+    /// Gives no more the rows whose source or target does not fit the one of `kinds` of its set:
+    /// such a row is not read, its other identifier is no node for it, and nothing is remarked of
+    /// it.
+    pub(super) fn only(&self, kinds: Vec<KeyKind>) {
         let _ = self.kinds.set(kinds);
     }
 
-    /// The keys of the set of the end `end` of the rows, or of both, which is built after the
-    /// sets `before`.
-    pub(super) fn of<'k>(&'k self, end: Option<usize>, before: &'k [Known]) -> SetKeys<'k, 'r, E> {
+    /// The sets of the dictionary: where the rows give the types, the table is read for them.
+    pub(super) fn sets(&self) -> Result<Sets, BuildError> {
+        if self.read.types.is_none() {
+            return Ok(Sets::of(&self.read, Vec::new()));
+        }
+        self.in_flight.fill()?;
+        let found = Mutex::new(Found::default());
+        par::with_threads(self.threads(), || {
+            each_block(self.blocks, |block| {
+                let mut of_block = Found::default();
+                self.read(block, None, |edges, _| {
+                    of_block.add(edges, &self.read)?;
+                    Ok(0)
+                })?;
+                lock(&found).merge(of_block, &self.read)?;
+                Ok(BlockCounts::default())
+            })
+        })
+        .map_err(DictionaryError::from)??;
+        self.in_flight.give_back();
+        let found = found.into_inner().unwrap_or_else(PoisonError::into_inner);
+        Ok(Sets::of(&self.read, found.sorted().0))
+    }
+
+    /// The keys of the set `set` of `sets`, which is built after the sets `before`.
+    pub(super) fn of<'k>(
+        &'k self,
+        (sets, set): (&'k Sets, usize),
+        before: &'k [Known],
+    ) -> SetKeys<'k, 'r, E> {
         SetKeys {
             keys: self,
-            end,
+            sets,
+            set,
             before,
         }
     }
@@ -140,12 +165,14 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
 }
 
 /// The keys of a set of the dictionary: the source and target keys of every row, in input order,
-/// and those of the table of nodes before them; of two types of node, those of one end. The
-/// position of a key is that of its row, twice it where a row has two and one more for a target.
+/// and those of the table of nodes before them; of two types of node, those of one end, and of
+/// types that the rows give, those of the ends of one. The position of a key is that of its row,
+/// twice it where a row has two and one more for a target.
 pub(super) struct SetKeys<'k, 'r, E: EdgeTable> {
     keys: &'k TableKeys<'r, E>,
-    /// The end whose keys they are; `None` for both.
-    end: Option<usize>,
+    sets: &'k Sets,
+    /// Which of them it is.
+    set: usize,
     /// The sets built before this one.
     before: &'k [Known],
 }
@@ -153,7 +180,7 @@ pub(super) struct SetKeys<'k, 'r, E: EdgeTable> {
 impl<E: EdgeTable> SetKeys<'_, '_, E> {
     /// `invalid` with the positions of the keys of both ends.
     pub(super) fn in_the_table(&self, mut invalid: InvalidKeys) -> InvalidKeys {
-        if let Some(end) = self.end {
+        if let Some(end) = self.sets.end(self.set) {
             for key in &mut invalid.first {
                 key.position = 2 * key.position + widen(end);
             }
@@ -164,7 +191,7 @@ impl<E: EdgeTable> SetKeys<'_, '_, E> {
 
 impl<E: EdgeTable> KeySource for SetKeys<'_, '_, E> {
     fn column(&self) -> IdColumnType {
-        self.keys.columns[self.end.unwrap_or(0)]
+        self.keys.read.ids[self.sets.end(self.set).unwrap_or(0)].column()
     }
 
     fn chunks(&self) -> usize {
@@ -210,24 +237,62 @@ impl<E: EdgeTable> KeySource for SetKeys<'_, '_, E> {
     }
 
     fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
-        self.keys.read_chunk(chunk, self.end, f)
+        self.keys.read_chunk(chunk, (self.sets, self.set), f)
     }
 }
 
 impl<E: EdgeTable> TableKeys<'_, E> {
-    /// Gives `f` the keys of block `chunk`, those of the end `end` or of both.
+    /// Gives `f` the keys of block `chunk` that are of the set `set` of `sets`.
     fn read_chunk(
         &self,
         chunk: usize,
-        end: Option<usize>,
+        (sets, set): (&Sets, usize),
         f: &mut Batches<'_>,
     ) -> Result<(), DictionaryError> {
-        super::go_on(self.progress)?;
-        let kinds = self.kinds.get().copied();
+        let kinds = self.kinds.get().map(|kinds| &kinds[..]);
+        let column = self.read.ids.map(IdType::column);
+        if let Sets::Rows(_) = sets {
+            // An identifier that no set takes is too long for all, whatever their kinds.
+            let any = kinds.map(|kinds| match column[0] {
+                IdColumnType::Utf8 => [KeyKind::Bytes; 2],
+                _ => [kinds[0]; 2],
+            });
+            return self.read(chunk, any, |edges, at| {
+                let (mut of_rows, ends) = (sets.of_rows(edges), edges.ends());
+                // The rows from `first` on whose ends of this set are the same.
+                let (mut first, mut taken) = (0, [false; 2]);
+                for row in 0..=edges.len() {
+                    let mut of_set = [false; 2];
+                    if row < edges.len() {
+                        let of_row = of_rows.of(row)?;
+                        let fits = |kinds: &[KeyKind]| {
+                            let fits = |end: usize| {
+                                kinds[of_row[end]].accepts(column[end], ends[end].key(row))
+                            };
+                            fits(0) && fits(1)
+                        };
+                        if of_row.contains(&set) && kinds.is_none_or(fits) {
+                            of_set = of_row.map(|of_end| of_end == set);
+                        }
+                    }
+                    if of_set == taken {
+                        continue;
+                    }
+                    if taken != [false; 2] {
+                        let keys = [0, 1].map(|end| {
+                            let past = if taken[end] { row } else { first };
+                            ends[end].of(first..past)
+                        });
+                        f(2 * (at + widen(first)), &keys)?;
+                    }
+                    (first, taken) = (row, of_set);
+                }
+                Ok(0)
+            });
+        }
+        let end = sets.end(set);
+        let kinds = kinds.map(|kinds| [kinds[0], kinds[sets.count() - 1]]);
         let of_nodes = chunk < self.table.node_blocks();
-        let mut lent = self.in_flight.take()?;
-        let (buffers, _) = lent.parts();
-        let mut digest = Digest::default();
         // The ends of a row whose keys are given.
         let ends = match end {
             Some(end) => end..end + 1,
@@ -235,22 +300,18 @@ impl<E: EdgeTable> TableKeys<'_, E> {
             None => 0..2,
         };
         // Of nodes and edges in one set, those of the edges take two positions a row.
-        let step = if self.has_types { 1 } else { 2 };
-        let mut at = step * self.table.first_row(chunk);
-        // The rows of nodes whose identifier does not fit the kind: of those of edges, the
-        // passes over the rows count them.
-        let mut misfits = 0;
-        let mut loops = 0;
-        let mut tally = (self.table).read_block(chunk, buffers, Say::All(kinds), |edges| {
-            super::go_on(self.progress)?;
-            loops += digest.add(&edges);
-            let columns = [edges.source, edges.target];
+        let step = if end.is_some() { 1 } else { 2 };
+        let first_row = self.table.first_row(chunk);
+        self.read(chunk, kinds, |edges, at| {
+            let columns = edges.ends();
             let width = widen(ends.len());
+            // The rows of nodes whose identifier does not fit the kind: of those of edges, the
+            // passes over the rows count them.
+            let mut misfits = 0;
             // The rows that fit, in runs: all of them, but for a kind that some do not.
             let misfit = |kinds: [KeyKind; 2], rows: Range<usize>| {
                 let fits = |row| {
-                    let fits =
-                        |end: usize| kinds[end].accepts(self.columns[end], columns[end].key(row));
+                    let fits = |end: usize| kinds[end].accepts(column[end], columns[end].key(row));
                     (0..2).all(fits)
                 };
                 rows.into_iter().find(|&row| !fits(row))
@@ -260,27 +321,53 @@ impl<E: EdgeTable> TableKeys<'_, E> {
                 let end = kinds.and_then(|kinds| misfit(kinds, first..edges.len()));
                 let end = end.unwrap_or(edges.len());
                 if first < end {
-                    let position = at + width * widen(first);
+                    let position = step * first_row + width * (at - first_row + widen(first));
                     let rows = columns.map(|keys| keys.of(first..end));
                     f(position, &rows[ends.clone()])?;
                 }
                 misfits += u64::from(end < edges.len());
                 first = end + 1;
             }
-            at += width * widen(edges.len());
+            Ok(if of_nodes { misfits } else { 0 })
+        })
+    }
+
+    /// Reads block `chunk` and gives `each` its rows, a batch at a time with the position of the
+    /// first: those with a problem of their own, or an identifier that none of `kinds` takes, are
+    /// not remarked on. `each` returns how many of them it takes for invalid.
+    fn read(
+        &self,
+        chunk: usize,
+        kinds: Option<[KeyKind; 2]>,
+        mut each: impl FnMut(&Edges<'_>, u64) -> Result<u64, DictionaryError>,
+    ) -> Result<(), DictionaryError> {
+        super::go_on(self.progress)?;
+        let mut lent = self.in_flight.take()?;
+        let (buffers, _) = lent.parts();
+        let mut digest = Digest::default();
+        let (mut loops, mut misfits) = (0, 0);
+        let mut at = self.table.first_row(chunk);
+        let mut tally = (self.table).read_block(chunk, buffers, Say::All(kinds), |edges| {
+            super::go_on(self.progress)?;
+            loops += digest.add(&edges);
+            misfits += each(&edges, at)?;
+            at += widen(edges.len());
             Ok::<_, DictionaryError>(())
         })?;
         if !self.fingerprints.check(chunk, digest) {
             return Err(BuildError::InputChanged.into());
         }
-        if of_nodes {
-            tally.reject(misfits);
-        }
+        tally.reject(misfits);
+        let of_nodes = chunk < self.table.node_blocks();
         let rows = if of_nodes { 0 } else { tally.rows() };
         let first = lock(&self.tallies).0.record(chunk, tally);
         if first {
             // One identifier in two types is two nodes.
-            let loops = if self.has_types { 0 } else { loops };
+            let loops = if self.read.node_types.is_some() {
+                0
+            } else {
+                loops
+            };
             self.loops.fetch_add(loops, Ordering::Relaxed);
             let total = self.rows.fetch_add(rows, Ordering::Relaxed) + rows;
             self.progress.advance(BuildPhase::Reading, 1);
@@ -412,8 +499,23 @@ impl Digest {
         }
     }
 
-    /// Adds the rows of `edges`, and returns those from an identifier to itself.
+    /// Adds the rows of `edges`, and returns those from an identifier to itself, of one type.
     fn add(&mut self, edges: &Edges<'_>) -> u64 {
+        let loops = self.add_ids(edges);
+        let Some([sources, targets]) = edges.types else {
+            return loops;
+        };
+        let mut loops = 0;
+        for row in 0..edges.len() {
+            let (source, target) = (sources.key(row), targets.key(row));
+            self.mix(Self::id(source));
+            self.mix(Self::id(target));
+            loops += u64::from(source == target && edges.source.key(row) == edges.target.key(row));
+        }
+        loops
+    }
+
+    fn add_ids(&mut self, edges: &Edges<'_>) -> u64 {
         let mut loops = 0;
         self.rows += widen(edges.len());
         let coded = [edges.source, edges.target].map(Keys::coded);
@@ -472,8 +574,9 @@ pub(super) struct BlockCounts {
 /// block by block.
 pub(super) struct Rows<'a, 'd, E: EdgeTable, D, T: FromRow> {
     table: &'a E,
-    /// The identifiers of the source and of the target of a row.
-    ends: [&'a Named<'d, D>; 2],
+    dictionary: &'a [Named<'d, D>],
+    /// Which of them has the source of a row, and its target.
+    sets: Sets,
     graph: GraphOptions,
     fingerprints: &'a Fingerprints,
     progress: &'a dyn Progress,
@@ -780,7 +883,8 @@ impl<'a, 'd, E: EdgeTable, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd, E, D, 
         };
         Ok(Self {
             table,
-            ends: dictionary.ends(),
+            dictionary: dictionary.sets(),
+            sets: Sets::built(&table.columns(), dictionary.sets()),
             graph,
             fingerprints,
             progress,
@@ -827,9 +931,35 @@ impl<'a, 'd, E: EdgeTable, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd, E, D, 
         at: u64,
         looked_up: &mut LookedUp,
     ) -> Result<Mapped<T>, BuildError> {
-        let [sources, targets] = self.ends;
         // Reserved with the piece (`batch_bytes`), or as the mapped rows when kept.
         let mut rows = buffer(&self.in_flight.memory, edges.len(), self.in_flight.name)?;
+        if let Sets::Rows(_) = self.sets {
+            let mut of_rows = self.sets.of_rows(edges);
+            // The end of the row before, and its node: in sorted rows, that of the next one too.
+            let mut last = [None; 2];
+            for row in 0..edges.len() {
+                let of_row = of_rows.of(row)?;
+                let mut nodes = [None; 2];
+                for (end, keys) in edges.ends().into_iter().enumerate() {
+                    let named = (of_row[end], keys.key(row));
+                    nodes[end] = match last[end] {
+                        Some((before, node)) if before == named => node,
+                        _ => self.dictionary[named.0].node_of_member(named.1)?,
+                    };
+                    last[end] = Some((named, nodes[end]));
+                }
+                if let [Some(u), Some(v)] = nodes {
+                    let pair = u64::from(u) << 32 | u64::from(v);
+                    rows.push((pair, T::payload(edges, row, at + widen(row))));
+                }
+            }
+            return Ok(rows);
+        }
+        // The first and the last are the only one, or the two of the ends.
+        let [sources, targets] = [
+            &self.dictionary[0],
+            &self.dictionary[self.dictionary.len() - 1],
+        ];
         map_rows(
             edges,
             looked_up,
@@ -1198,6 +1328,7 @@ mod tests {
                     target: ends[1],
                     weight: None,
                     time: None,
+                    types: None,
                     passed: Passed::default(),
                 };
                 let node = |_, key: Key<'_>| {

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{Budget, FileBytes, InsufficientBudget, MemoryAccountant};
 use everygraph_ingest::build::{
-    BuildPhase, Cut, Identifiers, MappedRows, Progress, Resources, Transposition,
+    BuildPhase, Cut, Identifiers, MAX_TYPES, MappedRows, Progress, Resources, Transposition,
 };
 
 use super::{BuildPlan, INGEST, claim};
@@ -27,12 +27,12 @@ pub struct Checkpoint<'a> {
     /// The build's own budget.
     budget: &'a Budget,
     progress: &'a dyn Progress,
-    /// The plans made of the identifiers, in order, for each set of the dictionary: of two
-    /// types of node there are two, made one after the other. The first of a set is of what the
+    /// The plans made of the identifiers, in order, for each set of the dictionary: there is one
+    /// for each type of node, made one after the other. The first of a set is of what the
     /// read found. One follows a refusal when a single thread then counted them exactly; one
     /// follows a plan that fits when the build then failed on its budget, with figures that hold
     /// whatever the identifiers are, for the first rests on their hashes.
-    identified: [[OnceLock<BuildPlan>; 3]; 2],
+    identified: [[OnceLock<Box<BuildPlan>>; 3]; MAX_TYPES],
     counted: OnceLock<BuildPlan>,
     transposed: OnceLock<BuildPlan>,
     /// The peak of `budget` when the build reached its last cut.
@@ -48,7 +48,7 @@ impl<'a> Checkpoint<'a> {
             plan,
             budget,
             progress,
-            identified: Default::default(),
+            identified: std::array::from_fn(|_| Default::default()),
             counted: OnceLock::new(),
             transposed: OnceLock::new(),
             at_cut: AtomicU64::new(0),
@@ -81,6 +81,7 @@ impl<'a> Checkpoint<'a> {
             .flatten()
             .rev()
             .find_map(OnceLock::get)
+            .map(Box::as_ref)
     }
 
     /// Whether the build was planned again with what holds whatever its identifiers,
@@ -180,7 +181,7 @@ impl Progress for Checkpoint<'_> {
         let made = first.get().is_some();
         let next = of_set.iter().find(|plan| plan.get().is_none());
         let identified = next.unwrap_or(last);
-        let identified = identified.get_or_init(|| self.last().identified(read));
+        let identified = identified.get_or_init(|| Box::new(self.last().identified(read)));
         debug_assert!(
             made || identified.threads != read.threads()
                 || self.budget.limit().saturating_sub(read.available())

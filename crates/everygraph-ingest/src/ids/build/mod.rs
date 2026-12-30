@@ -237,10 +237,11 @@ pub trait KeySource: Sync {
     }
 
     /// Calls `f` with the identifiers of chunk `chunk`, batch after batch in input order: the
-    /// columns of consecutive rows, of one length, and the position of the first key. The keys
-    /// of a row have the next positions, then those of the next row. Of columns that are coded
-    /// ([`Keys::Coded`]), each has one dictionary in a chunk, and the source holds in its memory
-    /// a bit for each value of these, for what `f` keeps of them.
+    /// columns of consecutive rows, of one length but for one with no key in these rows, and the
+    /// position of the first key. The keys of a row have the next positions, then those of the
+    /// next row. Of columns that are coded ([`Keys::Coded`]), each has one dictionary in a chunk,
+    /// and the source holds in its memory a bit for each value of these, for what `f` keeps of
+    /// them.
     ///
     /// It must not use [`everygraph_core::par`] itself: the chunk is already one task
     /// of a parallel loop that holds a [`Worker`] while it runs, and a nested parallel
@@ -608,8 +609,10 @@ fn detect_from(source: &dyn KeySource) -> Result<(KeyKind, bool, Lowercase), Dic
     let mut dense = true;
     for chunk in 0..source.chunks() {
         let r = source.read_chunk(chunk, &mut |_, columns| {
-            for row in 0..columns.first().map_or(0, |keys| keys.len()) {
-                for (at, keys) in columns.iter().enumerate() {
+            let rows = columns.iter().map(|keys| keys.len()).max().unwrap_or(0);
+            for row in 0..rows {
+                let with_key = |(_, keys): &(usize, &Keys<'_>)| row < keys.len();
+                for (at, keys) in columns.iter().enumerate().filter(with_key) {
                     if detector.is_full() {
                         return Err(DictionaryError::NotDense);
                     }

@@ -357,7 +357,7 @@ pub(super) fn report_json(r: &Report) -> Map<String, Value> {
         "rows": r.rows, "rejected": r.rejected, "dropped_self_loops": r.dropped_self_loops,
         "dropped_duplicates": r.dropped_duplicates, "merged": r.merged, "edges": r.edges,
         "self_loops": r.self_loops, "repeated": r.repeated, "pairs": r.pairs,
-        "nodes": r.nodes, "sources": r.sources, "isolates": r.isolates, "entries": r.entries, "events": r.events,
+        "nodes": r.nodes, "types": r.types, "isolates": r.isolates, "entries": r.entries, "events": r.events,
         "events_bytes": r.events_bytes, "multiplicity_max": r.multiplicity_max,
         "in_adjacency": r.in_adjacency, "regime": regime, "buckets": r.buckets,
         "spilled_bytes": r.spilled_bytes, "remarks": remarks_json(&r.remarks),
@@ -401,7 +401,13 @@ pub(super) fn report_of(d: &Map<String, Value>) -> Report {
         repeated: n("repeated"),
         pairs: n("pairs"),
         nodes: n("nodes"),
-        sources: d.get("sources").and_then(Value::as_u64),
+        types: (d
+            .get("types")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten())
+        .filter_map(|of| Some((of[0].as_str()?.to_owned(), of[1].as_u64()?)))
+        .collect(),
         isolates: n("isolates"),
         entries: n("entries"),
         events: n("events"),

@@ -172,7 +172,8 @@ fn the_document_of_a_build_says_what_was_understood_of_its_text() {
         let (doc, parameters) = detected(text, &asked(unit));
         let note = "007 starts with a zero: as an integer it would be 7";
         assert_eq!(doc["ids"]["note"], note, "{doc}");
-        let nodes = serde_json::json!({"types": null, "columns": ["user", "film"]});
+        let nodes = serde_json::json!(
+            {"types": null, "types_from": null, "columns": ["user", "film"]});
         assert_eq!(doc["nodes"], nodes);
         assert_eq!(doc["edges"]["directed_from"], "comment", "{doc}");
         let columns = serde_json::json!([
@@ -196,6 +197,23 @@ fn the_document_of_a_build_says_what_was_understood_of_its_text() {
     assert!(doc["ids"]["note"].is_null() && doc["comments"]["first"].is_null());
     let (doc, _) = detected("from,to\n1,2\n", &TextOptions::default());
     assert!(doc["nodes"].is_null() && doc["edges"]["directed_from"] == "column names");
+
+    // Columns that give the types of the ends.
+    let text = "to_type,to,from_type,from\nuser,1,film,1\n";
+    let (doc, parameters) = detected(text, &TextOptions::default());
+    let nodes = serde_json::json!(
+        {"types": null, "types_from": ["from_type", "to_type"], "columns": ["from", "to"]});
+    assert_eq!(doc["nodes"], nodes);
+    let types = [
+        column("from_type", "source_type"),
+        column("to_type", "target_type"),
+    ];
+    let columns = doc["columns"].as_array().unwrap();
+    assert!(types.iter().all(|of| columns.contains(of)), "{doc}");
+    assert_eq!(
+        [&parameters["source_type"], &parameters["target_type"]],
+        ["from_type", "to_type"]
+    );
 }
 
 /// The largest stage of the plan document `doc` at its least: its holders' least added up.

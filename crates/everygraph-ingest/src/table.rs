@@ -40,6 +40,8 @@ pub struct Columns {
     pub kinds: [Option<KeyKind>; 2],
     /// The types of node of the source and of the target, where they are two.
     pub node_types: Option<[String; 2]>,
+    /// The columns that give the types of node of the source and of the target of each row.
+    pub types: Option<[Column; 2]>,
     /// The source.
     pub source: Column,
     /// The target.
@@ -74,6 +76,7 @@ impl From<&Layout> for Columns {
             ids: layout.ids.each_ref().map(|ids| ids.read),
             kinds: [0, 1].map(|end| layout.keeps_text(end).then_some(KeyKind::Bytes)),
             node_types: layout.node_types.as_ref().map(|types| types.names.clone()),
+            types: layout.types.map(|types| types.map(column)),
             source: column(layout.source),
             target: column(layout.target),
             weight: layout.weight.map(column),
@@ -103,6 +106,9 @@ pub struct Edges<'a> {
     pub weight: Option<&'a [f64]>,
     /// The times, when the table has them, in the unit that [`Times`] says.
     pub time: Option<&'a [i64]>,
+    /// The names of the types of node of the source and of the target, when the table has columns
+    /// of them: each a [name](crate::ids::is_type_name).
+    pub types: Option<[Keys<'a>; 2]>,
     /// What reading them went over.
     pub passed: Passed,
 }
@@ -125,9 +131,17 @@ impl<'a> Edges<'a> {
             source: self.source.of(rows.clone()),
             target: self.target.of(rows.clone()),
             weight: self.weight.map(|weights: &'a [f64]| &weights[rows.clone()]),
-            time: self.time.map(|times: &'a [i64]| &times[rows]),
+            time: self.time.map(|times: &'a [i64]| &times[rows.clone()]),
+            types: self
+                .types
+                .map(|types| types.map(|names| names.of(rows.clone()))),
             passed: self.passed,
         }
+    }
+
+    /// The identifiers of the source and of the target.
+    pub(crate) fn ends(&self) -> [Keys<'a>; 2] {
+        [self.source, self.target]
     }
 
     /// Number of rows.

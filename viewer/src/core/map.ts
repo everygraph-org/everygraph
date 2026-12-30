@@ -364,7 +364,6 @@ class DrawnMap implements MapHandle {
   }
 
   set({ camera, goal, pointer, isFocus = false, selection, links, colour, notice }: Change, how: "step" | "move"): void {
-    if (how === "step") this.#begun++;
     const { limits } = this;
     const before = this.#state;
     if (camera !== undefined) {
@@ -408,8 +407,12 @@ class DrawnMap implements MapHandle {
       this.#scene = null;
     }
     if (notice !== undefined && notice !== before.notice) this.#state = { ...this.#state, notice };
+    // What changes nothing is no step: what is still read for a link may come after it.
     if (this.#state === before) return;
-    if (how === "step") for (const listener of [...this.#steps]) listener(before);
+    if (how === "step") {
+      this.#begun++;
+      for (const listener of [...this.#steps]) listener(before);
+    }
     this.#draw();
   }
 
