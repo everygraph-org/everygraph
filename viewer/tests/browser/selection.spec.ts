@@ -669,24 +669,38 @@ test("the caption counts the weak splits when it knows all of them, and no part 
   expect([...new Set(counts)]).toEqual([CAPTION.weak(5)]);
 });
 
-test("what one leaves is not waited for: a group or a node under the pointer, or selected, whose answer never comes", async ({ viewer, server }) => {
-  const map = await graphFile(WHEEL);
-  const things = [{ kind: "region", id: 1 }, { kind: "region", id: 40 }, { kind: "node", id: 90 }] as const;
-  for (const entity of things) {
-    for (const [what, there, gone] of [
-      ["pointer", { pointer: entity }, { pointer: null }], ["selection", { selection: [{ kind: "point", value: entity, join: "or" }] }, { selection: [] }],
-    ] as const) {
+/** Each node of a region with each other one: their lists are in several reads, and no line of the picture needs them while the region is so small. */
+const DENSE: Graph = {
+  nodes: 64, maxZoom: 6,
+  regions: [{ parent: 0, x: 0.3, y: 0.5, r: 0.008, from: 0, to: 60 }, { parent: 0, x: 0.7, y: 0.5, r: 0.2, from: 60, to: 64 }],
+  links: Array.from({ length: 60 }, (_, a) => Array.from({ length: a }, (_, b) => [b, a] as const)).flat(),
+  place: (node) => (node < 60 ? [0.3 + 0.006 * Math.cos(node), 0.5 + 0.006 * Math.sin(node)] : [0.7 + 0.1 * Math.cos(node), 0.5 + 0.1 * Math.sin(node)]),
+};
+for (const [entity, graph] of [[{ kind: "region", id: 1 }, WHEEL], [{ kind: "region", id: 40 }, WHEEL], [{ kind: "node", id: 30 }, DENSE]] as const) {
+  test(`what one leaves is not waited for, whatever of it never comes: ${entity.kind} ${entity.id}`, async ({ viewer, server }) => {
+    const map = await graphFile(graph);
+    /** Whether something of it was asked for after so many answers; then it is left. */
+    const isLeft = async (answered: number, there: Partial<ViewState>, gone: Partial<ViewState>): Promise<boolean> => {
       answersWith(server, map);
       await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
       const before = await text(viewer, ".caption");
-      server.answer = () => {};
+      const isHeld = new Promise<boolean>((resolve) => {
+        server.answer = (request, response) => (answered-- > 0 ? answerRange(request, response, map) : resolve(true));
+      });
       await viewer.evaluate((state) => window.map.set(state, "move"), there);
-      await expect.poll(() => text(viewer, ".caption"), `${what}, ${entity.kind}`).toContain(CAPTION.loading);
+      if (!await Promise.race([isHeld, atRest(viewer).then(() => false)])) return false;
+      await expect.poll(() => text(viewer, ".caption")).toContain(CAPTION.loading);
       await viewer.evaluate((state) => window.map.set(state, "move"), gone);
-      await expect.soft.poll(() => text(viewer, ".caption"), { message: `${what}, ${entity.kind}`, timeout: 5000 }).toBe(before);
-    }
-  }
-});
+      await expect.poll(() => text(viewer, ".caption")).toBe(before);
+      return true;
+    };
+    expect(await isLeft(0, { selection: [{ kind: "point", value: entity, join: "or" }] }, { selection: [] })).toBe(true);
+    // An answer can ask for another: each time one more comes, until all of them do.
+    let answered = 0;
+    while (await test.step(`${answered} answers`, () => isLeft(answered, { pointer: entity }, { pointer: null }))) answered++;
+    expect(answered).toBeGreaterThan(0);
+  });
+}
 
 test("what is no longer asked for is not waited for: the caption says that it loads no more, though no answer ever comes", async ({ viewer, server }) => {
   const map = await graphFile(WHEEL);
