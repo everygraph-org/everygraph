@@ -1135,3 +1135,41 @@ fn each_stage_holds_what_the_plan_says() {
         }
     }
 }
+
+/// The tiles and what they hold stay within any room, which they are cut to, and the map is the
+/// same: here one that the plan gives only to the tiles of far more nodes. The first tree has the
+/// most tiles for a node, and in the second a tile holds the most.
+#[test]
+fn the_tiles_stay_within_their_room() {
+    let n = 4_100;
+    for (leaf, partition) in [(1, None), (n, Some((0..n).map(|v| v / 400).collect()))] {
+        let graph = Graph::new(n, false, &random(n, 3 * n, 11));
+        let m = Mapped::new(graph, partition, &MapOptions { leaf, ..small() });
+        let made = |room: Option<u64>| {
+            let ledger = Arc::new(Stages::default());
+            let map = m.asked(&[1], |request| {
+                let memory = Memory::new(ledger.clone());
+                let mut plan = Plan::new(request, &memory, 3).unwrap();
+                let mut tiles = plan.stages.iter_mut().filter(|stage| stage.name == "tiles");
+                let part = &mut tiles.next().unwrap().part;
+                *part = room.unwrap_or(*part);
+                let mut sink = Mem::new(Vec::new());
+                build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
+                sink.into_inner()
+            });
+            (map, ledger.peaks()[6][2])
+        };
+        let (whole, all) = made(None);
+        for room in [1 << 13, 1 << 14] {
+            let (map, held) = made(Some(room));
+            assert!(
+                map == whole,
+                "{room} bytes for the tiles of a leaf of {leaf}"
+            );
+            assert!(
+                held <= room && room < all,
+                "{held} of {room} bytes, or {all}"
+            );
+        }
+    }
+}
