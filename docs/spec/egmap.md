@@ -1686,12 +1686,21 @@ gives. The place of a name in the table is `before` and its place in the page.
   found are nodes whose identifiers begin alike. A reader says that, and never that one of them is
   the node.
 - **`T:rest`, where `T` is a type of node:** beside the names of that text, those of `rest` whose
-  ids are of the type (§ 2.2), which are together in the names of `rest`.
+  ids are of the type (§ 2.2), which are together in the names of `rest`. Where `rest`, cut, is the
+  text, cut, both find the same names: a reader gives and counts each name once.
 - **Other spellings.** The order is that of the bytes, so `roma` and `Roma` are apart. A reader
-  that finds fewer names than it has room for asks again for the text in lower case, in upper case,
-  and with only its first letter in upper case, all in Unicode's composed form (NFC), and shows what
-  these find after the exact ones, each as it is written. Hexadecimal identifiers and UUIDs are
-  in lower case (`eg-ids.md` § 3).
+  looks also for the text as it is, in lower case, in upper case, and with only its first letter in
+  upper case, each of the four in Unicode's composed form (NFC) after the change of case, which can
+  take a letter and its accents apart. What they find comes after the names of the text as it is
+  written, each name once, and is in the total. Hexadecimal identifiers and UUIDs are in lower case
+  (`eg-ids.md` § 3).
+
+**The requests.** Where the names of a text start is one page a level, and the root is common to all
+look-ups. Where they end can be in the next page, or further for a text of few letters, and each
+other spelling can be in pages of its own: each of these is at most one more request for each level
+under the root. None depends on another, so a reader asks for them together, and waits for a server
+once a level. A page of names that is needed beside these, for a list of hits that goes past the end
+of a page, is one more.
 
 **What a look-up checks.** It trusts no page, and refuses the item with the page when: an integer or
 a text ends past the page, a byte after the content is not 0, or `more` is above 1; a `shared` is
@@ -1701,16 +1710,21 @@ follow do not add up to `bytes`, so that one wrong length is an error and never 
 of another; the names are not in strictly increasing order, or the bounds decrease; an id is not
 below `nodes`; the pages below lie outside the chunks of their array; or a page is not what the page
 above says of it: `before`, the number of its names, and that its texts are above the bound of the
-page before it and not above its own, where a text that goes on may be equal to both.
+page before it and not above its own, where a text that goes on may be equal to both. The bound of a
+page of the index is also that of the last page below it. And three things are true together of a
+page below, or none of them: it is the last one of its array, it ends where the chunks of the array
+end, and the last of the `nodes` names is in it or below it.
 
 A look-up sees only the pages that it reads. In a file made with a wrong table it can miss a name
-that a bound hides, or give a name the node of another: a viewer has the node's own name in the tile
-to which it then goes.
+that a bound hides or that stands in a page which no other page names, or a name of the same text on
+the next page where `more` is wrong; or it can give a name the node of another: a viewer has the
+node's own name in the tile to which it then goes.
 
 **The whole-file check** makes these checks of every page, and refuses a map where, besides:
 
 - the pages of a level do not say of all the pages below them, one after the other, the places
   that the chunk index has;
+- a bound is the first text of the page after it, where `more` is 0;
 - a node has no name or two, or `more` is wrong;
 - a tile gives a node a name that is not its text, cut as § 3.3 says. This is compared by a sum of
   hashes, as the links are (§ 5.3).

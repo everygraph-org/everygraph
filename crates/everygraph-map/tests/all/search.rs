@@ -177,6 +177,20 @@ fn a_cut_identifier_is_never_said_to_be_the_one() {
     }
 }
 
+/// A text and what follows a type in it can be one as far as the search has them: each name is
+/// found once.
+#[test]
+fn a_text_that_is_the_same_after_its_type_finds_each_name_once() {
+    let (_, file) = fixtures().into_iter().find(|f| f.0 == "alike").unwrap();
+    let reader = open(file).unwrap();
+    let mut search = reader.search().unwrap();
+    let text = "a:".repeat(800);
+    assert_eq!(search.exact(&text).unwrap(), [1..3, 0..0]);
+    // The first name is `a`, and those of the text are of the nodes 0 and 2, which is an `A`.
+    assert_eq!(search.exact(&format!("A:{text}")).unwrap(), [0..0, 2..3]);
+    assert_eq!(search.exact("a:a").unwrap(), [1..1, 0..1]);
+}
+
 /// The borders of the pages where a bound is hardest: each text is all of the next one but its last
 /// letter, and thousands of nodes have one beginning, over several pages.
 #[test]
@@ -429,7 +443,8 @@ fn types_that_do_not_fit_are_refused_or_left_out() {
 
 /// A look-up refuses each page that breaks a rule, and never gives another name or another node. It
 /// does not see what only the check of the whole file does: a node in the place of another, the name
-/// of a node in a tile, and the number of a page, which it finds by its place.
+/// of a node in a tile, a bound that is the name after it, which hides that name, a page that no
+/// other names, and the number of a page, which it finds by its place.
 #[test]
 fn a_look_up_refuses_a_wrong_page_and_shifts_no_name() {
     let good = in_order(&titles());
@@ -457,7 +472,7 @@ fn a_look_up_refuses_a_wrong_page_and_shifts_no_name() {
             Err(e) => panic!("{name}: {e}"),
             Ok(_) => unseen.push(name.trim_start_matches("whole-search-").to_owned()),
         }
-        if ["node-twice", "name-of-another"]
+        if ["node-twice", "name-of-another", "bound-is-a-name"]
             .iter()
             .any(|own| name.ends_with(own))
         {
@@ -475,7 +490,14 @@ fn a_look_up_refuses_a_wrong_page_and_shifts_no_name() {
         }
     }
     unseen.sort_unstable();
-    assert_eq!(unseen, ["index-child", "name-of-another", "node-twice"]);
+    let of_the_file = [
+        "index-bound-is-a-name",
+        "index-child",
+        "name-of-another",
+        "node-twice",
+        "unnamed-between",
+    ];
+    assert_eq!(unseen, of_the_file);
     assert!(refused >= 30, "{refused}");
 }
 

@@ -13,7 +13,7 @@ use super::read::MapReader;
 use super::sections::Section;
 use super::write::MapInfo;
 use super::{EgmapError, Element, gzip, malformed};
-use page::{Head, Of, bad, open, stepped, text};
+use page::{Head, Of, bad, open, stepped};
 
 /// The most bytes of a text that is a whole identifier; and of any text, which ends with the
 /// character that passes them.
@@ -128,10 +128,8 @@ impl Told {
 
     /// Whether `text` is past the bound of the page before it, as the first name of a page is
     /// where the last one of that page does not go on.
-    pub(super) fn starts_past(&self, text: &str) -> bool {
-        self.above
-            .as_ref()
-            .is_none_or(|above| above[..] < *text.as_bytes())
+    pub(super) fn starts_past(&self, text: &[u8]) -> bool {
+        self.above.as_ref().is_none_or(|above| above[..] < *text)
     }
 
     fn starts_after(&self, text: &[u8]) -> bool {
@@ -139,13 +137,14 @@ impl Told {
     }
 }
 
-/// Calls `f` with each name of a page of a map of `nodes` nodes, of which the index says `told`.
+/// Calls `f` with each name of a page of a map of `nodes` nodes, of which the index says `told`: its
+/// text, which is UTF-8, and its node.
 /// Gives whether its last text goes on. What `f` has seen is right only if this has no error.
 pub(super) fn each_name(
     page: &[u8],
     told: &Told,
     nodes: u64,
-    mut f: impl FnMut(&str, u32) -> Result<(), EgmapError>,
+    mut f: impl FnMut(&[u8], u32) -> Result<(), EgmapError>,
 ) -> Result<bool, EgmapError> {
     let (head, mut rows) = open(page, true)?;
     told.has(&head, head.count)?;
@@ -162,7 +161,8 @@ pub(super) fn each_name(
             return Err(bad("the names are not in order"));
         }
         first = false;
-        f(text(&rows.text)?, node)?;
+        rows.check_text()?;
+        f(&rows.text, node)?;
     }
     let more = head.of == Of::Names { more: true };
     let ends = told.end() == nodes;
@@ -183,10 +183,11 @@ pub(super) fn each_name(
 }
 
 /// Calls `f` with what a page of the index says of each page below it, which are of `below`; `told`
-/// is what is known of the page itself.
+/// is what is known of the page itself, in a map of `nodes` nodes.
 pub(super) fn each_page(
     page: &[u8],
     told: &Told,
+    nodes: u64,
     below: &Section,
     mut f: impl FnMut(&Told) -> Result<(), EgmapError>,
 ) -> Result<(), EgmapError> {
@@ -237,7 +238,9 @@ pub(super) fn each_page(
         f(&each)?;
     }
     told.has(&head, names)?;
-    if (last == below.chunks()) != (each.place.end == chunks_end) {
+    // The last page below it is the last of its array, ends where that does, and has the last name.
+    let ends = last == below.chunks();
+    if [each.place.end == chunks_end, told.end() == nodes] != [ends; 2] {
         return Err(missing());
     }
     if told.bound.is_some() && told.bound != each.bound {
@@ -312,23 +315,26 @@ impl<S: ByteSource> Search<'_, S> {
     /// where it is `T:rest`, with a type of node `T`, those of `rest` that have this type.
     ///
     /// More than one node can have a text: nodes of several types, and those whose identifiers
-    /// have more than 1,024 bytes and begin alike ([`NodeName::is_whole`]).
+    /// have more than 1,024 bytes and begin alike ([`NodeName::is_whole`]). No name is in both:
+    /// where `rest` begins as the text does, up to there, its names are those of the text.
     ///
     /// # Errors
     ///
     /// [`EgmapError::Malformed`] for a page that breaks a rule, [`EgmapError::Read`] if the
     /// source fails.
     pub fn exact(&mut self, text: &str) -> Result<[Range<u64>; 2], EgmapError> {
-        let all = self.equal(cut(text))?;
-        let typed = text.split_once(':');
+        let text = (text, cut(text));
+        let all = self.equal(text.1)?;
+        let typed = text.0.split_once(':');
         let typed = typed.and_then(|(name, rest)| {
             let nodes = self.map.metadata().nodes_of(name)?;
-            Some((nodes, rest))
+            Some((nodes, cut(rest)))
         });
+        let typed = typed.filter(|(_, rest)| *rest != text.1);
         let of_type = match typed {
             None => 0..0,
             Some((nodes, rest)) => {
-                let named = self.equal(cut(rest))?;
+                let named = self.equal(rest)?;
                 let first = self.first_node(named.clone(), nodes.start)?;
                 first..self.first_node(first..named.end, nodes.end)?
             }
@@ -370,7 +376,7 @@ impl<S: ByteSource> Search<'_, S> {
             let mut place = told.before;
             each_name(&page, &told, self.map.info().nodes, |text, node| {
                 if (next..places.end).contains(&place) {
-                    let text = text.to_owned();
+                    let text = page::text(text)?.to_owned();
                     found.push(NodeName { text, node });
                 }
                 place += 1;
@@ -390,8 +396,8 @@ impl<S: ByteSource> Search<'_, S> {
         };
         let (mut below, mut equal) = (0, 0);
         let more = each_name(&page, &told, self.map.info().nodes, |own, _| {
-            below += u64::from(own < text);
-            equal += u64::from(own == text);
+            below += u64::from(own < text.as_bytes());
+            equal += u64::from(own == text.as_bytes());
             Ok(())
         })?;
         let (first, end) = (told.before + below, told.end());
@@ -411,7 +417,7 @@ impl<S: ByteSource> Search<'_, S> {
         };
         let mut below = 0;
         each_name(&page, &told, nodes, |own, _| {
-            below += u64::from(own.as_bytes() < text);
+            below += u64::from(own < text);
             Ok(())
         })?;
         self.keep(0, told.place.start, page);
@@ -421,13 +427,24 @@ impl<S: ByteSource> Search<'_, S> {
     /// The first of `places`, whose names have one text, where the node is not below `node`.
     fn first_node(&mut self, places: Range<u64>, node: u64) -> Result<u64, EgmapError> {
         let (mut from, mut end) = (places.start, places.end);
-        while from < end {
-            let middle = u64::midpoint(from, end);
-            let name = self.names(middle..middle + 1)?;
-            if name.first().is_some_and(|n| u64::from(n.node) < node) {
-                from = middle + 1;
+        while from < end
+            && let Some((page, told)) = self.find(&Key::Place(u64::midpoint(from, end)))?
+        {
+            // All of them that are in this page, at once.
+            let own = from.max(told.before)..end.min(told.end());
+            let (mut place, mut below) = (told.before, 0);
+            each_name(&page, &told, self.map.info().nodes, |_, of| {
+                below += u64::from(own.contains(&place) && u64::from(of) < node);
+                place += 1;
+                Ok(())
+            })?;
+            self.keep(0, told.place.start, page);
+            if below == own.end - own.start {
+                from = own.end;
+            } else if below > 0 {
+                return Ok(own.start + below);
             } else {
-                end = middle;
+                end = own.start;
             }
         }
         Ok(from)
@@ -439,12 +456,18 @@ impl<S: ByteSource> Search<'_, S> {
         for k in (1..self.levels.len()).rev() {
             let page = self.page(k, &told)?;
             let mut found = None;
-            each_page(&page, &told, self.levels[k - 1], |page| {
-                if found.is_none() && key.is_in(page) {
-                    found = Some(page.clone());
-                }
-                Ok(())
-            })?;
+            each_page(
+                &page,
+                &told,
+                self.map.info().nodes,
+                self.levels[k - 1],
+                |page| {
+                    if found.is_none() && key.is_in(page) {
+                        found = Some(page.clone());
+                    }
+                    Ok(())
+                },
+            )?;
             self.keep(k, told.place.start, page);
             match found {
                 Some(page) => told = page,
@@ -485,10 +508,8 @@ pub(crate) fn pages(names: u64, bytes: u64, longest: usize) -> [u64; 2] {
     [first, all]
 }
 
-/// The most bytes in the file of `pages` pages of all levels, with `bytes` and `longest` as for
-/// [`pages`].
-pub(crate) fn file_bytes(bytes: u64, pages: u64, longest: usize) -> u64 {
-    // The first text again, a bound above it, and what is empty.
-    let all = bytes + 3 * pages * widen(page::room(longest));
-    gzip::bound(all, pages) + widen(size_of::<u64>()) * (pages + widen(LEVELS))
+/// The most bytes in the file of `pages` pages of all levels, with their chunk indexes: what the
+/// bound of the compressed bytes has to spare for each page is more than its places there.
+pub(crate) fn file_bytes(pages: u64) -> u64 {
+    gzip::bound(pages * u64::from(PAGE), pages)
 }

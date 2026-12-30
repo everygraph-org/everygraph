@@ -99,7 +99,8 @@ def tried(item):
 
 
 # What is wrong with a search and no look-up sees, as `UNSEEN` of `viewer/tests/unit/agrees.ts`.
-UNSEEN = re.compile(r"a node is twice in search\.0|a page of search\.\*: it is not about the pages below it|array search\.\d+: the chunk")
+UNSEEN = re.compile(r"a node is twice in search\.0|array search\.\d+: the chunk|"
+                    r"a page of search\.\*: (?:it is not about the pages below it|a bound is not between|whether its last text goes on)")
 
 
 def by_item(rust_reader, maps, said):

@@ -7,6 +7,7 @@ use everygraph_core::{ByteSource, NodeArray, usize_of};
 
 use super::super::names;
 use super::super::read::MapReader;
+use super::super::search::page::text;
 use super::super::search::{Search, Told, each_name, each_page};
 use super::super::{EgmapError, malformed};
 use super::tiles::name_digest;
@@ -22,18 +23,18 @@ struct Names<'d> {
     /// 1 for a node that has its name.
     named: &'d mut NodeArray<u64>,
     /// The last name of the page before, and whether that says that it goes on.
-    last: String,
+    last: Vec<u8>,
     more: bool,
 }
 
 impl Names<'_> {
-    fn take(&mut self, name: &str, node: u32) -> Result<(), EgmapError> {
+    fn take(&mut self, name: &[u8], node: u32) -> Result<(), EgmapError> {
         let v = usize_of(node);
         if std::mem::replace(&mut self.named[v], 1) == 1 {
             return Err(malformed(format!("node {node} is twice in search.0")));
         }
         if self.bits.get(self.position[v].into()) {
-            let mut name = name.to_owned();
+            let mut name = text(name)?.to_owned();
             names::cut(&mut name);
             self.drawn = self.drawn.wrapping_sub(name_digest(node, &name));
         }
@@ -55,7 +56,7 @@ impl<S: ByteSource> MapReader<S> {
             bits: &dense.bits,
             position: &dense.position,
             named: &mut dense.prints,
-            last: String::new(),
+            last: Vec::new(),
             more: false,
         };
         let top = search.levels() - 1;
@@ -89,7 +90,7 @@ impl<S: ByteSource> MapReader<S> {
         next[k] += 1;
         let page = self.chunk_at(section, told.number, told.place.clone())?;
         let Some(below) = k.checked_sub(1) else {
-            let (nodes, mut first, mut last) = (self.info().nodes, true, String::new());
+            let (nodes, mut first, mut last) = (self.info().nodes, true, Vec::new());
             let more = each_name(&page, told, nodes, |name, node| {
                 if first && (told.number > 0 && name == names.last) != names.more {
                     return Err(malformed(
@@ -103,14 +104,18 @@ impl<S: ByteSource> MapReader<S> {
                 }
                 first = false;
                 last.clear();
-                last.push_str(name);
+                last.extend_from_slice(name);
                 names.take(name, node)
             })?;
             (names.last, names.more) = (last, more);
             return Ok(());
         };
-        each_page(&page, told, search.level(below), |told| {
-            self.check_pages(search, below, told, next, names)
-        })
+        each_page(
+            &page,
+            told,
+            self.info().nodes,
+            search.level(below),
+            |told| self.check_pages(search, below, told, next, names),
+        )
     }
 }

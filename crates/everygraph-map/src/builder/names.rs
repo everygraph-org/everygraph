@@ -10,11 +10,10 @@
 
 use std::cmp::Ordering;
 use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use everygraph_core::{
-    ByteSink, Memory, MemoryError, MemoryKind, NodeArray, Rounding, SegVec, index, leb128, par,
-    usize_of, widen,
+    ByteSink, Memory, MemoryError, NodeArray, Rounding, SegVec, index, leb128, par, usize_of, widen,
 };
 
 use super::frame::id;
@@ -54,23 +53,24 @@ pub(super) struct Names {
     texts: usize,
 }
 
-/// How many names have each length, and which bytes are in one.
+/// How many names have each length, and which bytes are in one. A task has its own on its stack.
 struct Lengths {
-    names: Vec<u64>,
-    has: Vec<bool>,
+    names: [u64; LONGEST + 1],
+    has: [bool; 1 << 8],
 }
 
 impl Lengths {
     fn none() -> Self {
         Self {
-            names: std::iter::repeat_n(0, LONGEST + 1).collect(),
-            has: std::iter::repeat_n(false, 1 << 8).collect(),
+            names: [0; LONGEST + 1],
+            has: [false; 1 << 8],
         }
     }
 
     fn of(names: &Name<'_>, stop: &Stop<'_>, nodes: usize) -> Result<Self, BuildError> {
         let grain = NonZeroUsize::new(nodes.div_ceil(RANGES).max(NODES));
         let grain = grain.unwrap_or(NonZeroUsize::MIN);
+        let all = Mutex::new(Self::none());
         let parts = par::map_ranges(nodes, grain, |range| {
             go_on(stop)?;
             let (mut own, mut name) = (Self::none(), String::new());
@@ -81,18 +81,14 @@ impl Lengths {
                 own.names[text.len()] += 1;
                 text.bytes().for_each(|b| own.has[usize::from(b)] = true);
             }
-            Ok::<_, BuildError>(own)
+            let mut all = locked(&all);
+            let names = all.names.iter_mut().zip(own.names);
+            names.for_each(|(a, b)| *a += b);
+            all.has.iter_mut().zip(own.has).for_each(|(a, b)| *a |= b);
+            Ok::<_, BuildError>(())
         });
-        let mut all = Self::none();
-        for part in parts {
-            let part = part?;
-            all.names
-                .iter_mut()
-                .zip(part.names)
-                .for_each(|(a, b)| *a += b);
-            all.has.iter_mut().zip(part.has).for_each(|(a, b)| *a |= b);
-        }
-        Ok(all)
+        parts.into_iter().collect::<Result<(), _>>()?;
+        Ok(all.into_inner().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The sum of `f` of the length of each name.
@@ -168,39 +164,49 @@ impl Names {
     /// The bytes of the arrays in the file, at most.
     pub(super) fn file_bytes(&self) -> u64 {
         let [_, all] = self.most_pages();
-        search::file_bytes(self.pages, all, self.longest)
+        search::file_bytes(all)
     }
 
     /// The bytes of the runs in memory, and what it holds at most on `workers` threads beside them,
-    /// and with them in the scratch space.
+    /// and with them in the scratch space. The list of the runs, and a page with its parts, are in
+    /// the room that every stage has for a thread: of 10^12 bytes of names there are a few thousand
+    /// runs.
     pub(super) fn bytes(&self, workers: u64, rounding: Rounding) -> [u64; 3] {
-        let nodes = widen(self.nodes.div_ceil(self.tasks));
-        let at_once = workers.min(widen(self.tasks));
-        let texts = widen(self.texts);
-        let gathered = at_once * (ENTRY * nodes + texts);
-        let coded = at_once * (texts + widen(CODED - LENGTH) * nodes);
         let runs = widen(self.most_runs());
-        let [first, all] = self.most_pages();
-        let bounds = all * widen(Bounds::RECORD + self.longest) + (3 << BOUNDS_BITS);
-        // Beside the room for an array that every stage has: that of a level is in other chunks, and
-        // the index of the level below it is there too.
-        let written = |pages| array_bytes(pages * u64::from(PAGE), 1, PAGE);
-        let level = written(first) - array_bytes(0, 4, chunk(Element::U32));
-        let index = written(first) - written(0) + (64 << 3);
-        let merged = runs * widen(size_of::<Cursor>()) + bounds + level + index;
-        let buffers = runs * widen(BUFFER);
+        // Every stage has room for an array.
+        let array = array_bytes(0, 4, chunk(Element::U32));
+        let [held, spilled] = [false, true].map(|spills| {
+            let merged = self.merged(spills).iter().sum::<u64>();
+            self.sorted(workers, spills).max(merged - array)
+        });
         [
             self.runs + rounding.most_of(runs, self.runs),
-            gathered.max(merged) + self.beside(),
-            (gathered + coded).max(buffers + merged)
-                + rounding.most_of(runs, buffers)
-                + self.beside(),
+            held,
+            spilled + rounding.most_of(runs, runs * widen(BUFFER)),
         ]
     }
 
-    /// What has no array: the list of the runs, their order, and a page with the parts of it.
-    fn beside(&self) -> u64 {
-        widen(self.most_runs() * (size_of::<Run>() + size_of::<u32>()) * 2) + 8 * u64::from(PAGE)
+    /// What `workers` threads gather for their runs, and those that they write where `spills`.
+    fn sorted(&self, workers: u64, spills: bool) -> u64 {
+        let nodes = widen(self.nodes.div_ceil(self.tasks));
+        let texts = widen(self.texts);
+        let coded = texts + widen(CODED - LENGTH) * nodes;
+        let gathered = ENTRY * nodes + texts;
+        workers.min(widen(self.tasks)) * (gathered + if spills { coded } else { 0 })
+    }
+
+    /// What the merge holds beside the runs: a name and, where `spills`, a buffer of each; the bounds
+    /// of the pages; and the array that it writes.
+    fn merged(&self, spills: bool) -> [u64; 3] {
+        let [first, all] = self.most_pages();
+        let run = size_of::<Cursor>() + if spills { BUFFER } else { 0 };
+        [
+            widen(self.most_runs() * run),
+            all * widen(Bounds::RECORD + self.longest) + (3 << BOUNDS_BITS),
+            // With the index of `search.0` while it doubles. That of a level above has at most a
+            // third of its pages, and has room there beside the one below it.
+            array_bytes(first * u64::from(PAGE), 1, PAGE),
+        ]
     }
 
     /// Writes `search.*` with the names that `names` gives, through `scratch` if there is one.
@@ -212,8 +218,6 @@ impl Names {
         writer: &mut MapWriter<K>,
         scratch: Option<&mut T>,
     ) -> Result<(), BuildError> {
-        let beside = memory.reserve("map names", MemoryKind::Anonymous, self.beside());
-        let _beside = beside.map_err(MemoryError::from)?;
         let mut scratch = scratch.map(Scratch::new);
         let runs = self.runs(names, stop, memory, scratch.as_mut())?;
         let merge = Merge::new(runs, memory, scratch.as_ref())?;
@@ -554,14 +558,16 @@ impl<'s, K: ByteSink> Merge<'s, K> {
             text: [0; LONGEST],
         };
         let mut merge = Self {
-            cursors: array(memory, "map names", runs.len(), none)?,
+            cursors: array(memory, "map runs", runs.len(), none)?,
             runs,
             order: Vec::new(),
             scratch,
         };
         for run in 0..merge.runs.len() {
             let Run { bytes, start, end } = &mut merge.runs[run];
-            bytes.try_reserve(BUFFER.min(index(*end - *start)))?;
+            if start < end {
+                *bytes = buffer(memory, BUFFER.min(index(*end - *start)))?;
+            }
             if merge.read(run)? {
                 merge.order.push(id(run));
             }
@@ -637,5 +643,118 @@ impl<'s, K: ByteSink> Merge<'s, K> {
         cursor.len = len;
         cursor.beginning = beginning(&cursor.text[..len]);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use everygraph_core::{Budget, MemorySource};
+    use everygraph_oracle::rng::SplitMix64;
+
+    use super::*;
+    use crate::egmap::MapInfo;
+
+    /// `len` characters that nothing foresees.
+    fn letters(rng: &mut SplitMix64, len: usize) -> String {
+        let letter = |_| char::from_digit(u32::try_from(rng.next_u64() % 16).unwrap(), 16);
+        (0..len).filter_map(letter).collect()
+    }
+
+    /// The runs, the pages of each level and the merge take what is counted, each on its own: in the
+    /// whole of a stage a smaller one is behind a larger one. The names are such that each part has
+    /// little to spare in one case.
+    #[test]
+    fn each_part_takes_no_more_than_is_counted() {
+        let mut rng = SplitMix64::new(3);
+        // None begins as another one does.
+        let apart = (0..90).map(|i| char::from(b'!' + i).to_string().repeat(200));
+        // Two pages, and the root above them.
+        let two = (0..500).map(|_| letters(&mut rng, 40)).collect();
+        // Where a page of 15 names ends, two begin alike up to the last letter, so that their bound
+        // is as long as they are.
+        let mut long: Vec<String> = Vec::new();
+        for i in 0..30_000 {
+            let own = match long.last() {
+                Some(last) if i % 15 == 0 => format!("{}~", &last[..1023]),
+                _ => format!("{i:05}{}", letters(&mut rng, 1019)),
+            };
+            long.push(own);
+        }
+        // What a name has beside its text is most of its bytes.
+        let short = (0..100_000).map(|i| format!("{i:05}")).collect();
+        let cases = [
+            ("apart", apart.collect()),
+            ("two", two),
+            ("long", long),
+            ("short", short),
+        ];
+        for (what, names) in cases {
+            for spills in [false, true] {
+                par::with_threads(NonZeroUsize::MIN, || take(what, &names, spills)).unwrap();
+            }
+        }
+    }
+
+    fn take(what: &str, texts: &[String], spills: bool) {
+        // Nodes in another order than their names.
+        let of = |v: u32| &texts[usize_of(v) * 7919 % texts.len()];
+        let names: &Name<'_> = &|v, out| {
+            out.push_str(of(v));
+            Ok(())
+        };
+        let stop: &Stop<'_> = &|| false;
+        let count = Names::count(names, stop, texts.len(), 1).unwrap();
+        let ledger = |budget: &Arc<Budget>| Memory::from(Arc::clone(budget));
+        let [sorting, merging] = [(); 2].map(|()| Arc::new(Budget::unlimited()));
+        let mut scratch = spills.then(|| Scratch::new(MemorySource::new(Vec::new())));
+
+        let mut sink = MemorySource::new(Vec::new());
+        let mut lent = scratch
+            .as_mut()
+            .map(|scratch| Scratch::new(&mut scratch.sink));
+        let runs = (count.runs(names, stop, &ledger(&sorting), lent.as_mut())).unwrap();
+        let bytes = runs
+            .iter()
+            .map(|run| widen(run.bytes.len()) + run.end - run.start);
+        let bytes = bytes.sum::<u64>();
+        assert!(bytes <= count.runs, "{what}: {bytes} of {}", count.runs);
+        assert!(runs.len() <= count.most_runs(), "{what}");
+        let most = count.sorted(1, spills) + if spills { 0 } else { count.runs };
+        assert!(
+            sorting.peak() <= most,
+            "{what}: {} of {most}",
+            sorting.peak()
+        );
+
+        let memory = ledger(&merging);
+        let mut writer = MapWriter::create(&mut sink, &memory, MapInfo::default()).unwrap();
+        let merge = Merge::new(runs, &memory, lent.as_ref()).unwrap();
+        let mut below = names_of(merge, stop, &memory, &mut writer).unwrap();
+        let mut pages = vec![below.1.len() - 1];
+        while pages.last() != Some(&1) {
+            below = index_of(pages.len(), below, &memory, &mut writer).unwrap();
+            pages.push(below.1.len() - 1);
+        }
+        let real = [pages[0], pages.iter().sum()].map(widen);
+        let most = count.most_pages();
+        assert!(
+            real[0] <= most[0] && real[1] <= most[1],
+            "{what}: {pages:?} of {most:?}"
+        );
+        // That of an array has three purposes: `map chunks`, `map chunk index`, `map compression`.
+        let purposes = merging.report().purposes;
+        for (part, most) in ["map runs", "map names", "map c"]
+            .iter()
+            .zip(count.merged(spills))
+        {
+            let of_part = purposes.iter().filter(|of| of.purpose.starts_with(part));
+            let peak = of_part.map(|of| of.peak).sum::<u64>();
+            assert!(
+                peak > 0 && peak <= most,
+                "{what}: {peak} of {most} for {part}"
+            );
+        }
     }
 }

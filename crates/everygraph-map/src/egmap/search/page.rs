@@ -59,8 +59,9 @@ pub(super) struct Rows<'p> {
     texts: usize,
     values: usize,
     left: u64,
-    /// The last text.
+    /// The last text, and how much of it is that of the one before it.
     pub(super) text: Vec<u8>,
+    shared: usize,
 }
 
 /// Opens a page of names, or of the index, and checks the lengths of its texts.
@@ -104,6 +105,7 @@ pub(super) fn open(page: &[u8], names: bool) -> Result<(Head, Rows<'_>), EgmapEr
         values: at + index(bytes),
         left: count,
         text: Vec::new(),
+        shared: 0,
     };
     Ok((Head { before, count, of }, rows))
 }
@@ -127,7 +129,23 @@ impl Rows<'_> {
         let order = own.cmp(&self.text[shared..]);
         self.text.truncate(shared);
         self.text.extend_from_slice(own);
+        self.shared = shared;
         Ok(Some(order))
+    }
+
+    /// Checks the last text, where the one before it was checked: it is an identifier or as much of
+    /// the beginning of one as the search has. Of what they share only the last character, which may
+    /// end otherwise here, is read again.
+    pub(super) fn check_text(&self) -> Result<(), EgmapError> {
+        let shared = &self.text[..self.shared];
+        let last = shared.iter().rposition(|&b| b & 0xC0 != 0x80);
+        text(&self.text[last.unwrap_or(0)..])?;
+        // The first byte of the last character.
+        let last = self.text.iter().rposition(|&b| b & 0xC0 != 0x80);
+        if last.is_some_and(|last| last > WHOLE) {
+            return Err(bad("a beginning that is longer than the least"));
+        }
+        Ok(())
     }
 
     /// The next integer beside the texts.
@@ -136,13 +154,9 @@ impl Rows<'_> {
     }
 }
 
-/// `text` as UTF-8, which is an identifier or as much of the beginning of one as the search has.
-pub(super) fn text(text: &[u8]) -> Result<&str, EgmapError> {
-    let text = std::str::from_utf8(text).map_err(|_| bad("a text that is not UTF-8"))?;
-    if text.len() > WHOLE && text.floor_char_boundary(text.len() - 1) > WHOLE {
-        return Err(bad("a beginning that is longer than the least"));
-    }
-    Ok(text)
+/// `text` as UTF-8.
+pub(in crate::egmap) fn text(text: &[u8]) -> Result<&str, EgmapError> {
+    std::str::from_utf8(text).map_err(|_| bad("a text that is not UTF-8"))
 }
 
 /// The step from node `last` to node `node`, as a zigzag integer.

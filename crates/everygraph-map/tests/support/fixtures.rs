@@ -14,8 +14,8 @@ use super::map::{
     Map, Shape, TINY, add_category, add_layers, add_numbers, bare, chain, choose, city, corners,
     crowd, map_of, once, pyramid, pyramid_of, set_names, summary,
 };
-use super::raw::Raw;
-use super::search::Page;
+use super::raw::{Raw, gzip};
+use super::search::{PAGE, Page};
 use super::tree::{ROOT, Tree, is_new};
 use super::{Disc, RULE, framing, sort_strings};
 
@@ -149,8 +149,8 @@ fn named(names: &[String]) -> Map {
 }
 
 /// Names of every kind: of other spellings of one word, of one text for three nodes, of an address,
-/// without a letter, of characters of 2, 3 and 4 bytes, and of more bytes than the search has, two
-/// of which differ in the last.
+/// without a letter, of characters of 2, 3 and 4 bytes, and of more bytes than the search has: two
+/// of them differ in the last, and one has a character over the place of the cut.
 pub fn titles() -> Vec<String> {
     let long = |end: &str| format!("{}{end}", "Ä long title ".repeat(150));
     let short = [
@@ -176,7 +176,19 @@ pub fn titles() -> Vec<String> {
     let mut names: Vec<String> = short.map(str::to_owned).into();
     names.extend(["a", "b"].map(long));
     names.extend([1024, 1025].map(|n| "x".repeat(n)));
+    names.push(format!("{}a", "名".repeat(400)));
     names
+}
+
+/// Of two types whose names are one letter in two cases, nodes that a text finds in several ways: up
+/// to where the search cuts them, `a:a:…` is the same with a type before it and without. And letters
+/// of two bytes, of which the first is the same.
+fn alike() -> Raw {
+    let long = "a:".repeat(800);
+    let names = [&long, "a", &long, "è", "é", "ê"].map(str::to_owned);
+    let types = json!([{"name": "a", "nodes": 2}, {"name": "A", "nodes": 4}]);
+    let raw = Raw::of(&named(&names), 64).json(|m| m["node_types"] = types);
+    raw.searched(&names, 2, |_, _, _| ())
 }
 
 /// Of a graph with the users 1, 2, 3 and 10, no place, and the films 1 to 4.
@@ -640,6 +652,7 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
             "typed",
             typed(64).searched(&numbers(), 2, |_, _, _| ()).build(),
         ),
+        ("alike", alike().build()),
         // A map may say the types of its nodes and have no search.
         ("typed-without-search", typed(64).build()),
         ("empty", bare(&[(0, RegionKind::Root, 0)]).write(1)),
@@ -1004,6 +1017,8 @@ fn typed_wrong(out: &mut Refused, small: &Raw, summary: &Raw) {
 
 /// A search with another form, or whose pages disagree (§ 5.7).
 fn searched_wrong(out: &mut Refused, summary: &Raw) {
+    // The readers find what is wrong with the index from its two sides.
+    const ANY: &str = "a page of search";
     let good = searched(64, |_, _, _| ());
     let mut raw = |name: &str, what: &'static str, raw: Raw| {
         out.push((name.into(), what, raw.build()));
@@ -1061,6 +1076,51 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
         "a summary map holds the array",
         summary.clone().searched(&["a".into()], 1, |_, _, _| ()),
     );
+    raw(
+        "search-of-equal-levels",
+        "no level of an index",
+        good.clone()
+            .array("search.1", |a| a.bytes.resize(8 * PAGE, 0)),
+    );
+    // A page that no index names, after the last one of a level, which is then as long as the
+    // others; and one between two others.
+    for (name, level, last) in [("names", 0, 7), ("index", 1, 2)] {
+        let mut wrong = searched(64, |k, page, of| {
+            if (k, page) == (level, last) {
+                of.after = vec![0; PAGE - of.bytes(true).len()];
+            }
+        });
+        wrong = wrong.array(&format!("search.{level}"), |a| {
+            a.bytes.extend(b"no page of any kind");
+        });
+        raw(&format!("whole-search-unnamed-{name}"), ANY, wrong);
+    }
+    let mut page = b"no page of any kind".to_vec();
+    page.resize(PAGE, 0);
+    let len = gzip(&page).len() as u64;
+    let wrong = searched(64, |level, i, of| {
+        if level == 1 && i > 0 {
+            of.head[2] += 1;
+            of.head[3] += len;
+        }
+    });
+    raw(
+        "whole-search-unnamed-between",
+        ANY,
+        wrong.array("search.0", |a| {
+            a.bytes.splice(3 * PAGE..3 * PAGE, page);
+        }),
+    );
+    // Of two nodes with one name, the second is on the next page.
+    raw(
+        "whole-typed-search-goes-on",
+        "whether its last text goes on",
+        typed(64).searched(&numbers(), 2, |level, page, of| {
+            if (level, page) == (0, 1) {
+                assert_eq!(std::mem::take(&mut of.head[2]), 1);
+            }
+        }),
+    );
     let short = good.data("search.1").len() - 1;
     raw(
         "whole-search-cut",
@@ -1068,10 +1128,8 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
         good.clone().array("search.1", |a| a.bytes.truncate(short)),
     );
 
-    // The readers find what is wrong with the index from its two sides.
-    const ANY: &str = "a page of search";
     type Edit = fn(&mut Page);
-    let pages: [(&str, &'static str, (usize, usize), Edit); 36] = [
+    let pages: [(&str, &'static str, (usize, usize), Edit); 40] = [
         ("before", "other names", (0, 1), |p| p.head[0] += 1),
         ("count", ANY, (0, 1), |p| p.head[1] -= 1),
         ("no-name", "no text", (0, 1), |p| p.head[1] = 0),
@@ -1110,6 +1168,10 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
         }),
         ("not-utf-8", "not UTF-8", (0, 7), |p| {
             *p.texts.last_mut().unwrap() = 0xFF;
+        }),
+        // The names around it are in order and as they were.
+        ("not-utf-8-within", "not UTF-8", (0, 2), |p| {
+            assert_eq!(std::mem::replace(&mut p.texts[3], 0xFF), 0xBC);
         }),
         ("bytes-after", "after its content", (0, 1), |p| {
             p.after = vec![0, 1];
@@ -1151,7 +1213,19 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
         }),
         ("index-below-its-page", ANY, (1, 1), |p| p.texts[0] = b'!'),
         ("index-bounds-order", ANY, (1, 1), |p| p.texts[0] = 0xFF),
+        // Fewer names than the root says, up to the last page below it.
+        ("index-names-fewer", ANY, (1, 0), |p| p.beside[5] -= 1),
+        // The first name after a page is its bound.
+        ("index-bound-is-a-name", "a bound is", (1, 0), |p| {
+            p.texts.splice(1..1, *b"OMA");
+            p.parts[0][0] += 3;
+            p.head[4] += 3;
+        }),
         ("root-names", ANY, (2, 0), |p| p.beside[1] += 1),
+        // Between the names as well, but another than that of the page below.
+        ("root-bound", "its bound is not that", (2, 0), |p| {
+            p.texts[2] = 0xC0;
+        }),
     ];
     for (name, what, at, change) in pages {
         let mut changed = false;
@@ -1164,6 +1238,15 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
         assert!(changed, "{name}");
         raw(&format!("whole-search-{name}"), what, wrong);
     }
+    // The last bound, on both pages that say it.
+    let wrong = searched(64, |level, page, of| {
+        if [(1, 2), (2, 0)].contains(&(level, page)) {
+            of.texts.push(b'!');
+            of.parts.last_mut().unwrap()[0] += 1;
+            of.head[4] += 1;
+        }
+    });
+    raw("whole-search-last-bound", ANY, wrong);
 }
 
 /// Other measures and layers.

@@ -856,8 +856,10 @@ ledger in the stage of the names, and what the plan says of it.
 | wiki-clickstream | titles | 4.9 MB | 10.4 | 12.7 % | 2 | 32 of 40 MB | 15,602 bytes |
 | a tree of 120 million nodes | whole numbers | 75.6 MB | 0.63 | 1.8 % | 3 | at most 2.2 GB | 8,942 bytes |
 
-- **A first search is one request for each level,** for a whole identifier and for the first letters
-  of others, and the next letter reads one page or none. A trial with blocks of a fixed number of
+- **A first search of a text without letters is one request for each level,** and the next digit reads
+  one page or none. The other spellings of a text with letters are asked for at the same time: `0x1a`
+  is 5 requests with 39,032 bytes on the addresses of com-livejournal, and `roma` 4 with 41,020 on
+  the titles, still with one wait for each level. A trial with blocks of a fixed number of
   whole numbers took 16 bytes a node and 47 KiB for a first search of com-livejournal.
 - **The digits of an address are most of its index.** 20 bytes are in them that nothing can leave
   out, and the node id is 3 more.

@@ -44,7 +44,8 @@ impl Page {
         }
     }
 
-    fn bytes(&self, last: bool) -> Vec<u8> {
+    /// Its bytes, with zeros to the end of its chunk unless it is the `last` of its array.
+    pub fn bytes(&self, last: bool) -> Vec<u8> {
         let mut out = Vec::new();
         let put = |n: u64, out: &mut Vec<u8>| {
             let mut n = n;
