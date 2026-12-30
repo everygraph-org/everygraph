@@ -801,7 +801,7 @@ understood, and the plan and the progress when the read is long.
 
 | Parameter | Meaning |
 |---|---|
-| `data` | The path of a text: CSV, TSV or fields separated by spaces, plain, `.gz` or `.zst`. Or Parquet: a file, a folder of files, or a pattern of their names (§ 3.1.1). GraphML, GEXF, Matrix Market (planned #85); a table in memory (planned #1025). A `.eg` file is refused here: `eg.open` opens it. |
+| `data` | The path of a text: CSV, TSV or fields separated by spaces, plain, `.gz` or `.zst`. Or Parquet: a file, a folder of files, or a pattern of their names (§ 3.1.1). GraphML, GEXF, GML, Pajek, Matrix Market (planned #85); JSON, Arrow and Excel (planned #1201); WebGraph (planned #720); a table in memory (planned #1025). A `.eg` file is refused here: `eg.open` opens it. |
 | `nodes`, `node_id` | A table of nodes in Parquet, named in the same way, and the column of its identifiers, by name or position. Each identifier is a node, also with no edge. Left out, `node_id` is `id`, else `node`, else the first column. The other columns are ignored, and listed (their values: planned #839). |
 | `source`, `target` | The columns of the two ends, by the name in the header or the position from 1 (a header name that is a number comes first). Left out: a pair of names that says a direction (`from`/`to`, `payer`/`payee`; the list is in `docs/spec/graph-semantics.md` § 2.2), else the first two that have a name. |
 | `weight`, `time` | Optional columns, named in the same way. They become the weight and the time of the graph. The other columns are ignored, and listed (all of them: planned #839). |
@@ -2391,6 +2391,11 @@ stubs of § 3 and against `everygraph --json-usage`.
 | Histograms and quantiles of the degrees, counts of loops and repeated edges | Planned #183, as `g.profile()`. Until then the table of `degrees()`, in a table library. |
 | Comparing partitions; metrics of each community | Planned #64. |
 | Activity by time bucket | Planned #94. |
+| A path where each step comes after the one before | Planned #1198. `path` looks at the pairs, not at the order of the times. |
+| What changed between two dates, or between two files | Planned #1199. |
+| What the members of a group have in common | Planned #1197. |
+| A page that says what a graph is | Planned #1200. |
+| A row of numbers for each node, for a model made elsewhere | Planned #1202. |
 | A filter on a computed column (`nodes="component == 0"`) | `g.subgraph(t)` with a table that was filtered in Polars (planned #1037). |
 | A result attached to a graph as a property | None: a graph does not change. The join is made in the table library (story 6). |
 | Values bound to a filter (`"value > $v"`) | A program writes the value into the text. A `params=` can come later without a break. |
@@ -2403,8 +2408,8 @@ stubs of § 3 and against `everygraph --json-usage`.
 | What | Why |
 |---|---|
 | Changing a graph: adding or removing nodes and edges, editing a column | It is not a transactional database (`docs/DESIGN.md`, "What it is not"). A changed input is read again. Appending is planned #111, and the format has room for it (ADR 0028). |
-| A query language (GQL, Cypher) | Calls with limits come first (ADR 0021). A subset of GQL is planned #110. |
-| A NetworkX backend (`nx.pagerank(G)` that runs in Everygraph) | Planned #86. The hand-over goes the other way first (story 7). |
+| A query language (GQL, Cypher) | Calls with limits come first, and no engine of others goes inside (ADR 0021). A small read-only part of GQL comes if a trial says so: planned #110. |
+| A NetworkX backend (`nx.pagerank(G)` that runs in Everygraph) | Planned #86, for the operations that both have, with a table of what differs (ADR 0020). The hand-over both ways comes first (story 7, `eg.from_networkx`). |
 | Expression objects for filters (`eg.col("value") > 10`); functions for methods (`eg.pagerank(g)`); groups of methods (`g.centrality.…`); long names | One way to write each thing, and the shortest. |
 | Asking before a long job; translated messages; telemetry of any kind; a hidden cache directory | Nothing waits for an answer, and nothing happens that is not said. |
 | A server, remote graphs, more than one machine | One machine is the product (`docs/DESIGN.md`, "What it is not"). `everygraph open` listens on this computer only. |
