@@ -197,7 +197,9 @@ first of these cases that holds decides what the first line is, by the first 100
 A number is decimal, with an exponent too (`1e5`), or `nan` or `inf`, or hexadecimal after `0x`. What
 a program writes for a value that is missing (`NA`, `null`, `-`, `n.d.`) is no word. The
 summary always says what the first line was taken for, and after a guess the option for the
-opposite. The only line of a file has a rule of its own, among the files refused below.
+opposite. The only line of a file has a rule of its own, among the files refused below. The line is a
+header too where it has both names of `node_types=`, and these are no numbers. Under a first line `% bip`
+it is one only by its words, since KONECT writes none.
 
 **Before the table.** `skip_lines=` / `--skip-lines N` passes over the first N lines, whatever they
 hold. A title is no header and no row: where the first line has one name for several columns, or

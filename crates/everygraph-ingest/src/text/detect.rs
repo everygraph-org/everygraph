@@ -151,20 +151,24 @@ pub(super) fn detect(
         _ if lines.is_empty() => (false, FirstLine::Asked),
         Header::Present => (true, FirstLine::Asked),
         Header::Absent => (false, FirstLine::Asked),
-        // KONECT, whose files declare two types, writes no header.
-        Header::Auto if declares_types => (false, FirstLine::Sure),
-        // Both types have the name of a column.
+        // Both types have the name of a column, and are no numbers: `1,2,5` is a row.
         Header::Auto
             if options.node_types.as_ref().is_some_and(|types| {
+                let are_numbers = types.iter().all(|name| position(name).is_some());
                 let types = types.each_ref().map(|name| Some(name.as_str()));
-                names_ends(lines[0].text, delimiter, types)
+                !are_numbers && names_ends(lines[0].text, delimiter, types)
             }) =>
         {
             (true, FirstLine::Sure)
         }
         Header::Auto => {
             let only = complete && lines.len() == 1;
-            first_line(texts.clone(), delimiter, only, &named, first_ends)
+            let found = first_line(texts.clone(), delimiter, only, &named, first_ends);
+            // KONECT, whose files declare two types, writes no header, but a person may add one.
+            match declares_types && found != (true, FirstLine::Sure) {
+                true => (false, FirstLine::Sure),
+                false => found,
+            }
         }
     };
     if first_line != FirstLine::Asked
