@@ -19,9 +19,11 @@
 //! nothing, for an answer or against one.
 
 use super::detect::Line;
+use super::header::{is_none, is_type_of};
 use super::number::Numbers;
-use super::parse::{decimal_id, each_field, is_blank, signed, unsigned};
+use super::parse::{decimal_id, each_field, float, is_blank, signed, unsigned};
 use super::time::{Written, written};
+use super::time_format::TimeFormat;
 
 /// What the column without a name is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,11 +152,6 @@ impl Column {
         self.kind == Kind::Empty
     }
 
-    /// Whether it has numbers with a fraction, or dates.
-    pub(super) fn has_measures(self) -> bool {
-        self.kind == Kind::Measures
-    }
-
     /// How it names the rows, where it does.
     pub(super) fn row_names(self) -> RowNames {
         if self.counts {
@@ -176,7 +173,7 @@ pub(super) struct Head<'a> {
     pub(super) two_types: bool,
 }
 
-impl Head<'_> {
+impl<'a> Head<'a> {
     /// The columns that `place` gives one of `places` to, each from its values in the first rows.
     fn gather(self, places: usize, place: impl Fn(usize) -> Option<usize>) -> Vec<Column> {
         let mut values = vec![Vec::with_capacity(self.rows.len()); places];
@@ -202,18 +199,33 @@ impl Head<'_> {
         self.gather(columns, |at| Some(at).filter(|&at| at < columns))
     }
 
-    /// The first value of a column that is not empty.
-    pub(super) fn value(self, at: usize) -> Option<String> {
-        self.rows.iter().find_map(|Line { text: row, .. }| {
-            let (mut found, mut value) = (0, None);
+    /// The first value of a column that says how much or when, which a node seldom does: a number
+    /// that is no whole one, or a date, as the readers of the weights and of the times take them.
+    /// One is enough, whatever the others are, but for a whole amount, `EUR 5`, which may be a name,
+    /// `BUS 5`: it is one where every value is a number. What stands for no value is neither.
+    pub(super) fn measure(self, at: usize) -> Option<&'a [u8]> {
+        let mut values = Vec::with_capacity(self.rows.len());
+        for Line { text: row, .. } in self.rows {
+            let mut found = 0;
             let _ = each_field(row, self.delimiter, |field| {
-                if found == at {
-                    value = Some(field.value(row)).filter(|value| !value.is_empty());
+                if found == at && !is_none(field.value(row)) {
+                    values.push(field.value(row));
                 }
                 found += 1;
             });
-            value.map(|value| String::from_utf8_lossy(value).into_owned())
-        })
+        }
+        let is_measure = |value: &&&[u8]| {
+            !is_integer(value)
+                && (float(value).is_ok()
+                    || Numbers::is_one(value)
+                    || written(value) == Some(Written::Date)
+                    || !TimeFormat::that_read(&[value]).is_empty())
+        };
+        let are_numbers = || (values.iter()).all(|v| is_integer(v) || Numbers::is_amount(v));
+        let is_amount = |value: &&&[u8]| Numbers::is_amount(value);
+        let first = (values.iter().find(is_measure))
+            .or_else(|| values.iter().find(is_amount).filter(|_| are_numbers()));
+        first.copied()
     }
 
     pub(super) fn column(self, at: usize) -> Column {
@@ -296,20 +308,22 @@ struct Ends {
     are_empty: bool,
 }
 
+/// Whether a value is a whole number, also as a program wrote it with a fraction of zeros.
+fn is_integer(value: &[u8]) -> bool {
+    decimal_id(value).is_some() || signed(value, true).is_ok() || unsigned(value, true).is_ok()
+}
+
 impl Kind {
     fn of(values: &[&[u8]]) -> Self {
-        let integer = |v: &[u8]| {
-            decimal_id(v).is_some() || signed(v, true).is_ok() || unsigned(v, true).is_ok()
-        };
         let measure = |v: &[u8]| {
             Numbers::is_one(v) || matches!(written(v), Some(Written::Date | Written::Fraction))
         };
         let mut kind = Self::Empty;
         for value in values.iter().filter(|value| !value.is_empty()) {
             kind = match kind {
-                Self::Empty | Self::Integers if integer(value) => Self::Integers,
+                Self::Empty | Self::Integers if is_integer(value) => Self::Integers,
                 Self::Empty | Self::Integers | Self::Measures
-                    if integer(value) || measure(value) =>
+                    if is_integer(value) || measure(value) =>
                 {
                     Self::Measures
                 }
@@ -380,6 +394,52 @@ pub(crate) fn of_whole<T, E>(
     Ok((tables.into_iter().map(answer).collect(), is_read))
 }
 
+/// The tables that a text may be where some columns may be ends of an edge or not, whether they
+/// have a name or none: one for each answer to all of the `questions`, those of the most columns
+/// without nodes first. Each says every one of them that it counts on, so that the graph of the
+/// option whose condition is true is the right one. There is none where these are more than two:
+/// a condition of so many parts is not read, and one option alone would seem to be the answer. The
+/// columns `empty` have no value, and `passing` and `ends` are those of [`of_whole`].
+pub(crate) fn of_questions<T, E>(
+    questions: &[usize],
+    empty: &[usize],
+    passing: impl Fn(&[usize]) -> Result<T, E>,
+    ends: impl Fn(&T) -> [usize; 2],
+) -> Vec<(Nameless, T)> {
+    let last = |table: &T| ends(table).into_iter().max();
+    let without = |nodes: &[usize]| -> Vec<usize> {
+        let mut passed = questions.to_vec();
+        passed.retain(|at| !nodes.contains(at));
+        passed
+    };
+    let of = |nodes: &[usize]| passing(&[empty, &without(nodes)].concat()).ok();
+    // The first two columns without a question: those after them are none of an edge.
+    let most = of(&[]).as_ref().and_then(last).unwrap_or(usize::MAX);
+    let mut asked = questions.to_vec();
+    asked.retain(|&at| at < most);
+    let answers: &[&[usize]] = match asked[..] {
+        [] => &[&[]],
+        [one] => &[&[], &[one]],
+        [one, two] => &[&[], &[one], &[two], &[one, two]],
+        _ => &[],
+    };
+    let mut tables: Vec<(Nameless, T)> = Vec::new();
+    for nodes in answers {
+        let Some(table) = of(nodes) else {
+            continue;
+        };
+        if tables.iter().any(|(_, found)| ends(found) == ends(&table)) {
+            continue;
+        }
+        let mut without = without(nodes);
+        without.retain(|&at| Some(at) < last(&table));
+        let mut with = nodes.to_vec();
+        with.retain(|at| ends(&table).contains(at));
+        tables.push((Nameless::Ends { with, without }, table));
+    }
+    tables
+}
+
 /// The names, in lower case, of the columns that seldom have nodes: they number the rows, or say when
 /// or how much. The list is that of `docs/spec/graph-semantics.md` § 2.3, which
 /// `docs/tools/check_graph_semantics.py` compares with this one.
@@ -400,11 +460,15 @@ const OF_NO_NODES: [&str; 14] = [
     "year",
 ];
 
-/// Whether a column of this name seldom has nodes.
-pub(crate) fn is_of_no_nodes(name: &str) -> bool {
-    OF_NO_NODES
-        .iter()
-        .any(|no| name.trim().eq_ignore_ascii_case(no))
+/// Whether the column `at` of those with these names seldom has nodes, by its name alone or as the
+/// type of the nodes beside it, `user_type` of `user`.
+pub(crate) fn is_of_no_nodes<'n>(name: impl Fn(usize) -> Option<&'n str>, at: usize) -> bool {
+    let Some(own) = name(at).map(str::trim) else {
+        return false;
+    };
+    let beside = [at.checked_sub(1), Some(at + 1)].into_iter().flatten();
+    OF_NO_NODES.iter().any(|no| own.eq_ignore_ascii_case(no))
+        || (beside.filter_map(name)).any(|nodes| is_type_of(own, nodes.trim()))
 }
 
 /// The table `read`, whose ends its columns have by their places alone, or the tables that it may

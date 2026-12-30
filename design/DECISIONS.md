@@ -310,9 +310,11 @@ the opposite. The page is D11 of `preview/own-data.md`.
 - **The condition of an option names every column without a name that it counts on** (`if column
   2 has nodes and column 1 has none`), also a first column that the list passes over: a condition
   that is true must never give a wrong graph.
-- **An end that only its place says is refused where it has numbers with a fraction, dates, or a name
-  such as `id` or `rating`.** `user,score,item` was read from the user to the score, with nothing
-  said. Codes with a point are nodes in some tables, so the column is not passed over either: the
+- **An end that only its place says is refused where one value of it is a number with a fraction or a
+  date, or where its name is one such as `id` or `rating`, or `user_type` beside `user`.**
+  `user,score,item` was read from the user to the score, with nothing said. The readers of the
+  weights and of the times say what is a number or a date: a second list of forms would not be
+  theirs. Codes with a point are nodes in some tables, so the column is not passed over either: the
   refusal has both options. Integers under any other name are read, for nothing tells them from nodes,
   and the summary says how to choose.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and

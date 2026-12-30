@@ -103,10 +103,15 @@ pub(crate) fn types_before<'n>(
 ) -> Option<[usize; 2]> {
     let before = |end: usize| {
         let at = end.checked_sub(1)?;
-        let rest = rest_of(names.clone().nth(at)?, names.clone().nth(end)?)?;
-        rest.eq_ignore_ascii_case("_type").then_some(at)
+        is_type_of(names.clone().nth(at)?, names.clone().nth(end)?).then_some(at)
     };
     Some([before(ends[0])?, before(ends[1])?])
+}
+
+/// Whether a column of this `name` gives the type of each node in the column `nodes`: `user_type` of
+/// `user`.
+pub(super) fn is_type_of(name: &str, nodes: &str) -> bool {
+    rest_of(name, nodes).is_some_and(|rest| rest.eq_ignore_ascii_case("_type"))
 }
 
 /// The column of these `names` that has the nodes of a table of nodes, where none has the ends of an
@@ -533,7 +538,7 @@ fn is_figure(value: &[u8]) -> bool {
 }
 
 /// Whether a value stands for none: it is empty, or what a program writes for that.
-fn is_none(value: &[u8]) -> bool {
+pub(super) fn is_none(value: &[u8]) -> bool {
     const NONE: [&str; 12] = [
         "", "-", "?", "na", "n/a", "#n/a", "n.a.", "n.d.", "nan", "null", "none", "\\n",
     ];

@@ -428,7 +428,7 @@ impl Table {
             "if the first line names the columns" => !self.is_title,
             "if line 2 is an edge" | "its table starts on line 2" => self.is_title,
             "if the first line is an edge" | "if line 2 names the columns" => false,
-            _ => holds(note, has_nodes)?,
+            _ => holds(note, &self.columns, has_nodes)?,
         })
     }
 
@@ -523,37 +523,45 @@ impl Table {
     }
 }
 
-/// What the note of an option says of some columns, each by its name or by its place from 1: whether
-/// it has nodes. `if column 3 has nodes and columns 1 and 2 have none` is one, and `if score has no
-/// nodes`. `None` for a note that is no such condition.
-fn conditions(note: &str) -> Option<Vec<(String, bool)>> {
-    let mut words = note.strip_prefix("if ")?.split([' ', ',']);
-    let (mut columns, mut named) = (Vec::new(), Vec::new());
-    while let Some(word) = words.next() {
+/// Whether the note of an option is true of a table of these `columns`, each of which it calls by
+/// its name or by its place from 1, and says whether it `has_nodes`, by its place from 0: `if column 3
+/// has nodes and columns 1 and 2 have none`, or `if score has no nodes`. `None` for one that is no
+/// such condition.
+fn holds(note: &str, columns: &[Column], has_nodes: impl Fn(usize) -> bool) -> Option<bool> {
+    let words_of = |column: &Column| match column.name {
+        Name::Word(name) => name,
+        _ => "",
+    };
+    let note = note.strip_prefix("if ")?;
+    let (mut is_true, mut asked) = (None, Vec::new());
+    let mut rest = note;
+    while !rest.is_empty() {
+        // The name of a column may have a blank.
+        let is_here = |name: &str| {
+            let after = rest.strip_prefix(name).filter(|_| !name.is_empty());
+            after.is_some_and(|after| after.starts_with([' ', ',']))
+        };
+        let named = columns.iter().position(|column| is_here(words_of(column)));
+        let word = match named {
+            Some(at) => words_of(&columns[at]),
+            None => rest.split([' ', ',']).next()?,
+        };
+        rest = rest[word.len()..].trim_start_matches([' ', ',']);
         match word {
+            _ if named.is_some() => asked.extend(named),
             "has" | "have" => {
-                let has = match words.next()? {
-                    "nodes" => true,
-                    "none" => false,
-                    "no" if words.next() == Some("nodes") => false,
-                    _ => return None,
-                };
-                columns.extend(named.drain(..).map(|name| (name, has)));
+                let (has, after) = [("nodes", true), ("none", false), ("no nodes", false)]
+                    .into_iter()
+                    .find_map(|(what, has)| Some((has, rest.strip_prefix(what)?)))?;
+                rest = after.trim_start();
+                let is = asked.drain(..).all(|at| has_nodes(at) == has);
+                is_true = Some(is_true.unwrap_or(true) && is);
             }
-            "" | "and" | "column" | "columns" => {}
-            name => named.push(name.to_owned()),
+            "and" | "column" | "columns" => {}
+            place => asked.push(place.parse::<usize>().ok()?.checked_sub(1)?),
         }
     }
-    (named.is_empty() && !columns.is_empty()).then_some(columns)
-}
-
-/// Whether the note of an option, a condition of columns by their places, is true, where the column
-/// at a place, from 0, `has_nodes`; `None` for one that is no such condition.
-fn holds(note: &str, has_nodes: impl Fn(usize) -> bool) -> Option<bool> {
-    let conditions = conditions(note)?.into_iter();
-    let said = conditions.map(|(at, has)| Some(has_nodes(at.parse::<usize>().ok()? - 1) == has));
-    said.collect::<Option<Vec<_>>>()
-        .map(|said| said.into_iter().all(|is| is))
+    is_true.filter(|_| asked.is_empty())
 }
 
 /// The lines of a table of these columns, with `sep` between the cells; each text and each name is
@@ -1151,10 +1159,17 @@ enum Nodes {
     /// Codes with two points, as those of sections: `1.2.3`.
     Sections,
     Dates,
+    /// Dates as a country writes them: `1/2/2026`.
+    OtherDates,
+    /// Numbers with a fraction, of which small ones have an exponent: `1e-05`.
+    Small,
+    /// The same without some values, as R writes these: `NA`.
+    Missing,
 }
 
 impl Nodes {
-    const ALL: [Self; 7] = [
+    /// Those that every row has.
+    const ALL: [Self; 9] = [
         Self::Words,
         Self::Whole,
         Self::Count,
@@ -1162,6 +1177,8 @@ impl Nodes {
         Self::Codes,
         Self::Sections,
         Self::Dates,
+        Self::OtherDates,
+        Self::Small,
     ];
 
     fn cells(self, rng: &mut Rng, rows: usize) -> Vec<Cell> {
@@ -1184,6 +1201,10 @@ impl Nodes {
                     Cell::Text(format!("{}.{}.{}", 1 + rng.below(3), rng.below(4), at))
                 }
                 Self::Dates => Cell::Date(format!("2026-01-{:02}", 1 + rng.below(9))),
+                Self::OtherDates => Cell::Date(format!("{}/1/2026", 1 + rng.below(28))),
+                Self::Missing if at % 3 == 1 => Cell::Text("NA".to_owned()),
+                Self::Small if rng.once_in(2) => Cell::Number(format!("{}e-05", 1 + rng.below(9))),
+                Self::Small | Self::Missing => Cell::Number(format!("0.{}5", 1 + rng.below(98))),
             })
             .collect()
     }
@@ -1259,6 +1280,7 @@ impl Short {
 
 /// A table whose columns had a name each, with columns without a name put in, and the names of
 /// its ends taken away or not.
+#[derive(Clone)]
 struct Put {
     columns: Vec<Column>,
     /// The place that each column had before; `None` for one that was put in.
@@ -1269,6 +1291,8 @@ struct Put {
     /// The types of node that the call gives.
     types: Option<[&'static str; 2]>,
     short: Short,
+    /// The columns that have nodes to its maker, where a name does not say it.
+    ends: Vec<Name>,
 }
 
 impl Put {
@@ -1311,14 +1335,14 @@ impl Put {
             && self.form(at).is_none()
     }
 
-    /// Whether the note of an option is true of it, where the columns `ends` have its nodes among
-    /// those with a name; `None` for one that is no condition.
-    fn says(&self, note: &str, ends: &[Name]) -> Option<bool> {
+    /// Whether the note of an option is true of it; `None` for one that is no condition.
+    fn says(&self, note: &str) -> Option<bool> {
         // The names of the rows are the first column of the text.
         let shift = usize::from(matches!(self.short, Short::RowNames(_)));
         let has_nodes = |place: usize| {
             place.checked_sub(shift).is_some_and(|at| {
-                let is_end = |column: &Column| column.has_name() && ends.contains(&column.name);
+                let is_end =
+                    |column: &Column| column.has_name() && self.ends.contains(&column.name);
                 self.has_nodes(at) || self.columns.get(at).is_some_and(is_end)
             })
         };
@@ -1334,7 +1358,7 @@ impl Put {
             // taken for a row that is not valid, the option that leaves it out reads a table
             // without names.
             _ if note.starts_with("leave it out") || note.starts_with("leave them out") => false,
-            _ => holds(note, has_nodes)?,
+            _ => holds(note, &self.columns, has_nodes)?,
         })
     }
 }
@@ -1406,6 +1430,12 @@ fn of_names(rng: &mut Rng) -> Put {
         weight: weight.then_some("amount"),
         types: types(rng, ends),
         short,
+        // Half of the makers mean the two names, whatever they have, and half mean no column that
+        // seldom has nodes.
+        ends: match rng.once_in(2) {
+            true => ends.map(Name::Word).to_vec(),
+            false => Vec::new(),
+        },
     }
 }
 
@@ -1557,7 +1587,11 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
         let said = format!("{case}, {form}, {:?}:\n{start}", table.types);
         let is_meant = ends.len() > by_form.len();
         fs::write(&path, lines(&without, &table.short)).unwrap();
-        let found = match read_as_said(&asked, &|note| table.says(note, &[])) {
+        let bare = Put {
+            columns: without.clone(),
+            ..table.clone()
+        };
+        let found = match read_as_said(&asked, &|note| bare.says(note)) {
             // What the first line is, is another question than what a column is.
             Outcome::Graph { is_row: true, .. } => continue,
             Outcome::Graph {
@@ -1568,14 +1602,14 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
             } => {
                 graphs += 1;
                 let shift = usize::from(matches!(table.short, Short::RowNames(_)));
-                let ends = ends.map(|at| without[at - shift].name.clone());
+                table.ends = ends.map(|at| without[at - shift].name.clone()).to_vec();
                 // The name of one end alone says no direction.
                 let directed = directed && !is_meant;
                 let meant = Meant {
                     directed,
                     edges: sorted(edges.into_iter(), directed),
                     names: [String::new(), String::new()],
-                    says: Box::new(|note| table.says(note, &ends)),
+                    says: Box::new(|note| table.says(note)),
                     has_way: !is_meant,
                 };
                 fs::write(&path, &text).unwrap();
@@ -1640,9 +1674,12 @@ fn an_end_that_only_its_place_says_is_none_of_a_number_or_a_date_in_silence() {
         ["node1", "node2"],
     ];
     const NODES: [Nodes; 4] = [Nodes::Words, Nodes::Whole, Nodes::Count, Nodes::Unordered];
-    const NO_NODES: [(&str, Nodes); 8] = [
+    const NO_NODES: [(&str, Nodes); 11] = [
         ("score", Nodes::Codes),
         ("when", Nodes::Dates),
+        ("sim", Nodes::Small),
+        ("day", Nodes::OtherDates),
+        ("stars", Nodes::Missing),
         ("ID", Nodes::Count),
         ("time", Nodes::Unordered),
         ("Date", Nodes::Words),
@@ -1698,7 +1735,7 @@ fn an_end_that_only_its_place_says_is_none_of_a_number_or_a_date_in_silence() {
         let all = if has_header {
             &NO_NODES[..]
         } else {
-            &NO_NODES[..2]
+            &NO_NODES[..5]
         };
         let from = rng.below(all.len());
         for &(name, nodes) in all.iter().cycle().skip(from).take(1 + rng.below(2)) {
@@ -1752,18 +1789,7 @@ fn an_end_that_only_its_place_says_is_none_of_a_number_or_a_date_in_silence() {
             directed: false,
             edges: sorted((0..rows).map(edge), false),
             names: names.map(str::to_owned),
-            says: Box::new(|note| {
-                let conditions = conditions(note)?.into_iter();
-                let said = conditions.map(|(name, has)| {
-                    let by_name =
-                        |column: &Column| matches!(column.name, Name::Word(is) if is == name);
-                    let by_place = || columns.get(name.parse::<usize>().ok()?.checked_sub(1)?);
-                    let column = columns.iter().find(|column| has_header && by_name(column));
-                    Some(column.or_else(by_place)?.is_end() == has)
-                });
-                let said: Option<Vec<bool>> = said.collect();
-                Some(said?.into_iter().all(|is| is))
-            }),
+            says: Box::new(|note| holds(note, &columns, |at| columns[at].is_end())),
             has_way: true,
         };
         let start: String = text
