@@ -1466,8 +1466,8 @@ map that the link was made on. They come from the graph and from what its tree w
 a map that was written again with other names keeps its links. A link of another map shows the
 whole map and says why. With several clauses the view is widened until each is in it.
 
-The module that `viewer/` builds shows a map in any page, as an element whose attributes have the names of the URL,
-with `src` and `theme`, or from a script:
+The module that `viewer/` builds shows a map in any page: as an element, whose attributes have
+the names of the URL, with `src` and `theme`; or from a script.
 
 ```html
 <script type="module" src="viewer.js"></script>
