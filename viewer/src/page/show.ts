@@ -7,7 +7,7 @@ import { openMap, type OpenMap } from "../load/open.ts";
 import { everyLine } from "../links/layer.ts";
 import type { LineRule } from "../links/line.ts";
 import { SourceError } from "../source/bytes.ts";
-import { bar } from "../tools/bar.ts";
+import { barWith } from "../tools/bar.ts";
 import { caption } from "../tools/caption.ts";
 import { gestures } from "../tools/gestures.ts";
 import { notices } from "../tools/notices.ts";
@@ -49,6 +49,25 @@ const loadFonts = (): Promise<unknown> => fonts ??= Promise.allSettled(FONTS.map
   document.fonts.add(font);
   return font.load();
 }));
+
+let written: Promise<string> | undefined;
+/** The fonts as rules with the files in them: a picture that is made of an SVG can load nothing. What failed is read again by the next one. */
+const faces = (): Promise<string> => written ??= Promise.all(FONTS.map(async ({ family, weight, from }) => {
+  const response = await fetch(new URL(from, import.meta.url));
+  if (!response.ok) throw new Error(`the font ${family}: status ${response.status}`);
+  const file = await response.blob();
+  const reader = new FileReader();
+  const read = new Promise((resolve, reject) => {
+    reader.addEventListener("load", resolve);
+    reader.addEventListener("error", reject);
+  });
+  reader.readAsDataURL(file);
+  await read;
+  return `@font-face{font-family:"${family}";font-weight:${weight};src:url(${String(reader.result)}) format("woff2")}`;
+})).then((all) => all.join(""), (e: unknown) => {
+  written = undefined;
+  throw e;
+});
 
 /** The element inside, in the theme, with nothing in it. */
 function inside(place: HTMLElement, theme: string): HTMLElement {
@@ -128,7 +147,7 @@ export async function show(place: HTMLElement, from: string | File, options: Sho
     // The source has three quarters of it, and the tiles that stand in for others the rest.
     source = await openMap(from, bytes * 0.75, until);
     const drawn = await showMap(root, source, {
-      links, keepBytes: bytes * 0.25, tools: [bar, gestures, tag, notices, caption, panel], signal: until,
+      links, keepBytes: bytes * 0.25, tools: [barWith(faces), gestures, tag, notices, caption, panel], signal: until,
     });
     if (drawn === null) {
       source.close();

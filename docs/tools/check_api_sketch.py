@@ -91,9 +91,9 @@ def stub_items(stubs):
 def usage_problems(usage, names):
     """What section 6's tables, `names`, and the JSON usage of the command disagree on."""
     problems = []
-    ops = [op["name"] for op in usage["operations"]]
-    row = [line for line in names.split("\n") if line.startswith("| `everygraph run` with ")]
-    listed = sorted({n for line in row for n in re.findall(r"`([a-z_]+)`", line.split("|")[1])})
+    ops = [op["command"] for op in usage["operations"]]
+    rows = re.findall(r"^\| `everygraph (run|query)` with ([^|]*)\|", names, flags=re.M)
+    listed = sorted({f"{verb} {n}" for verb, given in rows for n in re.findall(r"`([a-z-]+)`", given)})
     if sorted(ops) != listed:
         problems.append(f"section 6 lists the operations {listed}, the command {sorted(ops)}")
 

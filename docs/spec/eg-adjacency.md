@@ -385,7 +385,10 @@ arithmetic (`events` is any `u64` and `l` can reach 63, so `len·l` and `U >> l`
 is returned, not at opening: the number of set bits of the high part, every padding bit zero,
 and a sequence that starts at 0, ends at `events` and **strictly increases** (every entry has at
 least one event). These read the whole section, `O(entries)` bits; a kernel that takes
-multiplicities from a per-pair column never pays them.
+multiplicities from a per-pair column never pays them. A reader of a few entries, which decodes
+no others, may check less: the number of set bits, and of the values that it returns that they
+increase strictly, that the first of all is 0 and the last `events`, and that none is above
+`events`. It returns no value that breaks these, and does not detect what it does not read.
 
 **The statistics,** when the adjacency has a `.stats` section of kind 14. On opening: the
 magic; then the record is ignored (§ 3.3) for another version or flags, a length above

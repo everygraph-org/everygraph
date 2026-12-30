@@ -10,9 +10,7 @@
     reason = "test code on small graphs"
 )]
 
-use std::num::NonZeroU32;
-
-use everygraph_community::{Options, hierarchy};
+use everygraph_community::{Options, Quality, hierarchy};
 use everygraph_core::{Memory, MemorySource};
 use everygraph_format::container::{Container, Provenance, ResultKey};
 use everygraph_format::verify::{Depth, Report, verify};
@@ -24,7 +22,7 @@ pub type Pairs = (u32, Vec<(u32, u32)>);
 /// One iteration: the way to a sooner answer.
 pub fn one_iteration() -> Options {
     Options {
-        iterations: NonZeroU32::MIN,
+        quality: Quality::Low,
         ..Options::default()
     }
 }

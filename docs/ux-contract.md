@@ -134,10 +134,10 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
 - **W-3** Some fallbacks are wider (§ 2.3), so the Unicode form of a line leaves room for
   them. Where it cannot (a path of several identifiers), the ASCII form wraps before a
   `->`, never inside an identifier.
-- **W-4** An identifier too long for its place is shortened in the middle on a terminal: as
-  many of its first characters as fit, at least six, then `…` and its last four, as in
-  `0x28c6…1d60`. It is never shortened in piped or machine output, nor in what a command
-  accepts.
+- **W-4** An identifier, or the name of a type, too long for its place is shortened in the
+  middle on a terminal: as many of its first characters as fit, at least six, then `…` and its
+  last four, as in `0x28c6…1d60`. It is never shortened in piped or machine output, nor in what a
+  command accepts.
 - **W-5** Machine output is exempt: tab-separated rows and JSON are as long as the data.
 - **W-6** In a terminal narrower than 80 columns a progress line gives up its bar first,
   then its detail. The terminal wraps the other lines.
@@ -253,7 +253,7 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
 | `operation`, `parameters`, `call` | What was asked, with every default resolved; the call and the command that reproduce it. | — |
 | `input` | For an operation that reads a file: path, size, format, compression, rows. | headline |
 | `graph` | For an operation on a graph: path, size, nodes, edges, direction. Also `hints`: the counts that only a kept result gives, each with the result that it came from, else `null`: the nodes of the largest component and their share, and the levels of a breadth-first search (a search cut by `max_hops` gives none). | headline; `known` |
-| `detected` | What was understood from the input: of a text, whether its first line is a header, and how that is known (the caller, its words, a guess); the kind of identifier; the decimal mark and the currency sign of the weight; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; the two types of node of the two columns, the two columns that give the types of each row, or whether two that may be are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `header`, `ids`, `edges`, `nodes`, `columns`, `numbers`, `comments` |
+| `detected` | What was understood from the input: of a text, whether its first line is a header, and how that is known (the caller, its words, a guess), and the warning `row-numbers` of § 6.2 (`header.note`); the kind of identifier; the decimal mark and the currency sign of the weight; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; the two types of node of the two columns, the two columns that give the types of each row, or whether two that may be are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `header`, `ids`, `edges`, `nodes`, `columns`, `numbers`, `comments` |
 | `machine` | Physical cores and hardware threads; memory installed and free, and a container limit if there is one; free disk. | `machine` |
 | `budget` | The memory budget and where it came from (the argument, the environment, the default); threads. | `budget`, `threads` |
 | `regime` | How the operation will run, as one of four names, with the reason and its arithmetic; the read mode; the resident share. | `plan`; `reads` |
@@ -1165,6 +1165,21 @@ this contract (plan, error, event, stop, file) and for the result document of
   },
   "$defs": {
     "count": {"type": "integer", "minimum": 0},
+    "reading_note": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["code", "message", "why", "ways_forward", "continuing"],
+      "properties": {
+        "code": {"const": "row-numbers"},
+        "message": {"type": "string"},
+        "why": {"type": ["string", "null"]},
+        "ways_forward": {
+          "type": "array",
+          "items": {"$ref": "urn:everygraph:schema:error:1#/$defs/way"}
+        },
+        "continuing": {"type": ["string", "null"]}
+      }
+    },
     "origin": {
       "enum": ["argument", "graph", "environment", "default"]
     },
@@ -1261,11 +1276,12 @@ this contract (plan, error, event, stop, file) and for the result document of
         "header": {
           "type": ["object", "null"],
           "additionalProperties": false,
-          "required": ["names", "first_row", "from"],
+          "required": ["names", "first_row", "from", "note"],
           "properties": {
             "names": {"type": ["array", "null"], "items": {"type": "string"}},
             "first_row": {"type": ["string", "null"]},
-            "from": {"enum": ["caller", "words", "guess"]}
+            "from": {"enum": ["caller", "words", "guess"]},
+            "note": {"$ref": "#/$defs/reading_note"}
           }
         },
         "numbers": {
@@ -1661,7 +1677,7 @@ output):
   "detected": {
     "header": {
       "names": ["from", "to", "value", "gas"], "first_row": null,
-      "from": "words"
+      "from": "words", "note": null
     },
     "ids": {
       "kind": "text", "note": null,
@@ -1830,7 +1846,7 @@ The `refusal` of § 3.5, inside a plan whose `fits` is `false`. It is the docume
 | | `layout` | regions | (empty) |
 | | `tiles` | tiles | `1,204,118 tiles` |
 
-A whole-graph algorithm is a single phase. The queries on nodes, `planned #840`, have no
+A whole-graph algorithm is a single phase. The queries on nodes have no
 phases and no progress: they have a `limit` instead (§ 6.2, "cut short").
 
 ### 4.2 Anatomy of a progress line
@@ -2108,7 +2124,7 @@ and, by kind:
 | | `detail` | string or null | the finished detail of § 4.1, for final states |
 | | `peak_memory_bytes` | integer | peak so far in this phase |
 | | `bytes_read` | integer | only in a run that reads its graph file again (P-23), on Linux: the bytes that the process has read from the disk since the run said so |
-| `warning` | `code` | string | a stable identifier: `slow-gzip`, `read-only`, `old-scratch`, `read-again`, `memory-open`, `begins-again` (§ 6.2) |
+| `warning` | `code` | string | a stable identifier: `slow-gzip`, `read-only`, `old-scratch`, `read-again`, `memory-open`, `begins-again`, `row-numbers` (§ 6.2) |
 | | `message` | string | the headline sentence |
 | | `why` | string or null | the consequence, with its numbers |
 | | `ways_forward` | array | ways, as in § 6.1 |
@@ -2210,7 +2226,7 @@ The same, as a schema. The stop object is defined here and used by the stop docu
         "code": {
           "enum": [
             "slow-gzip", "read-only", "old-scratch",
-            "read-again", "memory-open", "begins-again"
+            "read-again", "memory-open", "begins-again", "row-numbers"
           ]
         },
         "message": {"type": "string"},
@@ -2442,7 +2458,8 @@ The continued ingest of § 5.4, with `--json`:
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "header", "first_row", "header_from", "directed", "directed_from"
+        "header", "first_row", "header_from", "directed", "directed_from",
+        "note"
       ],
       "properties": {
         "header": {"type": ["string", "null"]},
@@ -2451,6 +2468,9 @@ The continued ingest of § 5.4, with `--json`:
         "directed": {"type": "boolean"},
         "directed_from": {
           "enum": ["caller", "comment", "column names", "default"]
+        },
+        "note": {
+          "$ref": "urn:everygraph:schema:plan:1#/$defs/reading_note"
         }
       }
     },
@@ -2492,7 +2512,7 @@ The continued ingest of § 5.4, with `--json`:
 | `made.kind` | `graph` for a `.eg`; `file` for what `export` writes; `map` for a `.egmap`, with `reveal` when it was written for sharing, `planned #722` |
 | `kept` | The phases kept from an earlier run: empty when every phase ran, every phase for a graph that was up to date and only opened (§ 6.3). |
 | `written` | For `ingest`, as measured when each phase ran: the bytes that the build wrote in all, per stored edge, and for each phase that wrote, its bytes, its seconds and its write rate (null when no time was measured). |
-| `read` | For `ingest`, how the table was read: the names in its `header` or its `first_row`, and who said which it is (`header_from`: `caller`, `words`, `guess`; the three are `null` for Parquet); `directed`, and what said it. |
+| `read` | For `ingest`, how the table was read: the names in its `header` or its `first_row`, and who said which it is (`header_from`: `caller`, `words`, `guess`; the three are `null` for Parquet); `directed`, and what said it; `note`, the warning `row-numbers` (§ 6.2), `null` where there is none. |
 | `weight` | For an `ingest` that built a graph with a weight, its `name`, `sum`, `min` and `max` (G-25), else `null`. |
 | `run` | For an `ingest` that built the graph, what was measured of this run, with the keys of a result's `meta.run`: `threads`, `peak_memory_bytes`, `untracked_peak_bytes`, `reserved_bytes`, `wall_ns`, `system` and `kernel_start`, each absent when it was not measured. |
 | `left_out` | For `export`, what the graph has and the file does not (G-23). |
@@ -3442,6 +3462,14 @@ Nothing was written.
   columns are in question no pair is an option. Where an option passes over the first column of a
   text, the next way is that of pandas, `df.to_csv(path, index=False)`, `in pandas, when it writes
   the file`. The last way is `name the two columns of an edge with --source and --target`.
+  An end that only its place says, and that may be none, has the pair without it and the pair with it:
+  `--source user --target item`, `if score has no nodes`. Where an arrow is between two columns, `0 ->
+  1`, the first pair is that beside it, `--source 1 --target 3 --directed`, `if columns 1 and 3 have
+  nodes`. Where names or words have the arrow in them, `Anna Rossi -> Bruno Verdi`, the first way is
+  `write ',' for each arrow: --header no --source 1 --target 2 --directed`, `if only the two names
+  are around it`; in a word, `0->1 5`, it is a blank, `if no name has a blank`. Lines that start
+  with a word and a colon, `0: 1`, have the separators, after `if each line is a node and its
+  neighbours: write one edge in each row`.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
@@ -3477,6 +3505,7 @@ Nothing was written.
 | `read-again` | The edges do not fit in the memory that is free beside a run on the memory map, so it reads the file again and again (P-23). Said before the work, or at a count that makes it so. | both |
 | `memory-open` | At a count, a run with another ahead: its budget holds what it needs at least and not what is enough (P-22). | both |
 | `begins-again` | At a count, what was counted fits the budget only on fewer threads, or without what the session keeps beside the run, which begins again so (P-22). | both |
+| `row-numbers` | The first line of a text has one name fewer than each row has fields, the first column counts from 0 or 1, and nothing says that a program numbered the rows (`docs/spec/graph-semantics.md` § 2.3). Said with the summary; the graph keeps it (`info --json`). | both |
 
 A direction that was guessed is not a warning: the `edges` line of the summary states it
 (§ 3.4).
@@ -3526,6 +3555,17 @@ to run, and 1.9 GB is enough for any. The budget is 620 MB.`, and the way is `en
 **A run that begins again** says it in one line: `communities begins again on 4 threads: what
 it counted does not fit its budget on 16.`, or where the threads stay, `communities begins again
 in less memory: what it counted does not fit its budget.`
+
+**Rows that may be numbered.** The way reads the other table, `skip_lines=1, header=False, …` in
+Python:
+
+```console
+! Column 1 was taken for row numbers: the first line has one name fewer.
+
+  Ways forward:
+    --skip-lines 1 --header no --source 1 --target 2 --directed
+                            if the last column has no name
+```
 
 **Scratch left by another run:**
 
@@ -3606,7 +3646,7 @@ are not the final ones. Ways forward: damping=0.85 (the default: the values
 always settle).
 ```
 
-**A result cut short**, `planned #840`. A query on nodes stops at its `limit` (a count of the
+**A result cut short.** A query on nodes stops at its `limit` (a count of the
 nodes or rows that it returns; for `path`, of the nodes that its search visits) or its
 `timeout` (seconds), and returns what it has. The result itself is marked, and the warning
 says where it stopped and how to go further.
@@ -3626,10 +3666,9 @@ says where it stopped and how to go further.
 
 ```text
 >>> near = g.khop("0x28c6…1d60", k=2, limit=10_000)
-<stdin>:1: TruncatedWarning: khop() stopped at its limit of 10,000 nodes,
-part of the way through hop 2. The result is partial and marked
-truncated=True.
-  to go further: g.khop("0x28c6…1d60", k=2, limit=100_000)
+<stdin>:1: TruncatedWarning: cut short: khop stopped at its limit of 10,000
+nodes. It was part of the way through hop 2, so the result is partial. To go
+further: limit=100_000.
 >>> near.truncated
 True
 ```
@@ -3646,7 +3685,7 @@ node                                        distance
 0xdac17f958d2ee523a2206206994597c13d831ec7         1
 0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48         1
 
-3 of 10,000 rows shown
+3 of 10,000 rows shown · direction out
 ! cut short: khop stopped at its limit of 10,000 nodes.
 
   It was part of the way through hop 2, so the result is partial.
@@ -3728,6 +3767,8 @@ declares them, with no default. A terminal, `--top N` and Python's `.top(N)` sho
 | `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
 | `components`, `communities` | a row for each group, with its number and its `nodes`, the largest first |
 | `bfs` | the nearest to the source, the source first |
+| `query neighbors`, `query edges-between` | the highest weight; without a weight the most `edges`. Of all the rows, also of a hub, unless `--limit` cuts before (`docs/api-sketch.md` § 5.3) |
+| `query khop`, `query common-neighbors` | the first in their own order, which says it all: the nearest, or the earliest in the graph. They have no `rank` |
 
 - A tie keeps the order of the graph, and of groups the order of their numbers. A row without a
   value is not among them.
@@ -3788,7 +3829,7 @@ stand for `everygraph-cli` and so on.
 |---|---|---|
 | S-1, S-2, G-20 | Runs each command with the two streams captured apart. With `--json`, standard output parses as exactly one document, valid against its schema, in every outcome: a result, a plan, an error, a stop. Without it, standard output is the result in its piped form, and standard error holds no result row. With standard output on `/dev/full`, each command has exit status 1 and says so; on a closed pipe it says nothing. | `cli/tests/all/` (`commands.rs`, `ingest.rs`, `output.rs`) |
 | S-3, M-13 | `progress=False` writes nothing to either stream; `progress=f` gives `f` the events and writes nothing. A run that did not converge records one `ConvergenceWarning` at the calling line. | `py/tests/test_progress.py`, `py/tests/test_kernels.py` |
-| M-12 | The same for a `khop` stopped at its limit: one `TruncatedWarning`, silent when it is ignored, raised under `"error"`, and the footer that says it. | `planned #840` |
+| M-12 | The same for a `khop` stopped at its limit: one `TruncatedWarning`, silent when it is ignored, raised under `"error"`, and the footer that says it. | `py/tests/test_queries.py` |
 | S-4, P-4 | Every command runs to completion with standard input closed. | `cli/tests/all/support/mod.rs` |
 | S-5 | The same command under two locales prints identical bytes. | `planned #467` |
 | S-6 – S-9, W-1 – W-6, G-14, N-1, N-2 | Recorded events are rendered for each surface, style and width, and compared with the words of the previews and with golden files. The formatters are tested on a table of inputs and strings. | `host/tests/all/render.rs`, `host/tests/all/text.rs`, `cli/tests/golden/` |
@@ -3813,7 +3854,7 @@ stand for `everygraph-cli` and so on.
 | R-1 – R-10, C-1 – C-3, C-7 – C-9 | At each phase of an ingest: a stop, then what is on the disk is what the stop block names; the same command again with other threads and another budget gives the same bytes. A crash is put between every write step. Each row of R-7 has its line. A failure in each phase leaves the scratch gone, or exactly what the error's last line says. | `ingest/tests/all/resume.rs`, `ingest/tests/all/crash.rs`, `ingest/tests/all/faults.rs`, `cli/tests/all/ingest.rs` |
 | C-4 | The work between two checks stays within the bounds in every kernel, and the 2 s bound is measured on an idle machine: `planned #1028`. The build has its test. | `ingest/tests/all/resume.rs` |
 | M-1 – M-4, M-6 – M-9 | Each kind of error and warning on each surface. The corpus of malformed inputs gives `file:line` locations that are checked against its own index. | `host/tests/all/render.rs`, `ingest/tests/all/corpus.rs`, `cli/tests/all/words.rs` |
-| M-10, M-11 | A query stopped at its limit exits with 0 and has `"truncated"` in its document. | `planned #840` |
+| M-10, M-11 | A query stopped at its limit exits with 0 and has `"truncated"` in its document. | `cli/tests/all/queries.rs` |
 | T-2 – T-5, T-7, T-8 | A lint over the catalogue: forbidden words, exclamation marks, full stops, ways forward, one meaning for a word: `planned #467`. Today every refusal of an operation and every usage error is tested for its ways. | `engine/tests/planner/registry.rs`, `cli/tests/all/commands.rs` |
 | T-1, T-6 | Not mechanical: read in review, where each new message shows in a golden file. | — |
 

@@ -3,7 +3,7 @@
 //! Which columns of a file are the source, the target, the weight and the time, and which one
 //! of a table of nodes has their identifiers.
 
-use super::meta::{Field, Leaf, Logical, Physical, Unit};
+use super::meta::{Columns, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
     Doubt, IdType, Nameless, NoEnd, Reading, TimeUnit, Times, column_at, column_of_nodes,
@@ -92,19 +92,18 @@ pub(super) fn called<'n>(names: impl Iterator<Item = &'n str> + Clone, at: usize
     }
 }
 
-/// The columns of a file: those at the top of its schema, then those that the names of its
-/// folders give (`day=2024-03-01`).
+/// A file, of whose columns some are read.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Table<'a> {
-    pub(super) fields: &'a [Field],
+    pub(super) columns: &'a Columns,
+    /// The names of its folders that give a column, and its value.
     pub(super) folders: &'a [(String, String)],
     pub(super) of_nodes: bool,
 }
 
 impl<'a> Table<'a> {
     pub(super) fn names(self) -> impl Iterator<Item = &'a str> + Clone {
-        let fields = self.fields.iter().map(|field| field.name.as_str());
-        fields.chain(self.folders.iter().map(|(name, _)| name.as_str()))
+        self.columns.names.iter().map(String::as_str)
     }
 
     /// What a message calls the column `at`.
@@ -116,13 +115,13 @@ impl<'a> Table<'a> {
     fn beyond(self, position: usize) -> ParquetError {
         ParquetError::BeyondColumns {
             position,
-            columns: self.fields.len() + self.folders.len(),
+            columns: self.columns.names.len(),
             of_nodes: self.of_nodes,
         }
     }
 
     fn find(self, asked: &Ask) -> Result<usize, ParquetError> {
-        let columns = self.fields.len() + self.folders.len();
+        let columns = self.columns.names.len();
         let (name, found) = match asked {
             Ask::Given(name) => (name, column_at(name, self.names(), columns)),
             Ask::Named(name) => {
@@ -159,13 +158,11 @@ impl<'a> Table<'a> {
     }
 
     fn leaf(self, at: usize, role: &'static str) -> Result<Leaf, ParquetError> {
-        let what = match self.fields.get(at) {
+        let what = match self.columns.leaves.get(at) {
             None => "the name of a folder",
-            Some(Field {
-                leaf: Some(leaf), ..
-            }) if !leaf.repeated => return Ok(*leaf),
-            Some(Field { leaf: Some(_), .. }) => "a list",
-            Some(_) => "a nested column",
+            Some(Some(leaf)) if !leaf.repeated => return Ok(*leaf),
+            Some(Some(_)) => "a list",
+            Some(None) => "a nested column",
         };
         Err(ParquetError::WrongType {
             column: self.name(at),
@@ -202,7 +199,7 @@ impl<'a> Table<'a> {
     /// How the time in column `at` is read, in the unit asked for.
     fn time(self, at: usize, unit: Option<TimeUnit>) -> Result<Value<Time, Times>, ParquetError> {
         if let Some((name, value)) = at
-            .checked_sub(self.fields.len())
+            .checked_sub(self.columns.leaves.len())
             .map(|at| &self.folders[at])
         {
             let dates = crate::text::is_date(value.as_bytes());
@@ -278,8 +275,8 @@ impl Table<'_> {
         options: &ParquetOptions,
     ) -> Result<[usize; 2], ParquetError> {
         let types = options.node_types.as_ref();
-        let is_asked = options.source.is_some() || options.target.is_some();
-        let columns = self.fields.len();
+        let is_asked = [options.source.is_some(), options.target.is_some()];
+        let columns = self.columns.leaves.len();
         let names = self.names().take(columns);
         let has_role = |at: usize| {
             others.contains(&Some(at)) || of_types.is_some_and(|types| types.contains(&at))
@@ -408,7 +405,7 @@ pub(super) fn edges(
     let types = types
         .map(|[source, target]| Ok::<_, ParquetError>([table.find(source)?, table.find(target)?]));
     let types = types.transpose()?;
-    let of_fields = table.fields.len();
+    let of_fields = table.columns.leaves.len();
     let mut asked = [find(&asked.source)?, find(&asked.target)?];
     if let Some(names) = options.node_types.as_ref().filter(|_| asked == [None; 2])
         && let Some(ends) = ends_of_types(

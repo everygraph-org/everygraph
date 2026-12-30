@@ -66,6 +66,7 @@ rejected.
 | SSSP | the source is at 0; d(v) ≤ d(u) + w on every edge; every node with a distance is reached along edges with d(u) + w = d(v), and that path has the stated length (this catches cycles of weight 0) | relabel, union, cut, scale, zero-arc, reroot |
 | core numbers | each node has at least core(v) neighbours with core ≥ core(v); by increasing core, each node can be removed with at most core(v) neighbours left | relabel, union, cut, reverse |
 | degrees | the length of the list in the analytic graph; the sum is 2m | relabel, union, cut, reverse |
+| has edge, common neighbours, edges between two sets | none: a node has as many edges as its degree; the lists of common neighbours are as long as the paths of two edges from the node; each edge has its ends in the two sets | reverse (common neighbours; the others undirected), relabel (has edge) |
 | PageRank | one more step moves the answer by at most (1 + α) × its tolerance, so it is within the residual / (1 − α) of the fixed point | relabel, union, scale (weighted), reverse (undirected) |
 | eigenvector centrality | none: no negative value and a unit norm only | relabel, scale (weighted), diagonal, reverse (undirected) |
 | communities (`everygraph-community`) | none for the optimum; each community is connected, and the modularity equals the formula of the oracle and that of the quotient graph | no community spans two parts of a union, and isolated nodes change nothing else; on clear planted partitions, relabel and union keep the partition |
@@ -165,14 +166,14 @@ The groups that SNAP knows are downloaded into `oracle/.cache`, with a fixed SHA
 
 | Name | What runs | Iterations | Threads |
 |---|---|--:|---|
-| `everygraph`, `everygraph:1`, `everygraph-fast` | `everygraph run communities`: the default of ADR 0015, one iteration, `--fast` | 3, 1, 3 | `--threads` |
+| `everygraph`, `everygraph-low`, `everygraph-high`, `everygraph-fast` | `everygraph run communities`: the default of ADR 0015, `--quality low` and `high`, `--fast` | 3, 1, 10, 3 at most | `--threads` |
 | `networkit-leiden`, `networkit-plm` | NetworKit 11.3 (MIT), `ParallelLeiden` and `PLM` (Louvain) | 3, none | `--threads` |
 | `igraph-leiden`, `igraph-multilevel` | python-igraph 1.0.0, `community_leiden` and `community_multilevel` (Louvain) | 2, none | 1 |
 | `leidenalg` | leidenalg 0.12.0, `RBConfigurationVertexPartition` | 2 | 1 |
 | `gve-leiden` | GVE-Leiden at `f741a40` (MIT), by `gve/leiden.cxx`: `f32` weights, no seed | none | `--threads` |
 | `igraph-optimal` | the exact optimum, by the integer program of igraph; graphs of at most 40 nodes | none | 1 |
 
-`NAME:N` asks a tool for N iterations. The settings differ, so the table compares results and
+`NAME:N` asks another tool for N iterations. The settings differ, so the table compares results and
 not times. The parallel references and `--fast` depend on the schedule: a seed does not repeat
 their partition. The exact optimum of Bayan (Aref et al. 2022) is not used: it needs a commercial
 solver.
@@ -248,7 +249,7 @@ by external kernels (`exchange.rs`, `graph.py`):
 | `labels` | one label per node, compared after relabelling each class by its smallest member |
 | `count` | a single count |
 | `real` | a single real |
-| `csr` | `offsets` and `targets` of an adjacency |
+| `csr` | `offsets` and `targets` of an adjacency, or of one list of nodes per node |
 | `counts` | named counts of the ingest report (`counts.rows`, `dropped.self_loops`, …); the answer of Python is under the name `python` |
 | `quotient` | community `sizes` and weighted `edges` |
 

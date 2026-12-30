@@ -31,18 +31,24 @@ const MOST_THINGS = 64;
 /** From the one to the other, and back; of a graph without directions one amount for both. Null where the file has no such amount. */
 type Flow = readonly Amount[] | null;
 
+export const nodesIn = (spans: readonly Span[]): number => spans.reduce((sum, [from, to]) => sum + to - from, 0);
+
+/** The things that are together all nodes of these spans, none in another; null where a part of one was taken away. */
+export function partsOf(things: readonly Thing[], spans: readonly Span[]): Thing[] | null {
+  const isIn = (a: Thing, from: number, to: number): boolean => from <= a.from && a.to <= to;
+  const whole = things.filter((thing) => spans.some(([from, to]) => isIn(thing, from, to)));
+  const parts = whole.filter((thing, i) => !whole.some((other, j) => i !== j && isIn(thing, other.from, other.to) && (other.to - other.from > thing.to - thing.from || j < i)));
+  return parts.reduce((sum, { from, to }) => sum + to - from, 0) === nodesIn(spans) ? parts : null;
+}
+
 export async function togetherOf(
   source: Source, tree: Tree, amounts: Amounts | null, things: readonly Thing[], spans: readonly Span[], signal: AbortSignal,
 ): Promise<Together> {
-  const nodes = spans.reduce((sum, [from, to]) => sum + to - from, 0);
+  const nodes = nodesIn(spans);
   if (amounts === null) return { nodes, measures: [] };
   const { measures } = source.about.metadata;
-  const isIn = (a: Thing, from: number, to: number): boolean => from <= a.from && a.to <= to;
-  // The largest things that are in it whole: together they are all of it, but where a part of one was taken away.
-  const whole = things.filter((thing) => spans.some(([from, to]) => isIn(thing, from, to)));
-  const parts = whole.filter((thing, i) => !whole.some((other, j) => i !== j && isIn(thing, other.from, other.to) && (other.to - other.from > thing.to - thing.from || j < i)));
-  const isKnown = parts.length <= MOST_THINGS && parts.reduce((sum, { from, to }) => sum + to - from, 0) === nodes;
-  if (!isKnown) return { nodes, measures: measures.map((measure) => ({ measure, inside: null, outside: null })) };
+  const parts = partsOf(things, spans);
+  if (parts === null || parts.length > MOST_THINGS) return { nodes, measures: measures.map((measure) => ({ measure, inside: null, outside: null })) };
   const reader = new Reader(source, tree, amounts, signal);
   const pairs = parts.flatMap((a, i) => parts.slice(i + 1).map((b) => [a, b] as const));
   const [own, between] = await Promise.all([

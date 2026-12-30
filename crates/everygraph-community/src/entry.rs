@@ -4,7 +4,6 @@
 //! work.
 
 use std::cell::Cell;
-use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use everygraph_core::{Memory, MemoryKind, Reservation, par};
@@ -16,7 +15,7 @@ use everygraph_kernels::operation::{
 };
 
 use crate::leiden::{
-    Communities as Found, ITERATIONS, Ledger, MAX_RESOLUTION, Mode, Objective, Options, leiden_with,
+    Communities as Found, Ledger, MAX_RESOLUTION, Mode, Objective, Options, Quality, leiden_with,
 };
 use crate::level::{MAX_SWEEPS, Weights};
 use crate::room::Room;
@@ -38,12 +37,13 @@ static PARAMS: [Param; 7] = [
         "modularity",
         "what is maximized: modularity, or the Constant Potts Model",
     ),
-    Param::count(
-        "iterations",
-        ITERATIONS.get(),
-        "the most iterations of Leiden: 1 is sooner, with communities a little less good",
-    )
-    .range(Range::at_least(1)),
+    Param::choice(
+        "quality",
+        &Quality::NAMES,
+        Quality::Normal.name(),
+        "how good the communities are: low takes about half the time of normal and is a little \
+         less good, high takes about three times as long and is a little better",
+    ),
     Param::weight("a column of the edges, whose sum over a connected pair is its weight"),
     Param::flag(
         DETERMINISTIC,
@@ -61,7 +61,7 @@ static PARAMS: [Param; 7] = [
 
 const RESOLUTION: Arg<kind::Real> = Arg::new(&PARAMS, "resolution");
 const OBJECTIVE: Arg<kind::Choice> = Arg::new(&PARAMS, "objective");
-const MOST_ITERATIONS: Arg<kind::Count> = Arg::new(&PARAMS, "iterations");
+const QUALITY: Arg<kind::Choice> = Arg::new(&PARAMS, "quality");
 const WEIGHT: Arg<kind::Weight> = Arg::new(&PARAMS, "weight");
 const REPEATABLE: Arg<kind::Flag> = Arg::new(&PARAMS, DETERMINISTIC);
 const SEED: Arg<kind::Int> = Arg::new(&PARAMS, "seed");
@@ -126,7 +126,7 @@ pub(crate) static ENTRY: Entry = Entry {
     .params(&PARAMS)
     .checkpoint(|args| Counting {
         first: "the first quotient graph",
-        then: Some(if args.get(MOST_ITERATIONS) > 1 {
+        then: Some(if quality(args) != Quality::Low {
             "the next quotient graphs"
         } else {
             "the second quotient graph"
@@ -137,6 +137,12 @@ pub(crate) static ENTRY: Entry = Entry {
         Ok(args.get(WEIGHT).needs(needs))
     })
 };
+
+fn quality(args: &Args) -> Quality {
+    let name = args.get(QUALITY);
+    let found = Quality::ALL.into_iter().find(|q| q.name() == name);
+    found.expect("a choice of `quality`")
+}
 
 fn cpm(args: &Args) -> bool {
     args.get(OBJECTIVE) == "cpm"
@@ -194,7 +200,9 @@ const ENDS: u64 = 128;
 /// - the quotient graph's build: the communities of local moving and of refinement (8),
 ///   the members (4), and for each refined community where its members start, the entries
 ///   before it and its number of keys (20);
-/// - the last level: its communities and their table (`quality::tally`, 40).
+/// - the last level: the communities of local moving, the connected parts of them and of the
+///   graph, and what each part is worth (`level::split`, 44); then the communities and their
+///   table (`quality::tally`, 40).
 ///
 /// Where a row can be too wide for a table, also the shared sums (8), and in the quotient
 /// graph's build their places (8), with the [`pieces`] of the row.
@@ -212,7 +220,7 @@ fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
     let per_node = (moving + shared)
         .max(refining + shared)
         .max(merging)
-        .max(40);
+        .max(44);
     let pieces = if wide { pieces(c.entries) } else { 0 };
     let heavy = if deterministic {
         0
@@ -247,14 +255,14 @@ fn narrow(c: &Counts) -> bool {
 /// projection at their most, and so their weights.
 ///
 /// Each iteration, and there is one at least, reads the lists of level 0 in local moving (one
-/// sweep at least, [`MAX_SWEEPS`] at most), for the cuts of refinement, in refinement, and to
-/// build the quotient graph (once or
-/// twice, and once more where a count that keeps rows is refused beside them), or for the
-/// last level's split and table. A list too wide for a table is read twice in a sweep and
-/// in refinement, and six times more to build the quotient graph.
+/// sweep at least, [`MAX_SWEEPS`] at most), for the cuts of refinement (once, and once more
+/// where the level takes back the communities that it began with), in refinement, and to build
+/// the quotient graph (once or twice, and once more where a count that keeps rows is refused
+/// beside them), or for the last level's split and table. A list too wide for a table is read
+/// twice in a sweep and in refinement, and six times more to build the quotient graph.
 fn work(args: &Args, c: &Counts) -> Work {
     let (deterministic, cpm) = (args.get(REPEATABLE), cpm(args));
-    let iterations = u64::from(args.get(MOST_ITERATIONS));
+    let iterations = u64::from(quality(args).iterations());
     let strengths = 8 + 4 * u64::from(c.weighted) + 8 * u64::from(cpm);
     let tables = table::bytes_for(c.nodes.into(), c.entries, c.workers);
     let narrow = narrow(c);
@@ -285,8 +293,12 @@ fn work(args: &Args, c: &Counts) -> Work {
     let per = if c.entries == 0 { 0 } else { iterations };
     let again = u64::from(table::wide(c.nodes.into(), c.entries) > 0);
     let sweeps = u64::from(MAX_SWEEPS);
+    let step = match quality(args) {
+        Quality::Low | Quality::Normal => "find communities",
+        Quality::High => "find communities, about 3 × the time of normal",
+    };
     Work::one(
-        "find communities",
+        step,
         holders,
         // A worker reads its lists and, building a quotient graph, its members' lists.
         2,
@@ -294,7 +306,7 @@ fn work(args: &Args, c: &Counts) -> Work {
             Pass::scan("strengths", Times::exactly(1)),
             Pass::mixed(
                 "move nodes, refine and merge",
-                Times::Between(4 * per.min(1), (sweeps + 5 + again * (sweeps + 7)) * per),
+                Times::Between(4 * per.min(1), (sweeps + 6 + again * (sweeps + 7)) * per),
             ),
         ],
     )
@@ -351,8 +363,7 @@ fn leiden_in<S: Source>(
         } else {
             Mode::Fast
         },
-        // The range of `iterations` starts at 1.
-        iterations: NonZeroU32::new(args.get(MOST_ITERATIONS)).unwrap_or(NonZeroU32::MIN),
+        quality: quality(args),
         objective: if cpm(args) {
             Objective::Cpm
         } else {
@@ -398,7 +409,7 @@ fn leiden_in<S: Source>(
         pages.most(arrays)
     };
     let room = Arc::new(Room::new(memory, held, QUOTIENTS, most + rounded(&counts)));
-    let iterations = args.get(MOST_ITERATIONS);
+    let iterations = options.quality.iterations();
     let state = |c: &Counts| level_state(args.get(REPEATABLE), iterations > 1, c).of(c);
     // The bytes of a quotient graph; none for the one that a last level does not make.
     let graph = |c: &Counts| match c.nodes {

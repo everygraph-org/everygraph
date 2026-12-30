@@ -631,7 +631,7 @@ fn make(
     let phases = native::written(&job.wrote(), report.edges).to_string();
     drop(job);
     // The reader gives back what it holds before the graph is opened.
-    let layout = input.reader.layout().clone();
+    let changes = render::changes(&report, input.reader.layout(), &ask.read.path);
     drop(opened);
     let opener = run.opener(&ask.again, RefusedAt::Checkpoint);
     let graph = match written {
@@ -645,7 +645,7 @@ fn make(
         .flatten();
     let made = Made {
         written: phases,
-        changes: render::changes(&report, &layout, &ask.read.path, weights.as_ref()),
+        changes: changes(weights.as_ref()),
         report,
     };
     Ok((graph, Some(made)))
@@ -821,8 +821,13 @@ impl Build<'_> {
         self.summary.send(found);
         let kept = found.map_or(&[][..], |f| &f.kept);
         let site = self.site(input, target, kept);
-        let document = everygraph_host::document::build(plan, &site, &self.ask.again);
+        let document =
+            everygraph_host::document::build(plan, &site, &input.reading, &self.ask.again);
         self.events.send(Event::Plan(document.to_string()));
+        if let Some(warning) = input.reading.warning() {
+            let (document, text) = crate::text::warning(&warning);
+            self.events.send(Event::Warning(document, text));
+        }
     }
 
     /// What the plan document says of `input`, the scratch and `target`

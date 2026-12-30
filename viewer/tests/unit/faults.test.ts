@@ -31,6 +31,8 @@ test("a runtime dependency is found, in the manifest and in what is built", () =
   assert.equal(builtFaults("viewer.js", "", ["pmtiles"], []).length, 1);
   assert.equal(builtFaults("viewer.js", "", [], ["node_modules/pmtiles/index.js"]).length, 1);
   assert.equal(builtFaults("viewer.js", 'load("https://cdn.example/x.js")', [], []).length, 1);
+  assert.equal(builtFaults("viewer.js", 'load("http://www.w3.org/2000/svg/x")', [], []).length, 1);
+  assert.deepEqual(builtFaults("viewer.js", 'write({xmlns:"http://www.w3.org/2000/svg"})', [], []), []);
   assert.equal(builtFaults("viewer.js", "url(//cdn.example/x.woff2)", [], []).length, 1);
 });
 

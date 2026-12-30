@@ -32,12 +32,12 @@
 )]
 
 use std::collections::HashMap;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_community::{
-    Communities, CommunityTable, EdgeWeights, LevelStats, Mode, Objective, Options, leiden,
-    leiden_weighted, modularity, weighted_table,
+    Communities, CommunityTable, EdgeWeights, LevelStats, Mode, Objective, Options, Quality,
+    leiden, leiden_weighted, modularity, weighted_table,
 };
 use everygraph_core::{Budget, Memory, NodeArray, par};
 use everygraph_format::adjacency::{Adjacency, encode};
@@ -707,7 +707,6 @@ fn call_on<S: everygraph_kernels::operation::KernelSource>(
 fn communities_of_the_registry(
     g: &everygraph_oracle::graph::Graph,
     resolution: f64,
-    iterations: u32,
     seed: i64,
 ) -> Result<(), String> {
     use everygraph_kernels::operation::{Fact, Representation, Value};
@@ -725,7 +724,6 @@ fn communities_of_the_registry(
     for call in entry.variants(0) {
         let call = call
             .with("resolution", Value::Real(resolution))
-            .and_then(|c| c.with("iterations", Value::Count(iterations)))
             .and_then(|c| c.with("seed", Value::Int(seed)))
             .unwrap();
         let what = format!("{:?}", call.parameters());
@@ -818,10 +816,9 @@ proptest::proptest! {
             proptest::strategy::Just(1.0),
             0.05..4.0_f64,
         ],
-        iterations in 1..=3_u32,
         seed in 0..1000_i64,
     ) {
-        if let Err(e) = communities_of_the_registry(&g, resolution, iterations, seed) {
+        if let Err(e) = communities_of_the_registry(&g, resolution, seed) {
             proptest::prop_assert!(false, "{} ({} nodes, directed {}): {}", g.name, g.n, g.directed, e);
         }
     }
@@ -838,18 +835,38 @@ fn sides(a: u32, b: u32) -> Pairs {
     (a + b, pairs.collect())
 }
 
-/// No run ends below the communities that it begins with, each node alone, nor below all the
-/// nodes in one, and no iteration below the one before, at any resolution. Nodes that decide
+/// The connected parts of a graph, each named by its smallest node.
+fn connected((n, edges, _): &support::Weighted) -> Vec<u32> {
+    let mut of: Vec<u32> = (0..*n).collect();
+    let mut again = true;
+    while again {
+        again = false;
+        for &(u, v) in edges {
+            let (a, b) = (of[u as usize], of[v as usize]);
+            of[u as usize] = a.min(b);
+            of[v as usize] = a.min(b);
+            again |= a != b;
+        }
+    }
+    of
+}
+
+/// No run ends below the communities that it begins with, each node alone, nor below the connected
+/// parts of the graph, and no iteration below the one before, at any resolution. Nodes that decide
 /// together can lose together: many leaves of a star join its hub at once. And a node can join a
 /// community that the one which drew it leaves, as with ten hubs of the same leaves: kills a level
 /// that ends below its start.
 #[test]
 fn a_run_never_ends_below_where_it_began() {
-    let graphs: [(&str, Pairs); 8] = [
+    let mut apart = sides(3, 300);
+    apart.1.push((apart.0, apart.0 + 1));
+    apart.0 += 2;
+    let graphs: [(&str, Pairs); 9] = [
         ("star of 10", star(10)),
         ("star of 100", star(100)),
         ("star of 1,000", star(1_000)),
         ("ten hubs", sides(10, 1_000)),
+        ("three hubs, and a pair", apart),
         ("karate", karate()),
         ("ring", ring(12, 6)),
         ("planted", planted(20, 40, 700, 20, 1)),
@@ -870,6 +887,7 @@ fn a_run_never_ends_below_where_it_began() {
         let (out, inn) = (&lists.out[..], &lists.inn[..]);
         let directed = EdgeWeights::Directed { out, inn };
         let alone: Vec<u32> = (0..lists.nodes()).collect();
+        let whole = connected(&arcs);
         for (of, w, objective, use_direction) in [
             (
                 "modularity",
@@ -894,7 +912,7 @@ fn a_run_never_ends_below_where_it_began() {
         ] {
             let table =
                 |of: &[u32]| weighted_table(&csr, w, &memory, settings(1 << 16), of).unwrap();
-            let (alone, whole) = (table(&alone), table(&vec![0; alone.len()]));
+            let (alone, whole) = (table(&alone), table(&whole));
             for resolution in [
                 0.02, 0.1, 0.5, 1.0, 1.2, 1.834, 5.0, 20.0, 50.0, 100.0, 1_000.0,
             ] {
@@ -911,10 +929,10 @@ fn a_run_never_ends_below_where_it_began() {
                     .flat_map(|mode| (0..3).map(move |seed| (mode, seed)))
                 {
                     let mut before = first;
-                    for iterations in [1, 3, 10] {
+                    for quality in [Quality::Low, Quality::Normal, Quality::High] {
                         let options = Options {
                             mode,
-                            iterations: NonZeroU32::new(iterations).unwrap(),
+                            quality,
                             objective,
                             resolution,
                             use_direction,
@@ -926,7 +944,7 @@ fn a_run_never_ends_below_where_it_began() {
                         assert!(
                             !below(now, before),
                             "{name}, {of} at {resolution}, {mode:?}, seed {seed}: \
-                             {now} with {iterations} iterations, {before} before"
+                             {now} with {quality:?}, {before} before"
                         );
                         before = now;
                     }
@@ -936,21 +954,23 @@ fn a_run_never_ends_below_where_it_began() {
     }
 }
 
-/// Where no cut is worth more than none, the graph is whole: every node on one side of these has
-/// the same neighbours, so each cut has a modularity of 0 at the most, as the whole has. A node
-/// with no edge is a community still.
+/// Where no cut is worth more than none, a connected part of the graph is whole: every node on one
+/// side of the first part has the same neighbours, so each cut of it is worth less than itself as
+/// one. That holds beside other parts too: a node with no edge, and two joined nodes.
 #[test]
 fn a_graph_is_not_cut_for_nothing() {
-    for (a, b) in [(2, 100), (3, 300), (10, 1_000), (30, 30)] {
-        let graph = support::Plain::from_pairs(a + b + 1, &sides(a, b).1);
-        for iterations in [1, 3, 10] {
+    for (a, b) in [(2, 100), (3, 300), (3, 3_000), (10, 1_000), (30, 30)] {
+        let (n, mut pairs) = sides(a, b);
+        pairs.push((n + 1, n + 2));
+        let graph = support::Plain::from_pairs(n + 3, &pairs);
+        for quality in [Quality::Low, Quality::Normal, Quality::High] {
             for (mode, seed) in [Mode::Deterministic, Mode::Fast]
                 .into_iter()
                 .flat_map(|mode| (0..8).map(move |seed| (mode, seed)))
             {
                 let options = Options {
                     mode,
-                    iterations: NonZeroU32::new(iterations).unwrap(),
+                    quality,
                     seed,
                     ..Options::default()
                 };
@@ -962,8 +982,7 @@ fn a_graph_is_not_cut_for_nothing() {
                 )
                 .unwrap();
                 let what = format!("{a} and {b}, {options:?}");
-                assert_eq!((found.count, found.modularity), (2, 0.0), "{what}");
-                let want = (0..=a + b).map(|v| u32::from(v == a + b));
+                let want = (0..n + 3).map(|v| (v + 1).saturating_sub(n).min(2));
                 assert!(found.membership.iter().copied().eq(want), "{what}");
             }
         }

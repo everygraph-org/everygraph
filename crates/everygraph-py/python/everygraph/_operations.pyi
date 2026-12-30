@@ -39,7 +39,7 @@ class Operations:
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """
 
-    def communities(self, *, method: Literal["leiden"] = "leiden", resolution: float = 1.0, objective: Literal["modularity", "cpm"] = "modularity", iterations: int = 3, weight: bool | str = True, deterministic: bool = True, seed: int = 0, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
+    def communities(self, *, method: Literal["leiden"] = "leiden", resolution: float = 1.0, objective: Literal["modularity", "cpm"] = "modularity", quality: Literal["low", "normal", "high"] = "normal", weight: bool | str = True, deterministic: bool = True, seed: int = 0, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
         """The community of each node, by Leiden, direction ignored.
 
         Columns: `node`, `community`.
@@ -57,7 +57,7 @@ class Operations:
             method: how the communities are found
             resolution: larger gives more, smaller communities; between 0 and 8191
             objective: what is maximized: modularity, or the Constant Potts Model
-            iterations: the most iterations of Leiden: 1 is sooner, with communities a little less good; at least 1
+            quality: how good the communities are: low takes about half the time of normal and is a little less good, high takes about three times as long and is a little better
             weight: a column of the edges, whose sum over a connected pair is its weight. True: the weight column that the graph was read with, or without one its number of edges. False: every connected pair counts 1
             deterministic: the same communities at any thread count, for the same rows in the same order where the identifiers are text; false is faster and changes from run to run
             seed: seeds the visiting order, the sub-rounds and the ties; at least 0
@@ -180,4 +180,82 @@ class Operations:
         and takes the place of the one that is there.
 
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
+        """
+
+    def neighbors(self, nodes: Nodes, *, direction: Literal["out", "in", "both"] = "out", limit: int = 100000) -> Table:
+        """The neighbours of a node, and what joins it to each.
+
+        Columns: `node`, `neighbor`, `edges`, `weight`, `first`, `last`.
+            node: the node asked about
+            neighbor: a neighbour of the node
+            edges: the number of edges of the pair
+            weight: the sum of the weight over the edges of the pair, under its own name
+            first: the first time of the edges of the pair
+            last: the last time
+
+        Parameters:
+            nodes: one node, or several: a column `node` then says whose neighbour each row is
+            direction: the edges that are followed: those that leave the node, those that reach it, or both
+            limit: the most rows, of each node when there are several; at least 1
+        """
+
+    def khop(self, node: Node, *, k: int, direction: Literal["out", "in", "both"] = "out", limit: int = 100000, timeout: float = 10.0) -> Table:
+        """The nodes within some hops of a node, nearest first.
+
+        Columns: `node`, `distance`.
+            node: a node within reach
+            distance: its hops from the node asked about
+
+        `meta` has:
+            nodes: the nodes within reach
+            within: the most hops asked for
+
+        Parameters:
+            node: the node to start from
+            k: the most hops
+            direction: the edges that are followed: those that leave the node, those that reach it, or both
+            limit: the most rows; at least 1
+            timeout: the most seconds that it takes; at least 0
+        """
+
+    def has_edge(self, source: Node, target: Node) -> bool:
+        """Whether a node has an edge to another.
+
+        Columns: `has_edge`.
+            has_edge: whether the first node has an edge to the second
+
+        Parameters:
+            source: the node that the edge leaves
+            target: the node that it reaches
+        """
+
+    def common_neighbors(self, a: Node, b: Node, *, limit: int = 100000) -> Table:
+        """The neighbours that two nodes share, in either direction.
+
+        Columns: `neighbor`, `edges_a`, `edges_b`.
+            neighbor: a neighbour of both nodes
+            edges_a: the edges between it and the first, in either direction
+            edges_b: the edges between it and the second, in either direction
+
+        Parameters:
+            a: a node
+            b: the other node
+            limit: the most rows; at least 1
+        """
+
+    def edges_between(self, a: Nodes, b: Nodes, *, limit: int = 100000) -> Table:
+        """The edges that join two nodes, or two sets of nodes.
+
+        Columns: `source`, `target`, `edges`, `weight`, `first`, `last`.
+            source: the pair's first node
+            target: its second node
+            edges: the number of edges of the pair
+            weight: the sum of the weight over the edges of the pair, under its own name
+            first: the first time of the edges of the pair
+            last: the last time
+
+        Parameters:
+            a: a node, or a set of nodes
+            b: the other node, or the other set
+            limit: the most rows; at least 1
         """

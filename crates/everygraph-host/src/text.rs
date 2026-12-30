@@ -9,6 +9,7 @@ pub use everygraph_core::to_f64;
 use everygraph_engine::planner::rounded;
 use everygraph_format::container::FORMAT;
 use everygraph_ingest::text::Compression;
+use everygraph_io::table::{TimeForm, TimeUnit};
 use everygraph_kernels::result::{Fact, FactSpec};
 
 use crate::progress::{NO_BAR, Reached};
@@ -386,31 +387,15 @@ pub fn age(seconds: u64) -> String {
 
 /// The date of `ns` nanoseconds after 1970-01-01 UTC, as `2026-11-24` (ISO 8601).
 pub fn date(ns: i64) -> String {
-    let days = ns.div_euclid(86_400_000_000_000);
-    // Howard Hinnant's `civil_from_days`.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+    // The form of the first instants of days, which leaves out what comes after.
+    TimeForm::of(TimeUnit::Nanosecond, []).text(ns).to_string()
 }
 
 /// The instant `ns` nanoseconds after 1970-01-01 UTC, to the second:
 /// `2026-11-24T10:41:07Z`.
 pub fn timestamp(ns: i64) -> String {
-    let second = ns.div_euclid(1_000_000_000).rem_euclid(86_400);
-    format!(
-        "{}T{:02}:{:02}:{:02}Z",
-        date(ns),
-        second / 3600,
-        second / 60 % 60,
-        second % 60
-    )
+    let form = TimeForm::of(TimeUnit::Nanosecond, [1_000_000_000]);
+    form.text(ns).to_string()
 }
 
 /// `8GB`, `512MB`, `1.5GB`, `6G`, `256MiB`, or bytes: powers of 10 for `kB`, `MB`,

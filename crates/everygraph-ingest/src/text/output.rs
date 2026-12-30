@@ -262,6 +262,9 @@ pub(crate) fn doubtful(doubt: &Doubt) -> String {
         NoEnd::Value(value) => {
             format!("{column} has {value}, which may be a node of an edge, or not")
         }
+        NoEnd::Between { arrow, .. } => {
+            format!("{column} has {arrow}, which may be between the two nodes of an edge")
+        }
         NoEnd::Type(of) => format!("{column} is {of}, which cannot be an end of an edge"),
     }
 }
@@ -507,6 +510,8 @@ pub enum TextError {
         line: u64,
         /// The start of it.
         row: String,
+        /// Whether blanks can separate them: `anna bruno (a, b), x`.
+        or_blanks: bool,
     },
     /// The first line names few of its columns, and `line` every one: a title is above the table.
     Title {
@@ -546,7 +551,7 @@ pub enum TextError {
     /// self-loop.
     SameColumn(String),
     /// A type of node has the name of the column of the other end.
-    CrossedType(CrossedType),
+    CrossedType(Box<CrossedType>),
     /// This column has the identifiers of a table of nodes, `:ID`, and none has the ends of an edge.
     OfNodes(String),
     /// Rows were invalid and [`OnInvalid::Refuse`] was in force.

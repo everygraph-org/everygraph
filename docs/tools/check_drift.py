@@ -40,6 +40,8 @@ Checks:
   6. No open issue cites a line number of a file in the repository ("l. 85", "lines 3-4",
      "path.rs:447", "#L12"): it goes stale after a refactor, so cite the item (function,
      type, section) instead. Code outside the repository may keep its line numbers.
+  7. A specification gives each operation that it names, as (operation `NAME`, version N),
+     the version that the code has: the constants OPERATION and VERSION, one after the other.
 
 Without --github the checks read the tree (and --closes) alone, so they fail only on a
 change of the tree: they run in every gate, in docs.yml and in the pre-commit hook. What
@@ -90,6 +92,8 @@ FILE_EXT = {".rs", ".py", ".pyi", ".md", ".toml", ".yml", ".yaml", ".json", ".sh
             ".lock", ".html", ".js", ".mjs", ".ts", ".css", ".svg", ".tsv", ".csv"}
 TEST_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+){3,}")
 WORD = re.compile(r"\w+")
+OPERATION = re.compile(r"\(operation `(\w+)`(?:, version (\d+))?\)")
+VERSIONS = re.compile(r'const OPERATION: &str = "(\w+)";\n(?:\s*///.*\n)*.*const VERSION: u32 = (\d+);')
 REMOVED_DEF = re.compile(r"^-.*?\b(?:fn|def)\s+(\w+)", re.M)
 
 
@@ -182,6 +186,15 @@ def check_unsafe(root, files):
                 out.append((rel, f"allows `unsafe_code`; its module comment (//!) must say "
                                  f"{what} ('{pattern.pattern}')"))
     return out
+
+
+def check_versions(root, files):
+    code = {name: number for rel in files if rel.startswith("crates/") and rel.endswith(".rs")
+            for name, number in VERSIONS.findall(read(root / rel))}
+    return [(rel, f"gives version {number or 'none'} of the operation `{name}`; the code has "
+                  f"{code.get(name, 'no such operation')}")
+            for rel in files if rel.startswith("docs/spec/")
+            for name, number in OPERATION.findall(read(root / rel)) if number != code.get(name)]
 
 
 def documents(root, files):
@@ -291,7 +304,8 @@ def check(root, closes="", closed=None, opened=None, bodies=None):
     closed = set(closed or ()) | {int(n) for n in CLOSING.findall(closes or "")}
     findings = (check_code(root, files, closed, opened) + check_old_names(root, files)
                 + check_line_numbers(files, bodies) + check_unsafe(root, files)
-                + check_private_names(root, files) + check_citations(root, files, bodies))
+                + check_private_names(root, files) + check_versions(root, files)
+                + check_citations(root, files, bodies))
     return [f"{place}: {message}" for place, message in findings]
 
 

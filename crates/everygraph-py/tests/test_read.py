@@ -340,12 +340,17 @@ def test_a_damaged_file_is_corrupt(tmp_path):
 GRAPH = {
     "bfs": lambda g, n: g.bfs(n, progress=False),
     "communities": lambda g, n: g.communities(progress=False),
+    "common_neighbors": lambda g, n: g.common_neighbors(n, n),
     "components": lambda g, n: g.components(strong=True, progress=False),
     "degrees": lambda g, n: g.degrees([n], progress=False),
     "directed": lambda g, n: g.directed,
+    "edges_between": lambda g, n: g.edges_between([n], g.nodes()),
     "explain": lambda g, n: g.explain("bfs", source=n).operation,
     "file": lambda g, n: g.file,
+    "has_edge": lambda g, n: g.has_edge(n, n),
     "kcore": lambda g, n: g.kcore(progress=False),
+    "khop": lambda g, n: g.khop(n, k=2),
+    "neighbors": lambda g, n: g.neighbors(n),
     "nodes": lambda g, n: g.nodes(),
     "num_edges": lambda g, n: g.num_edges,
     "num_nodes": lambda g, n: g.num_nodes,
@@ -566,6 +571,27 @@ def test_a_folder_in_parquet_and_its_nodes_become_a_graph(tmp_path, capsys):
     assert eg.read(f"{tmp_path}/moves/day=*-01/*.parquet", progress=False).num_edges == 2
     with pytest.raises(ValueError, match="give the table with nodes="):
         eg.read(tmp_path / "moves", node_id="id")
+
+
+def test_rows_that_may_be_numbered_are_read_with_a_warning(tmp_path, validate):
+    (tmp_path / "t.csv").write_text("source,target\n1,2,1217567877\n2,3,1217567878\n")
+    said = ("Column 1 was taken for row numbers: the first line has one name fewer. Ways forward: skip_lines=1, header=False, source=1, target=2, directed=True "
+            "(if the last column has no name).")
+    events = []
+    for progress in [events.append, False]:
+        with pytest.warns(RuntimeWarning) as caught:
+            g = eg.read(tmp_path / "t.csv", progress=progress)
+        assert [(str(w.message), w.filename) for w in caught] == [(said, __file__)]
+        assert g.num_nodes == 4
+    for event in events:
+        validate(event, "urn:everygraph:schema:event:1")
+    assert [(e["event"], e.get("code")) for e in events[:3]] == [
+        ("plan", None), ("warning", "row-numbers"), ("phase", None)]
+    note = {key: events[1][key] for key in ["code", "message", "why", "ways_forward", "continuing"]}
+    assert events[0]["plan"]["detected"]["header"]["note"] == note
+    # The options that it gives read the other table, with nothing said.
+    g = eg.read(tmp_path / "t.csv", skip_lines=1, header=False, source=1, target=2, directed=True, progress=False)
+    assert (g.num_nodes, g.num_edges, g.directed) == (3, 2, True)
 
 
 @pytest.mark.parametrize(("codec", "name"), [("lz4", "LZ4"), ("brotli", "Brotli")])

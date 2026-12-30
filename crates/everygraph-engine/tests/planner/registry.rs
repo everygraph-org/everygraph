@@ -459,7 +459,8 @@ fn every_entry_declares_what_the_engine_reads() {
         let declared = derived(rep).map(|d| (d.rep, d.kept().is_some()));
         assert_eq!(declared, kept.map(|k| (rep, k)));
     }
-    let entries = everygraph_engine::operations();
+    let mut entries = everygraph_engine::operations();
+    entries.extend(everygraph_engine::queries());
     let mut names: Vec<_> = entries.iter().map(|e| (e.name, e.flag)).collect();
     names.sort_unstable();
     names.dedup();
@@ -497,8 +498,12 @@ fn every_entry_declares_what_the_engine_reads() {
         entries.iter().filter(|e| e.flag.is_none()).count()
     );
     for e in &entries {
+        // The name of an operation is that of a phase too, which has 11 columns (P-3); a query
+        // shows no phase.
+        let one_word = e.name.bytes().all(|b| b.is_ascii_lowercase());
+        let words = e.name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
         assert!(
-            (1..=11).contains(&e.name.len()) && e.name.bytes().all(|b| b.is_ascii_lowercase()),
+            (1..=11).contains(&e.name.len()) && one_word || e.is_query() && words,
             "{}",
             e.name
         );
@@ -520,8 +525,8 @@ fn every_entry_declares_what_the_engine_reads() {
                     workers: 2,
                 };
                 let work = call.work(&counts);
-                // Its stages: each does something and holds something, and has a name that
-                // no other stage of its run has.
+                // Its stages: each does something and holds something, but for a query of one
+                // value, and has a name that no other stage of its run has.
                 assert!(!work.stages.is_empty(), "{}", e.name);
                 let engine = DERIVED.iter().filter_map(Derived::kept).map(|k| k.phase);
                 let needs = call.needs(directed).unwrap_or(Needs::OUT);
@@ -529,10 +534,13 @@ fn every_entry_declares_what_the_engine_reads() {
                 let taken = engine.chain(own).chain(["opening", "result"]);
                 let mut names: Vec<&str> = taken.collect();
                 for s in &work.stages {
-                    assert!(!s.holders.is_empty() && !s.step.is_empty(), "{}", e.name);
+                    assert!(!s.holders.is_empty() || e.is_query(), "{}", e.name);
+                    assert!(!s.step.is_empty(), "{}", e.name);
                     let name = s.name.unwrap_or(e.name);
-                    assert!((1..=11).contains(&name.len()), "{} {name}", e.name);
-                    assert!(name.bytes().all(|b| b.is_ascii_lowercase()), "{name}");
+                    if !e.is_query() {
+                        assert!((1..=11).contains(&name.len()), "{} {name}", e.name);
+                        assert!(name.bytes().all(|b| b.is_ascii_lowercase()), "{name}");
+                    }
                     assert!(!names.contains(&name), "{} {name}", e.name);
                     names.push(name);
                 }
@@ -897,12 +905,12 @@ fn a_view_never_needs_more_than_its_parent() {
 
 /// Leiden runs through its entry as `PageRank` does: the engine's run gives the
 /// membership of the community crate's own call, on an undirected graph and on the
-/// projection of a directed one, within its plan also with three iterations.
+/// projection of a directed one, within its plan.
 #[test]
 fn leiden_runs_through_its_entry() {
     let communities = call("communities", Vec::new());
     for s in [small(), directed(300, 900, 9)] {
-        let (plan, got, _) = planned(
+        let (plan, got, peak) = planned(
             &s,
             &communities,
             PLENTY,
@@ -927,12 +935,7 @@ fn leiden_runs_through_its_entry() {
         assert!(plan.bounded(), "{plan:?}");
         // A later iteration starts from the communities of the one before, which it
         // holds beside its own.
-        let three = call("communities", vec![("iterations", Arg::Count(3))]);
-        let (plan, got, peak) = planned(&s, &three, PLENTY, Force::default(), &mut Session::new());
-        assert!(
-            got.is_ok() && peak + s.graph().held <= plan.peak_bytes(),
-            "{plan:?}"
-        );
+        assert!(peak + s.graph().held <= plan.peak_bytes(), "{plan:?}");
     }
 }
 

@@ -2,15 +2,18 @@
 // What a map says of its regions and nodes, whatever joins them: what they are called, which are
 // around a place, and what is at the top. A summary has this and no line.
 
+import type { Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
 import type { Called } from "../words.ts";
 import type { Amounts } from "./amounts.ts";
+import { Colours, type Key, type Painted } from "./colour.ts";
 import type { Span } from "./contents.ts";
 import { positionOf } from "./ids.ts";
 import { Known, type AnyKnown } from "./known.ts";
 import type { Area, Drawn, LineLayer, Lit, Name, Overview, Placed, Tiles } from "./line.ts";
 import { calledNode, calledRegion, mainsOf, splitOf, type Main, type Split } from "./names.ts";
 import { overviewOf, placed } from "./overview.ts";
+import { findersOf, type Finder } from "./search.ts";
 import type { Sums } from "./sums.ts";
 import { besideOf, findThing, nextTo, thingOf, type Thing, type Way } from "./things.ts";
 import { togetherOf, type Together } from "./together.ts";
@@ -31,6 +34,8 @@ export class Places implements LineLayer {
   readonly #together: Known<Together, string>;
   #asked: { readonly things: readonly Thing[]; readonly spans: readonly Span[] } = { things: [], spans: [] };
   readonly #source: Source;
+  readonly #colours: Colours;
+  readonly finders: readonly Finder[];
   /** Under the number 0. */
   readonly #overview: Known<Overview>;
 
@@ -40,6 +45,8 @@ export class Places implements LineLayer {
     this.#nodes = source.about.nodes;
     this.#source = source;
     this.insides = new Known((id) => tree.inside(id), changed);
+    this.#colours = new Colours(source, tree, changed);
+    this.finders = findersOf(source);
     this.#called = {
       region: new Known((id, stop) => calledRegion(source, tree, id, stop), changed),
       node: new Known((id, stop) => calledNode(source, id, stop), changed),
@@ -92,6 +99,14 @@ export class Places implements LineLayer {
     return this.#together.get(`${things.map(({ key }) => key).join()} ${spans.join()}`);
   }
 
+  painted(tile: Tile, choice: number | string): Painted | undefined {
+    return this.#colours.of(tile, choice);
+  }
+
+  key(layer: string, things: readonly Thing[], spans: readonly Span[] | null): Key | null | undefined {
+    return this.#colours.key(layer, things, spans);
+  }
+
   next(name: Name, way: Way): Promise<Thing | null> {
     return nextTo(this.#source, this.tree, name, way, this.ended.signal);
   }
@@ -120,16 +135,19 @@ export class Places implements LineLayer {
     return way;
   }
 
-  sweep(): boolean {
-    return this.#asides.map((known) => known.sweep()).includes(true);
+  begin(): void {
+    for (const known of this.#asides) known.begin();
+  }
+  sweep(isSceneNew: boolean): boolean {
+    return [...this.#asides, ...(isSceneNew ? [this.#colours.painted] : [])].map((known) => known.sweep()).includes(true);
   }
 
   protected get all(): readonly AnyKnown[] {
-    return [this.#overview, ...this.#asides];
+    return [this.#overview, this.#colours.painted, ...this.#asides];
   }
-  /** All that is forgotten when nobody asks for it. */
+  /** All that the tools ask for after each picture, and the pointer: it is forgotten when they do not. */
   get #asides(): readonly AnyKnown[] {
-    return [this.insides, this.#homes, this.#mains, this.#splits, this.#together, ...Object.values(this.#called), ...Object.values(this.#things)];
+    return [this.insides, this.#homes, this.#mains, this.#splits, this.#together, ...Object.values(this.#called), ...Object.values(this.#things), this.#colours.keys];
   }
   get isSettled(): boolean {
     return this.all.every((known) => known.isSettled);

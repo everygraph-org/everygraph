@@ -2,8 +2,11 @@
 // The programs of the GPU. Lengths are CSS pixels and places are from the middle of the view,
 // `y` down. A program is built twice: to be seen, and with PICK, to say what is where.
 
-import { DASH, MARKS } from "../scene/scene.ts";
+import { DASH, MARKS, NO_VALUE } from "../scene/scene.ts";
 import { NODE_PX } from "../view/view.ts";
+
+/** How wide the ring of a node without a value is. */
+const HOLLOW_PX = "1.25";
 
 const HEAD = `#version 300 es
 precision highp float;
@@ -30,12 +33,12 @@ float cover(float d) { return clamp(d * u_ratio + 0.5, 0.0, 1.0); }
 `;
 
 const COLOUR = `
-uniform vec3 u_colours[10];
+uniform vec3 u_colours[16];
 uniform vec3 u_canvas;
-uniform float u_deepen;
+uniform vec2 u_deepen;    // for each deeper region, and the depth from which that counts
 // A deeper region is nearer to the canvas.
 vec3 colourOf(uvec4 look) {
-  return mix(u_colours[look.x], u_canvas, min(0.26, u_deepen * (float(look.z) - 1.0)));
+  return mix(u_colours[look.x], u_canvas, min(0.26, u_deepen.x * max(float(look.z) - u_deepen.y, 0.0)));
 }
 `;
 
@@ -54,6 +57,7 @@ layout(location = 0) in vec3 a_place;
 layout(location = 1) in vec4 a_zooms;
 layout(location = 2) in uvec4 a_look;
 uniform int u_first;
+uniform float u_tint;
 flat out vec3 v_disc;
 flat out vec4 v_colour;
 flat out vec4 v_form;     // tint, how much of the ink below goes through, hatch, outline
@@ -82,7 +86,8 @@ void main() {
   // A disc that covers the view has no tint, and is on the way there when little is outside it.
   float rest = clamp(4.0 * (length(abs(c) + u_half) - r) / length(u_half), 0.0, 1.0);
   float width = a_look.w == 0u ? 2.0 : a_look.w == 1u ? 1.5 : a_look.w == 2u ? mix(1.5, 1.0, open) : 1.0;
-  v_form = vec4(mix(0.12, 0.05, open) * rest, mix(1.0, 0.25, rest),
+  float tint = a_look.x == ${NO_VALUE}u ? 0.0 : mix(u_tint, 0.05, open);
+  v_form = vec4(tint * rest, mix(1.0, 0.25, rest),
     (a_look.y & 2u) != 0u ? 0.6 * (1.0 - open) * rest : 0.0, mix(1.0, width, clamp(r - 8.0, 0.0, 1.0)));
 }`;
 
@@ -295,6 +300,7 @@ layout(location = 2) in uvec4 a_look;
 uniform int u_first;
 flat out vec4 v_colour;
 flat out vec3 v_canvas;
+flat out float v_isHollow;
 flat out float v_radius;
 flat out int v_index;
 out vec2 v_at;
@@ -310,12 +316,14 @@ void main() {
   put(toView(a_place.xy) + v_at);
   v_colour = vec4(colourOf(a_look), fade(a_zooms.x));
   v_canvas = u_canvas;
+  v_isHollow = a_look.x == ${NO_VALUE}u ? 1.0 : 0.0;
   v_index = u_first + gl_InstanceID;
 }`;
 
 export const NODE_FRAGMENT = `${HEAD}${COVER}
 flat in vec4 v_colour;
 flat in vec3 v_canvas;
+flat in float v_isHollow;
 flat in float v_radius;
 flat in int v_index;
 in vec2 v_at;
@@ -335,7 +343,7 @@ void main() {
 #else
   // A border in the colour of the canvas, on a node large enough to have one.
   float border = 1.25 * clamp(v_radius - 2.7, 0.0, 1.0);
-  float inner = cover(v_radius - 0.5 * border - d);
+  float inner = cover(v_radius - 0.5 * border - d) * (1.0 - v_isHollow * cover(v_radius - 0.5 * border - ${HOLLOW_PX} - d));
   o_colour = vec4(mix(v_canvas, v_colour.rgb, inner), 1) * cover(v_radius + 0.5 * border - d) * v_colour.a;
 #endif
 }`;

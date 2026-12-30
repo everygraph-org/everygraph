@@ -61,8 +61,8 @@ am I, and what do I look at. The page answers them before any click.
 
 - **One bar at the top:** the name of the map and its counts, the way from the whole map to where
   one is, and what changes the picture: the links (automatic, of the selection, none; also in the
-  address, `#links=selection`), then the search and the colour (#1129). Each step of the way flies
-  there and leaves the selection as it is.
+  address, `#links=selection`), the search, the colour, and the button that saves a figure. Each
+  step of the way flies there and leaves the selection as it is.
 - **The view decides where one is, not the selection:** in each group that holds the middle of the
   view and fills at least 0.4 of its shorter side. Who sees the whole map is on the whole map,
   even when one group fills most of it. A long way keeps its first and its last two steps. A group
@@ -168,6 +168,51 @@ viewer:
   selected has the tag that is under a pointer, and the panel has its links. Nothing is only under
   the pointer.
 
+## The search
+
+Built for the names of groups; the nodes wait for their index (#70).
+
+- **A field in the bar, and `/` from the map.** On a map of at most 1,120 px it is a lens, and opens
+  over the bar. A map that has no name to search has no field: one that says "not found" of
+  a name that stands on the map would be false.
+- **It finds a group by a name that a user gave it, drawn or not, and a node by its identifier**
+  (#70). A group that has the name of its main node is found with that node. It asks each of the two
+  for its hits and its total, and knows nothing else of them.
+- **The same name comes first, then the names that begin so, then those that have it inside;** of
+  equals the larger group. Upper and lower case are one. A node that gives its group a name says so:
+  who looks for the group finds it there.
+- **A hit says where it is and how large the group is that it opens,** so that two of one name are
+  told apart before one goes there.
+- **Eight rows and the exact total:** "Showing 8 of 214. More letters show fewer." No button for more:
+  to type on is faster than to read a list.
+- **The first hit is chosen already.** Enter selects it, flies there and gives the keyboard to the map.
+  Shift+Enter adds it and leaves the field open for the next one. Esc goes back to the map.
+- **No hit is a sentence that says what was searched.** An empty list reads as a fault.
+
+## The colour
+
+Built. `system/SPEC.md` has the colours.
+
+- **One choice in the bar: the groups, a level below, or a layer of the file.** It changes what the
+  picture means, so it is in the address, the caption and a figure. Light or dark is a taste, and is
+  in none of them.
+- **By a level, the groups of that level have the hues,** and all in one keeps its hue. No two that
+  touch inside one group look alike. What is above the level is grey, and a group that is not split
+  further keeps the hue that it has among its siblings. Inside one large group the colour of the top
+  says nothing.
+- **A node has the colour of its value, and a circle that of its nodes:** the mean of the numbers, or
+  the kind of most of them. Not the sum: the size of the circle says already how many they are.
+- **Numbers have at most five steps,** made of whole bins of the file, each with about as many nodes
+  as the others. Steps of one width would put nearly all nodes of a skewed measure in the first one,
+  and more than five would not all be seen on the canvas and told apart.
+- **Nine kinds have a hue, those with the most nodes, and the others share the grey.** What has no
+  value is hollow: grey would read as a kind.
+- **The key is a part of the panel, and counts what one looks at:** the whole map, or what is selected.
+  Not a card over the map, which would hide names and markers. Of a layer it is the first part: its
+  counts are what one asked for. Of numbers it says the step that most nodes are in, beside the mean:
+  the mean of a few large values and many small ones is that of no node.
+- **The tag under the pointer says the value** while the map has the colour of a layer.
+
 ## The connections
 
 Which lines the map draws is ADR 0040. In the panel, for what is selected:
@@ -186,8 +231,9 @@ Which lines the map draws is ADR 0040. In the panel, for what is selected:
 **One line under the map, always of the same height.** A caption that grows moves the map.
 
 - Its order: "Distance is not a measurement"; what is selected and how much joins it to the rest;
-  what the two parts of a name are, while one is in view (`bold: the main node of the group · light:
-  how many nodes it has`, or `the name of the group, or of its main node` where a user named them);
+  what a label says, while one is in view (`a label: the main node of the group, then how many nodes
+  it has`, or `the name of the group, or of its main node` where a user named them). Not "bold": a
+  number has the font of numbers, which has no bold;
   what is too small to draw, or merged in a summary map; the lines, and how much they leave out;
   `loading`, or what could not be loaded; the nodes and the links. These two are the first that are
   cut, since the bar has them too.
@@ -203,7 +249,7 @@ Which lines the map draws is ADR 0040. In the panel, for what is selected:
 
 ## The keyboard and the screen reader
 
-The full description and the table of the siblings are not built (#197), nor the search (#1129).
+The full description and the table of the siblings are not built (#197).
 `preview/map-states.html` draws them.
 
 - **The arrows move the focus through the structure:** down into a region, up to its parent, sideways
@@ -273,6 +319,18 @@ None is built. Each one gets a page in `preview/` first.
 
 ## Figures
 
+**The viewer saves the view as PNG and as SVG,** by one button in the bar: its groups, names
+and counts, its selection, the whole caption, the key of the colour and a scale of counts. It is black
+on white in a dark viewer too. Not a picture of the screen: that would carry the theme and leave out
+the caption. An SVG keeps its text as text, with the widths of the page. The credit of the data is the
+last part of the caption, since a figure goes without its page.
+
+- **The scale is of the groups that one looks at,** and names them: "Size of the groups at the top", or
+  in the group that holds the middle of the view. The areas are as the nodes only among groups that are
+  beside each other. A file whose areas are not has no scale.
+- **What the panel would say is said without it:** "the other 320,365 not drawn", not "the panel lists
+  them".
+
 **The command line and Python write a map as SVG or PNG, without a browser** (#1062): dark,
 light or for print, with the caption, by the viewer's own rules of drawing, and the same bytes at
 each run. Papers and scripts have no browser. Its page in `preview/` comes first.
@@ -290,6 +348,20 @@ each run. Papers and scripts have no browser. Its page in `preview/` comes first
   and not `--no-cache`: the result is part of the file and no cache.
 - **`compact --drop-results` makes the graph alone,** to give away. It is an option of `compact`,
   which writes a copy already, and not of `export`, whose output is a table of edges.
+
+---
+
+# How good the communities are
+
+**A person who wants better communities, or an answer sooner, types a word: `--quality high` or
+`--quality low`** (#455). The number of iterations of Leiden says nothing to who wants good groups,
+so it is no parameter: what stands behind a word can change with what we measure. The plan of
+`high` says how long it takes beside the default. `--fast` is another thing: sooner, and not
+repeatable. Not taken:
+
+- a flag `--thorough` beside `--iterations`: a call could give both, and one would have to lose;
+- `--effort`: it says what the machine does, not what the person gets;
+- `best`, for `high`: nobody can promise the best.
 
 ---
 
@@ -324,12 +396,22 @@ the opposite. The page is D11 of `preview/own-data.md`.
   bracket decides it for names as for integers, and for a `;` in the text of an attribute. A text in
   quotes is the same. Where blanks are inside brackets too, `(1, 2)`, no separator helps, so the
   refusal says to take the brackets off, or to put the names in quotes.
+- **A line that a person prints is refused with its option, and not guessed.** `0 -> 1` made the arrow
+  a node that everything is joined to, and `0: 1` made two nodes of one. An arrow is seldom a node and a
+  colon seldom of a name, but both are in some tables, and the option costs one more command. No
+  separator of two characters, `--separator "->"`: the pair of columns reads the usual form. A comma
+  in place of the arrow reads the others, where only the two names are around it, and the way says so.
 - **Four forms of a table stay wrong, and the specification lists them.** `anna bruno a,b` has the
   form of `Anna Rossi,Bruno Verdi`: to refuse both would refuse a table that people have.
 - **A backslash in a file of nodes is never one of two nodes in silence.** A piped table is read
   back as it was written. Where another program may have written the file, and the graph has a node
   for each reading, it is refused, with what the escapes are. One row that no pipe writes is
   enough to say so of all the others.
+- **Numbered rows without a sign of their program are read with a warning.** `write.table(quote=FALSE)`
+  of R is common, and a last name that is missing (`source,target` over `1,2,1217567877`) is seldom: a
+  refusal would take the first from many, and silence would give the second a wrong graph. So the read
+  says what it took the first column for, with the command of the other table. It is the only form that
+  is read with two answers left: a warning for each likely guess would not be read.
 - **Names that leave one column out are read by the rule of R.** `write.table` and `to_string()`
   number their rows and give that column no name, and R and pandas write most of the tables that
   people have. Rows that do not count up are refused: a weight without a name has the same form.
@@ -352,7 +434,9 @@ the opposite. The page is D11 of `preview/own-data.md`.
   date, or where its name is one such as `id` or `rating`, or `user_type` beside `user`.**
   `user,score,item` was read from the user to the score, with nothing said. The readers of the
   weights and of the times say what is a number or a date: a second list of forms would not be
-  theirs. Codes with a point are nodes in some tables, so the column is not passed over either: the
+  theirs. But a reader is asked for a column that somebody called a weight, and here nobody did: so a
+  number with a letter (`12e4567`, a hash of git) counts only beside numbers alone, and the letters of a
+  whole amount are looked up in ISO 4217. Without that list either `EUR 5` or `CSE 101` would be wrong. Codes with a point are nodes in some tables, so the column is not passed over either: the
   refusal has both options. Integers under any other name are read, for nothing tells them from nodes,
   and the summary says how to choose.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and

@@ -40,6 +40,9 @@ them and made the tables, and the rows of the trials before.
 Those of the repair (`20261230-repair-`, `-fast`, `-reads`) are of `leiden_bench` from the commit that
 made it, `5315570d0`, and `lab/455-repair/` of `17cabbd8e` has their scripts, with the patch that
 switches a rule off.
+Those of the three qualities and of the order (`20261230-qualities-`, `-order-`) are of `leiden_bench` from
+`8ea78a416`, and `lab/455-quality/` of that commit has their scripts, with the patch that visits the blocks
+in the order of the ids.
 
 | File | What it holds |
 |---|---|
@@ -52,6 +55,8 @@ switches a rule off.
 | `20261230-repair-seeds` | More seeds: 1000 to 1999 of karate by `7`, and 200 to 5,000 pairs on five graphs whose noise is large, `before` by `6` and `normal` with the first three rules |
 | `20261230-fast` | `7` and its fast mode on europe-osm, 8 threads |
 | `20261230-reads` | What each step reads from the file, `old` and `7`: windows of 64 KiB, 4 threads |
+| `20261230-qualities-` | `low`, `normal` and `high` (`quality_asked`; `quality` is the value of the objective): `small` on 1 thread, `mid` and `large` on 8. `resolutions` has the 504 runs of `20261230-repair-resolutions` made again, on 4 threads |
+| `20261230-order-` | The blocks in the drawn order, `b`, and in that of the ids, `i`, with `bf` and `if` in the fast mode: `small` on 1 thread, `mid` on 4. `reads` has what each order (`0` drawn, `1` ids) reads from the file: `step_bytes`, what each step asked for through windows, and `read_bytes`, from the disk while Leiden ran, for com-friendster |
 
 **A `.jsonl` of `no-oom`** has one run of the command line in each row, under a hard limit
 with no swap and with no page of the file in memory: the plan of `explain` under that limit,

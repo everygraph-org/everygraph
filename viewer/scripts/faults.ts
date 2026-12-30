@@ -49,8 +49,8 @@ export function packageFaults(manifest: object): string[] {
 /** Words of one field of use: the map is of any graph, so the viewer has none of them. */
 const FIELD_WORDS =
   /\b(?:account|address|bank|blockchain|citation|coin|gene|patient|payment|protein|token|transaction|transfer|wallet)(?:e?s)?\b/gi;
-/** What makes a page load something: an address with a scheme or a host, in a string. */
-const LOADED = /["'`(](?:https?:|wss?:)?\/\/[^"'`)\s]+/g;
+/** What makes a page load something: an address with a scheme or a host, in a string. The one of SVG is a name, which every such file has. */
+const LOADED = /["'`(](?!http:\/\/www\.w3\.org\/2000\/svg["'`])(?:https?:|wss?:)?\/\/[^"'`)\s]+/g;
 
 /** `imports` are those that stay in a built file, `inputs` the files that it was made of. */
 export function builtFaults(

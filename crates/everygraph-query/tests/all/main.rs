@@ -4,7 +4,6 @@
 //! (CONTRIBUTING.md, "Tests").
 
 mod budget;
-mod file;
 mod queries;
 #[path = "../support/mod.rs"]
 mod support;

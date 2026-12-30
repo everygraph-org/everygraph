@@ -15,7 +15,7 @@ mod support;
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use everygraph_core::{Budget, Memory, MemoryError, NodeArray, Placement, par};
+use everygraph_core::{Budget, Memory, MemoryError, NodeArray, Placement, SegVec, par};
 use support::budget;
 
 /// A value that tells elements and their order apart.
@@ -46,6 +46,32 @@ fn check(array: &NodeArray<u64>, len: usize, bits: Option<u32>, budget: &Budget)
     assert_eq!(array.as_slice().is_some(), sizes.len() <= 1);
     if let Some(all) = array.as_slice() {
         assert!(all.iter().copied().eq((0..len).map(value)));
+    }
+}
+
+/// The elements that were pushed, in the segments that they are in: none that is left empty, and
+/// the ledger holds what the vector took. One that keeps a segment of a shorter vector as its own
+/// reads past its end.
+#[test]
+fn a_vector_becomes_the_array_of_its_elements() {
+    for len in [0, 1, 7, 8, 9, 100] {
+        for bits in [0, 3, 5] {
+            let (budget, memory) = budget(1 << 30);
+            let mut vector = SegVec::with_segment_bits(&memory, "rows", bits);
+            vector.try_reserve(len + 40).unwrap();
+            (0..len + 20).for_each(|i| vector.try_push(value(i)).unwrap());
+            vector.truncate(len);
+            let held = budget.used();
+            let array = NodeArray::from(vector);
+            assert_eq!((array.len(), budget.used()), (len, held));
+            assert!(array.iter().copied().eq((0..len).map(value)));
+            assert!((0..len).all(|i| array[i] == value(i)));
+            assert_eq!(array.get(len), None);
+            assert_eq!(array.segments().map(<[u64]>::len).sum::<usize>(), len);
+            assert!(array.segments().all(|segment| !segment.is_empty()));
+            drop(array);
+            assert_eq!(budget.used(), 0);
+        }
     }
 }
 

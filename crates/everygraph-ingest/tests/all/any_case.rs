@@ -404,12 +404,13 @@ fn uuids_are_not_read_beside_a_column_of_another_type() {
         let schema = format!("message t {{ required {a}; required {b}; }}");
         of(vec![empty(&schema)])
     };
-    let [uuid, bytes, name] = [
+    let [uuid, bytes, of_any_length, name] = [
         "fixed_len_byte_array(16) a (UUID)",
         "fixed_len_byte_array(16) b",
+        "binary b",
         "binary c (STRING)",
     ];
-    for types in [[uuid, bytes], [bytes, uuid]] {
+    for types in [[uuid, bytes], [bytes, uuid], [uuid, of_any_length]] {
         let refused = two(types);
         let Err(ParquetError::TwoTypes(found)) = refused else {
             panic!("{refused:?}")

@@ -4,6 +4,7 @@
 // and the GPU does the rest.
 
 import { NEVER, type Regions, type Tile } from "../format/tile.ts";
+import type { Painted } from "../links/colour.ts";
 import { ABOVE, type Drawn, type End, type Line, type Mark } from "../links/line.ts";
 import type { Disc, Entity } from "../view/view.ts";
 import { GROUPS, NODES, short, SMALL, written } from "../words.ts";
@@ -15,6 +16,9 @@ export interface MapFigures {
 
 /** The parent of a region, which has a lower id, or 0 for none; undefined while it is not known. */
 export type ParentOf = (id: number) => number | undefined;
+
+/** The colour of what has no value, which is hollow. */
+export { NO_VALUE } from "../links/values.ts";
 
 /** Looks of a region's disc. */
 export const DASHED = 1;
@@ -102,6 +106,12 @@ const AGGREGATE = 2;
 const OTHER = 3;
 const UNGROUPED = 7;
 
+/** The colours of the entities of a tile, or undefined while they are not known. */
+export type Paint = (tile: Tile) => Painted | undefined;
+const ownColours: Paint = (tile) => ({ regions: tile.regions.colour, nodes: tile.nodes.colour });
+/** In the place of a colour that is not known. */
+const UNKNOWN = 9;
+
 interface Placed extends Disc {
   readonly tile: Tile;
   readonly row: number;
@@ -122,7 +132,14 @@ interface Contents {
 
 export function sceneOf(
   tiles: readonly Tile[], map: MapFigures, parentOf: ParentOf, { lines, bandsEnd, loops }: Drawn, inkOf?: InkOf,
+  paint: Paint = ownColours, before: Pick<Scene, "regions" | "nodes"> | null = null,
 ): Scene {
+  const painted = new Map(tiles.map((tile) => [tile, paint(tile)]));
+  // Until those of a new tile come, a thing keeps the colour that it had.
+  const isWhole = [...painted.values()].every((all) => all !== undefined);
+  const [regionsBefore, nodesBefore] = [before?.regions, before?.nodes].map((discs) =>
+    new Map(isWhole || discs === undefined ? [] : Array.from(discs.id, (id, i) => [id, discs.look[4 * i]!] as const))) as [Map<number, number>, Map<number, number>];
+
   // An entity has one record in every tile that holds it.
   const byZoom = tiles.toSorted((a, b) => a.z - b.z);
   const regions = joinRegions(byZoom);
@@ -144,7 +161,7 @@ export function sceneOf(
     discs.place.set([x, y, r], 3 * i);
     discs.zooms.set([zmin, open, endOf(region, map, bandsEnd.get(id) ?? 0)], 4 * i);
     discs.look.set([
-      tile.regions.colour[row]!,
+      painted.get(tile)?.regions[row] ?? regionsBefore.get(id) ?? UNKNOWN,
       (kind === SUBCOMMUNITY ? DASHED : 0) | (isHatched ? HATCHED : 0), depth, outline,
     ], 4 * i);
     if (tile.regions.zOn[row] === NEVER) continue;
@@ -166,7 +183,7 @@ export function sceneOf(
     dots.id[at] = id;
     dots.place.set([x, y, r], 3 * at);
     dots.zooms.set([zmin, NEVER, NEVER], 4 * at);
-    dots.look.set([from.colour[row]!, 0, regions[home]?.depth ?? 1, 0], 4 * at);
+    dots.look.set([painted.get(tile)?.nodes[row] ?? nodesBefore.get(id) ?? UNKNOWN, 0, regions[home]?.depth ?? 1, 0], 4 * at);
     if (on !== NEVER) {
       const [name, below] = [short(tile.strings[from.name[row]!]!), from.zBelow[row]!];
       const looks: Look[] = [{ from: on, stand: below <= on ? "below" : "middle", name, count: null }];

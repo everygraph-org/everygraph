@@ -11,7 +11,7 @@ use std::num::NonZeroUsize;
 use std::ops::{Index, IndexMut, Range};
 
 use crate::memory::{Memory, MemoryError, MemoryKind};
-use crate::{MAX_ALLOCATION_BYTES, Reservation, par, widen};
+use crate::{MAX_ALLOCATION_BYTES, Reservation, SegVec, par, widen};
 
 /// The segment rule of ADR 0002: the most bytes in one segment of a [`NodeArray`] or a
 /// [`SegVec`](crate::SegVec). On 64-bit targets an array is one segment as large as the
@@ -331,6 +331,26 @@ impl<T: Send> NodeArray<T> {
             placement: Placement::FirstTouch,
             reservation,
         })
+    }
+}
+
+/// The same elements where they are, in the reservation of the vector: also the room that it
+/// has left.
+impl<T: Copy> From<SegVec<T>> for NodeArray<T> {
+    fn from(vector: SegVec<T>) -> Self {
+        let (mut segments, len, bits, reservation) = vector.into_parts();
+        // Segments without an element are after the others.
+        segments.truncate(len.div_ceil(1 << bits));
+        let mut segments = segments.into_iter();
+        Self {
+            first: (segments.next())
+                .unwrap_or_else(|| Vec::new_in(reservation.memory().pages().allocator())),
+            rest: segments.collect(),
+            len,
+            bits,
+            placement: Placement::FirstTouch,
+            reservation,
+        }
     }
 }
 

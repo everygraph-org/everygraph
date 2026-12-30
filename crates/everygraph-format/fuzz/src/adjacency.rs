@@ -9,13 +9,18 @@
 //! - odd: the first half of the rest describes a small graph (`lists`), which is encoded,
 //!   decoded back (it must round-trip), and then damaged, with the bytes overwritten that the
 //!   second half names. This reaches lists that go wrong at their end, and an index that
-//!   disagrees with itself in one place, which raw input rarely does.
+//!   disagrees with itself in one place, which raw input rarely does. The events of its entries
+//!   are written and damaged in the same way: a reader of a few entries gives the offsets that
+//!   the reader of all gives, or ones that rise.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use everygraph_core::{Memory, MemoryKind, NodeId, Reservation};
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, Batch, encode};
-use everygraph_format::adjacency::{DecodeError, Decoder, ListError};
+use everygraph_format::adjacency::{
+    AdjacencyEvents, DecodeError, Decoder, EventPlaces, ListError, encode_events,
+};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
 
 pub const TARGET: Target = Target {
@@ -185,12 +190,54 @@ fn lists(bytes: &[u8]) -> (Vec<u64>, Vec<u32>) {
     (offsets, targets)
 }
 
+/// The events of the entries of `index`, as many of each as `described` says, with the bytes that
+/// `damage` names overwritten.
+fn events(index: &AdjacencyIndex, (described, damage): (&[u8], &[u8]), prefix: usize) {
+    let entries = index.entries();
+    let of_each = described.iter().map(|&b| 1 + (u64::from(b) << (b % 9)));
+    let of_each = of_each.cycle().take(entries as usize);
+    // The index says that a pair repeats.
+    let mut flagged = index.as_bytes().to_vec();
+    flagged[12] |= 2;
+    let index = AdjacencyIndex::parse(&flagged).expect("an index with events");
+    let Ok(mut section) = encode_events(entries, of_each.clone().sum(), of_each) else {
+        return;
+    };
+    for [_, at, byte] in damage.as_chunks::<3>().0 {
+        // Not the header, which `parse` holds to the index.
+        let at = 32 + usize::from(*at) % (section.len() - 32);
+        section[at] = *byte;
+    }
+    let parsed = || AdjacencyEvents::parse(&section, &index).expect("the header as it was written");
+    let all = parsed();
+    let whole = all.check();
+    let few = match EventPlaces::of(&all) {
+        Ok(places) => parsed().with_places(Arc::new(places)),
+        Err(_) => return assert!(whole.is_err(), "no places for offsets that are right"),
+    };
+    for from in (0..entries).step_by(prefix) {
+        let some = prefix.min((entries - from) as usize) + 1;
+        let (mut got, mut want) = (vec![0; some], vec![0; some]);
+        let read = few.offsets(from, &mut got);
+        if whole.is_ok() {
+            all.offsets(from, &mut want)
+                .expect("offsets that are right");
+            assert_eq!((read, &got), (Ok(()), &want), "from {from}");
+        } else if read.is_ok() {
+            assert!(got.is_sorted_by(|a, b| a < b), "from {from}: {got:?}");
+            assert!(got[some - 1] <= all.events(), "from {from}: {got:?}");
+        }
+    }
+}
+
 fn structured(bytes: &[u8], prefix: usize, seen: &mut Outcome) {
     let (described, damage) = bytes.split_at(bytes.len() / 2);
     let (offsets, targets) = lists(described);
     let mut e = encode(&offsets, &targets).expect("lists that increase");
     let mut index = e.index.as_bytes().to_vec();
     round_trip(&index, &e.data, &offsets, &targets);
+    events(&e.index, (described, damage), prefix);
+    seen.work(4 * targets.len());
     for [part, at, byte] in damage.as_chunks::<3>().0 {
         let index_or_data = if part & 1 == 1 {
             &mut index

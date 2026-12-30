@@ -20,7 +20,7 @@ Contents: 1 Names · 2 Numbering · 3 What a writer and a checker guarantee · 4
 
 The result is `results/communities/<key>` (operation `communities`, version 3). Its key
 holds every option of the run that can change the partition: `method` (`leiden`),
-`objective`, `use_direction`, `iterations`, `resolution` and `seed`,
+`objective`, `use_direction`, `quality`, `resolution` and `seed`,
 with the reserved `graph`, `version` and `deterministic`. A run where each pair weighs 1
 has no other parameter. Any other has `weight`: `edges` or `column NAME` (`eg-container.md` § 6,
 "Other parameters"). So two columns are two results, and so are a run that reads directions and
@@ -99,9 +99,9 @@ A result whose column has changed is stale, and is not checked.
 
 ## 4. Versions
 
-This is version 2 of the operation `communities`; a change of the layout or of the rule that
-fills it is a new version, and so a new key (`eg-container.md` § 6). A result of an older version
-is not served.
+Each result names the version of its operation (§§ 1, 6, 7 and 8). A change of the layout, of the
+rule that fills it or of what a word of its key stands for (the iterations behind a `quality`) is a
+new version, and so a new key (`eg-container.md` § 6). A result of an older version is not served.
 
 ## 5. Decided here
 
@@ -226,13 +226,13 @@ rounded to a fixed point (`graph-semantics.md` § 5.5), and they do not know dir
 **measure** holds what a map shows of the same tree (ADR 0037, `egmap.md` § 5.3): one
 exact amount for every region and for every pair of siblings. It is read from the graph's
 own lists and columns, whatever weight Leiden read. It is the result
-`results/measure/<key>` (operation `measure`). Its key holds these parameters and no other;
-the first three are the reserved ones (`eg-container.md` § 6):
+`results/measure/<key>` (operation `measure`, version 1). Its key holds these parameters and no
+other; the first three are the reserved ones (`eg-container.md` § 6):
 
 | Parameter | Value |
 |---|---|
 | `graph` | the identity of the file's graph |
-| `version` | `1` |
+| `version` | that of the operation |
 | `deterministic` | `true`, in whatever mode the tree was made: the measure of a tree has one value |
 | `tree` | the name of the map tree's result, `results/map/<key>` |
 | `counted` | `pairs`: each pair counts 1; `events`: its multiplicity; `sum`: its sum of an edge column |
@@ -285,12 +285,12 @@ stored measure of the file's graph again and compares it, value for value.
 
 A **summary** holds the most common categories of the nodes of every region, or its nodes
 of highest score, from one node column. It is the result `results/summary/<key>`
-(operation `summary`). Its key holds these parameters and no other:
+(operation `summary`, version 1). Its key holds these parameters and no other:
 
 | Parameter | Value |
 |---|---|
 | `graph` | the identity of the file's graph |
-| `version` | `1` |
+| `version` | that of the operation |
 | `deterministic` | `true`, as in § 7 |
 | `tree` | the name of the map tree's result, `results/map/<key>` |
 | `by` | `category`, for a text column; `score`, for a column of integers or of floats, of at most 8 bytes (a time is no score) |

@@ -15,6 +15,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 use arrow_array::ArrayRef;
 use arrow_array::builder::{
@@ -438,8 +439,8 @@ impl Shared {
     }
 
     /// The dense id of `key`, a text, bytes or an integer, or the name of a type and one of those, in
-    /// `dictionary`, the graph's; `None` when no node has it. One that nodes of several types
-    /// have is refused.
+    /// `dictionary`, the graph's; `None` when no node has it, as none has Python's `None`. One that
+    /// nodes of several types have is refused.
     fn lookup(
         &self,
         dictionary: &Dictionary<'_, Section<'_, Bytes>>,
@@ -450,6 +451,9 @@ impl Shared {
             Ok((of_type, key)) => (Some(of_type), key),
             Err(_) => (None, key.clone()),
         };
+        if key.is_none() {
+            return Ok(None);
+        }
         let find = |key: Key<'_>| dictionary.find_in(of_type.as_deref(), key);
         let found = if let Ok(text) = key.extract::<&str>() {
             find(Key::Bytes(text.as_bytes()))
@@ -483,33 +487,36 @@ impl Shared {
         }
     }
 
-    /// The node `key`.
-    fn node(&self, key: &Bound<'_, PyAny>) -> PyResult<u32> {
-        let found = self.lookup(&self.dictionary(key.py())?, key)?;
+    /// The node `key` of `dictionary`, the graph's.
+    fn node(
+        &self,
+        dictionary: &Dictionary<'_, Section<'_, Bytes>>,
+        key: &Bound<'_, PyAny>,
+    ) -> PyResult<u32> {
+        let found = self.lookup(dictionary, key)?;
         found.ok_or_else(|| match named(key) {
             Ok(name) => (Failure::new("UnknownNode").text("node", name)).into_err(key.py()),
             Err(e) => e,
         })
     }
 
-    /// The nodes of `keys` for the call `operation` that is run as `run_as`, held in the ledger of
-    /// the process once its budget has room for them, or only counted where it is only planned; and
+    /// The nodes of `keys` of `dictionary`, the graph's, for the call `operation` in the budget `memory`, held in the ledger of
+    /// the process once its budget has room for them, or only counted where it is a `dry_run`; and
     /// how many of `keys` are not in the graph. With `rows` they are a row for each of `keys` in
     /// their order, of nulls where no node has it; else a set, in which each must be a node.
     fn nodes_given(
         &self,
+        dictionary: &Dictionary<'_, Section<'_, Bytes>>,
         keys: &Bound<'_, PyList>,
         rows: bool,
         operation: &str,
-        run_as: &CallArgs,
+        (memory, dry_run): (Option<(u64, Origin)>, bool),
     ) -> PyResult<(NodeList, usize)> {
         let py = keys.py();
-        let CallArgs(memory, memory_from, _, _, dry_run, ..) = run_as;
-        let dictionary = self.dictionary(py)?;
         let (mut unknown, mut first, mut failed) = (0, None, None);
         let ids = keys.iter().map(|key| {
             let found = match failed {
-                None => self.lookup(&dictionary, &key),
+                None => self.lookup(dictionary, &key),
                 Some(_) => Ok(None),
             };
             let id = found.unwrap_or_else(|e| {
@@ -522,7 +529,7 @@ impl Shared {
             }
             id
         });
-        let nodes = if *dry_run {
+        let nodes = if dry_run {
             let found = ids.flatten().count();
             NodeList::counted(if rows {
                 keys.len()
@@ -530,7 +537,6 @@ impl Shared {
                 found.min(self.nodes())
             } as u64)
         } else {
-            let memory = budget_from(*memory, memory_from);
             let made = self.with_nodes((keys.len(), rows), operation, memory, |budget| {
                 let memory = Memory::from(Arc::clone(budget));
                 if rows {
@@ -845,13 +851,7 @@ impl Shared {
             None => Table::per_node(Arc::clone(self), out.columns, Some(out.first)),
             Some(rows) => Table::new(Arc::clone(self), rows, out.columns, Some(out.first)),
         };
-        for (name, fact) in out.facts {
-            match fact {
-                Fact::Count(c) => info.set_item(name, c)?,
-                Fact::Real(x) => info.set_item(name, x)?,
-                Fact::Bool(b) => info.set_item(name, b)?,
-            }
-        }
+        note_facts(&info, out.facts)?;
         info.set_item("detail", out.detail)?;
         info.set_item("unconverged", out.unconverged)?;
         info.set_item("run", out.run)?;
@@ -866,6 +866,18 @@ impl Shared {
         info.set_item("cached", kept)?;
         Ok((Some(table), info))
     }
+}
+
+/// Puts `facts` in `info`, each by its name.
+fn note_facts(info: &Bound<'_, PyDict>, facts: Vec<(&'static str, Fact)>) -> PyResult<()> {
+    for (name, fact) in facts {
+        match fact {
+            Fact::Count(c) => info.set_item(name, c)?,
+            Fact::Real(x) => info.set_item(name, x)?,
+            Fact::Bool(b) => info.set_item(name, b)?,
+        }
+    }
+    Ok(())
 }
 
 /// What a call returns: its table (`None` for a dry run) and what its `meta` gains.
@@ -902,10 +914,13 @@ impl Graph {
     /// The types of node, by their names: `None` for a graph without.
     #[getter]
     fn node_types(&self, py: Python<'_>) -> PyResult<Option<Vec<String>>> {
+        if !self.0.has_types() {
+            return Ok(None);
+        }
         let types: Vec<_> = (self.0.dictionary(py)?.types())
             .map(str::to_owned)
             .collect();
-        Ok(Some(types).filter(|types| !types.is_empty()))
+        Ok(Some(types))
     }
 
     /// The `.eg` file, or `None` for a graph in memory.
@@ -932,6 +947,101 @@ impl Graph {
         Table::per_node(Arc::clone(&self.0), Vec::new(), None)
     }
 
+    /// The answer of the query `name` of the registry with `params`, as [`run`](Self::run) takes
+    /// them, in the budget `memory`: its table, and what its `meta` gains. A set of nodes is a
+    /// list; one that is not in the graph is then a row of nulls, or no row, and `unknown` counts
+    /// it. `cut` is how the answer was cut short, or `None`: its document, its footer and the text
+    /// of its warning.
+    fn query<'py>(
+        &self,
+        py: Python<'py>,
+        name: &str,
+        params: &Bound<'py, PyDict>,
+        memory: Asked,
+    ) -> PyResult<(Table, Bound<'py, PyDict>)> {
+        let graph = &self.0;
+        let memory = budget_from(memory.0, &memory.1);
+        let mut unknown = None;
+        // Opened once: that reads a bit for each node or more.
+        let dictionary = graph.dictionary(py)?;
+        let call = operations::call(name, params, None, |_, ty, value| {
+            let Some(keys) = value.cast::<PyList>().ok().filter(|_| ty == Type::Nodes) else {
+                return graph.node(&dictionary, value).map(Value::Node);
+            };
+            let (nodes, missing) =
+                graph.nodes_given(&dictionary, keys, true, name, (memory, false))?;
+            *unknown.get_or_insert(0) += missing;
+            Ok(Value::Nodes(nodes))
+        })?;
+        drop(dictionary);
+        // The session of the graph has the in-lists that a call built where its file has none. No
+        // other query waits for a run of the graph that has it.
+        let directed = graph.file().directed();
+        let builds = directed && graph.file().in_index().is_none();
+        let builds =
+            builds && (call.needs(directed)).is_ok_and(|n| n.uses(Representation::InLists));
+        let mut lent = builds.then(|| graph.sessions.take(py)).transpose()?;
+        let mut own = Session::new();
+        let session = match &mut lent {
+            Some(lent) => &mut **lent,
+            None => &mut own,
+        };
+        let answer = if builds {
+            // As a long call, whose events are none: this thread waits for signals.
+            let no_events = py.None().into_bound(py);
+            run(
+                py,
+                NonZeroUsize::MIN,
+                || 0,
+                &no_events,
+                |events| kernels::answer(graph, &call, memory, session, (events.watch(), None)),
+            )?
+        } else {
+            // This thread computes, so it is the one that asks Python for signals.
+            let looks = Mutex::new((Instant::now(), None));
+            let stop = || {
+                let mut looks = looks.lock().unwrap_or_else(PoisonError::into_inner);
+                let (last, raised) = &mut *looks;
+                if raised.is_none() && last.elapsed() >= TICK {
+                    *last = Instant::now();
+                    #[expect(
+                        clippy::redundant_closure_for_method_calls,
+                        reason = "the method alone is not general over the lifetime of the attachment"
+                    )]
+                    let signals = Python::attach(|py| py.check_signals());
+                    *raised = signals.err();
+                }
+                raised.is_some()
+            };
+            let answer = py.detach(|| {
+                kernels::answer(
+                    graph,
+                    &call,
+                    memory,
+                    session,
+                    (&Arc::default(), Some(&stop)),
+                )
+            });
+            if let (_, Some(raised)) = looks.into_inner().unwrap_or_else(PoisonError::into_inner) {
+                return Err(raised);
+            }
+            answer
+        };
+        drop(lent);
+        let (out, peak) = answer.map_err(|e| e.into_err(py))?;
+        let info = PyDict::new(py);
+        note_facts(&info, out.facts)?;
+        if let Some(unknown) = unknown {
+            info.set_item("unknown", unknown)?;
+        }
+        info.set_item("cut", out.cut)?;
+        info.set_item("run", out.run)?;
+        info.set_item("peak_memory_bytes", peak)?;
+        let rows = out.rows.unwrap_or_default();
+        let table = Table::new(Arc::clone(graph), rows, out.columns, Some(out.first));
+        Ok((table, info))
+    }
+
     /// The operation `name` of the registry with `params`, each a value of its type there: a
     /// node by its identifier, nodes as a list of theirs, a choice by its name, `None` for a value
     /// left unset, a weight as `True`, `False` or a column's name. The parameter that selects
@@ -949,12 +1059,16 @@ impl Graph {
     ) -> Called<'py> {
         let selects = everygraph_engine::operation(name, []).and_then(|entry| entry.rows);
         let mut unknown = None;
+        let given = (budget_from(run.0, &run.1), run.4);
         let call = operations::call(name, params, self.0.file().weight(), |param, ty, value| {
+            let dictionary = self.0.dictionary(py)?;
             if ty == Type::Node {
-                return self.0.node(value).map(Value::Node);
+                return self.0.node(&dictionary, value).map(Value::Node);
             }
             let rows = selects == Some(param);
-            let (nodes, missing) = self.0.nodes_given(value.cast()?, rows, name, &run)?;
+            let (nodes, missing) =
+                self.0
+                    .nodes_given(&dictionary, value.cast()?, rows, name, given)?;
             if rows {
                 unknown = Some(missing);
             }

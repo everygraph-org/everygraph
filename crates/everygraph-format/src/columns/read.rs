@@ -188,14 +188,16 @@ fixed!(u32 => UInt32, u64 => UInt64, i64 => Int64, f32 => Float32, f64 => Float6
 
 impl<S: ByteSource> ColumnReader<'_, S> {
     /// Reads rows `first..first + out.len()` into `out`. A null row reads as zero, the
-    /// value it stores (§ 3.3).
+    /// value it stores (§ 3.3). A time reads as the `i64` that it is.
     ///
     /// # Errors
     ///
     /// [`ColumnError::Input`] when `T` is not the column's type or the rows pass its
     /// last; [`ColumnError::Read`].
     pub fn read<T: Fixed>(&self, first: u64, out: &mut [T]) -> Result<(), ColumnError> {
-        if T::TYPE != self.layout.ty() {
+        let time =
+            T::TYPE == ColumnType::Int64 && matches!(self.layout.ty(), ColumnType::Timestamp(_));
+        if T::TYPE != self.layout.ty() && !time {
             return Err(ColumnError::Input(
                 "values of another type than the column's",
             ));

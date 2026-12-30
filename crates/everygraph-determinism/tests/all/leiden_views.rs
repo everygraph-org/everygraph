@@ -25,10 +25,10 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use everygraph_community::{Communities, Options, hierarchy};
+use everygraph_community::{Communities, Options, Quality, hierarchy};
 use everygraph_core::{ByteSource, Memory, MemorySource};
 use everygraph_determinism::{Lists, communities, communities_hash, on, planted};
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex};
@@ -52,7 +52,7 @@ fn variants() -> [(&'static str, Options); 2] {
         ..Options::default()
     };
     let one = Options {
-        iterations: NonZeroU32::MIN,
+        quality: Quality::Low,
         ..o
     };
     [("default", o), ("one iteration", one)]

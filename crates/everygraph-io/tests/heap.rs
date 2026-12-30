@@ -327,7 +327,7 @@ fn table_batches_are_reserved(
     for &format in formats {
         let path = dir.join(format!("heap-table-{}-{format:?}", std::process::id()));
         let file = std::fs::File::create(&path).unwrap();
-        let mut table = TableWriter::create(file, format, &columns, memory).unwrap();
+        let mut table = TableWriter::create(file, format, &columns, &[], memory).unwrap();
         let mut first = None;
         for b in 0..batches {
             let value = |i: u32| if b < repeated { i % 2 } else { b * rows + i };
@@ -388,7 +388,7 @@ fn export_batches_are_reserved(memory: &Memory) {
         .join(format!("heap-export-{}", std::process::id()));
     let columns = [("source", Type::U32(false)), ("target", Type::U32(false))];
     let file = std::fs::File::create(&path).unwrap();
-    let mut table = TableWriter::create(file, Format::Parquet, &columns, memory).unwrap();
+    let mut table = TableWriter::create(file, Format::Parquet, &columns, &[], memory).unwrap();
     let rows = 1_u32 << 16;
     for b in 0..6 {
         let sources: Vec<_> = (0..rows).map(|i| Some(b * rows + i)).collect();
@@ -493,7 +493,8 @@ fn a_parquet_batch_takes_what_it_reserves() {
             let memory = Memory::from(Arc::clone(&budget));
             let file = std::fs::File::create(&path).unwrap();
             let names = &[("a", ty), ("b", ty)][..columns];
-            let mut table = TableWriter::create(file, Format::Parquet, names, &memory).unwrap();
+            let mut table =
+                TableWriter::create(file, Format::Parquet, names, &[], &memory).unwrap();
             let (before, held) = (now(), budget.used());
             let measure = untracked::Measure::start();
             table.write(&[column.values(); 2][..columns]).unwrap();

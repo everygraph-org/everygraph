@@ -117,7 +117,7 @@ Each answer comes at once. A result that a limit cut short says so, says how man
 there are when that is known, and gives the call that goes further. The path is the same
 on every run, and says how many hubs it avoided and how many other shortest paths exist.
 
-Issues: #840, #1043, #91, #467.
+Issues: #1043, #91, #467.
 
 ### Story 4: the graph between two dates
 
@@ -223,7 +223,7 @@ The refusal comes before any edge is read, says the count and the guard, and off
 larger `max_edges=` and a file: `g.subgraph(c[4]).save("community-4.parquet")`. The
 command line chooses the piece by a filter or a window only.
 
-Issues: #1037, #840, #85, #467.
+Issues: #1037, #85, #467.
 
 ### Story 8: an operation that does not fit the budget
 
@@ -373,10 +373,10 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   - a weight or a time that would be stored under the name of a column of types is refused
     before the read.
 - **Node sets** (`Nodes` in the signatures), wherever a set of nodes is expected:
-  - one identifier, a Python sequence or set of identifiers, or a NumPy array;
-  - an Arrow or Polars array (planned #840);
+  - one identifier, a Python sequence or set of identifiers, or an array of NumPy, Arrow,
+    Polars or pandas;
   - any table with a column `node`: an Everygraph table, a Polars or pandas DataFrame, a
-    pyarrow table, a DuckDB relation (planned #840);
+    pyarrow table, a DuckDB relation;
   - a `Community`, `c[0]` (planned #281), or a `Selection`, `m.selection` (planned #1039);
   - on the command line a file: one identifier on each line, or a table whose header has a
     column `node`: a CSV file, such as `--out` writes, or a TSV file, such as a pipe gets.
@@ -389,7 +389,8 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
     a table that no pipe wrote (`\\srv\x` in any of its rows: a pipe writes no `\x`), and one
     whose only column may be the first of a piped one, `c\\d`, stop the call.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
-  returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
+  returns a row of nulls for each unknown one and counts them in `meta["unknown"]`; a null
+  among the nodes is an unknown one. A set
   that is the input of a calculation (`personalize=`, and the sources of `reach`, planned
   #440) raises `UnknownNode` before any work: the result for other nodes than the ones asked for would be
   another result.
@@ -448,8 +449,8 @@ at its first instant, `t <= '2024-03-31'` ends at its last, and `t == d` is insi
 | `seed` | `--seed N` | `0` | `communities`; `map` (planned #1033) | Selects one of the equally valid answers. The same seed gives the same answer. |
 | `precision` | `--precision full\|low` | `"full"` | `pagerank` | `"low"` keeps 32 bits per value and not 64: half the state, a little less accurate. The result says `precision low` and has its own key. The planner never chooses it: a refusal offers it. |
 | `weight` | `--weight NAME`, `--no-weight` | `True` | `pagerank`, `communities`, `degrees` | How much each pair of connected nodes counts. `True`: the sum of the weight column that the graph was read with, or without one the number of edges of the pair. A name: the sum of that numeric column. `False`: 1. `meta["weight"]` says which: the column's name, `"edges"` or `None`. `pagerank` and `communities` need weights that are finite and not negative (§ 2.13); `degrees` needs finite ones whose total fits in a `float64`, and sums the negative. |
-| `limit` | `--limit N` | § 3.2 | the queries on nodes (planned #840) | The most rows, or for a path the most nodes that the search visits. The result is then partial and says so (§ 2.5). |
-| `timeout` | `--timeout SECONDS` | § 3.2 | `khop` (planned #840), `path` (planned #1043) | The most time a traversal may take. A result cut by time is not repeatable. |
+| `limit` | `--limit N` | § 3.2 | the queries on nodes | The most rows, or for a path the most nodes that the search visits. The result is then partial and says so (§ 2.5). |
+| `timeout` | `--timeout SECONDS` | § 3.2 | `khop`; `path` (planned #1043) | The most time a traversal may take. A result cut by time is not repeatable. |
 
 "Everything that is planned" is `eg.read`, `eg.from_edges`, every whole-graph algorithm,
 the first count of a view, `g.map()`, `g.save()` and `m.export()`.
@@ -463,7 +464,7 @@ only.
 
 ### 2.5 Results that are partial
 
-The queries on nodes can stop at a `limit` or a `timeout` (planned #840, #1043). A result
+The queries on nodes can stop at a `limit` or a `timeout`. A result
 cut short says so in itself, not in the documentation only:
 
 | Where | How |
@@ -648,8 +649,8 @@ statuses of § 5; the JSON documents, under their `schema` number; and the promi
 § 2.11, within one version.
 
 Not promised, after the freeze either: the words and the layout of printed text; the
-default values of `limit`, `timeout`, `max_edges`, `tol`, `max_iter` and `iterations`, and
-the 100 MB of § 2.8; the same results from two versions of Everygraph (the version of an
+default values of `limit`, `timeout`, `max_edges`, `tol` and `max_iter`, how many
+iterations of Leiden each `quality` has, and the 100 MB of § 2.8; the same results from two versions of Everygraph (the version of an
 algorithm is in the key, so an upgrade computes again); the Rust API of § 4, which follows
 Rust's rules for 0.x crates; the `.eg` and `.egmap` formats before their specifications
 say so.
@@ -687,9 +688,9 @@ the same set of rows. Ties are broken by graph order (§ 2.2).
 | `.sizes()`, `c.table()` | by number of nodes, largest first; equal sizes by the first column |
 | `g.top()`, `t.top()` | the largest value first, and of `bfs()` the smallest distance; ties in graph order. `rank` is 1, 2, 3 …, with no shared rank. Rows with a null value are left out |
 | `bfs()`, the column `parent` | the earliest node in graph order among those one hop closer to the source that have an edge to the node, in the direction searched |
-| `neighbors()` (planned #840) | graph order. With several nodes, one block for each in the order given (a node given twice appears once), and `limit` is for each |
-| `khop()` (planned #840) | by distance, then in the order of discovery: the parents in the order of the hop before, and the neighbours of a parent in graph order. It stops when `limit` rows exist: the same nodes on every run, at a cost bounded by what it returns |
-| `common_neighbors()`, `edges_between()` (planned #840) | graph order of `neighbor`; of `source`, then `target` |
+| `neighbors()` | graph order. With several nodes, one block for each in the order given (a node given twice appears once), and `limit` is for each |
+| `khop()` | by distance, then in the order of discovery: the parents in the order of the hop before, and the neighbours of a parent in graph order. It stops when `limit` rows exist: the same nodes on every run, at a cost bounded by what it returns |
+| `common_neighbors()`, `edges_between()` | graph order of `neighbor`; of `source`, then `target` |
 | `path()` (planned #1043) | the path that the column `parent` of `bfs()` gives from the target back to the source. By cost: at each node, the earliest among those with the smallest cost and the fewest hops. A step shows the earliest edge of its pair in the view, by cost the cheapest, and how many edges join the pair when there are several. The order of `p.alternatives()` is planned #91 |
 | `c.of()` (planned #281), `Hierarchy.of()` (planned #1033) | from the top down to the finest |
 | `Hierarchy.table()` (planned #1033) | by level, then `region` |
@@ -710,11 +711,11 @@ the same set of rows. Ties are broken by graph order (§ 2.2).
 | `kcore()` or `triangles()` on a directed graph | Direction is ignored, and `meta["direction"]` is `"ignored"` |
 | `triangles(use_direction=True)`, `components(strong=True)`, `communities(use_direction=True)` (planned #1036) on an undirected graph | `Unsupported` |
 | `g.window()` (planned #1037) without a time column, or on a graph read with `duplicates="sum"` | `Unsupported`; a start after the end is a `ValueError` |
-| `path(a, a)` (planned #1043); `khop(a, k=0)` (planned #840) | Found, 0 hops, one node; the node itself at distance 0 |
+| `path(a, a)` (planned #1043); `khop(a, k=0)` | Found, 0 hops, one node; the node itself at distance 0 |
 | `degrees()` of some nodes | One row for each node given, in that order, repeats too |
-| `neighbors(direction="both")` on a directed graph (planned #840) | One row for each neighbour, with both directions summed. A kept loop counts once |
-| `edges_between()` on an undirected graph (planned #840) | Each pair once, `source ≤ target` |
-| `khop()` whose nodes are exactly `limit` (planned #840) | Whole, not `truncated`: a node beyond its rows must exist |
+| `neighbors(direction="both")` on a directed graph | One row for each neighbour, with both directions summed. A kept loop counts once |
+| `edges_between()` on an undirected graph | Each pair once, `source ≤ target` |
+| `khop()` whose nodes are exactly `limit` | Whole, not `truncated`: a node beyond its rows must exist |
 | An empty node set | `personalize=`: `ValueError`. `subgraph()`: an empty view (planned #1037). `avoid=`: no effect (planned #1043). `highlight()`: clears (planned #76) |
 | `top(n)` with `n` above the number of rows; `n=0` | All the rows; no rows |
 | A self-loop kept with `self_loops="keep"` | The node is its own neighbour once. It adds 1 to `in_degree` and `out_degree` and 2 to `degree`, and so do its edges and their weight to theirs. What each algorithm does with it: `docs/spec/graph-semantics.md` § 6 |
@@ -926,7 +927,7 @@ class Graph:
     def communities(self, *, method: Literal["leiden"] = "leiden",
                     resolution: float = 1.0,
                     objective: Literal["modularity", "cpm"] = "modularity",
-                    iterations: int = 3,
+                    quality: Literal["low", "normal", "high"] = "normal",
                     weight: bool | str = True,
                     use_direction: bool = False,             # planned #1036
                     deterministic: bool = True, seed: int = 0,
@@ -939,15 +940,15 @@ class Graph:
 
     # --- questions about particular nodes --------------------------------
     def neighbors(self, nodes: Nodes, *, direction: Direction = "out",
-                  limit: int = 100_000) -> Table: ...        # planned #840
+                  limit: int = 100_000) -> Table: ...
     def khop(self, node: Node, *, k: int, direction: Direction = "out",
              limit: int = 100_000,
-             timeout: float = 10.0) -> Table: ...            # planned #840
-    def has_edge(self, source: Node, target: Node) -> bool: ...    # planned #840
+             timeout: float = 10.0) -> Table: ...
+    def has_edge(self, source: Node, target: Node) -> bool: ...
     def common_neighbors(self, a: Node, b: Node, *,
-                         limit: int = 100_000) -> Table: ...       # planned #840
+                         limit: int = 100_000) -> Table: ...
     def edges_between(self, a: Nodes, b: Nodes, *,
-                      limit: int = 100_000) -> Table: ...          # planned #840
+                      limit: int = 100_000) -> Table: ...
     def path(self, source: Node, target: Node, *,
              max_hops: int | None = None, avoid: Nodes | None = None,
              weight: str | None = None, limit: int = 1_000_000,
@@ -981,12 +982,12 @@ file most results are kept in the file (§ 2.8).
 | `distances(source)` (planned #440) | `node`, `distance` | The smallest summed cost from `source`, by the graph's weight column or by `weight=`; `direction` as in `bfs`. A graph with no weight is refused, for a distance without costs is what `bfs` gives. The column `parent` is planned #91. |
 | `reach(sources)` (planned #440) | `node`, `reached_by`, `distance_sum` | How many of the `sources` reach each node, and the sum of its hops from them; `direction` and `max_hops` as in `bfs`. On the command line `--sources FILE`. |
 | `eigenvector()` (planned #440) | `node`, `eigenvector` | `tol` is compared with an estimate of the error, not with the last change, which can be much smaller. The summary prints `estimated error X`, or that the values are not settled. |
-| `communities()` | `node`, `community` | By Leiden, the only `method`. A larger `resolution` gives more and smaller communities. `objective`: `"modularity"`, or `"cpm"`, the Constant Potts Model. `meta` has `communities`, `modularity`, `iterations` and `levels`. Direction is ignored, and the result says so; `use_direction=True` uses it (planned #1036). It returns a `Communities` (planned #281, § 3.5). |
+| `communities()` | `node`, `community` | By Leiden, the only `method`. A larger `resolution` gives more and smaller communities. `objective`: `"modularity"`, or `"cpm"`, the Constant Potts Model. `quality`: `"low"` is sooner and a little less good, `"high"` takes about three times as long as the default and is a little better; the iterations behind each word may change with what is measured (ADR 0015). The result is never worse for the objective than each node alone. `meta` has `communities`, `modularity`, `iterations` and `levels`. Direction is ignored, and the result says so; `use_direction=True` uses it (planned #1036). It returns a `Communities` (planned #281, § 3.5). |
 | `top(by, n)` | the columns of the measure, `rank` | The `n` nodes with the highest `by`, as `g.pagerank().top(n)` gives them. It computes the measure with its defaults when it is not kept. |
 | `explain(operation, …)` | a `Plan` (§ 3.9) | `g.explain("communities", memory="4GB")` is `g.communities(memory="4GB", dry_run=True)`. It never raises a refusal: the plan says that it does not fit. |
 | `map()` (planned #1033) | a `Map` (§ 3.8) | Does what is missing (communities, hierarchy, layout, tiles) after printing the plan, and writes `NAME.egmap` beside the graph. `communities=`: draw these. `layers=`: the results or columns to colour by. `label=`: the column whose values name the groups. |
 
-**Particular nodes** (planned #840; the path #1043). These answer at
+**Particular nodes** (the path planned #1043). These answer at
 once: no plan, no progress, nothing kept. A `limit` or a `timeout` that is reached gives
 what was found, marked (§ 2.5).
 
@@ -1190,10 +1191,10 @@ what it needs.
 | `g.nodes()` | `node` · the node columns | yes |
 | `g.edges()` | `source` · `target` · the edge columns | planned #464 |
 | `g.columns` | `name` · `on` · `type` · `role`, all text | planned #464 |
-| `neighbors()` | [`node`] · `neighbor` · `edges` uint64 · [the weight] · [`first`, `last` timestamp] | planned #840 |
-| `khop()` | `node` · `distance` uint32 | planned #840 |
-| `common_neighbors()` | `neighbor` · `edges_a` uint64 · `edges_b` uint64 | planned #840 |
-| `edges_between()` | `source` · `target` · `edges` uint64 · [the weight] · [`first`, `last` timestamp] | planned #840 |
+| `neighbors()` | [`node`] · `neighbor` · `edges` uint64 · [the weight] · [`first`, `last` timestamp] | yes |
+| `khop()` | `node` · `distance` uint32 | yes |
+| `common_neighbors()` | `neighbor` · `edges_a` uint64 · `edges_b` uint64 | yes |
+| `edges_between()` | `source` · `target` · `edges` uint64 · [the weight] · [`first`, `last` timestamp] | yes |
 | `p.nodes()` | `step` uint32 · `node` | planned #1043 |
 | `p.edges()` | `step` uint32 · `source` · `target` · `edges` uint64 · [the weight] · [`time` timestamp] | planned #1043 |
 | `c.table()` | `community` uint32 · `nodes` uint32 · `internal_edges` uint64 · `external_edges` uint64 · `share` float64 · [`parent` uint32] | planned #281 |
@@ -1493,7 +1494,9 @@ needs no name that its reader lacks. A highlight is not in the URL.
 the other way.
 
 Beside the clauses the URL has `view=X,Y,ZOOM`, the place on the map and the zoom, where the
-view is not the whole map; `links=selection` or `links=none`; and `of=`, eight digits of the
+view is not the whole map; `links=selection` or `links=none`; `level=N` where the groups of a
+deeper level have the hues, or `layer=TITLE` where a layer has them (its name in the file, if two have
+one title or the title is the name of another); and `of=`, eight digits of the
 map that the link was made on. They come from the graph and from what its tree was made with, so
 a map that was written again with other names keeps its links. A link of another map shows the
 whole map and says why. With several clauses the view is widened until each is in it.
@@ -1564,7 +1567,7 @@ class ConvergenceWarning(UserWarning): ...   # an iteration stopped before it se
 ```
 
 § 2.7 says when each is raised. The classes exist all; nothing raises `InvalidExpression`
-(planned #1037) or gives `TruncatedWarning` (planned #840) yet. `ConvergenceWarning` comes
+(planned #1037) yet. `ConvergenceWarning` comes
 with a result whose `meta["converged"]` is false (`docs/ux-contract.md` M-13). A result
 that the file cannot keep gives a `RuntimeWarning`. All go through Python's `warnings`, so
 its filters apply. In a notebook an exception is a card, with the explanation first and
@@ -1727,7 +1730,7 @@ everygraph export GRAPH  [--topology-only] --out FILE
 everygraph verify FILE   [--quick | --deep]
 everygraph compact FILE  [--drop-results] [--drop-lost] [--out NEW]
 
-everygraph query NAME GRAPH NODE [NODE] [options of NAME] [--out FILE]
+everygraph query NAME GRAPH NODE...   [options of NAME] [--top N] [--by COLUMN] [--out FILE]
 everygraph map GRAPH     [--out FILE --reveal full|summary]
 everygraph open GRAPH
 everygraph doctor
@@ -1743,7 +1746,7 @@ everygraph completions SHELL
 | `export GRAPH --out FILE` | Writes one row for each stored edge, in the format of the extension: `.parquet`, `.arrow`, `.csv` or `.json`. It says what it leaves out: today the property columns (planned #839) and the nodes without an edge. `--topology-only` writes each connected pair once and no column, to share a failing case. That output is **not anonymized**, and the command says so: the structure alone can identify people. | `g.save(path)` (planned #1025) | yes |
 | `verify FILE` | Reads every byte of a `.eg` and says whether it is what was written. With `--deep`, also whether its parts agree with each other. With `--quick`, only the header and the table of contents, and it does not say that the file is intact. A `.egmap`: planned #247. | | yes |
 | `compact FILE` | Writes a copy that holds only what the newest commit uses, and so reclaims the bytes of replaced results. Without `--out` the copy replaces `FILE` once it is complete, so a stop leaves `FILE` as it was. `info` says how much it would reclaim. With `--drop-results` it leaves out every kept result too. It refuses a file that lost its newest commit (`CorruptFile`), because it would remove what is left of that commit; `--drop-lost` goes on. | | yes |
-| `query NAME GRAPH NODE …` | A question about particular nodes: `neighbors`, `khop`, `path` (two nodes). | `g.NAME(…)` | planned #840; `path`, planned #1043 |
+| `query NAME GRAPH NODE …` | A question about particular nodes: `neighbors` (one or more), `khop`, `has-edge`, `common-neighbors`, `edges-between` and `path` (two nodes). `--nodes-from FILE` stands in place of a NODE where Python takes a set. | `g.NAME(…)` | yes; `path`, planned #1043 |
 | `map GRAPH` | Builds what is missing and writes the working map beside the graph. With `--out FILE`, a map to share, and `--reveal` is required. A map of a view needs `--out`. | `g.map()`, `m.export(…)` | planned #722; `--out`, planned #75 |
 | `open GRAPH` | Serves the map to a browser on this computer only (`127.0.0.1`), until `Ctrl-C`. | `m.show()` | planned #722 |
 | `doctor` | What this machine offers (cores, memory, limits, read modes, graphics) and the default memory budget. | | planned #247 |
@@ -1751,22 +1754,27 @@ everygraph completions SHELL
 
 `everygraph --json-usage` prints every operation and its options as JSON.
 
+**The words of a query** are those of Python with a dash: `g.has_edge(a, b)` is `query has-edge`. A
+question is not a word of `run`, which is about the whole graph, nor a command of its own: that
+would be five more words beside `ingest`. `--nodes-from` is not `--nodes`, the name of a filter,
+nor `@FILE`, for `@anna` is an identifier in many graphs.
+
 ### 5.2 Options
 
 An option means on every command what § 2.4 says of its parameter.
 
 | Option | Python | On |
 |---|---|---|
-| `--memory SIZE`, `-m` | `memory=` | `ingest`, `run`, `explain`, `export` |
+| `--memory SIZE`, `-m` | `memory=` | `ingest`, `run`, `explain`, `query`, `export` |
 | `--threads N`, `-t` | `threads=` | `ingest`, `run`, `explain` |
-| `--out FILE`, `-o` | `out=`, `t.write()`, `g.save()`, `m.export()` | `ingest`, `run`, `explain` (which plans it), `export`, `compact` |
-| `--overwrite` | `overwrite=True` | `ingest`, `run`, `export`, `compact` |
+| `--out FILE`, `-o` | `out=`, `t.write()`, `g.save()`, `m.export()` | `ingest`, `run`, `explain` (which plans it), `query`, `export`, `compact` |
+| `--overwrite` | `overwrite=True` | `ingest`, `run`, `query`, `export`, `compact` |
 | `--dry-run` | `dry_run=True`, `g.explain()` | `ingest`, `run` |
 | `--json` | `.to_dict()`, Arrow | every command |
 | `--progress plain` | none; `TERM=dumb` in the environment | `ingest`, `run`, `export`, `compact` |
 | `--events` | `progress=f` | the commands that show progress (planned #247): each event as one JSON line on standard error |
-| `--top N` | `.top(n)` | `run`, `explain` |
-| `--by COLUMN` | `by=` of `.top()` | `run`, `explain`: what ranks the rows printed |
+| `--top N` | `.top(n)` | `run`, `explain`, `query` |
+| `--by COLUMN` | `by=` of `.top()` | `run`, `explain`, `query`: what ranks the rows printed |
 | `--node-type TYPE` | `node_type=` of `.top()` | `run`, `explain`: the type of node whose rows are printed |
 | `--weight NAME`, `--no-weight` | `weight=` | `run` and `explain` of `pagerank`, `communities`, `degrees`; on `ingest`, `--weight` names the weight column |
 | `--deterministic`, `--fast`, `--seed N` | `deterministic=`, `seed=` | `run communities`; `map` (planned #722) |
@@ -1774,7 +1782,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `--no-keep`, `--recompute` | `keep=False`, `recompute=True` | `run` and `explain` of the operations whose result the graph's file keeps |
 | `--edges EXPRESSION`, `--nodes EXPRESSION` | `g.filter(…)` | `run`, `query`, `map`, `export` (planned #1037) |
 | `--window START END` | `g.window(…)` | the same (planned #1037) |
-| `--limit N`, `--timeout SECONDS` | `limit=`, `timeout=` | `query` (planned #840) |
+| `--limit N`, `--timeout SECONDS` | `limit=`, `timeout=` | `query`. Without `--limit`, `neighbors` and `edges-between` rank before they cut (§ 5.3) |
 | `-h`, `--help`; `--version` | | everywhere |
 
 `-o`, `-m`, `-t` and `-h` are the only short forms.
@@ -1785,13 +1793,14 @@ An option means on every command what § 2.4 says of its parameter.
 | `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, a set of nodes (§ 2.2) |
 | `run components` | `--strong` |
 | `run bfs` | `--direction out\|in\|both`, `--max-hops N` |
-| `run communities` | `--method leiden`, `--resolution X`, `--objective modularity\|cpm`, `--iterations N`; `--use-direction` (planned #1036) |
+| `run communities` | `--method leiden`, `--resolution X`, `--objective modularity\|cpm`, `--quality low\|normal\|high`; `--use-direction` (planned #1036) |
 | `run triangles` | `--use-direction` |
 | `export` | `--topology-only` |
 | `compact` | `--drop-results`: the graph alone, for who gives it away |
 | `compact` | `--drop-lost`: a file that lost its newest commit is refused without it |
 | `verify` | `--quick` or `--deep` |
-| `query neighbors`, `query khop` | `--direction out\|in\|both`; `--k N` for `khop` (planned #840) |
+| `query neighbors`, `query khop` | `--direction out\|in\|both`; `--k N` for `khop` |
+| `query neighbors`, `query edges-between` | `--nodes-from FILE`: a set of nodes (§ 2.2), in place of a NODE; `-` is the standard input |
 | `query path` | `--weight NAME`, `--max-hops N` (planned #1043); `--avoid-hubs N`, which is `avoid=g.top("degree", N)` (planned #91) |
 | `map` | `--reveal full\|summary`, required with `--out` (planned #75); `--layer NAME`, a result or a column to colour by, and `--label COLUMN` (planned #1033) |
 
@@ -1847,6 +1856,24 @@ the group of each node leaves through `--out`. In a graph with types of node, `-
 shows the rows of one type, and `rank` counts these; without it the types are together. The
 calculation is of the whole graph, and `--out` writes every row. A result whose rows are groups
 has no type.
+
+**The first rows of a query.** `neighbors` and `edges-between` show the highest
+weight first, without a weight the most `edges`. When rows are ranked (a terminal, `--json`, `--top`,
+`--by`) and no `--limit` is given, the ranking is over every row of the answer, and only the rows
+shown are held in memory. The default limit then cuts only what is written whole: a pipe, `--out`,
+the table of Python; with `--by` in a pipe it keeps the highest rows. A `--top N` above the default
+limit has its `N` rows: the default does not cut what is asked for. A `--limit` that is given cuts
+first, in the order of § 2.12, and the warning says that a higher value may be among the rows left
+out. The rows of `khop` and `common-neighbors` stay in their own order, with no `rank`, and the limit
+of `khop`, the default or `N`, bounds the search.
+
+**What a query prints.** It has no plan block, no progress and no `--threads`, and `explain` does not
+take it. The footer of a directed graph has the direction that was followed, and an answer with no
+row says how many neighbours the other direction has: an empty table alone would read as "nobody".
+An answer that is one value (`has-edge`) is that value alone, with no header and no footer, on a
+terminal and in a pipe. The exit status is 0 also for `false`: 1 is a failure (§ 5.4). A node that a
+question is about, typed alone, stops the call when the graph does not have it; one of many is a row
+with no value, or no row of `edges-between`, and a warning names the first.
 
 **The result document** holds the summary and the first rows, never the whole table. Its
 schema is closed, under the rules of compatibility of `docs/ux-contract.md` § 3.6. The
@@ -1970,11 +1997,11 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
 | Key | Holds |
 |---|---|
 | `result`, `graph`, `view` | The operation, the graph file, and the definition of the view or `null`. |
-| `summary` | The facts printed above the table, or `null`: `components` and `largest`; `largest_core`; `reached` and `hops`; `triangles_total`; `communities` and `modularity`. |
+| `summary` | The facts printed above the table, or `null`: `components` and `largest`; `largest_core`; `reached` and `hops`; `triangles_total`; `communities` and `modularity`; of `khop`, `nodes` and `within`. |
 | `columns`, `rows` | The first `--top N` rows (10 without it), in the order of § 2.12, or by `--by`. |
-| `rows_returned`, `rows_total` | How many rows are in `rows`, and how many there are of them in all: a row for each node, or for each group. |
+| `rows_returned`, `rows_total` | How many rows are in `rows`, and how many there are of them in all: a row for each node, for each group, or of a query for each row that was ranked. |
 | `stored_in` | Where the whole result is: the graph file, the `--out` file, or `null` when it is kept nowhere. |
-| `whole` | How many rows the result has, one for each node, and the `command` that writes them all; `null` when `--out` wrote them. |
+| `whole` | How many rows the result has, one for each node, or of a query the rows that were ranked or that its limit let through, and the `command` that writes them all, with a `--limit` that has room for them; `null` when `--out` wrote them. |
 | `cached`, `truncated` | § 2.8 and § 2.5. |
 | `meta` | The `meta` of the table (§ 3.4), without its plan. |
 
@@ -2253,7 +2280,7 @@ After `run pagerank`, with the sections of the dictionary left out:
     "seconds": 4.2,
     "inputs": [{"name": "com-lj.ungraph.txt.gz", "bytes": 123969047}],
     "read": {"header": null, "first_row": "0, 1", "header_from": "words",
-             "directed": false, "directed_from": "comment"},
+             "directed": false, "directed_from": "comment", "note": null},
     "counts": {"nodes": 3997962, "edges": 34681189, "rows": 34681189},
     "dropped": {"self_loops": 0}
   },
@@ -2340,8 +2367,8 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `g.communities()` | yes, as a table; `Communities`, planned #281 | 1, 4, 6, 7, 8 |
 | `g.explain()` | yes | 8 |
 | `g.map()` | planned #1033 | 5 |
-| `g.neighbors()`, `g.khop()` | planned #840 | 3, 7 |
-| `g.has_edge()`, `g.common_neighbors()`, `g.edges_between()` | planned #840 | — |
+| `g.neighbors()`, `g.khop()` | yes | 3, 7 |
+| `g.has_edge()`, `g.common_neighbors()`, `g.edges_between()` | yes | — |
 | `g.path()` | planned #1043 | 3 |
 | `g.filter()`, `g.subgraph()` | planned #1037 | 4, 7 |
 | `g.window()` | planned #1037 | 4 |
@@ -2373,9 +2400,8 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `Plan.operation`, `Plan.fits`, `Plan.estimate`, `Plan.measured`, `Plan.refusal`, `Plan.to_dict()` | yes | 8 |
 | `EverygraphError.message`, `EverygraphError.why`, `EverygraphError.arithmetic`, `EverygraphError.ways_forward`, `EverygraphError.changed`, `EverygraphError.kept`, `EverygraphError.machine_memory_bytes`, `EverygraphError.to_dict()` | yes | 8 |
 | `Way`, with `command`, `python`, `note`, `needs_bytes` | yes | 8 |
-| `InsufficientBudget`, `InsufficientDisk`, `InvalidInput`, `UnknownNode`, `Unsupported`, `OutputExists`, `CorruptFile`, `ConvergenceWarning` | yes | 7, 8 |
+| `InsufficientBudget`, `InsufficientDisk`, `InvalidInput`, `UnknownNode`, `Unsupported`, `OutputExists`, `CorruptFile`, `ConvergenceWarning`, `TruncatedWarning` | yes | 3, 7, 8 |
 | `InvalidExpression` | the class, yes; raised, planned #1037 | — |
-| `TruncatedWarning` | the class, yes; given, planned #840 | 3 |
 | `ResourceBusy` | planned #464 | — |
 
 **Parameters and environment**
@@ -2399,13 +2425,14 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `personalize=`; `--personalize` | yes | — |
 | `strong=`, `--strong` | yes | — |
 | `direction=`, `max_hops=` of `bfs`; `--direction`, `--max-hops` | yes | — |
-| `method=`, `resolution=`, `objective=`, `iterations=`; `--method`, `--resolution`, `--objective`, `--iterations` | yes | — |
+| `method=`, `resolution=`, `objective=`, `quality=`; `--method`, `--resolution`, `--objective`, `--quality` | yes | — |
 | `deterministic=`, `seed=`; `--deterministic`, `--fast`, `--seed` | yes | — |
 | `use_direction=`, `--use-direction` | on `triangles`, yes; on `communities`, planned #1036 | — |
 | `by=` of `Table.top()`; `--by` | yes | — |
+| `--nodes-from` | yes | — |
 | `node_type=` of `top()`; `--node-type` | yes | — |
 | `keep=`, `--no-keep`; `recompute=`, `--recompute`; `--drop-results`, `--drop-lost` | yes | — |
-| `k=`, `limit=`, `timeout=`; `--k`, `--limit`, `--timeout` | planned #840 | 3, 7 |
+| `k=`, `limit=`, `timeout=`; `--k`, `--limit`, `--timeout` | yes | 3, 7 |
 | `avoid=`; `--avoid-hubs` | planned #1043; planned #91 | 3 |
 | `edges=`, `nodes=` of `g.filter()`; `--edges`, `--nodes` | planned #1037 | 4, 7 |
 | `--window` | planned #1037 | 4, 7 |
@@ -2424,7 +2451,8 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `everygraph explain`; `everygraph info`; `everygraph verify`; `everygraph compact`; `everygraph export` | yes | 7, 8 |
 | `--json`, `--top`, `--topology-only`, `--deep`, `--json-usage` | yes | 2 |
 | the exit statuses | yes | 8, 9 |
-| `everygraph query` with `neighbors`, `khop`; with `path` | planned #840; planned #1043 | 3 |
+| `everygraph query` with `neighbors`, `khop`, `has-edge`, `common-neighbors`, `edges-between` | yes | 3 |
+| `query path` | planned #1043 | 3 |
 | `everygraph map`, `everygraph open` | planned #722 | 5 |
 | `everygraph doctor`, `everygraph completions` | planned #247 | — |
 
@@ -2434,11 +2462,11 @@ stubs of § 3 and against `everygraph --json-usage`.
 |---|---|---|---|---|---|---|---|
 | 1 A file to communities | #1025 | | | #281 | | #467 | |
 | 2 Larger than memory | | #53, #1132 | | | | #467 | |
-| 3 Neighbours and a path | | | #840, #1043 | | | #467 | #91 |
+| 3 Neighbours and a path | | | #1043 | | | #467 | #91 |
 | 4 Between two dates | | | #1037 | #281 | | #467 | |
 | 5 Map and share | | | | | #722, #1033, #1039, #75, #76 | #467 | |
 | 6 Joined with my table | #83 | | | | | #467 | |
-| 7 A piece to NetworkX | #85 | | #840, #1037 | #281 | | #467 | |
+| 7 A piece to NetworkX | #85 | | #1037 | #281 | | #467 | |
 | 8 Does not fit | | #53, #1027 | | #60 | | #467 | |
 | 9 Interrupted, resumed | | | | | | #467 | |
 | 10 From arrays | #83, #1025 | | | | | #467 | |
@@ -2459,7 +2487,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | Eigenvector centrality | Planned #440, as `g.eigenvector()` (§ 3.2). |
 | Betweenness, closeness and harmonic centrality | Planned #52, by the names `g.betweenness()`, `g.closeness()`, `g.harmonic()`. |
 | Label propagation | Planned #65. |
-| How alike two nodes are; the most similar nodes of a node | Planned #1143. `g.common_neighbors()` gives the neighbours that two nodes share (planned #840). |
+| How alike two nodes are; the most similar nodes of a node | Planned #1143. `g.common_neighbors()` gives the neighbours that two nodes share. |
 | Distances by cost from one node; hops from many nodes at once | Planned #440, as `g.distances()` and `g.reach()` (§ 3.2). `bfs()` gives hops from one. |
 | k shortest paths; many pairs | Planned #91. |
 | Histograms and quantiles of the degrees, counts of loops and repeated edges | Planned #183, as `g.profile()`. Until then the table of `degrees()`, in a table library. |

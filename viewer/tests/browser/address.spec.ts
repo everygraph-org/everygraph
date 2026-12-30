@@ -32,6 +32,7 @@ async function writtenBy(page: Page, change: () => Promise<unknown>): Promise<st
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset["written"])).toBe("yes");
   return hashOf(page);
 }
+const zoomOf = (hash: string): number => Number(/view=[^&]*,([\d.]+)/.exec(hash)![1]);
 /** The last part of the address: which map it is of, and before it the view. */
 const FIGURES = "view=[\\d.,-]+&of=[0-9a-f]{8}";
 
@@ -52,9 +53,10 @@ test("Back and Forward bring back the selection and the view, a step at a time; 
   await expect(heading(page)).toHaveText("Group of 0");
   await expect(page).toHaveURL(new RegExp(`#select=1&${FIGURES}$`));
   const first = hashOf(page);
-  // Three of these are one place in the end.
-  const nearer = await writtenBy(page, () => page.getByRole("button", { name: "Zoom in" }).click({ clickCount: 3 }));
-  expect(nearer).not.toBe(first);
+  // Three of these are one place in the end; a slow page writes the place of two of them before it.
+  await page.getByRole("button", { name: "Zoom in" }).click({ clickCount: 3 });
+  await expect.poll(() => zoomOf(hashOf(page))).toBeCloseTo(zoomOf(first) + 3);
+  const nearer = hashOf(page);
   await row(page, PANEL.groupsInside, "20").click();
   await expect(heading(page)).toHaveText("Group of 20");
   await expect(page).toHaveURL(new RegExp(`#select=1\\.2&${FIGURES}$`));
@@ -311,7 +313,7 @@ test("<everygraph-map> is a map in a page with no build step, shows what its att
   // The styles of the page and of the map do not meet, and the address of the page is its own.
   await page.locator(".toggle").click();
   await expect(page.locator(".panel .said")).toHaveText("The group of 20 and the group of 30.");
-  expect(await page.locator(".panel .said").evaluate((one) => getComputedStyle(one).color)).not.toBe("rgb(255, 0, 0)");
+  await expect(page.locator(".panel .said")).not.toHaveCSS("color", "rgb(255, 0, 0)");
   expect(new URL(page.url()).hash).toBe("");
   // Several that change together are one change.
   await element(page).evaluate((one) => {
