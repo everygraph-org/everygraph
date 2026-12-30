@@ -791,10 +791,17 @@ fn smallest_budgets_are_rounded_up_to_a_value_that_can_be_typed() {
 /// A plan sizes its arrays by the nodes, the entries, the threads and the representations
 /// that a run builds: one graph for each way. A page is far larger than an array of the small
 /// ones, so that one array that is not counted shows there: in the lists of a directed graph,
-/// with its in-lists, without them and with the counts of its events; and of an undirected one
-/// of a few nodes, of some lists and of long lists. In the star the nodes and not the bytes
-/// bound the arrays, and two threads run. The calls of an operation that differ in no
-/// holder have one plan, and one of them runs.
+/// with its in-lists, without them and with the counts of its events; of an undirected one
+/// of a few nodes, of some lists and of long lists; and of none or one node.
+///
+/// In the star the nodes and not the bytes bound the arrays, and two threads run. An array of
+/// 4 bytes a node ends there 932 bytes above two pages: almost all that the plan counts for it
+/// is held, and one more array that is not counted does not fit in what is left. With 40,001
+/// nodes it does, and the missing array is not seen.
+///
+/// Every call runs on the graph of seven nodes and on the smaller ones: calls with one plan can
+/// run in more iterations or fewer, as communities of high and of normal quality do. On a larger
+/// graph one call of each plan runs.
 #[test]
 fn a_plan_counts_the_pages_its_arrays_are_rounded_to() {
     const ROWS: u64 = 8 << 20;
@@ -818,10 +825,16 @@ fn a_plan_counts_the_pages_its_arrays_are_rounded_to() {
             "counted",
             Stored::with_counts(&multigraph(200, 700, 5, true), true),
         ),
+        ("no node", Stored::new(vec![0], Vec::new(), false)),
+        ("one node", Stored::new(vec![0, 0], Vec::new(), false)),
+        (
+            "one node, directed",
+            Stored::new(vec![0, 0], Vec::new(), true),
+        ),
         ("small", small()),
         ("grid", grid(12)),
         ("dense", planted(1, 30, 30, 1)),
-        ("star", star(40_001)),
+        ("star", star(33_001)),
     ];
     let (mut checked, mut on_a_copy) = (0, 0);
     for (name, s) in &graphs {
@@ -845,7 +858,8 @@ fn a_plan_counts_the_pages_its_arrays_are_rounded_to() {
             let named = plenty.peak_bytes();
             let plan = ask(named, 0);
             let what = format!("{name} {} {:?}", op.name(), plan.tier());
-            if !planned.insert(format!("{what} {:?}", plan.stages())) {
+            let is_new = planned.insert(format!("{what} {:?}", plan.stages()));
+            if !is_new && s.nodes() > small().nodes() {
                 continue;
             }
             assert!(plan.fits(), "{what}: {plan:?}");
