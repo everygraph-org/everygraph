@@ -5,8 +5,8 @@ parameters and what they print at the edges, which rows `--top N` shows for ever
 result that is not kept, the cases of a plan that said something untrue, and what `degrees` counts
 in each direction. A direction, not an obligation. The figures of O1 to O4 and O7 to O10 are
 invented; those of O5, O6 and O11 to O17 are from runs of today or added up from them, on com-orkut,
-com-youtube, com-livejournal and cit-patents, on a machine with 16 cores and 67 GB. The words are
-new. The numbers O1 to O17 are those that the issues cite.
+com-friendster, com-youtube, com-livejournal and cit-patents, on a machine with 16 cores and 67 GB.
+The words are new. The numbers O1 to O17 are those that the issues cite.
 
 ## O1. `distances`
 
@@ -468,6 +468,15 @@ Plan for pagerank() on com-orkut.eg
 - A budget that is refused has the lines too: they are what its ways rest on.
 - In `run` it is not printed: a run that starts has its budget, and O14 says what is missing.
 
+On com-friendster, the graph of the issue:
+
+```text
+  memory   --memory 2.4GB  the smallest budget: 1 thread
+           --memory 2.5GB  all 16 threads; a larger budget changes nothing
+           10.4 GB free beside it: the file is read once, else up to 101 times
+           together 13 GB, as the limit of a container; 47 GB are free now
+```
+
 In the document, the same steps with their exact bytes:
 
 ```json
@@ -527,6 +536,10 @@ first:
                             it goes on if what it counts fits
     --memory 450MB          at least this
 ```
+
+Com-friendster is this case on a computer with 32 GB: it needs 8.3 GB to count, its worst case is
+69.3 GB, and the issue reports a run that ended in 26 GB. Today the only way offered is `--memory
+8.3GB`.
 
 **The warning of a run that goes on** has the same words:
 

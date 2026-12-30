@@ -305,7 +305,7 @@ more memory.
 ```
 
 A phase that declares nothing yet (`hierarchy`, `tiles`: #1034) was stopped by its budget, and says
-what it held:
+what it held. The figures are examples:
 
 ```text
 ✗ Not enough memory to go on.

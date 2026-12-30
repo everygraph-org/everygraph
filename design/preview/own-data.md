@@ -558,8 +558,9 @@ same graph, with the nodes that have no edge:
 
 ```console
 $ everygraph export people.eg --out edges.parquet --nodes-out nodes.parquet
-✓ edges.parquet · 2 edges · columns value
-✓ nodes.parquet · 4 nodes · columns country, born
+✓ edges.parquet · 473 B · 2 edges · 22 ms
+✓ nodes.parquet · 612 B · 4 nodes · 3 ms
+  columns: value · of the nodes: country, born
   next: everygraph ingest edges.parquet --nodes nodes.parquet
 ```
 
