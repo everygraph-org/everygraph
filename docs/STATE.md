@@ -63,20 +63,20 @@ at the end (#100).
     #1022 on `everygraph-ingest`.
 - **#722**, the map from the command line: its plan is approved. The new files (the four steps of a map, the server on
   127.0.0.1 with a secret in its address, the page inside the program) are on the local branch `722-new-files`; the
-  shared files wait for #1238, and the map file for #1230.
+  shared files wait for #1238.
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
   after #839 (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until then a
   trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
   box of #100: the branch `measure-blocks` and `scratch/blocks-data` stay for it.
-- **The map:** the layers and the names of a map are in (#1212). #1230, the index of the names (#70, format 0.4 of the
-  map file), is in the check of its fixes. Then one pull request finishes the file: `regions.partner` leaves it, the checksum
-  of the header, and what #459 and #966 hold on `everygraph-map`. #1230 sets the digests of
-  `a_map_holds_the_same_on_each_platform` again, after #1224. #1209 comes after #455.
+- **The map:** the layers and the names of a map are in (#1212), and so is the index of the names (#70, #1230, format 0.4
+  of the map file), with the search for a node in the viewer. One pull request finishes the file now, on the branch
+  `459-the-map-file-holds-node-types` (format 0.5): `regions.partner` leaves it, a checksum of the header, and what
+  #459 and #966 hold on `everygraph-map`. #1209 comes after #455.
 - **#840:** `everygraph query` with five questions, and the same from Python, is in (#1214). #1238 finishes it (one
-  rule for the rows that leave, on each surface) and is in its fix round. Its boxes of times need a free host
+  rule for the rows that leave, on each surface) and is in the check of its fixes. Its boxes of times need a free host
   and the files of `data/` built again.
-- **The viewer:** the search by the names of groups, the colours and the figure are in (#1217). Next, on the index of
-  #70: a node is found by its identifier. Then only bugs and what #722 needs.
+- **The viewer:** the search by the names of groups and by the identifiers of nodes, the colours and the figure are in
+  (#1217, #1230). Now only bugs and what #722 needs.
 - **#455:** `--quality low|normal|high` and the rule for a graph of several parts are in (#1208, #1224). One more pull
   request closes it: a true bound for the memory of a level's refinement, and the trial of the joint gain at high
   resolutions. The worktree `wt-455-quality` stays while the large graphs run (their figures go to #60).
