@@ -1266,15 +1266,37 @@ fn doubt(
     if answer.others.is_some() || found.name_direction {
         return None;
     }
+    let called = |at: usize| {
+        name(at)
+            .filter(|name| !name.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("column {}", at + 1))
+    };
+    let are_marks = |at: usize| head.column(at).are_marks();
+    let is_between = |&(at, _): &(usize, _)| head.delimiter.is_none() || found.ends.contains(&at);
+    let arrow = (head.arrow().filter(is_between)).filter(|_| found.asked == [None; 2]);
+    // `Anna Rossi -> Bruno Verdi`: no pair of columns has the nodes.
+    if let Some((at, arrow)) = arrow.filter(|_| !found.ends.into_iter().any(are_marks)) {
+        let ends = Nameless::Ends {
+            with: found.ends.to_vec(),
+            without: Vec::new(),
+        };
+        return Some(Doubt {
+            column: called(at),
+            sign: NoEnd::Between(arrow.to_owned()),
+            readings: vec![found.reading(ends, direction)],
+            names: names.to_vec(),
+        });
+    }
     let is_doubted =
-        |at: usize| found.finds(at) && (has_name_of_none(at) || head.column(at).has_measures());
+        |at: usize| found.finds(at) && (has_name_of_none(at) || head.column(at).seldom_has_nodes());
     let first = found.ends.into_iter().find(|&at| is_doubted(at))?;
     let of_rows = head.columns(columns.min(COLUMNS));
     let mut doubtful: Vec<usize> = (0..of_rows.len()).collect();
     doubtful.retain(|&at| {
         !found.asks_for(at)
             && !answer.passed.contains(&at)
-            && (has_name_of_none(at) || of_rows[at].has_measures())
+            && (has_name_of_none(at) || of_rows[at].seldom_has_nodes())
     });
     let is_left = |at: &usize| {
         !answer.passed.contains(at) && (found.ends.contains(at) || !found.asks_for(*at))
@@ -1290,20 +1312,23 @@ fn doubt(
         |places| places.ends,
     )
     .err()?;
-    let readings = (tables.iter())
-        .map(|(nameless, places)| places.reading(nameless.clone(), direction))
-        .collect();
+    let reading = |(nameless, places): &(Nameless, Places)| {
+        let mut reading = places.reading(nameless.clone(), direction);
+        if arrow.is_some() && (places.ends[0] + 1..places.ends[1]).contains(&first) {
+            reading.directed = reading.directed.or(Some(true));
+        }
+        reading
+    };
+    let readings = tables.iter().map(reading).collect();
     let (_, places) = tables.into_iter().next()?;
     answer.places = places;
     Some(Doubt {
-        column: name(first)
-            .filter(|name| !name.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(|| format!("column {}", first + 1)),
-        sign: (head.column(first).has_measures())
-            .then(|| head.value(first))
-            .flatten()
-            .map_or(NoEnd::Name, NoEnd::Value),
+        column: called(first),
+        sign: match head.value(first) {
+            Some(value) if are_marks(first) => NoEnd::Between(value),
+            Some(value) if head.column(first).has_measures() => NoEnd::Value(value),
+            _ => NoEnd::Name,
+        },
         readings,
         names: names.to_vec(),
     })

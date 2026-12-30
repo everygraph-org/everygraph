@@ -97,6 +97,10 @@ pub enum NoEnd {
     Name,
     /// Its values are numbers with a fraction, or dates: the first of them.
     Value(String),
+    /// Its values are marks alone, or have an arrow: the first of them, or the arrow. It may be
+    /// between the two nodes of an edge, `0 -> 1`. Where no pair of columns has these,
+    /// `Anna Rossi -> Bruno Verdi`, the table by its first two columns is the only reading.
+    Between(String),
     /// No identifier has its type in Parquet, which is this one.
     Type(String),
 }
@@ -122,6 +126,8 @@ pub(super) struct Column {
     is_unique: bool,
     /// Whether each is between quotes.
     is_quoted: bool,
+    /// Whether each has no letter and no digit, as the `->` of `0 -> 1`.
+    are_marks: bool,
 }
 
 impl Column {
@@ -142,7 +148,18 @@ impl Column {
             is_unique: values.first().is_some_and(|first| !first.is_empty())
                 && values.windows(2).all(|two| two[0] != two[1]),
             is_quoted,
+            are_marks: kind == Kind::Texts && values.iter().all(|value| is_mark(value)),
         }
+    }
+
+    /// Whether each value of it is marks alone, as `->` is.
+    pub(super) fn are_marks(self) -> bool {
+        self.are_marks
+    }
+
+    /// Whether what it has is seldom a node: numbers with a fraction, dates, or marks alone.
+    pub(super) fn seldom_has_nodes(self) -> bool {
+        self.has_measures() || self.are_marks
     }
 
     /// Whether no first row has a value in it.
@@ -163,6 +180,12 @@ impl Column {
             RowNames::Words
         }
     }
+}
+
+/// Whether `value` is text without a letter and without a digit: `->`, `--`, `:`.
+fn is_mark(value: &[u8]) -> bool {
+    let text = str::from_utf8(value);
+    text.is_ok_and(|text| !text.is_empty() && !text.contains(char::is_alphanumeric))
 }
 
 /// The first line of a text and its first rows.
@@ -200,6 +223,25 @@ impl Head<'_> {
     /// The first `columns` columns.
     pub(super) fn columns(self, columns: usize) -> Vec<Column> {
         self.gather(columns, |at| Some(at).filter(|&at| at < columns))
+    }
+
+    /// The arrow that every row has, and its column in the first row.
+    pub(super) fn arrow(self) -> Option<(usize, &'static str)> {
+        let has = |line: &[u8], arrow: &str| {
+            line.windows(arrow.len())
+                .any(|part| part == arrow.as_bytes())
+        };
+        let is_in_all = |arrow: &&str| self.rows.iter().all(|row| has(row.text, arrow));
+        let row = self.rows.first()?.text;
+        let arrow = ["->", "=>", "\u{2192}"].into_iter().find(is_in_all)?;
+        let (mut at, mut found) = (0, None);
+        let _ = each_field(row, self.delimiter, |field| {
+            if found.is_none() && has(field.value(row), arrow) {
+                found = Some(at);
+            }
+            at += 1;
+        });
+        Some((found?, arrow))
     }
 
     /// The first value of a column that is not empty.

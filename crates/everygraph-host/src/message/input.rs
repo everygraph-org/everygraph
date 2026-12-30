@@ -10,7 +10,7 @@ use std::path::Path;
 use everygraph_core::ReadError;
 use everygraph_core::math::ln;
 use everygraph_format::container::{ContainerError, FormatVersion};
-use everygraph_ingest::build::{BuildError, Duplicates};
+use everygraph_ingest::build::{BuildError, Duplicates, infer_direction};
 use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
@@ -452,9 +452,11 @@ impl<'a> Read<'a> {
             (text.skip_lines, text.header) = (line, Header::Absent);
             text.weight = reading.weight.and_then(place);
             text.time = reading.time.and_then(place);
-            asked.directed = asked.directed.or(reading.directed);
         }
-        settled(&asked, self.budget).filter(Settled::may_be_table)?;
+        let then = settled(&asked, self.budget).filter(Settled::may_be_table)?;
+        // What a first line that is passed over says of it, or the `->` between the ends.
+        let (says, _) = infer_direction(&then.layout, None);
+        asked.directed = (asked.directed).or(reading.directed.filter(|&is| is != says));
         let Asked { text, directed, .. } = &asked;
         let mut command = Vec::new();
         if let Some(line) = short {
@@ -530,7 +532,12 @@ impl<'a> Read<'a> {
         // A column of integers that lacks one, as pandas writes it, has nodes.
         let as_integers = matches!(&doubt.sign, NoEnd::Type(of) if of == "DOUBLE")
             .then(|| as_integers(&doubt.column));
-        let ways = ways.chain(as_integers);
+        // `Anna Rossi -> Bruno Verdi`
+        let is_in_names = matches!(doubt.sign, NoEnd::Between(_)) && doubt.readings.len() == 1;
+        let commas = || Way::phrase("write a comma in place of each arrow", "");
+        let ways = (is_in_names.then(commas).into_iter())
+            .chain(ways)
+            .chain(as_integers);
         self.cannot(e)
             .key("column", doubt.column.as_str())
             .key("reason", e.to_string())

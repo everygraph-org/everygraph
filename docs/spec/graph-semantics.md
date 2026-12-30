@@ -233,6 +233,14 @@ the names are the same signs, and a type that no identifier has is one: that col
 column with another name and with integers or text is an end by its place, and the line `columns` of the
 summary says which are the ends and how to choose others.
 
+**A mark between the two nodes**, as people print an edge. One of the first two columns may be no end
+too where each of its values in the first 100 lines has no letter and no digit: `0 -> 1`, `0 -- 1`,
+`- anna bruno`. The first option is then the pair without it, with `--directed` where it is an arrow
+(`->`, `=>` or `→`) between them; `<-` says no direction. Where each line has an arrow that is alone in
+none of the two columns (`Anna Rossi -> Bruno Verdi`, `0->1 5`), no two columns are the nodes, and the
+refusal says to write a comma in its place. Between commas, semicolons, `|` or tabs an arrow in a column
+that is no end (`anna,bruno,a -> b`) says nothing.
+
 | The first line | The column without a name | Where |
 |---|---|---|
 | has a name or a blank for each column: an empty cell, or `Unnamed: 0`, as pandas calls one when it writes the table again | numbers the rows, and is passed over | it is the first column, and its whole numbers count by one from 0 or 1, as `to_csv()` of pandas writes its index |

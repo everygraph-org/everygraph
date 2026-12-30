@@ -4,7 +4,7 @@
 
 use everygraph_core::{Memory, MemorySource};
 use everygraph_ingest::text::{
-    FirstLine, Header, Nameless, ProblemKind, TextError, TextOptions, TextReader,
+    FirstLine, Header, Nameless, ProblemKind, Reading, TextError, TextOptions, TextReader,
 };
 
 use crate::text::{assert_same_everywhere, read};
@@ -623,6 +623,61 @@ fn the_types_of_node_go_with_the_ends_of_each_answer() {
         let expected = (expected.map(owned))
             .map_err(|answers| answers.into_iter().map(owned).collect::<Vec<_>>());
         assert_eq!(found, expected, "{text} {types:?}");
+    }
+}
+
+/// A mark that is between the two nodes of every row is no node: the table is refused, with the pair
+/// around it first, which an arrow says to be directed. Where the arrow is in the name of an end, or
+/// the names have blanks, no pair of columns has the nodes. An arrow in another column says
+/// nothing. The source of truth is `docs/spec/graph-semantics.md` § 2.3.
+#[test]
+fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
+    let auto = TextOptions::default();
+    let around = |directed| Some(vec![([0, 2], directed), ([0, 1], None)]);
+    let by_place = || Some(vec![([0, 1], None)]);
+    for (text, expected) in [
+        ("0 -> 1\n0 -> 2\n", around(Some(true))),
+        (
+            "anna -> bruno 0.5\nbruno -> carla 0.7\n",
+            around(Some(true)),
+        ),
+        ("0,=>,1\n0,=>,2\n", around(Some(true))),
+        ("a \u{2192} b\nb \u{2192} c\n", around(Some(true))),
+        ("0 -- 1\n0 -- 2\n", around(None)),
+        ("0 : 1\n0 : 2\n", around(None)),
+        ("0 <- 1\n0 <- 2\n", around(None)),
+        (
+            "- anna bruno\n- bruno carla\n",
+            Some(vec![([1, 2], None), ([0, 1], None)]),
+        ),
+        (
+            "Anna Rossi -> Bruno Verdi\nCarla Neri -> Dan Po\n",
+            by_place(),
+        ),
+        ("New York -> Rome\nParis -> New York\n", by_place()),
+        ("0->1 5\n0->2 6\n", by_place()),
+        (
+            "Anna Rossi -> Bruno Verdi, 5\nBruno Verdi -> Dan Po, 7\n",
+            by_place(),
+        ),
+        // The arrow is not in every row, is of no end, or is between two names of a direction.
+        ("a->b 5\nc 6\n", None),
+        ("anna,bruno,a -> b\nbruno,carla,b -> c\n", None),
+        ("from -> to\na -> b\n", None),
+        ("anna bruno -\nbruno carla -\n", None),
+        ("anna ->\nbruno ->\n", None),
+    ] {
+        let source = MemorySource::new(text.as_bytes());
+        let found = match TextReader::open_within(source, &auto, &Memory::unlimited()) {
+            Err(TextError::Doubtful { doubt, .. }) => {
+                let reading =
+                    |reading: &Reading| ([reading.source, reading.target], reading.directed);
+                Some(doubt.readings.iter().map(reading).collect::<Vec<_>>())
+            }
+            Err(e) => panic!("{text}: {e}"),
+            Ok(_) => None,
+        };
+        assert_eq!(found, expected, "{text}");
     }
 }
 

@@ -262,6 +262,9 @@ pub(crate) fn doubtful(doubt: &Doubt) -> String {
         NoEnd::Value(value) => {
             format!("{column} has {value}, which may be a node of an edge, or not")
         }
+        NoEnd::Between(mark) => {
+            format!("{column} has {mark}, which may be between the two nodes of an edge")
+        }
         NoEnd::Type(of) => format!("{column} is {of}, which cannot be an end of an edge"),
     }
 }
