@@ -71,13 +71,17 @@ pub enum RunError {
     /// The kernel failed.
     Kernel(Error),
     /// The ledger refused the run of a plan a reservation: the run needs more than its plan
-    /// counts. The file's statistics do not match its data, or the plan has no bound.
+    /// counts. The file's statistics do not match its lists, or the plan has no bound; else the
+    /// plan is wrong.
     BeyondPlan {
         /// What it refused.
         refused: InsufficientBudget,
         /// What the plan in force counts, the one of the last count of the run; `None` for a
         /// plan without a bound.
         counted: Option<u64>,
+        /// Whether a list of the file is longer than the longest one of the statistics that the
+        /// plan counts by.
+        longer: bool,
     },
     /// The operation cannot run on this graph; why.
     Unsupported(CannotRun),
@@ -95,13 +99,15 @@ pub enum RunError {
 }
 
 impl RunError {
-    /// The same error of the run of `plan`, which tells what the plan counts of a reservation
-    /// that the ledger refused.
-    fn beyond(self, plan: &planner::Plan) -> Self {
+    /// The same error of the run of `plan` on `lists`, which tells what the plan counts of a
+    /// reservation that the ledger refused, and whether the statistics that it counts by are
+    /// those of the lists.
+    fn beyond<S: ByteSource>(self, plan: &planner::Plan, lists: &FileAdjacency<'_, S>) -> Self {
         match self {
             Self::Kernel(Error::Memory(MemoryError::Budget(refused))) => Self::BeyondPlan {
                 refused,
                 counted: plan.bounded().then(|| plan.peak_bytes()),
+                longer: plan.is_of_shorter_lists([Some(lists.index), lists.inn.map(|(i, _)| i)]),
             },
             e => e,
         }
@@ -549,7 +555,7 @@ pub fn execute_then<S: ByteSource + Sync, T>(
         };
         let next = match gate.next().take() {
             Some(next) if !next.goes_on() => next,
-            goes_on => return Err(e.beyond(goes_on.as_ref().unwrap_or(plan))),
+            goes_on => return Err(e.beyond(goes_on.as_ref().unwrap_or(plan), lists)),
         };
         // The run ended at a count, and what comes next, a run or a refusal, reads nothing
         // that it built or that its session kept beside it.
@@ -561,7 +567,7 @@ pub fn execute_then<S: ByteSource + Sync, T>(
         again = Some(next);
     };
     let plan = goes_on.as_ref().or(again.as_ref()).unwrap_or(plan);
-    let out = finish(table).map_err(|e| e.beyond(plan))?;
+    let out = finish(table).map_err(|e| e.beyond(plan, lists))?;
     built.completed = true;
     Ok(out)
 }

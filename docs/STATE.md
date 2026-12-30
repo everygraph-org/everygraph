@@ -16,90 +16,88 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   answers for the owner (the owner's word, 2026-12-25). Visibility, publications, payments,
   credentials and permissions stay with the owner alone.
 
-## The pace: full, four or five lanes of Rust
+## The pace: what is open is finished, and nothing new starts
 
-The owner's word of 30 December, by the monitor session: the whole plan, in its order, in parallel
-where it shortens the longest chain, without a host that is too full; a pull request that can be
-merged is merged. At most four or five lanes that compile Rust, reviewers counted within six agents;
-the viewer and the documents are on top. One less when the tests of a lane take twice as long, below
-12 GB of free memory, or with `cpu some avg300` above 25 %. Trials and mutants run with
-`tools/bound.sh --weight idle`. The owner sees no partial measurement: the full comparisons come once,
-at the end (#100).
+The owner's word of 30 December in the evening, by the monitor session: the development slows down, then
+pauses. There is no date any more. Each theme below is finished in its final form, with its review and its
+merge; a lane that ends takes no next theme, and no new agent takes its place.
 
-- **A stacked pull request** runs its whole gate only after the lower one is merged.
-- **Only the features of the trial version** are built now: #839, #1022, #1025, #837, #298, #1027, #840, #722,
-  #455 and #450, with #1226 (the memory of a build) and #1216 (the layout of a text). Nothing else is added to it.
+- **To finish:** #1242 (the disk), #1232 (the first part of #450), #1245 (the slow test, #1243), #1246 (the last of
+  #455), #1247 (the map file, #459), #1216 (the layout of a text), #722 (the map from the command line), and of #1226 the
+  decision alone (ADR 0047, #1234).
+- **Then one theme more: no wrong result with nothing said.** One lane, one pull request, after #1242 and #1216, on the same
+  files: of #839 two columns of one name, a position read by name in the other files of a Parquet folder, and the
+  weight 9007199254740993; of #837 `run --out` that writes U+FFFD, and the weights that round to 0 in communities when
+  a small graph shows it. What needs the design of the columns of #839 is left out, and the monitor session is told.
+- **Not to start:** #839, #837, #1025, #1027, the rest of #298, #1022, #450 and #840, the stages of #1226, and every
+  other issue. A theme that shows a need which is new and large stops at a point that is whole, and the monitor session
+  is told.
+- **A red run, or a wrong result in `dev`, is still repaired at once.** `main` reaches `dev` before the pause.
+- **Then a pause of the development,** which the monitor session prepares with the owner: the state of the code, the
+  tests, the tools, the documents, the plan and the method. It is not begun, and the plan is not written again
+  for it, before their word. Tell the monitor session when only the last pull request is left.
+- **The baseline comes first in the pause:** on one commit where `dev` and `main` are the same and green, on a quiet host.
+  The list of its runs, with time and disk, goes to the monitor session before the first one. The runs of every
+  operation are in `scratch/window/base/ops.py`; the five jobs that were in the queue are in
+  `scratch/longrun/after-the-pause`. While times are measured nobody compiles, tests or reads.
+- **The reading of the pause** has its guide: `scratch/monitor-newuser/pausa/READING.md`.
 - **Nothing provisional** (the owner's word, `CLAUDE.md` § 4): what a pull request adds or changes has its final
   form and no known defect or weakness when it enters.
-- **The estimate given to the owner:** the features in `dev` on 5 or 6 January, then the whole reading. Say it to
-  the monitor session when something moves it by more than half a day.
-- **Then development stops for one whole reading** (#1227, the owner's word of 30 December): all the code of the
-  product and all its tests, by readers who did not write them, written again where one would write it otherwise
-  today. Then the pre-release (#1045). #434, with #60, #472, #448, #53 and #54, and the rest of the viewer
-  (#77, #1061, #1127) come after.
 - **No limit on the length of a function,** by a lint or by a list (the owner's word). `CONTRIBUTING.md` has the
   two rules: "One function, one step" and "The best form known today".
-- **One window with a free host,** at the start of #1227, is for the times of #1134, the quality on twitter-2010,
-  com-friendster and the baseline of speed.
+- **The host:** at most six agents that compile, one less below 12 GB of free memory or with `cpu some avg300` above
+  25 %. Trials and mutants run with `tools/bound.sh --weight idle`. A stacked pull request runs its whole gate only
+  after the lower one is merged. The owner sees no partial measurement.
 
 ## In flight
 
-- **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
-  takes one mechanism from every issue that has some. At least two of the four themes are of these.
-  - *A budget that is named always works* (#298, #874, #1022, #1027): in with #1182, #1187, #1219 and #1229. In review:
-    #1242, the disk of an ingest (#1022), with the last bug of #298. Then the open boxes of #298 and #1027.
-  - *The memory of a build, declared once* (#1226, ADR 0047 in #1234): a stage is a table of terms, the plan sums them
-    and the run can reserve only through one. The author writes the record again in this one form, for every stage; a
-    reviewer tries the prototype. The first pull request comes straight after the disk, before #839 and #1025.
-  - *The layout of a text in one form* (#1216): the design is approved, and the code begins in new files
-    (`text/layout/`). It joins the old files when the disk is in. The columns of #839 come on top of it,
-    and the stage of the readers of #1226 comes last.
-  - *Results and options* is done (#1024, #1178).
-  - *The trial on three systems*: the default budget is in (#852). The first part of #450 is #1232 (licences in the
-    wheels, the tests of Python on Windows and macOS), a draft that waits for its runs on Windows and
-    macOS; the trial by profiles is last.
-  - *The previews* of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
-  - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both come after
-    #1022 on `everygraph-ingest`.
-- **#722**, the map from the command line: its plan is approved. The new files (the four steps of a map, the server on
-  127.0.0.1 with a secret in its address, the page inside the program) are on the local branch `722-new-files`; the
-  shared files wait for #1238.
+- **The disk of an ingest** (#1242, #1022 with the last bug of #298): its review found two must-fixes, a disk that has
+  room and is refused before the read. One fix round is on: a refusal rests only on bytes that are surely written, and each
+  other figure warns.
+- **The memory of a build, declared once** (#1226, ADR 0047 in #1234): a stage is a table of terms, the plan sums them
+  and the run can reserve only through one. The author ends the comparison and writes the record in this one form; then
+  its review.
+- **The layout of a text in one form** (#1216): the code is written in new files (`text/layout/`). It joins the old files
+  when the disk is in.
+- **The first part of #450** (#1232: licences in the wheels, the tests of Python on Windows and macOS), a draft: the first
+  run on macOS found two tests that assume a machine; they are repaired, and both systems run again.
+- **The previews** of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
+- **#722**, the map from the command line, comes in two pull requests: the engine side (a run of communities kept with its
+  levels, the room of a leaf), ready, after #1246 and #1247; then the commands `map` and `open`, the server on 127.0.0.1 with a
+  secret in its address and the page inside the program, whose shared files wait for #1242.
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
   after #839 (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until then a
   trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
   box of #100: the branch `measure-blocks` and `scratch/blocks-data` stay for it.
 - **The map:** the layers and the names of a map are in (#1212), and so is the index of the names (#70, #1230, format 0.4
-  of the map file), with the search for a node in the viewer. One pull request finishes the file now, on the branch
-  `459-the-map-file-holds-node-types` (format 0.5): `regions.partner` leaves it, a checksum of the header, and what
-  #459 and #966 hold on `everygraph-map`. #1209 comes after #455.
-- **#840:** `everygraph query` with five questions, and the same from Python, is in (#1214). #1238 finishes it (one
-  rule for the rows that leave, on each surface) and is in the check of its fixes. Its boxes of times need a free host
-  and the files of `data/` built again.
+  of the map file), with the search for a node in the viewer. #1247 finishes the file (format 0.5: `regions.partner`
+  leaves it, a checksum of the head) and is in review. #1209 comes after #455.
+- **#840:** `everygraph query` with five questions, and the same from Python, is in (#1214, #1238). Its open boxes are
+  times and the dictionary kept open for Python.
 - **The viewer:** the search by the names of groups and by the identifiers of nodes, the colours and the figure are in
   (#1217, #1230). Now only bugs and what #722 needs.
-- **#455:** `--quality low|normal|high` and the rule for a graph of several parts are in (#1208, #1224). One more pull
-  request closes it: a true bound for the memory of a level's refinement, and the trial of the joint gain at high
-  resolutions. The worktree `wt-455-quality` stays while the large graphs run (their figures go to #60).
-- **Red on `dev`:** nothing known at 86f2d9c13, whose run moves `main` (#1240 is a macOS job that found no machine). The
-  mutants of the last diff run now in the queue (#621).
+- **#455:** the last pull request, #1246, is in review: the memory of a level is planned by its largest sub-round (51 bytes a
+  node for 89 on com-livejournal). The joint gain with the edges was tried and does not enter.
+- **Red on `dev`:** one test of the planner that can reach its time limit on a slow hosted runner (#1243). #1245 writes it with
+  less work; its review found a fault that the new form misses, and the repair is on. `main` is at c5ed6ade4. The
+  mutants of the last diff run in the queue (#621).
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.
-- **#838** is open for one time only (strong components), a `time` job of the queue.
+- **#838** is open for one time only (strong components), one of the timed runs that wait for the pause.
 - **#866:** the first part is in (#1206). The slow tests of ingest, engine and community, the inputs of the
-  fuzzing and `gate.sh changed` wait for their crates.
+  fuzzing and `gate.sh changed` wait for the pause.
 - **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
   (`scratch/lane1134/friendster2`; the reads follow the model, the hash is that of the run in
   memory). The times are not: the host was busy, so they run again alone. twitter-2010 holds 29 GB
-  and is stopped after 22 runs. Both are `time` jobs of the queue (`scratch/lane1134/again/`), which
-  start by themselves when nobody works.
+  and is stopped after 22 runs. Both wait for the pause (`scratch/lane1134/again/`).
 - **#438**: the check of growth is in (#1193; the job `growth` of the queue, each day). The limit of the
   memory is stopped, with its first counts in a comment there; the graphs in other orders are in
   `scratch/lane438/g` (20 GB).
-- **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for the two `time`
-  jobs of #1134.
+- **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for these two
+  runs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): `sizes` (due) and four `time` jobs. On 28 December `matrix validation` (875
+  `results.txt`): the mutants of the last diff. On 28 December `matrix validation` (875
   cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the
   map are done: 433 missed of 5,806, in a comment of #1047.
 
@@ -123,7 +121,7 @@ at the end (#100).
   "build it again", and no reader of an earlier form stays in the code.
 - **The shared compile cache can lose its job tokens** when a command is stopped: it then compiles one crate
   at a time while all wait. `python3 -I scratch/window/sccache-tokens.py` says the free ones, and with a
-  number gives them back (a box of #866). A gate has time limits: it never runs at idle weight.
+  number gives them back (a box of #866).
 - **What dies with a session and is made again by the next:** the scheduled tick (every hour while
   code lanes run, every two hours when nothing waits for a merge) and the waits on the queue.
 - **Scratch that stays:** the directory of the reference runs, for the official measurements
@@ -135,11 +133,8 @@ at the end (#100).
 
 ## Next
 
-1. Each queue of `docs/ROADMAP.md` in its order; the themes with a bug before any theme of speed.
-2. The previews that the ready issues need, in one pull request; the work does not wait for an
-   answer on them (the owner's word of 28 December).
-3. The questions on nodes (#840) and the map from the command line (#722) come before the trial of the
-   package (#450).
+1. What "The pace" above lists, in the order in which it is ready.
+2. `main` at `dev`, then the pause. The order of `docs/ROADMAP.md` stands until the pause changes it.
 
 ## Announced, to be done in a later session
 

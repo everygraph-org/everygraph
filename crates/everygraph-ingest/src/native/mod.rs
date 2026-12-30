@@ -248,12 +248,17 @@ pub fn fingerprint<S: AsRef<str>>(parts: &[S]) -> u128 {
 
 /// `path` made absolute, with `.` and `..` resolved and links followed: the file's own
 /// name, so that two spellings of one file are one input or one output. A path that does
-/// not exist yet is resolved through its directory.
+/// not exist yet is resolved through its directory. On Windows it has the prefix `\\?\` only
+/// where it needs it: a path that is long, on the network or with a reserved name.
 #[must_use]
 pub fn canonical(path: &Path) -> PathBuf {
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return real;
-    }
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| through_directory(path));
+    dunce::simplified(&real).to_path_buf()
+}
+
+/// `path`, which does not exist, in its directory with links followed. The prefix of the
+/// directory stays, since the name may need it.
+fn through_directory(path: &Path) -> PathBuf {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -582,6 +587,49 @@ pub fn write<E: EdgeTable, Sc: Scratch, F: Store>(
             job.succeed(&partial_path, path)?;
             let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
             Ok((Written::File(path.to_path_buf(), bytes), report, done))
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// The form of the path of each file, one that exists and one that does not, and that it
+    /// opens the file. The truth is the rule of Windows: a long path, or one with the name of a
+    /// device, may mean the same file only with the prefix. On the network it stays too.
+    #[test]
+    fn a_path_has_the_prefix_only_where_it_needs_it() {
+        // `CARGO_TARGET_TMPDIR` is set only for integration tests.
+        let exe = std::env::current_exe().unwrap();
+        let held = everygraph_oracle::scratch::Dir::new(exe.parent().unwrap(), "eg-canonical");
+        let verbatim = std::fs::canonicalize(held.path()).unwrap();
+        let text = verbatim.to_str().unwrap();
+        let drive = text.strip_prefix(r"\\?\").unwrap();
+        // The share of a drive that every Windows has for its administrators.
+        let share = format!(r"\\localhost\{}", drive.replacen(':', "$", 1));
+        let long = verbatim.join("a".repeat(150)).join("b".repeat(150));
+        std::fs::create_dir_all(&long).unwrap();
+
+        for (dir, name, prefix) in [
+            (Path::new(drive), "e.eg", None),
+            (verbatim.as_path(), "e.eg", None),
+            (long.as_path(), "e.eg", Some(r"\\?\")),
+            (verbatim.as_path(), "con.eg", Some(r"\\?\")),
+            (Path::new(&share), "e.eg", Some(r"\\?\UNC\localhost\")),
+        ] {
+            let file = dir.join(name);
+            let new = canonical(&file);
+            std::fs::write(&file, name).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+            let found = canonical(&file);
+            assert_eq!(new, found, "the same before the file exists and after");
+            let found_text = found.to_str().unwrap();
+            match prefix {
+                Some(prefix) => assert!(found_text.starts_with(prefix), "{found_text}"),
+                None => assert_eq!(found, Path::new(drive).join(name)),
+            }
+            assert_eq!(std::fs::read_to_string(&found).unwrap(), name);
+            std::fs::remove_file(&found).unwrap();
         }
     }
 }

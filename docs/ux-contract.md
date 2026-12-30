@@ -822,14 +822,17 @@ user's files.
   MB. What the rest of the input adds is not known.`), and its way forward is a disk
   (`--temp-dir DIR`).
 
-  *A reservation past the plan.* When the file's statistics do not match its data, or the
-  operation has no bound, the ledger refuses the reservation (P-7) and the run ends with the
-  same document, `when` set to `checkpoint`: `step` is the operation, `needs_bytes` what the
-  run held plus what it asked for, and `smallest_budget_bytes` null. The text compares what
-  the run held with what its plan counted. For a plan without a bound there is nothing to
-  compare, and the sentence stops after the first figure. At a checkpoint such a run gives
-  back what it does not need only when the count bounds all that it holds; else it keeps its
-  whole budget to its end (ADR 0032, "A holder without a bound"):
+  *A reservation past the plan.* When the file's statistics do not match its data, the
+  operation has no bound, or its plan counts too little, the ledger refuses the reservation
+  (P-7) and the run ends with the same document, `when` set to `checkpoint`: `step` is the
+  operation, `needs_bytes` what the run held plus what it asked for, and
+  `smallest_budget_bytes` null. The text compares what the run held with what its plan counted.
+  It names the statistics, and offers `verify --deep`, only where a list of the file is longer
+  than they say; else the plan is wrong, and the way forward is a report to us. For a plan
+  without a bound there is nothing to compare, and the sentence stops after the first figure.
+  At a checkpoint such a run gives back what it does not need only when the count bounds all
+  that it holds; else it keeps its whole budget to its end (ADR 0032, "A holder without a
+  bound"):
 
 ```console
 ✗ Not enough memory to go on.
@@ -3757,7 +3760,8 @@ Exit status
 ### 6.6 The first rows
 
 A person who asks for the first rows of a result asks what it is about. So each operation
-declares them, with no default. A terminal, `--top N` and Python's `.top(N)` show them:
+declares them, with no default. A terminal, a `--json` document, `--top N` and Python's `.top(N)`
+show them, and the limit of a query leaves them (`docs/api-sketch.md` § 5.3):
 
 | Operation | First rows |
 |---|---|
@@ -3767,7 +3771,7 @@ declares them, with no default. A terminal, `--top N` and Python's `.top(N)` sho
 | `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
 | `components`, `communities` | a row for each group, with its number and its `nodes`, the largest first |
 | `bfs` | the nearest to the source, the source first |
-| `query neighbors`, `query edges-between` | the highest weight; without a weight the most `edges`. Of all the rows, also of a hub, unless `--limit` cuts before (`docs/api-sketch.md` § 5.3) |
+| `query neighbors`, `query edges-between` | the highest weight; without a weight the most `edges` |
 | `query khop`, `query common-neighbors` | the first in their own order, which says it all: the nearest, or the earliest in the graph. They have no `rank` |
 
 - A tie keeps the order of the graph, and of groups the order of their numbers. A row without a

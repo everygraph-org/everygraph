@@ -31,13 +31,16 @@ memchr = "2.8"
 everygraph-io = { path = "../everygraph-io", optional = true }
 # The manifest of a job's scratch directory (`native::Job`, `docs/ux-contract.md` R-5).
 serde_json = { version = "1", optional = true }
+# The path of a file on Windows as a person writes it, `D:\e.eg` and not `\\?\D:\e.eg`, where
+# both mean the same file. Pure Rust, no dependencies; elsewhere it changes nothing.
+dunce = { version = "1.0.5", optional = true }
 
 # Who owns a scratch directory: a job takes over only its own user's (`native::Job`).
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["std", "process"], optional = true }
 
 [features]
-native = ["dep:everygraph-io", "dep:serde_json", "dep:rustix"]
+native = ["dep:dunce", "dep:everygraph-io", "dep:serde_json", "dep:rustix"]
 # `everygraph_ingest::hooks`: the sizes the crate's own tests shrink. Enabled through the
 # dev-dependency below, so `cargo test` builds the crate with them and `cargo build`
 # never does.

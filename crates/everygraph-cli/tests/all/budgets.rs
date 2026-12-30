@@ -474,7 +474,8 @@ fn a_long_file_of_nodes_completes_at_the_budget_that_is_named() {
     assert!(last.unwrap() < 3 * least + (64 << 20), "{refusals:?}");
 }
 
-/// A node that the graph does not have is a row too, counted in every column that a graph can have.
+/// A node that the graph does not have is a row too, counted in every column that a graph can have
+/// where every row leaves.
 #[test]
 fn a_file_of_unknown_nodes_completes_at_the_budget_that_is_named() {
     let dir = support::dir("budgets", "unknown-nodes");
@@ -487,10 +488,105 @@ fn a_file_of_unknown_nodes_completes_at_the_budget_that_is_named() {
         std::fs::write(dir.join("unknown"), "zz\n".repeat(lines)).unwrap();
         let nodes = dir.join("unknown").display().to_string();
         let args = ["query", "neighbors", "g.eg", "--nodes-from", &nodes];
-        let args = args.map(str::to_owned).to_vec();
+        let args = [&args[..], &["--out", "rows.csv", "--overwrite"]].concat();
+        let args = args.into_iter().map(str::to_owned).collect();
         let refusals = case(&dir, &lines.to_string(), (args, false), "g.eg").completes(3);
         let last = refusals.last().unwrap()["smallest_budget_bytes"].as_u64();
         assert!(last.unwrap() > 40 * lines as u64, "{lines}: {refusals:?}");
+    }
+}
+
+/// The rows of a query are held by the query, by what orders them and by what prints or writes
+/// them, together: each command runs at the budget that its refusal names, as a document and as
+/// it is typed. In Python the opening of the graph takes that budget: a query takes none.
+#[test]
+fn the_rows_of_a_query_leave_in_the_budget_that_is_named() {
+    let dir = support::dir("budgets", "rows-of-a-query");
+    // Many lists of one length: their rows take far more than the reader of one of them, and in
+    // the graph with a weight and a time they have every column.
+    let (hubs, n) = (8_u64, 100_000_u64);
+    std::fs::write(dir.join("hubs"), "0\n1\n2\n3\nzz\n4\n5\n6\n7\n").unwrap();
+    let nodes = (0..n).map(|v| format!("{v}\n")).collect::<String>();
+    std::fs::write(dir.join("all"), nodes).unwrap();
+    let [few, all] = ["hubs", "all"].map(|name| dir.join(name).display().to_string());
+    let pairs = || (0..hubs).flat_map(|hub| (hubs..n).map(move |v| (hub, v)));
+    let weight = |(hub, v)| format!("{hub},{v},{}.5,{v}\n", (v * 7919 + hub) % n);
+    let head = ["from,to,weight,time\n".to_owned()].into_iter();
+    let weighted = head.chain(pairs().map(weight)).collect::<String>();
+    let plain = pairs().map(|(hub, v)| format!("{hub} {v}\n"));
+    std::fs::write(dir.join("weighted.csv"), weighted).unwrap();
+    std::fs::write(dir.join("plain.txt"), plain.collect::<String>()).unwrap();
+    let columns = &["--weight", "weight", "--time", "time"][..];
+    for (graph, columns) in [("weighted.csv", columns), ("plain.txt", &[])] {
+        let ingest = ["ingest", graph, "--directed"];
+        let done = run(&dir, &[&ingest[..], columns].concat());
+        assert_eq!(done.status.code(), Some(0), "{}", stderr(&done));
+    }
+    let one = &["neighbors", "g.eg", "0"][..];
+    let few = &["neighbors", "g.eg", "--nodes-from", &few][..];
+    let every = &[
+        "neighbors",
+        "g.eg",
+        "--nodes-from",
+        &all,
+        "--direction",
+        "both",
+    ][..];
+    let between = &[
+        "edges-between",
+        "g.eg",
+        "--nodes-from",
+        few[3],
+        "--nodes-from",
+        &all,
+    ][..];
+    let hops = &["khop", "g.eg", "0", "--k", "1"][..];
+    let file = &["--out", "rows.csv", "--overwrite"][..];
+    for (i, (graph, of, how)) in [
+        (
+            "weighted.eg",
+            one,
+            &["--top", "40000", "--limit", "70000"][..],
+        ),
+        ("weighted.eg", one, &["--top", "99000"]),
+        ("weighted.eg", few, &["--limit", "100000", "--by", "edges"]),
+        ("weighted.eg", few, file),
+        ("weighted.eg", every, file),
+        (
+            "weighted.eg",
+            between,
+            &["--top", "90000", "--limit", "90000"],
+        ),
+        ("plain.eg", few, &["--limit", "100000", "--by", "edges"]),
+        ("plain.eg", hops, &["--by", "distance"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let args = [&["query"][..], of, how].concat();
+        let args = args.into_iter().map(str::to_owned).collect();
+        let case = case(&dir, &i.to_string(), (args, false), graph);
+        let refusals = case.completes(3);
+        for refusal in &refusals {
+            let way = &refusal["ways_forward"][0];
+            let budget = way["command"].as_str().unwrap().replace("--memory ", "");
+            let python = format!("eg.open(\"g.eg\", memory=\"{budget}\")");
+            assert_eq!(way["python"], python, "{case}: {refusal}");
+        }
+        let last = refusals.last().unwrap()["smallest_budget_bytes"].as_u64();
+        let memory = |size: &str| ["--memory".to_owned(), size.to_owned()];
+        let mut typed = case.at(&memory(&format!("{}B", last.unwrap())), &[]);
+        // In a pipe more rows leave than in the document.
+        if typed.status.code() == Some(4) {
+            let said = stderr(&typed);
+            let (_, way) = said.split_once("--memory ").unwrap();
+            assert!(
+                way.contains("the smallest budget that works"),
+                "{case}: {said}"
+            );
+            typed = case.at(&memory(way.split_whitespace().next().unwrap()), &[]);
+        }
+        assert_eq!(typed.status.code(), Some(0), "{case}: {}", stderr(&typed));
     }
 }
 
@@ -936,23 +1032,24 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
     let buffer = everygraph_io::table::Format::Csv.bound(&[], 0, 0, 0);
     let all = n.to_string();
     let mut after_the_run = 0;
-    // What is printed of `components` is a row for each group, whose table is a holder: 8
-    // bytes for each number a group can have. The graph has this many.
-    let groups = 260;
-    for (call, table, printable) in [
-        (&["kcore"][..], 0, n),
-        (&["pagerank", "--no-weight"], 0, n),
-        (&["components"], 8 * n, groups),
+    // The first rows are told from the others in 8 bytes for each row. What is printed of
+    // `components` is a row for each group, the first of which come first: 8 bytes too, for each
+    // number that a group can have. The graph has this many groups.
+    let (ranked, groups) = (8 * n, 260);
+    for (call, printable) in [
+        (&["kcore"][..], n),
+        (&["pagerank", "--no-weight"], n),
+        (&["components"], groups),
     ] {
-        // The rows ranked, the 10 rows of a document, and every row written to a file:
-        // a batch holds the rows the call shows, not every row of the result. A Parquet
-        // file runs at the smallest budget its plan names.
+        // The rows ranked, the first 10 for a document, and every row written to a file
+        // beside them: a batch holds the rows the call shows, not every row of the result. A
+        // Parquet file runs at the smallest budget its plan names.
         for (rows, printed) in [
-            (&["--top", &all][..], Some(batch + 8 * n)),
-            (&[], Some(10 * 256 + table)),
+            (&["--top", &all][..], Some(batch + ranked)),
+            (&[], Some(10 * 256 + ranked)),
             (
                 &["--out", "rows.csv", "--overwrite"],
-                Some(batch + buffer + table),
+                Some(batch + buffer + ranked),
             ),
             (&["--out", "rows.parquet", "--overwrite"], None),
         ] {
@@ -1082,8 +1179,8 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
         in_a_document["smallest_budget_bytes"].as_u64().unwrap(),
     );
     assert!(
-        whole >= ten + batch - 10 * 256,
-        "{whole} for every row, {ten} for 10"
+        whole + 8 * n >= ten + batch - 10 * 256,
+        "{whole} for every row, {ten} for the first 10"
     );
     // The rows with the result are above the run's own memory in some of these calls,
     // and below it in none would leave the stage unchecked.

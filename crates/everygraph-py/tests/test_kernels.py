@@ -209,12 +209,18 @@ def test_a_refusal_at_a_checkpoint_says_when(small, validate):
     assert (doc["when"], e.value.when, doc["changed"]) == ("checkpoint", "checkpoint", False)
     assert str(e.value).splitlines()[-1] == "Nothing was changed."
     # In the run of a plan with a bound, it says what the run held against what its plan
-    # counted, and offers `verify --deep` on the graph file.
+    # counted. Where the statistics of the file are wrong it offers `verify --deep` on it, else a report.
     overrun = {"step": "pairs found", "needs_bytes": 4096, "available_bytes": 1024, "budget_bytes": 1 << 20,
                "kind": "overrun", "counted_bytes": 1 << 19, "path": "web.eg"}
     with pytest.raises(eg.InsufficientBudget) as e:
         with _errors.translated("components", "g.components()"):
-            raise _native.NativeError("InsufficientBudget", overrun)
+            raise _native.NativeError("InsufficientBudget", {**overrun, "by_wrong_statistics": 0})
+    assert " ".join(str(e.value).split()).startswith(
+        "components() needs at least 1.1 MB, more than its plan counted (524 kB); the budget is 1.0 MB.")
+    assert "verify" not in str(e.value) and "report it at" in str(e.value)
+    with pytest.raises(eg.InsufficientBudget) as e:
+        with _errors.translated("components", "g.components()"):
+            raise _native.NativeError("InsufficientBudget", {**overrun, "by_wrong_statistics": 1})
     doc = e.value.to_dict()
     validate(doc, "urn:everygraph:schema:error:1")
     assert (doc["when"], doc["step"], doc["needs_bytes"], doc["smallest_budget_bytes"]) == (
@@ -334,7 +340,7 @@ def test_a_directed_graph_matches_networkx_through_its_in_edges(tmp_path, name, 
 
 def test_an_empty_graph_gives_typed_empty_tables(tmp_path):
     path = tmp_path / "empty.csv"
-    path.write_text("from,to\n")
+    path.write_text("from,to\n", encoding="utf-8")
     g = eg.read(path, directed=False, progress=False)
     assert (g.num_nodes, g.num_edges) == (0, 0)
     for table, column, kind in [
@@ -398,7 +404,7 @@ def test_a_set_of_nodes_is_held_once(tmp_path):
     """The run holds no more beyond its ledger with a set of every node, each given twice,
     than with one node, and the ranks are those of the set."""
     n = 400_000
-    (tmp_path / "g.csv").write_text("a,b\n" + "".join(f"{v},{v + 1}\n" for v in range(0, n, 2)))
+    (tmp_path / "g.csv").write_text("a,b\n" + "".join(f"{v},{v + 1}\n" for v in range(0, n, 2)), encoding="utf-8")
     g = eg.read(tmp_path / "g.csv", directed=False, progress=False, threads=1)
 
     def ranks(nodes):
@@ -701,7 +707,7 @@ def test_a_budget_above_the_limit_by_less_than_a_page_is_the_limit(monkeypatch):
     above it. One page above is refused."""
     from everygraph import _graph
 
-    page = os.sysconf("SC_PAGE_SIZE") if sys.platform == "linux" else 1
+    page = 1 if sys.platform == "win32" else os.sysconf("SC_PAGE_SIZE")
     limit = 400_000_000 // page * page
     monkeypatch.setattr(_graph, "_machine", lambda: (limit, limit, limit // 2))
     monkeypatch.setattr(_graph, "_process", lambda: None)
@@ -720,12 +726,14 @@ def test_threads_and_memory_say_where_they_came_from(small, tmp_path, monkeypatc
     assert (budget["memory_from"], budget["threads_from"]) == ("default", "default")
     cores = g.explain("kcore").to_dict()["machine"]["cores"]
     assert cores == eg._native.default_threads() and budget["threads"] <= cores
-    asked = g.explain("kcore", threads=3, memory="2GB").to_dict()["budget"]
-    assert (asked["memory_from"], asked["threads_from"], asked["memory_bytes"]) == ("argument", "argument", 2 * 10**9)
+    # Both below the budget of the process on a small machine: at that, a plan leaves out what
+    # the other graphs hold.
+    asked = g.explain("kcore", threads=3, memory="1GB").to_dict()["budget"]
+    assert (asked["memory_from"], asked["threads_from"], asked["memory_bytes"]) == ("argument", "argument", 10**9)
     assert asked["threads"] <= 3
-    opened = eg.open(tmp_path / "g.eg", memory="3GB", threads=2).explain("kcore").to_dict()["budget"]
-    assert (opened["memory_from"], opened["threads_from"], opened["memory_bytes"]) == ("graph", "graph", 3 * 10**9)
-    monkeypatch.setenv("EVERYGRAPH_MEMORY", "4GB")
+    opened = eg.open(tmp_path / "g.eg", memory="500MB", threads=2).explain("kcore").to_dict()["budget"]
+    assert (opened["memory_from"], opened["threads_from"], opened["memory_bytes"]) == ("graph", "graph", 5 * 10**8)
+    monkeypatch.setenv("EVERYGRAPH_MEMORY", "1GB")
     assert g.explain("kcore").to_dict()["budget"]["memory_from"] == "environment"
     events = []
     with pytest.raises(ValueError, match="more than this machine has"):
@@ -810,7 +818,7 @@ def test_a_weight_column_is_the_weight_until_it_is_turned_off(tmp_path, directed
     rows = [("a", "b", 1.0), ("b", "c", 3.0), ("c", "a", 2.0), ("c", "d", 5.0), ("d", "c", 0.5), ("a", "b", 0.5),
             ("d", "d", 4.0)]
     path = tmp_path / "g.csv"
-    path.write_text("from,to,amount\n" + "".join(f"{u},{v},{w}\n" for u, v, w in rows))
+    path.write_text("from,to,amount\n" + "".join(f"{u},{v},{w}\n" for u, v, w in rows), encoding="utf-8")
     g = eg.read(path, weight="amount", directed=directed, self_loops="keep", progress=False)
     multi = nx.MultiDiGraph() if directed else nx.MultiGraph()
     multi.add_weighted_edges_from(rows)
@@ -868,7 +876,7 @@ def test_the_degrees_of_payments_are_the_group_by_of_duckdb(tmp_path, directed):
     path = tmp_path / "payments.csv"
     path.write_text("sender,receiver,amount\n" + "".join(
         f"a{draw.randrange(200)},a{int(200 * draw.random() ** 3)},{draw.randrange(1, 10**6) / 4}\n"
-        for _ in range(5000)))
+        for _ in range(5000)), encoding="utf-8")
     g = eg.read(path, weight="amount", directed=directed, self_loops="keep", progress=False)
     db = duckdb.connect()
     db.execute(f"create view p as select * from read_csv('{path}')")
@@ -1224,7 +1232,7 @@ def test_graphs_and_calls_of_a_process_share_one_ledger(tmp_path, case):
     assert call > 4 << 20, "the graph's state, not the reserve, must make the plan"
     env = {**os.environ, "EVERYGRAPH_MEMORY": str(process + call * 3 // 2)}
     done = subprocess.run(
-        [sys.executable, "-c", _ONE_LEDGER, *paths, case], env=env, capture_output=True, text=True
+        [sys.executable, "-c", _ONE_LEDGER, *paths, case], env=env, capture_output=True, encoding="utf-8"
     )
     assert done.returncode == 0, done.stderr
     words = r"Other\s+graphs\s+and\s+calls\s+of\s+this\s+process\s+hold\s+(\S+)\s+(\S+)\s+of\s+its\s+budget"
@@ -1251,7 +1259,7 @@ def test_a_process_budget_below_the_process_s_own_memory_is_refused(tmp_path):
     )
     path = write_edges(tmp_path / "e.csv", [(0, 1), (1, 2)])
     env = {**os.environ, "EVERYGRAPH_MEMORY": "8MB"}
-    done = subprocess.run([sys.executable, "-c", script, str(path)], env=env, capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-c", script, str(path)], env=env, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     smallest, text = done.stdout.split("\n", 1)
     assert int(smallest) == 16 << 20, done.stdout
@@ -1273,7 +1281,7 @@ def test_a_call_in_a_process_above_its_budget_gives_no_memory_note(tmp_path):
         "print('memory_note' in eg.open(sys.argv[1]).components(threads=1).meta)\n"
     )
     env = {**os.environ, "EVERYGRAPH_MEMORY": "24MB"}
-    done = subprocess.run([sys.executable, "-c", script, str(g.file)], env=env, capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-c", script, str(g.file)], env=env, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     assert done.stdout == "False\n", done.stdout
     assert "peaked" not in done.stderr, done.stderr

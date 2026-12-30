@@ -35,20 +35,20 @@ def test_both_pages_have_the_same_quick_start():
 
 @pytest.mark.skipif(not CLI, reason="EVERYGRAPH_CLI names no built command")
 def test_each_command_of_the_quick_start_runs(tmp_path):
-    (tmp_path / "messages.csv").write_text(block("csv"))
+    (tmp_path / "messages.csv").write_text(block("csv"), encoding="utf-8")
     # The one in the text below the blocks too.
     [explain] = re.findall(r"`(everygraph explain [^`]*)`", section(PAGES[0]))
     for line in [*block("sh").splitlines(), explain]:
         name, *arguments = shlex.split(line)
         assert name == "everygraph"
-        done = subprocess.run([CLI, *arguments], cwd=tmp_path, capture_output=True, text=True, check=False)
+        done = subprocess.run([CLI, *arguments], cwd=tmp_path, capture_output=True, encoding="utf-8", check=False)
         assert done.returncode == 0, f"{line}: {done.stderr}"
-    rows = (tmp_path / "communities.csv").read_text().splitlines()
+    rows = (tmp_path / "communities.csv").read_text(encoding="utf-8").splitlines()
     assert rows[0] == "node,community" and len(rows) == 1 + 8
 
 
 def test_the_python_of_the_quick_start_prints_what_the_page_shows(tmp_path):
-    (tmp_path / "messages.csv").write_text(block("csv"))
+    (tmp_path / "messages.csv").write_text(block("csv"), encoding="utf-8")
     environment = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     done = subprocess.run([sys.executable, "-c", block("python")], cwd=tmp_path, env=environment,
                           capture_output=True, encoding="utf-8", check=False)

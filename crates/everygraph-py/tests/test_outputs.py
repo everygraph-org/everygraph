@@ -24,7 +24,7 @@ EDGES = "a,b\n1,2\n2,3\n"
 @pytest.fixture
 def table(tmp_path: pathlib.Path) -> pathlib.Path:
     path = tmp_path / "s.csv"
-    path.write_text(EDGES)
+    path.write_text(EDGES, encoding="utf-8")
     return path
 
 
@@ -38,7 +38,7 @@ def test_a_read_never_writes_over_its_input(table: pathlib.Path) -> None:
     os.link(table, here / "hard.eg")
     os.link(table, here / "first.eg.partial")
     named = here / "graph.eg"
-    named.write_text(EDGES)
+    named.write_text(EDGES, encoding="utf-8")
     cases = [(table, table), (table, here / "sub" / ".." / "s.csv"), (table, here / "symbolic.eg"),
              (table, here / "hard.eg"), (table, here / "first.eg"), (named, named)]
     for path, out in cases:
@@ -53,7 +53,7 @@ def test_a_read_never_writes_over_its_input(table: pathlib.Path) -> None:
             assert 'out="FILE"' in error.ways_forward[0].python
             assert "overwrite=True" not in error.ways_forward[0].note
             assert str(error).endswith("Nothing was changed.")
-            assert path.read_text() == EDGES, out
+            assert path.read_text(encoding="utf-8") == EDGES, out
     assert eg.read(table, out=here / "new.eg", progress=False).num_edges == 2
 
 
@@ -133,7 +133,7 @@ def test_a_pipe_is_refused_and_never_waited_for(tmp_path: pathlib.Path) -> None:
     """Neither as an input nor as an output in the way. The calls run in another process:
     one that waits does not end, and is killed."""
     os.mkfifo(tmp_path / "p")
-    (tmp_path / "in.csv").write_text(EDGES)
+    (tmp_path / "in.csv").write_text(EDGES, encoding="utf-8")
     calls = """
 import everygraph as eg
 for call in (lambda: eg.open("p"), lambda: eg.read("p", progress=False),
@@ -143,7 +143,7 @@ for call in (lambda: eg.open("p"), lambda: eg.read("p", progress=False),
     except (eg.EverygraphError, OSError) as refused:
         print(type(refused).__name__, "it is a pipe" in str(refused))
 """
-    ran = subprocess.run([sys.executable, "-c", calls], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    ran = subprocess.run([sys.executable, "-c", calls], cwd=tmp_path, capture_output=True, encoding="utf-8", timeout=60)
     assert ran.stdout.split("\n") == ["OSError True", "OSError True", "OutputExists False", ""], ran.stderr
 
 
@@ -169,7 +169,7 @@ def test_a_table_writes_what_it_shows(tmp_path: pathlib.Path, monkeypatch: pytes
     rows of nulls. It prints nothing, returns the path, and needs no other package."""
     for package in ("pyarrow", "pandas", "polars"):
         monkeypatch.setitem(sys.modules, package, None)
-    (tmp_path / "w.csv").write_text("a,b,w\nx,y,1.5\ny,z,2\np,q,1\n")
+    (tmp_path / "w.csv").write_text("a,b,w\nx,y,1.5\ny,z,2\np,q,1\n", encoding="utf-8")
     g = eg.read(tmp_path / "w.csv", weight="w", directed=False, progress=False)
     capsys.readouterr()
     parts, strength = g.components(progress=False), g.degrees(["y", "zz"], weight="w", progress=False)
@@ -186,9 +186,9 @@ def test_a_table_writes_what_it_shows(tmp_path: pathlib.Path, monkeypatch: pytes
     ]
     for table, text in cases:
         path = table.write(tmp_path / "t.csv", overwrite=True)
-        assert path == tmp_path / "t.csv" and path.read_text() == text
+        assert path == tmp_path / "t.csv" and path.read_text(encoding="utf-8") == text
     assert strength.write(str(tmp_path / "t.JSON")).name == "t.JSON"
-    assert json.loads((tmp_path / "t.JSON").read_text())[1] == dict.fromkeys(strength.columns)
+    assert json.loads((tmp_path / "t.JSON").read_text(encoding="utf-8"))[1] == dict.fromkeys(strength.columns)
     assert capsys.readouterr() == ("", "")
     assert not list(tmp_path.glob("*.partial"))
 
@@ -196,14 +196,14 @@ def test_a_table_writes_what_it_shows(tmp_path: pathlib.Path, monkeypatch: pytes
 def test_a_table_is_never_written_over_what_is_there(tmp_path: pathlib.Path) -> None:
     """A file there stays without `overwrite`, the graph's own file with it too; a name of no
     format and a directory that is not there are refused; and no part of a file is left."""
-    (tmp_path / "s.csv").write_text(EDGES)
+    (tmp_path / "s.csv").write_text(EDGES, encoding="utf-8")
     g = eg.read(tmp_path / "s.csv", out=tmp_path / "g.eg", progress=False)
     table = g.degrees(progress=False)
     taken = tmp_path / "taken.csv"
-    taken.write_text("mine")
+    taken.write_text("mine", encoding="utf-8")
     with pytest.raises(eg.OutputExists) as refused:
         table.write(taken)
-    assert refused.value.holds == "a file" and taken.read_text() == "mine"
+    assert refused.value.holds == "a file" and taken.read_text(encoding="utf-8") == "mine"
     assert [way.python for way in refused.value.ways_forward] == [
         'table.write(path="FILE")', f"table.write(path={str(taken)!r}, overwrite=True)"]
     linked = tmp_path / "linked.csv"
@@ -220,14 +220,15 @@ def test_a_table_is_never_written_over_what_is_there(tmp_path: pathlib.Path) -> 
         table.write(tmp_path / "none" / "t.csv")
     with pytest.raises(TypeError, match="overwrite must be True or False"):
         table.write(tmp_path / "t.csv", overwrite=1)  # type: ignore[arg-type]
-    assert table.write(taken, overwrite=True).read_text().startswith("node,")
+    assert table.write(taken, overwrite=True).read_text(encoding="utf-8").startswith("node,")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["g.eg", "linked.csv", "s.csv", "taken.csv"]
 
 
 def test_a_write_that_does_not_end_leaves_no_file(tmp_path: pathlib.Path) -> None:
     """Ctrl-C while the rows are written raises `KeyboardInterrupt`, and a batch that the
     budget of the graph does not hold is an `InsufficientBudget`: neither leaves a part."""
-    (tmp_path / "s.csv").write_text("a,b\n" + "".join(f"name-{i},name-{i + 1}\n" for i in range(300_000)))
+    rows = "".join(f"name-{i},name-{i + 1}\n" for i in range(300_000))
+    (tmp_path / "s.csv").write_text("a,b\n" + rows, encoding="utf-8")
     g = eg.read(tmp_path / "s.csv", out=tmp_path / "g.eg", progress=False)
     out = tmp_path / "t.csv"
 

@@ -16,7 +16,6 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::path::Path;
 use std::sync::Arc;
 
 use arrow_array::types::{Float32Type, Float64Type, Int64Type, UInt32Type, UInt64Type};
@@ -25,7 +24,7 @@ use everygraph_core::{AccessHint, Budget, Memory, ReadMode, untracked};
 use everygraph_engine::planner::{self, Force, Keep, Origin, Request, Tier};
 use everygraph_engine::run::{self, Call, Column, Follow, RunError, Session, Table};
 use everygraph_format::container::Container;
-use everygraph_host::message::{self, Kept};
+use everygraph_host::message;
 use everygraph_host::render::Surface;
 use everygraph_host::{DataParts, PlanError};
 use everygraph_ingest::graph::OpenError;
@@ -191,11 +190,10 @@ pub(crate) fn plan(
     parts
         .plan(op, session, request, (graph::root(), own), &machine)
         .map_err(|e| match e {
-            PlanError::Run(e) => failure(op, e, 0, g.path()),
-            PlanError::Refused(r) => Failure::new("UsageError").text(
-                "document",
-                message::refused_document(&r, message::PythonCall::Call(op)).to_string(),
-            ),
+            PlanError::Run(e) => failure(g, op, e, 0),
+            PlanError::Refused(r) => {
+                Failure::new("UsageError").text("document", g.refused(&r, op).to_string())
+            }
         })
 }
 
@@ -236,7 +234,7 @@ pub(crate) fn execute(
         clock: Some(clock),
         watch: events.watch(),
     };
-    let fail = |e| failure(op, e, plan.budget(), g.path());
+    let fail = |e| failure(g, op, e, plan.budget());
     let lists = parts.lists();
     let finish = |mut output: Table| {
         if !plan.kept() {
@@ -287,7 +285,7 @@ pub(crate) fn answer(
     }
     let grant = plan.admit(graph::root(), session).map_err(|p| {
         let refusal = p.refusal().expect("a plan that was not admitted");
-        refused(refusal, message::PythonCall::Call(op))
+        self::refusal(refusal, &g.refused(refusal, op))
     })?;
     let untracked = untracked::Measure::start();
     let follow = Follow {
@@ -303,7 +301,7 @@ pub(crate) fn answer(
         computed(op, output, &g.opened().edge_names(), &held)
     };
     let computed = run::execute_then(grant.plan(), &lists, &held, session, &follow, finish)
-        .map_err(|e| failure(op, e, grant.plan().budget(), g.path()))?;
+        .map_err(|e| failure(g, op, e, grant.plan().budget()))?;
     Ok((computed, grant.peak()))
 }
 
@@ -325,13 +323,19 @@ pub(crate) fn refusal(r: &planner::Refusal, document: &serde_json::Value) -> Fai
     }
 }
 
-/// The failure of `op` within a budget of `budget` bytes, on the graph file at `path` if any.
-fn failure(op: &Call, e: RunError, budget: u64, path: Option<&Path>) -> Failure {
+/// The failure of `op` on `g` within a budget of `budget` bytes.
+fn failure(g: &Shared, op: &Call, e: RunError, budget: u64) -> Failure {
+    let path = g.path();
     match e {
-        RunError::BeyondPlan { refused, counted } => {
+        RunError::BeyondPlan {
+            refused,
+            counted,
+            longer,
+        } => {
             let mut f = error::budget(&refused, budget).text("kind", "overrun");
             if let Some(counted) = counted {
                 f = f.count("counted_bytes", counted);
+                f = f.count("by_wrong_statistics", longer.into());
             }
             if let Some(path) = path {
                 f = f.text("path", path.display());
@@ -343,7 +347,7 @@ fn failure(op: &Call, e: RunError, budget: u64, path: Option<&Path>) -> Failure 
             .text("operation", op.name())
             .text("reason", message::cannot(why)),
         RunError::Stored(e) => error::stored(path, e),
-        RunError::Refused(r) => refused(&r, message::PythonCall::Call(op)),
+        RunError::Refused(r) => refusal(&r, &g.refused(&r, op)),
         RunError::Threads(e) => Failure::new("EverygraphError")
             .text("message", format!("Cannot start the threads: {e}.")),
         // What asked for the stop is raised in its place (`crate::run::run`).
@@ -365,7 +369,7 @@ fn computed(
     let by = ranked.map_or(by, |spec| names.name(&schema, spec));
     let first = (schema.first.name(), by.to_owned());
     let cut = output.truncated.map(|cut| {
-        let warning = message::cut_short(Surface::Python, op, &cut, Kept::First);
+        let warning = message::cut_short(Surface::Python, (op, &output, names), &cut, None);
         // On one line, as Python shows a warning.
         let ways: Vec<_> = warning.ways.iter().map(|way| way.python.as_str()).collect();
         let text = format!(
@@ -391,17 +395,11 @@ fn computed(
         let valid = valid.as_ref();
         let values = match column {
             // An absent node is NULL in either form.
-            Column::Node(values) => {
-                let ids = (0..values.len())
-                    .map(|v| {
-                        if is_valid(valid, v) {
-                            values[v]
-                        } else {
-                            table::NULL
-                        }
-                    })
-                    .collect();
-                table::Column::Ids(table::Ids::Some(Arc::new(ids)), spec.nullable)
+            Column::Node(mut values) => {
+                for v in (0..values.len()).filter(|&v| !is_valid(valid, v)) {
+                    values[v] = table::NULL;
+                }
+                table::Column::Ids(table::Ids::Some(Arc::new(values)), spec.nullable)
             }
             Column::U32(values) => table::Column::Values(
                 table::lend_valid::<UInt32Type>(values, valid, memory)?,

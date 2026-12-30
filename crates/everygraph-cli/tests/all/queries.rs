@@ -173,10 +173,10 @@ fn the_nodes_of_a_question_come_from_a_file_or_a_pipe() {
     }
 }
 
-/// What is ranked on a terminal is the highest of all the neighbours of a hub; a limit that is
-/// given comes first; and what is written whole has the first ones of the graph.
+/// One rule for the rows that leave: the first ones are the highest of all the neighbours of a hub,
+/// a limit leaves these too, and `--top` has as many as it asks for, printed or written.
 #[test]
-fn a_hub_shows_its_highest_rows_whatever_the_default_limit() {
+fn the_rows_of_a_hub_that_leave_are_its_highest_ones() {
     let dir = dir("queries", "hub");
     let most = 100_000_u32;
     let mut rows = "from,to,amount\n".to_owned();
@@ -186,16 +186,29 @@ fn a_hub_shows_its_highest_rows_whatever_the_default_limit() {
     std::fs::write(dir.join("hub.csv"), rows).unwrap();
     let read = ["ingest", "hub.csv", "--weight", "amount", "--directed"];
     assert_eq!(run(&dir, &read).status.code(), Some(0));
+    // A document has the first ten with no word of it, as a terminal.
+    let ten = answered(&dir, &["neighbors", "hub.eg", "0"]);
+    let highest: Vec<u32> = (0..10).map(|i| most + 1 - i).collect();
+    let nodes = |rows: &Value| -> Vec<u32> {
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|row| serde_json::from_value(row[0].clone()).unwrap())
+            .collect()
+    };
+    assert_eq!(nodes(&ten["rows"]), highest);
+    assert_eq!(
+        (&ten["rows_total"], &ten["truncated"]),
+        (&json!(most + 1), &Value::Null)
+    );
     let top = answered(&dir, &["neighbors", "hub.eg", "0", "--top", "1"]);
     assert_eq!(top["rows"], json!([[most + 1, 1, f64::from(most + 1), 1]]));
     assert_eq!(
         (&top["rows_total"], &top["truncated"]),
         (&json!(most + 1), &Value::Null)
     );
-    // A limit stops before the ranking, and the document says so.
+    // A limit leaves the highest too, and the document says that there are more.
     let args = ["neighbors", "hub.eg", "0", "--top", "1", "--limit", "10"];
     let limited = answered(&dir, &args);
-    assert_eq!(limited["rows"][0][0], 10);
+    assert_eq!(limited["rows"][0][0], most + 1);
     let cut = json!({"by": "limit", "limit": 10, "rows": 10, "where": null, "total": most + 1});
     assert_eq!(limited["truncated"], cut);
     // The document counts all the rows, and its command writes them.
@@ -245,9 +258,41 @@ fn a_hub_shows_its_highest_rows_whatever_the_default_limit() {
         let command = cut["whole"]["command"].as_str().unwrap();
         assert!(command.contains("--limit=7"), "{command}");
     }
-    // A pipe has as many rows as the default limit, the first of the graph or the highest.
+    // `--top` above the default limit has its rows in a file too, with a document or without.
+    let hub = ["query", "neighbors", "hub.eg", "0"];
+    for (words, rows) in [
+        (&["--top", &above][..], most + 1),
+        (&["--top", &above, "--json"], most + 1),
+        (&["--top", "3"], most),
+        (&["--json"], most),
+        (&["--limit", "7", "--top", "9"], 7),
+    ] {
+        let out = ["--out", "rows.csv", "--overwrite"];
+        let ran = run(&dir, &[&hub[..], words, &out].concat());
+        assert_eq!(ran.status.code(), Some(0), "{}", stderr(&ran));
+        let written = std::fs::read_to_string(dir.join("rows.csv")).unwrap();
+        let written: Vec<u32> = (written.lines().skip(1))
+            .map(|row| row.split(',').next().unwrap().parse().unwrap())
+            .collect();
+        // The highest ones, in the order of the graph.
+        assert!(written.is_sorted(), "{words:?}");
+        assert_eq!(written.len(), rows as usize, "{words:?}");
+        assert_eq!(written[0], most + 2 - rows, "{words:?}");
+        assert_eq!(
+            stderr(&ran).contains("cut short"),
+            rows <= most,
+            "{words:?}"
+        );
+        if words.contains(&"--json") {
+            let shown: Value = serde_json::from_str(&stdout(&ran)).unwrap();
+            assert_eq!(nodes(&shown["rows"])[..10], highest, "{words:?}");
+        }
+    }
+    // A pipe has as many rows as the default limit: the highest, in the order of the graph or
+    // ranked by a column.
     for (by, first, says) in [
-        (&[][..], 1, "the first in the order of the graph"),
+        (&[][..], 2, "the highest by amount"),
+        (&["--by", "edges"], 1, "the highest by edges"),
         (&["--by", "amount"], most + 1, "the highest by amount"),
     ] {
         let args = [&["query", "neighbors", "hub.eg", "0"][..], by].concat();

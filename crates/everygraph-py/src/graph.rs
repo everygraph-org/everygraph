@@ -37,7 +37,7 @@ use everygraph_ingest::graph::Graph as Opened;
 use everygraph_ingest::ids::{
     Dictionary, DictionaryError, Found, IdColumnType, Key, Named, OwnedKey,
 };
-use everygraph_kernels::operation::{NodeList, NodeSetBuilder, Representation, Type, Value};
+use everygraph_kernels::operation::{NodeList, NodeSetBuilder, Representation, Shown, Type, Value};
 use everygraph_kernels::result::Fact;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -371,7 +371,12 @@ impl Shared {
         work: impl FnOnce(&Arc<Budget>) -> T,
     ) -> Result<T, Failure> {
         let entry = everygraph_engine::operation(operation, []);
-        let call = format!("g.{operation}()");
+        let query = entry.is_some_and(everygraph_kernels::operation::Entry::is_query);
+        let call = if query {
+            self.opening()
+        } else {
+            format!("g.{operation}()")
+        };
         let (nodes, given) = (self.file().nodes(), given as u64);
         let most = if rows {
             given * size_of::<u32>() as u64
@@ -387,6 +392,20 @@ impl Shared {
         self.beside(by, &[("nodes given", most)], Some(Before::Nodes), work)
     }
 
+    /// The call that opens this graph, whose `memory=` is the budget of what takes none itself: a
+    /// query, or a table that is written.
+    fn opening(&self) -> String {
+        let path = self.path().map(|path| path.display().to_string());
+        message::opening(path.as_deref())
+    }
+
+    /// The error document of the refusal `r` of `op`, whose ways forward are calls that take a
+    /// budget.
+    pub(crate) fn refused(&self, r: &planner::Refusal, op: &Call) -> serde_json::Value {
+        let path = self.path().map(|path| path.display().to_string());
+        message::refused_call(r, op, path.as_deref())
+    }
+
     /// What `work`, which writes a table of this graph from what it `holds`, gives in the budget that
     /// the graph was opened with, once that has room for all of it.
     pub(crate) fn with_table<T>(
@@ -394,10 +413,7 @@ impl Shared {
         holds: &[(&'static str, u64)],
         work: impl FnOnce(&Arc<Budget>) -> T,
     ) -> Result<T, Failure> {
-        let path = self.path().map(|path| path.display().to_string());
-        let call = path.map_or("eg.read(path)".to_owned(), |path| {
-            format!("eg.open({})", everygraph_host::text::python_string(&path))
-        });
+        let call = self.opening();
         let by = Opener {
             operation: "write",
             memory: self.given,
@@ -793,8 +809,7 @@ impl Shared {
             Err(refused) => {
                 note(&refused)?;
                 let refusal = refused.refusal().expect("a plan that was not admitted");
-                let asked = everygraph_host::message::PythonCall::Call(op);
-                return Err(kernels::refused(refusal, asked).into_err(py));
+                return Err(kernels::refusal(refusal, &self.refused(refusal, op)).into_err(py));
             }
         };
         let doc = note(grant.plan())?;
@@ -974,6 +989,9 @@ impl Graph {
             Ok(Value::Nodes(nodes))
         })?;
         drop(dictionary);
+        // The rows that its limit leaves are the first by the order that it declares.
+        let by = call.result(graph.opened().shape()).first;
+        let call = call.showing(Shown { by, rows: None });
         // The session of the graph has the in-lists that a call built where its file has none. No
         // other query waits for a run of the graph that has it.
         let directed = graph.file().directed();

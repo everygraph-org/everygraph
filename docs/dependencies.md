@@ -36,4 +36,5 @@ it before each release publishes.
 
 Each wheel and each archive carries the licences of the crates that it links, which
 `tools/wheel_inputs.py` gathers from their packages. A crate that comes with no text of its licence
-stops the build, unless the licence is Apache-2.0 alone.
+stops the build, unless the licence is Apache-2.0 alone. `tools/check_wheel.py` refuses a wheel whose
+binaries name a crate without a text, or that holds a library without one (`libgcc_s`, on musl).
