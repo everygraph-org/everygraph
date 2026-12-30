@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use everygraph_core::{Budget, Memory, MemoryReport, par, untracked};
-use everygraph_engine::planner::{self, Origin, Refusal};
+use everygraph_engine::planner::{self, Origin, Refusal, Request};
 use everygraph_engine::run::run_json;
 use everygraph_engine::weights::Total;
 use everygraph_format::container::{Container, Provenance};
@@ -322,42 +322,10 @@ Short forms: -o for --out, -m for --memory, -t for --threads.
 ";
 
 fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
-    let started = Instant::now();
-    let started_at = everygraph_io::now_ns();
-    let read = args.asked();
-    // The input is opened and sampled in a budget of its own, until the build is admitted.
-    let asked = request(args, machine)?;
-    let limits = (asked.1, machine.memory.map(|m| m.total()));
-    let within = Budget::new(build::opening(asked.1)).with_pages(everygraph_io::PAGES);
-    let within = Arc::new(within);
-    let opening = Memory::from(Arc::clone(&within));
-    let unread = |e| match e {
-        BuildError::Budget(not) => {
-            let from = (asked.0.memory).map_or(Origin::Default, |(_, from)| from);
-            let budget = (asked.1, from);
-            refused(
-                args,
-                &build::not_opened(&not, &within, budget, None, machine.memory),
-            )
-        }
-        e => failure::build(&read, limits, None, e),
-    };
-    let mut prepared = build::prepare(&read, &opening).map_err(|e| match e {
-        PrepareError::Open(path, e) => failure::io("read", &path, &e),
-        PrepareError::Read(e) => unread(e),
-        PrepareError::Refused(message) => Failure::of_class(*message),
-    })?;
-    let output = args
-        .common
-        .out
-        .clone()
-        .unwrap_or_else(|| native::default_output(&prepared.beside));
-    for input in [Some(&args.input), args.nodes.as_ref()]
-        .into_iter()
-        .flatten()
-    {
-        failure::over_input(input, &output)?;
-    }
+    let (started, started_at) = (Instant::now(), everygraph_io::now_ns());
+    let opening = Opening::of(args, machine)?;
+    let mut prepared = opening.prepare()?;
+    let output = output_of(args, &prepared)?;
     // A graph built from this input, unchanged, with these parameters is opened; anything
     // else in the way is refused unless `--overwrite` (`docs/api-sketch.md` § 2.7).
     if !args.common.overwrite {
@@ -371,39 +339,27 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let root = build::scratch_root(args.temp_dir.as_deref(), &output);
     failure::can_scratch("ingest", &root)?;
     let ran_on = RanOn::now(&prepared.beside, Some(&root), machine.pages.page);
-    // No one handles a signal yet: an interrupt ends the process.
-    let sample = prepared.sample(&opening, &Silent).map_err(unread)?;
-    let plan = IngestPlan::new(args, &prepared, machine, asked.0, sample, (&output, &root))?;
+    let plan = opening.plan(&prepared, (&output, &root))?;
     let spec = prepared.spec(native::canonical(&output).display().to_string());
     let disks = Disks {
         scratch: &root,
         output: Some(&output),
     };
-    let checked = match plan.fits() {
-        true => plan.check(&disks, args, &spec),
-        false => Err(plan.refusal(args)),
-    };
-    for warning in checked.iter().flatten() {
-        failure::warning(warning);
-    }
+    let checked = checked(args, &plan, &disks, &spec);
     if args.dry_run {
         return dry_run(args, &prepared, &plan, &output, checked.err());
     }
-    let err = crate::render::stderr();
+    let style = crate::render::stderr();
+    let long = plan.long(args, &prepared);
+    let text = plan.text(args, &prepared, style, long);
     if let Err(refusal) = checked {
-        let _ = writeln!(
-            io::stderr(),
-            "{}",
-            plan.text(args, &prepared, err, plan.long(args, &prepared))
-        );
+        let _ = writeln!(io::stderr(), "{text}");
         return Err(refusal);
     }
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "The guarantee of memory").
-    let ledger = planner::process_ledger(limits.0, everygraph_io::PAGES)
-        .map_err(|e| failure::overrun("ingest", limits, &e, false))?;
-    let long = plan.long(args, &prepared);
-    let text = plan.text(args, &prepared, err, long);
+    let ledger = planner::process_ledger(opening.limits.0, everygraph_io::PAGES)
+        .map_err(|e| failure::overrun("ingest", opening.limits, &e, false))?;
     let admitted =
         (prepared.admit(&plan.build, &ledger)).map_err(|not| refused(args, &not.refusal))?;
     let untracked = untracked::Measure::start();
@@ -415,23 +371,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     };
     stop::handle().map_err(|e| failure::internal(&format!("Cannot handle signals: {e}.")))?;
     let lines = Lines::of(&args.common, long);
-    let job = Job::open(&root, &spec, &lines).map_err(|e| match e {
-        JobError::Busy(_) => Failure::of(message::busy(), failure::FAILED).about(&output),
-        JobError::Io { path, error } => failure::unwritten("ingest", &path, &error),
-        // Stopped while the kept work was checked: nothing changed.
-        JobError::Stopped(left) => {
-            let reason = stop::requested().unwrap_or(Reason::Interrupt);
-            let id = build::job_id(&spec);
-            let stop = Stop {
-                args,
-                output: &output,
-                job: &id,
-                style: err,
-            };
-            stop.block(reason, BuildPhase::Reading.name(), None, &left);
-            Failure::stopped(reason.status())
-        }
-    })?;
+    let job = opened(args, &root, &spec, &lines, &output)?;
     if long {
         old_scratch(&root, job.dir());
     }
@@ -452,19 +392,128 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         started,
         started_at,
         ran_on,
-        style: err,
+        style,
         job: &job,
         lines,
     };
-    for phase in &job.found().kept {
-        run.lines.kept(phase.name(), &kept_detail(&job, *phase));
-    }
-    let mut admitted = admitted;
-    while prepared.compressed() {
-        admitted = run.copy(&mut prepared, admitted, &ledger, &opening)?;
-    }
-    run.write(&prepared, admitted)?;
+    run.whole(prepared, admitted, &ledger, &opening.memory)?;
     Ok(0)
+}
+
+/// The input as it is opened and sampled, in a budget of its own, until the build is admitted.
+struct Opening<'a> {
+    args: &'a Args,
+    machine: &'a planner::Machine,
+    request: Request,
+    /// The budget of the call, and the machine's memory.
+    limits: (u64, Option<u64>),
+    within: Arc<Budget>,
+    memory: Memory,
+}
+
+impl<'a> Opening<'a> {
+    fn of(args: &'a Args, machine: &'a planner::Machine) -> Result<Self, Failure> {
+        let (request, budget) = request(args, machine)?;
+        let within = Budget::new(build::opening(budget)).with_pages(everygraph_io::PAGES);
+        let within = Arc::new(within);
+        Ok(Self {
+            args,
+            machine,
+            request,
+            limits: (budget, machine.memory.map(|m| m.total())),
+            memory: Memory::from(Arc::clone(&within)),
+            within,
+        })
+    }
+
+    fn prepare(&self) -> Result<Prepared, Failure> {
+        build::prepare(&self.args.asked(), &self.memory).map_err(|e| match e {
+            PrepareError::Open(path, e) => failure::io("read", &path, &e),
+            PrepareError::Read(e) => self.unread(e),
+            PrepareError::Refused(message) => Failure::of_class(*message),
+        })
+    }
+
+    /// The plan of the ingest of `prepared`, which writes to these two places: its output and
+    /// its scratch. No one handles a signal yet: an interrupt ends the process.
+    fn plan(&self, prepared: &Prepared, at: (&Path, &Path)) -> Result<IngestPlan, Failure> {
+        let sample = (prepared.sample(&self.memory, &Silent)).map_err(|e| self.unread(e))?;
+        IngestPlan::new(
+            self.args,
+            prepared,
+            self.machine,
+            self.request.clone(),
+            sample,
+            at,
+        )
+    }
+
+    /// The failure of `e`, which ended the opening or the sample.
+    fn unread(&self, e: BuildError) -> Failure {
+        match e {
+            BuildError::Budget(not) => {
+                let from = (self.request.memory).map_or(Origin::Default, |(_, from)| from);
+                let budget = (self.limits.0, from);
+                let refusal =
+                    build::not_opened(&not, &self.within, budget, None, self.machine.memory);
+                refused(self.args, &refusal)
+            }
+            e => failure::build(&self.args.asked(), self.limits, None, e),
+        }
+    }
+}
+
+/// The path of the graph, which is none of the inputs.
+fn output_of(args: &Args, prepared: &Prepared) -> Result<PathBuf, Failure> {
+    let given = args.common.out.clone();
+    let output = given.unwrap_or_else(|| native::default_output(&prepared.beside));
+    for input in [Some(&args.input), args.nodes.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        failure::over_input(input, &output)?;
+    }
+    Ok(output)
+}
+
+/// The refusal of `plan`, by its memory or by `disks`, for the files of the job `spec`; warns
+/// where these may be short.
+fn checked(args: &Args, plan: &IngestPlan, disks: &Disks<'_>, spec: &Spec) -> Result<(), Failure> {
+    if !plan.fits() {
+        return Err(plan.refusal(args));
+    }
+    for warning in plan.check(disks, args, spec)? {
+        failure::warning(&warning);
+    }
+    Ok(())
+}
+
+/// The job `spec` of the graph `output`, with its scratch in `root`: what a run of it left there
+/// is taken up, and checked first, which `lines` shows.
+fn opened(
+    args: &Args,
+    root: &Path,
+    spec: &Spec,
+    lines: &Lines,
+    output: &Path,
+) -> Result<Job, Failure> {
+    Job::open(root, spec, lines).map_err(|e| match e {
+        JobError::Busy(_) => Failure::of(message::busy(), failure::FAILED).about(output),
+        JobError::Io { path, error } => failure::unwritten("ingest", &path, &error),
+        // Stopped while the kept work was checked: nothing changed.
+        JobError::Stopped(left) => {
+            let reason = stop::requested().unwrap_or(Reason::Interrupt);
+            let id = build::job_id(spec);
+            let stop = Stop {
+                args,
+                output,
+                job: &id,
+                style: crate::render::stderr(),
+            };
+            stop.block(reason, BuildPhase::Reading.name(), None, &left);
+            Failure::stopped(reason.status())
+        }
+    })
 }
 
 /// Opens `output`, the graph that the build `prepared` would make, prints the notice of
@@ -672,6 +721,25 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// The whole run, from what the job has kept: the plain copy of a compressed input, then its
+    /// graph.
+    fn whole(
+        &self,
+        mut prepared: Prepared,
+        mut admitted: Admitted,
+        ledger: &Arc<Budget>,
+        opening: &Memory,
+    ) -> Result<(), Failure> {
+        for phase in &self.job.found().kept {
+            self.lines
+                .kept(phase.name(), &kept_detail(self.job, *phase));
+        }
+        while prepared.compressed() {
+            admitted = self.copy(&mut prepared, admitted, ledger, opening)?;
+        }
+        self.write(&prepared, admitted)
+    }
+
     /// Writes the plain copy of the compressed input `prepared` in the budget `admitted` on
     /// the guess of its plain text (`Prepared::copied`, with the budget `opening`), then plans
     /// the build again on the sample of the copy and admits it in `ledger` in the place of the

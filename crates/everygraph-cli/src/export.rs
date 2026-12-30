@@ -29,7 +29,7 @@ use everygraph_ingest::ids::{Dictionary, IdColumnType, KeyKind, Named};
 use everygraph_ingest::text::{IdType, TextOptions, TextReader};
 use everygraph_io::table::{Format, TableError, TableWriter, Type};
 use everygraph_io::{FileSource, MmapSource};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::args::Common;
 use crate::failure::{self, Failure, usage};
@@ -168,47 +168,83 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         })?;
     lines.done("writing", &counted(rows, "row", "rows"));
 
-    let built = |key: &str| record.parameters.get(key).and_then(|n| n.parse().ok());
-    let columns = graph.edge_columns();
-    let alone: u64 = built("counts.isolates").unwrap_or(0);
-    // The rows that the build summed into their pair, and those of a pair written once.
-    let repeated = graph.edges() + built("counts.merged").unwrap_or(0) - rows;
-    let seconds = started.elapsed().as_secs_f64();
-    let made = MadeReport {
-        facts: vec![size(written), counted(rows, "edge", "edges")],
-        seconds,
-        read_again: match format {
-            Format::Csv | Format::Parquet => {
-                read_again(&graph, nodes.dictionary(), &record, (out, format, &memory))
-            }
-            // `ingest` reads no file of these.
-            Format::Arrow | Format::Json => None,
-        },
-        left_out: left_out(&columns, alone, repeated),
-        ..MadeReport::default()
+    let counted_at_build =
+        |key: &str| (record.parameters.get(key)).map_or(0, |n| n.parse().unwrap_or(0));
+    let made = Made {
+        at: (path, out),
+        topology,
+        bytes: written,
+        rows,
+        columns: graph.edge_columns(),
+        alone: counted_at_build("counts.isolates"),
+        repeated: graph.edges() + counted_at_build("counts.merged") - rows,
+        seconds: started.elapsed().as_secs_f64(),
     };
-    progress::made(out, made);
+    let again = match format {
+        Format::Csv | Format::Parquet => {
+            read_again(&graph, nodes.dictionary(), &record, (out, format, &memory))
+        }
+        // `ingest` reads no file of these.
+        Format::Arrow | Format::Json => None,
+    };
+    progress::made(out, made.report(again));
     if common.json {
+        output::document(&made.document()).map_err(|failure| failure.written(out))?;
+    }
+    Ok(0)
+}
+
+/// The table once it is written.
+struct Made<'a> {
+    /// The paths of the graph and of the table.
+    at: (&'a Path, &'a Path),
+    topology: bool,
+    bytes: u64,
+    rows: u64,
+    /// The columns of the edges that it leaves out.
+    columns: Vec<&'a str>,
+    /// The nodes with no edge, which it leaves out.
+    alone: u64,
+    /// The rows that the build summed into their pair, and those of a pair written once.
+    repeated: u64,
+    seconds: f64,
+}
+
+impl Made<'_> {
+    /// What the result block says of it, with the call that reads it `again`.
+    fn report(&self, again: Option<String>) -> MadeReport {
+        MadeReport {
+            facts: vec![size(self.bytes), counted(self.rows, "edge", "edges")],
+            seconds: self.seconds,
+            read_again: again,
+            left_out: left_out(&self.columns, self.alone, self.repeated),
+            ..MadeReport::default()
+        }
+    }
+
+    /// The file document.
+    fn document(&self) -> Value {
+        let (path, out) = self.at;
         let job = native::job_id(&[
             "export",
             &native::canonical(path).display().to_string(),
             &native::canonical(out).display().to_string(),
-            &topology.to_string(),
+            &self.topology.to_string(),
         ]);
-        let doc = json!({
+        let made = out.display().to_string();
+        let (columns, alone, repeated) = (&self.columns, self.alone, self.repeated);
+        json!({
             "schema": 1,
             "job": job,
             "operation": "export",
-            "made": {"path": out.display().to_string(), "kind": "file", "bytes": written},
-            "counts": {"rows": rows},
+            "made": {"path": made, "kind": "file", "bytes": self.bytes},
+            "counts": {"rows": self.rows},
             "dropped": {},
             "left_out": {"columns": columns, "nodes": alone, "rows": repeated},
             "kept": [],
-            "elapsed_seconds": seconds,
-        });
-        output::document(&doc).map_err(|failure| failure.written(out))?;
+            "elapsed_seconds": self.seconds,
+        })
     }
-    Ok(0)
 }
 
 /// The columns of a table of edges, with their types.
