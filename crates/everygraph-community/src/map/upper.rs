@@ -14,8 +14,7 @@ use everygraph_kernels::edge_map::{Error, Settings, Source};
 use super::SuperLevel;
 use crate::aggregate::Members;
 use crate::array::{Whole, array};
-use crate::leiden::{Coarsening, Ledger, leiden_with};
-use crate::{Communities, EdgeWeights, Options};
+use crate::{EdgeWeights, Options, leiden_weighted};
 
 /// Resolutions tried, `2^-1` to `2^-16` (ADR 0016).
 const TRIES: u32 = 16;
@@ -73,7 +72,7 @@ pub(super) struct Groups {
 }
 
 /// The super level of the communities `t` of the partition, those of `skip` left out:
-/// [`coarse_leiden`] at resolution `2^-j` for `j` from 1, each community in the
+/// Leiden at resolution `2^-j` for `j` from 1, each community in the
 /// community of that run that holds most of its nodes (the smallest on a tie), so the
 /// levels nest. The first try whose groups cover 90% of the nodes with fewer than `F`
 /// is kept. The tries stop when the cover no longer falls, or at `j = 16`; the try of
@@ -94,7 +93,11 @@ pub(super) fn groups<S: Source>(
     let mut last = u32::MAX;
     for _ in 0..TRIES {
         resolution /= 2.0;
-        let found = coarse_leiden(graph, memory, settings, options, resolution)?;
+        let run = Options {
+            resolution,
+            ..*options
+        };
+        let found = leiden_weighted(graph.0, graph.1, memory, settings, &run)?;
         let vote = vote(memory, t, count, found.membership.whole())?;
         drop(found);
         // Number the groups densely, in the order of their first community.
@@ -130,36 +133,6 @@ pub(super) fn groups<S: Source>(
         last = cover;
     }
     Ok(best.expect("one try").1)
-}
-
-/// The Leiden run of the super level: Leiden with `options` at `resolution` on the
-/// whole graph, its levels coarsened while they shrink the graph by 1% or more, up to
-/// 60 levels. The usual rule of [`leiden`](crate::leiden) stops early at a low
-/// resolution on road networks: roadnet-ca at `2^-7` gives 122 groups to cover 90% of the
-/// nodes against 16.
-///
-/// # Errors
-///
-/// As [`leiden_weighted`](crate::leiden_weighted).
-pub fn coarse_leiden<S: Source>(
-    (source, weights): (&S, EdgeWeights<'_>),
-    memory: &Memory,
-    settings: Settings,
-    options: &Options,
-    resolution: f64,
-) -> Result<Communities, Error> {
-    let run = Options {
-        resolution,
-        ..*options
-    };
-    leiden_with(
-        source,
-        weights,
-        &Ledger::of(memory),
-        settings,
-        &run,
-        Coarsening::DEEP,
-    )
 }
 
 /// For each community of `t`, the label of `found` that most of its nodes have, the

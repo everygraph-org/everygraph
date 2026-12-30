@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::Way;
 use super::disk::will_not_keep;
-use super::engine::{at_most_in_any, figure, is_counted};
+use super::engine::{at_most_in_any, by_count, figure};
 use crate::render::base_name;
 use crate::text::{count, rough_size, size, size_up, typed};
 
@@ -139,9 +139,9 @@ fn open(now: &Plan, doc: &Value) -> Option<Warning> {
         let checkpoint = doc.get("checkpoint")?;
         let left = checkpoint["then"].as_str()?;
         let needs = format!(
-            "It needs at least {}, now {}, and at most {}, by the size of {left}",
+            "It needs at least {}, {}, and at most {}, by the size of {left}",
             size(now.counting_bytes()),
-            is_counted(checkpoint),
+            by_count(checkpoint),
             size(most)
         );
         (needs, format!("enough, whatever the size of {left}"))

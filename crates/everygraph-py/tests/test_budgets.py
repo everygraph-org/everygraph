@@ -90,7 +90,7 @@ def followed(call, what: str) -> int:
             if way.note.startswith("enough"):
                 assert refused(call, way.needs_bytes) is None, f"{what}: {error}"
         least = named(error)
-        assert budget < least and tries < 6, f"{what}: {error}"
+        assert budget < least and tries < 8, f"{what}: {error}"
         if error.smallest_budget_bytes is not None:
             below = refused(call, least - 1)
             assert below is not None and below.smallest_budget_bytes == least, f"{what}: {below}"
@@ -114,7 +114,8 @@ def calls(directed: bool):
 
 
 def test_every_operation_completes_at_the_budget_that_its_refusal_names(graph):
-    """Of its plan, and for one that counts what it needs, of what it counts."""
+    """Of its plan, and for one that counts what it needs, of what it counts: `communities` counts twice in
+    each of its three iterations, and who takes the smallest budget each time is refused for each count."""
     g = eg.open(graph)
     cannot = set()
     for name, keywords in calls(g.directed):
@@ -127,7 +128,8 @@ def test_every_operation_completes_at_the_budget_that_its_refusal_names(graph):
             assert plan.refusal["error"] == "Unsupported", what
             cannot.add(what)
             continue
-        assert 1 <= followed(lambda memory: method(memory=memory), what) <= 3, what  # noqa: B023 - in this turn
+        most = 7 if name == "communities" else 3
+        assert 1 <= followed(lambda memory: method(memory=memory), what) <= most, what  # noqa: B023 - in this turn
     undefined = {"components ['strong']", "triangles ['use_direction']"}
     assert cannot == (set() if g.directed else undefined), cannot
 
@@ -379,7 +381,7 @@ def beside(event):
                 assert wait.command == wait.python == later, e
                 assert "Other graphs and calls of this process hold" in " ".join(str(e).split()), e
                 told.append(e.to_dict().get("when", "before"))
-                assert len(told) < 4 and e.budget_bytes < min(way.needs_bytes for way in ways), e
+                assert len(told) < 8 and e.budget_bytes < min(way.needs_bytes for way in ways), e
                 budget = min(way.needs_bytes for way in ways)
 
 

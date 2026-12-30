@@ -78,6 +78,8 @@
 # Every cargo of the gate takes its jobs from one jobserver of $CARGO_BUILD_JOBS tokens
 # (default and most: one per core it may use), so steps at once compile on no more cores
 # than one step alone.
+# With $EVERYGRAPH_GATE_EVERY_TEST set, as .github/actions/gate sets it, the step `nextest` of
+# `merge` and `full` runs every test after one has failed.
 # The messages and the log keep the order of the list: the lines of a step come once it
 # and every step before it have ended.
 #
@@ -157,6 +159,7 @@ fi
 # `nextest` without them. At another tier than that of `changed` their tests are others.
 tested=() nextest=(--workspace)
 [ -z "$readers" ] || nextest+=(-E "$readers")
+[ -z "${EVERYGRAPH_GATE_EVERY_TEST:-}" ] || nextest+=(--no-fail-fast)
 if [ $documents = 0 ] && [ "$mode" = merge ] && [ -n "$tree" ] && [ "${EVERYGRAPH_TIER:-pr}" = pr ]; then
   mapfile -t tested < <(tools/green_tree.sh tested "$tree")
   if [ ${#tested[@]} -gt 0 ] && [[ " ${tested[*]} " != *" --workspace "* ]]; then
@@ -401,7 +404,7 @@ s merge readers adjacency-python env CARGO_TARGET_DIR="$target/readers" python3 
 s merge readers columns-python env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_columns_python.py
 s merge readers egmap-readers env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_egmap_readers.py
 s merge readers python-package env CARGO_TARGET_DIR="$target/readers" tools/check_python_package.sh
-s merge viewer viewer if:viewer_changed env CARGO_TARGET_DIR="$target/readers" viewer/check.sh
+s merge viewer viewer-chromium if:viewer_changed env CARGO_TARGET_DIR="$target/readers" viewer/check.sh
 s merge viewer viewer-firefox if:viewer_display env CARGO_TARGET_DIR="$target/readers" viewer/check.sh firefox
 s merge canary canary if:canary_changed python3 tools/check_portability_canary.py
 s full i686 i686-core if:i686_libc cargo test -p everygraph-core --target i686-unknown-linux-gnu --locked

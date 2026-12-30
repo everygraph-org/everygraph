@@ -35,9 +35,8 @@
 //!
 //! # From bits to numbers
 //!
-//! [`unit_f64`] turns a draw into a float in `[0, 1)` and [`below`] into an integer in
-//! `0..n`. Both work on `u64`, never `usize`, whose width differs between targets. Do
-//! not use `rand` distributions: their algorithms are not promised to stay the same
+//! [`below`] turns a draw into an integer in `0..n`. It works on `u64`, never `usize`, whose
+//! width differs between targets. Do not use `rand` distributions: their algorithms are not promised to stay the same
 //! across versions and platforms (rand book, "Reproducibility").
 
 /// Multipliers and key increments of Philox4×32 (Salmon et al. 2011).
@@ -92,25 +91,21 @@ impl Purpose {
     pub const CORE_SAMPLE: Self = Self(*b"kcor");
 
     /// The block order of a sweep of Leiden's fast mode: the sort key of a block of 64
-    /// nodes. Counter: `[block, level, iteration, stage]`.
+    /// nodes. Counter: `[block, level, iteration, 0]`.
     pub const LEIDEN_ORDER: Self = Self(*b"LORD");
 
     /// The sub-round of a block of nodes (a run that holds about the same number of
     /// entries) in the local moving of Leiden's deterministic mode. Counter: `[block,
-    /// level, iteration, stage]`.
+    /// level, iteration, 0]`.
     pub const LEIDEN_ROUND: Self = Self(*b"LRND");
 
     /// The sub-round of a node in the refinement of Leiden's deterministic mode.
-    /// Counter: `[node, level, iteration, stage]`.
+    /// Counter: `[node, level, iteration, 0]`.
     pub const LEIDEN_REFINE_ROUND: Self = Self(*b"LRRN");
 
     /// The order among a node's candidate communities of equal gain in Leiden. Counter:
-    /// `[node, level, iteration, stage]`.
+    /// `[node, level, iteration, 0]`.
     pub const LEIDEN_TIE: Self = Self(*b"LTIE");
-
-    /// The choice of a node's community in Leiden's randomized refinement. Counter: the
-    /// [`LEIDEN_TIE`](Self::LEIDEN_TIE) draws of the node and of the candidate, 0, 0.
-    pub const LEIDEN_REFINE: Self = Self(*b"LREF");
 
     /// Strong components: a node's place in the random order of sources. Counter:
     /// `[node, 0, 0, 0]`.
@@ -121,7 +116,7 @@ impl Purpose {
     pub const HIERARCHY_CHECK: Self = Self(*b"HCHK");
 
     /// Every purpose, so that the test below can check that they are distinct.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::TEST,
         Self::COMPONENTS_HUB,
         Self::CORE_SAMPLE,
@@ -129,7 +124,6 @@ impl Purpose {
         Self::LEIDEN_ROUND,
         Self::LEIDEN_REFINE_ROUND,
         Self::LEIDEN_TIE,
-        Self::LEIDEN_REFINE,
         Self::SCC_ORDER,
         Self::HIERARCHY_CHECK,
     ];
@@ -142,14 +136,6 @@ pub fn draw(seed: u64, purpose: Purpose, counter: [u32; 4]) -> u64 {
     let key = seed ^ tag.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let block = philox4x32_10(counter, [low(key), low(key >> 32)]);
     u64::from(block[0]) | (u64::from(block[1]) << 32)
-}
-
-/// A float in `[0, 1)` from the top 53 bits of `bits`: every multiple of 2^-53 is
-/// equally likely.
-#[must_use]
-pub fn unit_f64(bits: u64) -> f64 {
-    const SCALE: f64 = 1.0 / (1_u64 << 53) as f64;
-    (bits >> 11) as f64 * SCALE
 }
 
 /// An integer in `0..n` from `bits`, by multiply and shift (Lemire, ACM TOMACS 2019).

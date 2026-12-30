@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// The bar above the map: what is open, the way from the whole map to where one is, and what
-// changes the picture.
+// The bar above the map: what is open, the way from the whole map to where one is, the ways nearer
+// and further, and what changes the picture.
 
 import type { MapHandle, Tool } from "../core/map.ts";
 import { LINK_CHOICES, type LinkChoice } from "../view/view.ts";
 import { BAR, isolated, linkCount, titleOf, type Called } from "../words.ts";
-import { button, make, viewOf } from "./parts.ts";
+import { button, make, viewOf, zoomBy } from "./parts.ts";
 
 interface Step {
   /** Where it goes: two groups can have one name. */
@@ -31,6 +31,18 @@ function stepsOf(map: MapHandle): (Step | null)[] {
   }) ?? [null])];
 }
 
+/** The strokes of an icon in a square of 16. */
+const ICONS = { nearer: "M8 3v10M3 8h10", further: "M3 8h10", all: "M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3" } as const;
+const KEYS = { nearer: "+", further: "-", all: "0" } as const;
+
+function iconButton(name: keyof typeof ICONS, click: () => void): HTMLButtonElement {
+  const one = button("", "", click);
+  one.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
+  one.title = `${BAR[name]} (${KEYS[name]})`;
+  one.setAttribute("aria-label", BAR[name]);
+  return one;
+}
+
 export const bar: Tool = (map, place) => {
   place.className = "top";
   const { nodes, edges, metadata: { name }, arrays } = map.source.about;
@@ -39,7 +51,12 @@ export const bar: Tool = (map, place) => {
   const list = make("ol", "");
   const way = make("nav", "way", "", list);
   way.setAttribute("aria-label", BAR.way);
-  place.append(title, way);
+  const nearer = iconButton("nearer", () => zoomBy(map, 1));
+  const further = iconButton("further", () => zoomBy(map, -1));
+  const zoom = make("div", "zoom", "", nearer, further, iconButton("all", () => map.set({ goal: map.home }, "step")));
+  zoom.setAttribute("role", "group");
+  zoom.setAttribute("aria-label", BAR.zoom);
+  place.append(title, way, zoom);
 
   const choice = make("select", "links");
   choice.setAttribute("aria-label", BAR.links);
@@ -66,6 +83,10 @@ export const bar: Tool = (map, place) => {
   };
   const show = (): void => {
     choice.value = map.state.links;
+    const [{ goal: { zoom } }, { least, most }] = [map.state, map.limits];
+    // Not `disabled`, which takes the keyboard from the button.
+    nearer.setAttribute("aria-disabled", String(zoom >= most));
+    further.setAttribute("aria-disabled", String(zoom <= least));
     steps = stepsOf(map);
     const said = JSON.stringify([way.clientWidth, steps]);
     if (said === last) return;

@@ -16,7 +16,7 @@ use everygraph_kernels::operation::{
 };
 
 use crate::leiden::{
-    Coarsening, Communities as Found, Ledger, MAX_RESOLUTION, Mode, Objective, Options, leiden_with,
+    Communities as Found, ITERATIONS, Ledger, MAX_RESOLUTION, Mode, Objective, Options, leiden_with,
 };
 use crate::level::{MAX_SWEEPS, Weights};
 use crate::room::Room;
@@ -38,7 +38,12 @@ static PARAMS: [Param; 7] = [
         "modularity",
         "what is maximized: modularity, or the Constant Potts Model",
     ),
-    Param::count("iterations", 1, "iterations of Leiden").range(Range::at_least(1)),
+    Param::count(
+        "iterations",
+        ITERATIONS.get(),
+        "the most iterations of Leiden: 1 is sooner, with communities a little less good",
+    )
+    .range(Range::at_least(1)),
     Param::weight("a column of the edges, whose sum over a connected pair is its weight"),
     Param::flag(
         DETERMINISTIC,
@@ -56,7 +61,7 @@ static PARAMS: [Param; 7] = [
 
 const RESOLUTION: Arg<kind::Real> = Arg::new(&PARAMS, "resolution");
 const OBJECTIVE: Arg<kind::Choice> = Arg::new(&PARAMS, "objective");
-const ITERATIONS: Arg<kind::Count> = Arg::new(&PARAMS, "iterations");
+const MOST_ITERATIONS: Arg<kind::Count> = Arg::new(&PARAMS, "iterations");
 const WEIGHT: Arg<kind::Weight> = Arg::new(&PARAMS, "weight");
 const REPEATABLE: Arg<kind::Flag> = Arg::new(&PARAMS, DETERMINISTIC);
 const SEED: Arg<kind::Int> = Arg::new(&PARAMS, "seed");
@@ -121,10 +126,10 @@ pub(crate) static ENTRY: Entry = Entry {
     .params(&PARAMS)
     .checkpoint(|args| Counting {
         first: "the first quotient graph",
-        then: Some(if args.get(ITERATIONS) > 1 {
-            "the next ones"
+        then: Some(if args.get(MOST_ITERATIONS) > 1 {
+            "the next quotient graphs"
         } else {
-            "the second"
+            "the second quotient graph"
         }),
     })
     .needs(|args, _| {
@@ -179,11 +184,13 @@ const ENDS: u64 = 128;
 /// - local moving: the schedule (4), a community, a tie draw, a volume and an active flag
 ///   (17); in the deterministic mode a size (4), the frontier of a round (4) and its moves
 ///   (20), in the fast mode the frontier as it is cut (8). A round is at most every node;
-/// - refinement: of local moving a community and a tie draw (8), a refined community and its
-///   mass (12). In the deterministic mode the blocks of the schedule, no more than the nodes
-///   (8), and what each node decided (4); and for the nodes of a sub-round their list (4) and
-///   the communities that gained (12). In the fast mode the schedule (4)
-///   and a frontier as it is cut (8);
+/// - refinement: of local moving a community, a tie draw and a volume (16), a refined
+///   community, its mass and its cut (20). In the deterministic mode the blocks of the
+///   schedule, no more than the nodes (8), and what each node decided, with the change of the
+///   cut (12); and for the nodes of a sub-round their list (4) and the communities that gained
+///   (20). In the fast mode the schedule (4) and a frontier as it is cut (8). A sub-round with
+///   nearly every node has them in few blocks, so of the 80 bytes in all a run takes at most
+///   about 72, but on a graph of a few nodes;
 /// - the quotient graph's build: the communities of local moving and of refinement (8),
 ///   the members (4), and for each refined community where its members start, the entries
 ///   before it and its number of keys (20);
@@ -200,7 +207,7 @@ fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
         table::wide(c.nodes.into(), c.entries) > 0,
     );
     let shared = if wide { 8 } else { 0 };
-    let (moving, refining) = if deterministic { (49, 48) } else { (29, 32) };
+    let (moving, refining) = if deterministic { (49, 80) } else { (29, 48) };
     let merging = 32 + 2 * shared;
     let per_node = (moving + shared)
         .max(refining + shared)
@@ -239,14 +246,15 @@ fn narrow(c: &Counts) -> bool {
 /// The weight of each entry is the engine's to reserve. The plan counts the entries of a
 /// projection at their most, and so their weights.
 ///
-/// Each iteration reads the lists of level 0 in local moving (one sweep at least,
-/// [`MAX_SWEEPS`] at most), in refinement, and to build the quotient graph (once or
+/// Each iteration, and there is one at least, reads the lists of level 0 in local moving (one
+/// sweep at least, [`MAX_SWEEPS`] at most), for the cuts of refinement, in refinement, and to
+/// build the quotient graph (once or
 /// twice, and once more where a count that keeps rows is refused beside them), or for the
 /// last level's split and table. A list too wide for a table is read twice in a sweep and
 /// in refinement, and six times more to build the quotient graph.
 fn work(args: &Args, c: &Counts) -> Work {
     let (deterministic, cpm) = (args.get(REPEATABLE), cpm(args));
-    let iterations = u64::from(args.get(ITERATIONS));
+    let iterations = u64::from(args.get(MOST_ITERATIONS));
     let strengths = 8 + 4 * u64::from(c.weighted) + 8 * u64::from(cpm);
     let tables = table::bytes_for(c.nodes.into(), c.entries, c.workers);
     let narrow = narrow(c);
@@ -286,7 +294,7 @@ fn work(args: &Args, c: &Counts) -> Work {
             Pass::scan("strengths", Times::exactly(1)),
             Pass::mixed(
                 "move nodes, refine and merge",
-                Times::Between(3 * per, (sweeps + 4 + again * (sweeps + 7)) * per),
+                Times::Between(4 * per.min(1), (sweeps + 5 + again * (sweeps + 7)) * per),
             ),
         ],
     )
@@ -344,7 +352,7 @@ fn leiden_in<S: Source>(
             Mode::Fast
         },
         // The range of `iterations` starts at 1.
-        iterations: NonZeroU32::new(args.get(ITERATIONS)).unwrap_or(NonZeroU32::MIN),
+        iterations: NonZeroU32::new(args.get(MOST_ITERATIONS)).unwrap_or(NonZeroU32::MIN),
         objective: if cpm(args) {
             Objective::Cpm
         } else {
@@ -390,7 +398,7 @@ fn leiden_in<S: Source>(
         pages.most(arrays)
     };
     let room = Arc::new(Room::new(memory, held, QUOTIENTS, most + rounded(&counts)));
-    let iterations = args.get(ITERATIONS);
+    let iterations = args.get(MOST_ITERATIONS);
     let state = |c: &Counts| level_state(args.get(REPEATABLE), iterations > 1, c).of(c);
     // The bytes of a quotient graph; none for the one that a last level does not make.
     let graph = |c: &Counts| match c.nodes {
@@ -449,7 +457,6 @@ fn leiden_in<S: Source>(
         &ledger,
         lanes.settings,
         &options,
-        Coarsening::USUAL,
     )
 }
 

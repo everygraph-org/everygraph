@@ -5,11 +5,15 @@
 import type { Source } from "../source/source.ts";
 import type { Called } from "../words.ts";
 import type { Amounts } from "./amounts.ts";
-import { Known } from "./known.ts";
+import type { Span } from "./contents.ts";
+import { positionOf } from "./ids.ts";
+import { Known, type AnyKnown } from "./known.ts";
 import type { Area, Drawn, LineLayer, Lit, Name, Overview, Placed, Tiles } from "./line.ts";
 import { calledNode, calledRegion, mainsOf, splitOf, type Main, type Split } from "./names.ts";
 import { overviewOf, placed } from "./overview.ts";
 import type { Sums } from "./sums.ts";
+import { besideOf, findThing, nextTo, thingOf, type Thing, type Way } from "./things.ts";
+import { togetherOf, type Together } from "./together.ts";
 import { Tree, type Inside } from "./tree.ts";
 
 export class Places implements LineLayer {
@@ -22,6 +26,11 @@ export class Places implements LineLayer {
   readonly #homes: Known<number>;
   readonly #mains: Known<readonly Main[]>;
   readonly #splits: Known<Split | null>;
+  readonly #things: Readonly<Record<Name["kind"], Known<Thing>>>;
+  /** Of the last selection, by its keys and its nodes. */
+  readonly #together: Known<Together, string>;
+  #asked: { readonly things: readonly Thing[]; readonly spans: readonly Span[] } = { things: [], spans: [] };
+  readonly #source: Source;
   /** Under the number 0. */
   readonly #overview: Known<Overview>;
 
@@ -29,14 +38,18 @@ export class Places implements LineLayer {
   constructor(source: Source, amounts: Amounts | null, changed: () => void) {
     const tree = this.tree = new Tree(source, this.ended.signal);
     this.#nodes = source.about.nodes;
+    this.#source = source;
     this.insides = new Known((id) => tree.inside(id), changed);
     this.#called = {
       region: new Known((id, stop) => calledRegion(source, tree, id, stop), changed),
       node: new Known((id, stop) => calledNode(source, id, stop), changed),
     };
-    this.#homes = new Known(async (id, stop) => tree.homeOf(Number((await source.values("order.inverse", id, id + 1, stop))[0])), changed);
+    this.#homes = new Known(async (id, stop) => tree.homeOf(await positionOf(source, id, stop)), changed);
     this.#mains = new Known((id, stop) => mainsOf(source, tree, id, stop), changed);
     this.#splits = new Known((id) => splitOf(source, tree, id), changed);
+    const thing = (kind: Name["kind"]): Known<Thing> => new Known((id, stop) => thingOf(source, tree, { kind, id }, stop), changed);
+    this.#things = { region: thing("region"), node: thing("node") };
+    this.#together = new Known((_, stop) => togetherOf(source, tree, amounts, this.#asked.things, this.#asked.spans, stop), changed);
     this.#overview = new Known((_, stop) => overviewOf(source, tree, amounts, stop), changed);
   }
 
@@ -70,11 +83,34 @@ export class Places implements LineLayer {
     return this.#splits.get(id);
   }
 
-  way({ x, y }: { readonly x: number; readonly y: number }, least: number): readonly Placed[] | undefined {
+  thing({ kind, id }: Name): Thing | undefined {
+    return this.#things[kind].get(id);
+  }
+
+  together(things: readonly Thing[], spans: readonly Span[]): Together | undefined {
+    this.#asked = { things, spans };
+    return this.#together.get(`${things.map(({ key }) => key).join()} ${spans.join()}`);
+  }
+
+  next(name: Name, way: Way): Promise<Thing | null> {
+    return nextTo(this.#source, this.tree, name, way, this.ended.signal);
+  }
+
+  beside(name: Name): Promise<readonly Placed["at"][]> {
+    return besideOf(this.#source, this.tree, name, this.ended.signal);
+  }
+
+  find(key: string): Promise<Thing | null> {
+    return findThing(this.#source, this.tree, key, this.ended.signal);
+  }
+
+  way({ x, y }: { readonly x: number; readonly y: number }, least: number, shown: readonly number[]): readonly Placed[] | undefined {
     const way: Placed[] = [];
     for (let id = 0; this.#nodes > 0;) {
       const inside = this.insides.get(id);
       if (inside === undefined) return undefined;
+      // The first holder is the region itself.
+      way.push(...inside.holders.slice(1).filter((one) => shown.includes(one.id) && one.r >= least && Math.hypot(one.x - x, one.y - y) <= one.r).map(placed));
       const next = inside.regions.find((region) => region.r >= least && Math.hypot(region.x - x, region.y - y) <= region.r);
       if (next === undefined || next.to - next.from === 1) break;
       // One that has every node is the whole map.
@@ -84,12 +120,16 @@ export class Places implements LineLayer {
     return way;
   }
 
-  sweep(): void {
-    for (const known of [this.insides, this.#homes, this.#mains, this.#splits, ...Object.values(this.#called)]) known.sweep();
+  sweep(): boolean {
+    return this.#asides.map((known) => known.sweep()).includes(true);
   }
 
-  protected get all(): readonly Known<unknown>[] {
-    return [this.insides, this.#overview, this.#homes, this.#mains, this.#splits, ...Object.values(this.#called)];
+  protected get all(): readonly AnyKnown[] {
+    return [this.#overview, ...this.#asides];
+  }
+  /** All that is forgotten when nobody asks for it. */
+  get #asides(): readonly AnyKnown[] {
+    return [this.insides, this.#homes, this.#mains, this.#splits, this.#together, ...Object.values(this.#called), ...Object.values(this.#things)];
   }
   get isSettled(): boolean {
     return this.all.every((known) => known.isSettled);

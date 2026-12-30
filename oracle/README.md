@@ -165,7 +165,7 @@ The groups that SNAP knows are downloaded into `oracle/.cache`, with a fixed SHA
 
 | Name | What runs | Iterations | Threads |
 |---|---|--:|---|
-| `everygraph`, `everygraph:3`, `everygraph-fast` | `everygraph run communities`: the default, the quality mode of ADR 0015, `--fast` | 1, 3, 1 | `--threads` |
+| `everygraph`, `everygraph:1`, `everygraph-fast` | `everygraph run communities`: the default of ADR 0015, one iteration, `--fast` | 3, 1, 3 | `--threads` |
 | `networkit-leiden`, `networkit-plm` | NetworKit 11.3 (MIT), `ParallelLeiden` and `PLM` (Louvain) | 3, none | `--threads` |
 | `igraph-leiden`, `igraph-multilevel` | python-igraph 1.0.0, `community_leiden` and `community_multilevel` (Louvain) | 2, none | 1 |
 | `leidenalg` | leidenalg 0.12.0, `RBConfigurationVertexPartition` | 2 | 1 |

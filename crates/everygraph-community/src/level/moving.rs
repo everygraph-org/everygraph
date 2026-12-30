@@ -2,6 +2,7 @@
 
 //! Local moving.
 
+use std::cmp::Reverse;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering::Relaxed;
@@ -18,7 +19,7 @@ use super::{
 };
 use crate::aggregate::Failed;
 use crate::array::{GRAIN, Whole, array};
-use crate::leiden::{Refinement, step};
+use crate::leiden::step;
 use crate::shared::{Sums, visit};
 use crate::table::Tables;
 
@@ -110,13 +111,8 @@ impl<'g> Moving<'g> {
         self.comm
     }
 
-    /// Gives back what refinement does not read: only a randomized one asks for the volumes
-    /// and the skews of the communities.
-    pub(crate) fn end(&mut self, memory: &Memory, ctx: &Ctx<'_>) -> Result<(), Error> {
-        if ctx.options.arms().refinement == Refinement::Greedy {
-            self.sigma = array(memory, "community volumes", 0, |_| AtomicU64::new(0))?;
-            self.delta = array(memory, "community skews", 0, |_| AtomicI64::new(0))?;
-        }
+    /// Gives back what refinement does not read.
+    pub(crate) fn end(&mut self, memory: &Memory) -> Result<(), Error> {
         self.size = array(memory, "community sizes", 0, |_| AtomicU32::new(0))?;
         self.active = array(memory, "active nodes", 0, |_| AtomicBool::new(false))?;
         Ok(())
@@ -138,26 +134,6 @@ impl<'g> Moving<'g> {
             }
         })
     }
-
-    /// Replaces the communities by `comm`, and their masses, skews and sizes with them.
-    pub(crate) fn relabel<S: Source>(
-        &mut self,
-        plan: &EdgeMap<'_, 'g, S>,
-        k: &Strengths,
-        comm: NodeCells<'g>,
-    ) -> Result<(), Error> {
-        self.comm = comm;
-        par::for_each_chunk_mut(self.sigma.whole_mut(), GRAIN, |_, s| {
-            s.iter_mut().for_each(|x| *x.get_mut() = 0);
-        });
-        par::for_each_chunk_mut(self.delta.whole_mut(), GRAIN, |_, s| {
-            s.iter_mut().for_each(|x| *x.get_mut() = 0);
-        });
-        par::for_each_chunk_mut(self.size.whole_mut(), GRAIN, |_, s| {
-            s.iter_mut().for_each(|x| *x.get_mut() = 0);
-        });
-        self.count(plan, k)
-    }
 }
 
 /// What local moving did.
@@ -175,8 +151,9 @@ pub(crate) struct Moved {
 #[derive(Clone, Copy, Debug)]
 #[repr(C, packed(4))]
 pub(super) struct Move {
-    /// The two communities, the smaller in the high half: the key of [`commit`]'s sort.
-    pair: u64,
+    /// What [`commit`] sorts by: the two communities, the smaller in the high half; then, once no
+    /// two moves swap, the one that it joins.
+    key: u64,
     gain: Gain,
     node: u32,
 }
@@ -184,7 +161,7 @@ pub(super) struct Move {
 impl Move {
     /// No move: it ends those of a part.
     const NONE: Self = Self {
-        pair: u64::MAX,
+        key: u64::MAX,
         gain: Gain::ZERO,
         node: u32::MAX,
     };
@@ -192,7 +169,7 @@ impl Move {
     /// The move of `node` from its community `from` to `to`.
     pub(super) fn new(node: u32, from: u32, to: u32, gain: Gain) -> Self {
         Self {
-            pair: u64::from(from.min(to)) << 32 | u64::from(from.max(to)),
+            key: u64::from(from.min(to)) << 32 | u64::from(from.max(to)),
             gain,
             node,
         }
@@ -201,7 +178,7 @@ impl Move {
     /// Where it goes from the community `from`, one of its two.
     fn to(&self, from: u32) -> u32 {
         #[expect(clippy::cast_possible_truncation, reason = "the halves of a pair")]
-        let (small, large) = ((self.pair >> 32) as u32, self.pair as u32);
+        let (small, large) = ((self.key >> 32) as u32, self.key as u32);
         if from == small { large } else { small }
     }
 
@@ -227,17 +204,49 @@ impl Move {
     }
 }
 
-/// Commits `moves` with swap prevention (module documentation), and returns the gain and
-/// the number of the moves made. A cancelled node stays active. The moves are put in the
-/// order of their pairs of communities, so that those which undo each other are together.
+/// Cancels the moves into a community that lose together (module documentation), where the key of
+/// each is the one that it joins. They are put in the order of those, the largest gain first.
+fn hold_back<S: Source>(g: LevelGraph<'_, '_, '_, S>, moves: &mut [Move], ctx: &Ctx<'_>) {
+    // In the units of a gain, for each two that join: `2γ·c·(m·m − d·d) / 2W`.
+    let unit = ctx.options.resolution * ctx.coefficient * ctx.inv_total() * GAIN_SCALE;
+    moves.sort_unstable_by_key(|m| (m.key, Reverse(m.gain.0), m.node));
+    for joining in moves.chunk_by_mut(|a, b| a.key == b.key) {
+        if joining.len() == 1 || joining[0].key == Move::NONE.key {
+            continue;
+        }
+        // The gain, and the sum and the sum of squares of the masses and of the skews.
+        let (mut gain, mut sums, mut kept) = (0.0, [0.0; 4], 0);
+        for (i, m) in joining.iter().enumerate() {
+            let mass = real(g.mass[m.node as usize]);
+            let skew = g.skew.map_or(0.0, |s| signed(s[m.node as usize]));
+            gain += m.gain.0 as f64;
+            for (sum, x) in sums.iter_mut().zip([mass, mass * mass, skew, skew * skew]) {
+                *sum += x;
+            }
+            let [mass, masses, skew, skews] = sums;
+            if gain >= unit * ((mass * mass - masses) - (skew * skew - skews)) {
+                kept = i + 1;
+            }
+        }
+        joining[kept..]
+            .iter_mut()
+            .for_each(|m| m.key = Move::NONE.key);
+    }
+}
+
+/// Commits `moves` but those that undo each other or lose together (module documentation), and
+/// returns the gain and the number of the moves made. A cancelled node stays active. The moves
+/// are put in the order of their pairs of communities, so that those which undo each other are
+/// together.
 pub(super) fn commit<'g, S: Source>(
     g: LevelGraph<'_, '_, 'g, S>,
     st: &Moving<'g>,
     moves: &mut [Move],
+    ctx: &Ctx<'_>,
 ) -> (Gain, u64) {
     let from = |m: &Move| st.comm.load(node(g.plan, m.node), Relaxed).get();
-    moves.sort_unstable_by_key(|m| m.pair);
-    for between in moves.chunk_by_mut(|a, b| a.pair == b.pair) {
+    moves.sort_unstable_by_key(|m| m.key);
+    for between in moves.chunk_by_mut(|a, b| a.key == b.key) {
         // The gains to the larger of the two, and to the smaller.
         let up = |m: &Move| from(m) < m.to(from(m));
         let mut gains: [Option<Gain>; 2] = [None; 2];
@@ -245,23 +254,31 @@ pub(super) fn commit<'g, S: Source>(
             let gain = &mut gains[usize::from(up(m))];
             *gain = Some(gain.unwrap_or(Gain::ZERO).add(m.gain));
         }
-        if let [Some(down), Some(rise)] = gains {
-            let weaker = rise.0 <= down.0;
-            let cancelled = between.iter_mut().filter(|m| up(m) == weaker);
-            cancelled.for_each(|m| m.pair = Move::NONE.pair);
+        // Whether those to the larger are the weaker, when some go each way.
+        let weaker = match gains {
+            [Some(down), Some(rise)] => Some(rise.0 <= down.0),
+            _ => None,
+        };
+        for m in between {
+            m.key = if weaker == Some(up(m)) {
+                Move::NONE.key
+            } else {
+                m.to(from(m)).into()
+            };
         }
     }
+    hold_back(g, moves, ctx);
     let apply = |moves: &[Move]| {
         let mut done = (Gain::ZERO, 0);
         for m in moves {
-            if m.pair == Move::NONE.pair {
+            if m.key == Move::NONE.key {
                 st.active[m.node as usize].store(true, Relaxed);
             } else {
                 relocate(
                     g,
                     st,
                     node(g.plan, m.node),
-                    node(g.plan, m.to(from(m))),
+                    node(g.plan, u32::try_from(m.key).expect("a label")),
                     true,
                 );
                 done = done.add((m.gain, 1));
@@ -333,7 +350,7 @@ fn decide<'g, S: Source>(
     };
     let salt = salts[u.index()];
     // The weight to its own community, and the best of the others.
-    let (stay, best) = sums.fold(
+    let (stay, mut best) = sums.fold(
         |(stay, best): &mut (u64, Best), d, kud| {
             if d == c {
                 *stay = kud;
@@ -343,6 +360,10 @@ fn decide<'g, S: Source>(
         },
         |a, b| (a.0 + b.0, a.1.merge(salts, salt, b.1)),
     )?;
+    // Its own label, when nobody has it, is a community of its own, worth nothing.
+    if u.get() != c && sigma[u.index()].load(Relaxed) == 0 {
+        best.offer(salts, salt, (0.0, u.get(), 0));
+    }
     let Some((value, d, _)) = best.0 else {
         return Ok(None);
     };
@@ -536,7 +557,8 @@ impl<'g, S: Source> Rounds<'_, '_, 'g, S> {
     }
 }
 
-/// Local moving until a sweep gains at most `tol` in modularity, or [`MAX_SWEEPS`].
+/// Local moving until a sweep gains at most the share `stop` of what the first one gained, or
+/// [`MAX_SWEEPS`].
 ///
 /// In the fast mode the heavy nodes ([`heavy`]) are left out of the parallel part of a
 /// sweep and visited after it, one at a time in the sweep's order (on a small graph most
@@ -549,7 +571,7 @@ pub(crate) fn local_move<'g, S: Source>(
     schedule: &Schedule,
     tables: &Tables,
     ctx: &Ctx<'_>,
-    tol: f64,
+    stop: f64,
 ) -> Result<Moved, Error> {
     let (plan, active) = (g.plan, st.active.whole());
     let mut rounds = Rounds {
@@ -561,7 +583,11 @@ pub(crate) fn local_move<'g, S: Source>(
     let (mut done, mut gain, mut processed);
     done = Moved::default();
     // What a sweep did, and whether it is the last.
-    let ends = |gain: Gain, processed: usize| processed == 0 || gain.0 as f64 <= tol * GAIN_SCALE;
+    let mut first = None;
+    let mut ends = |gain: Gain, processed: usize| {
+        let first = *first.get_or_insert(gain);
+        processed == 0 || gain.0 as f64 <= stop * first.0 as f64
+    };
     match schedule {
         Schedule::Rounds { ids, starts } => {
             let most = starts.windows(2).map(|r| r[1] - r[0]).max().unwrap_or(0);
@@ -586,7 +612,7 @@ pub(crate) fn local_move<'g, S: Source>(
                     }
                     let moves = &mut moves.whole_mut()[..nodes];
                     let made = rounds.decisions(&parts, moves)?;
-                    let (sum, m) = commit(g, st, &mut moves[..made]);
+                    let (sum, m) = commit(g, st, &mut moves[..made], ctx);
                     gain = gain.add(sum);
                     done.moves += m;
                 }

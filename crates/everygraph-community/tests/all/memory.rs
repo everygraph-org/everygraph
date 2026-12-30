@@ -33,6 +33,16 @@ fn clique() -> Pairs {
     (n, pairs)
 }
 
+/// 1,024 nodes in pairs, then a clique of 362: a run of 2^10 entries is one block, and the pairs
+/// are the first. So one sub-round of refinement has four nodes of five, and for the nodes of a
+/// sub-round it holds the most. (With the entries of a table too wide, 2^18, the plan has room
+/// for more, which would hide what is missing.)
+fn one_round() -> Pairs {
+    let pairs = (0..512).map(|i| (2 * i, 2 * i + 1));
+    let clique = (1024..1386).flat_map(|u| (u + 1..1386).map(move |v| (u, v)));
+    (1386, pairs.chain(clique).collect())
+}
+
 /// Five cliques of 54 nodes and 251 triangles: fewer than 1,024 nodes and 2^14 entries, but
 /// more than that with the nodes, so the quotient graph is built in two tasks.
 fn two_tasks() -> Pairs {
@@ -162,11 +172,15 @@ impl Checkpoint for Watched {
 /// budget that holds the most of its first count is not asked again. In one of just what it
 /// counted last it comes to its end too: until its first checkpoint it holds only the exact
 /// holders, and until each later one no more than the least of the count before (P-22). One
-/// byte less is refused at the last count, not before. On rows too wide for a table; on a
-/// community whose lists are cut into pieces; on a planted graph; and on a dense graph
-/// without communities, whose second quotient graph has most of the entries of the first.
+/// byte less is refused at the last count, not before. And what each count calls enough ends
+/// the run, so a person who was refused at any of them needs one more try. On rows too wide for a table; on a
+/// community whose lists are cut into pieces; on a planted graph; on a dense graph
+/// without communities, whose second quotient graph has most of the entries of the first; and
+/// on a path, whose iterations have the most levels: what they hold does not grow with them.
 /// Kills a second count that leaves out the first graph, a bound of an iteration that is
-/// not of the graph's while another follows, and a run that takes the most at once.
+/// not of the graph's while another follows, a run that takes the most at once, a level state of
+/// 66 bytes a node in place of 80 for refinement, and one without the communities of the
+/// iteration before.
 #[test]
 fn a_run_holds_what_its_entry_declares() {
     /// For the edge map's buffers, which are the planner's to count.
@@ -178,14 +192,16 @@ fn a_run_holds_what_its_entry_declares() {
         ("hubs", hubs()),
         ("clique", clique()),
         ("planted", sparse_planted(64, 128, 8, 2, 7)),
+        ("one round", one_round()),
         ("dense", sparse_planted(1, 1500, 100, 0, 4)),
+        ("path", (30_000, (1..30_000).map(|v| (v - 1, v)).collect())),
     ];
     let calls = entry.variants(0).into_iter().flat_map(|call| {
         let iterations = |n| (n, call.with("iterations", Value::Count(n)).unwrap());
-        [1, 2].map(iterations)
+        [1, 3].map(iterations)
     });
     let calls: Vec<_> = calls.collect();
-    let (mut late, mut early) = (0, 0);
+    let (mut late, mut early, mut third) = (0, 0, 0);
     for (name, (n, pairs)) in graphs {
         let lists = Plain::from_pairs(n, &pairs);
         let csr = lists.csr();
@@ -271,11 +287,23 @@ fn a_run_holds_what_its_entry_declares() {
                 said = now;
                 match ran {
                     Ok(()) => break room,
-                    Err(Error::Memory(_)) => {}
+                    // It names more than it had, or the next try would be the same.
+                    Err(Error::Memory(e)) => {
+                        let least = said.last().unwrap().0.least;
+                        assert!(least > room, "{what}, with room for {room} bytes: {e}");
+                    }
                     Err(e) => panic!("{what}, with room for {room} bytes: {e}"),
                 }
             };
             assert_eq!(said[0].1, 0, "{what}: {said:?}");
+            // What any count calls enough, one of a later iteration too, ends the whole run.
+            let mut enough: Vec<u64> = said.iter().map(|(holds, _)| holds.most).collect();
+            enough.dedup();
+            for room in enough {
+                let (ran, ..) = run(exact + room + BUFFERS, room);
+                assert!(ran.is_ok(), "{what}: {room} is not enough: {said:?}");
+            }
+            third += u32::from(matches!(&said[..], [_, b, c, ..] if c.0.least > b.0.least));
             assert!(said.len() <= 2 * *iterations as usize, "{what}: {said:?}");
             if needs > 0 {
                 let (ran, _, below) = run(exact + needs + BUFFERS, needs - 1);
@@ -289,8 +317,9 @@ fn a_run_holds_what_its_entry_declares() {
             early += u32::from(needs < first.most);
         }
     }
-    // The second count says more than the first is sure of, and less than its bound.
-    assert!(late > 0 && early > 0, "{late} {early}");
+    // The second count says more than the first is sure of, and less than its bound; and the
+    // third, of the next iteration, more than both.
+    assert!(late > 0 && early > 0 && third > 0, "{late} {early} {third}");
 }
 
 /// The bytes that the entry declares, holder by holder, are the same on 1 thread and on

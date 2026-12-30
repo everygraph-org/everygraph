@@ -10,7 +10,9 @@
     reason = "test code on small graphs"
 )]
 
-use everygraph_community::hierarchy;
+use std::num::NonZeroU32;
+
+use everygraph_community::{Options, hierarchy};
 use everygraph_core::{Memory, MemorySource};
 use everygraph_format::container::{Container, Provenance, ResultKey};
 use everygraph_format::verify::{Depth, Report, verify};
@@ -18,6 +20,14 @@ use everygraph_kernels::edge_map::Raw;
 
 /// A graph as its node count and its pairs.
 pub type Pairs = (u32, Vec<(u32, u32)>);
+
+/// One iteration: the way to a sooner answer.
+pub fn one_iteration() -> Options {
+    Options {
+        iterations: NonZeroU32::MIN,
+        ..Options::default()
+    }
+}
 
 /// `key`, of a result of `operation`, as the version `version` of the operation made it.
 pub fn of_version(key: &ResultKey, operation: &str, version: u32) -> ResultKey {
