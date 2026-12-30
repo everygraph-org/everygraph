@@ -12,7 +12,9 @@
 #
 # A gate and a long run go at once. A long run that measures no time has the CPU weight
 # `idle` (tools/bound.sh --weight idle): it gets what the gates leave free of each core, and
-# a gate never waits for it. So both may use every core, and nothing is pinned.
+# a gate never waits for it. So both may use every core, and nothing is pinned. A gate or a
+# suite at that weight is refused (gate_cores): the others wait for its turn, and its tests
+# have time limits.
 #
 # While a measurement of time runs, the cores are split in halves: `long` for it, `gate` for
 # every gate that starts meanwhile. The file everygraph-cores.lock says which holds: a gate
@@ -93,6 +95,10 @@ host_time_first=$host_lock_dir/everygraph-time.first
 # What the gate starts closes the descriptor: a daemon would keep it.
 gate_cores() {
   [ "${CI:-}" != true ] || return 0
+  if [ "${EVERYGRAPH_CPU_WEIGHT:-}" = idle ]; then
+    echo "a gate or a suite does not run at idle weight: its tests have time limits, and the others wait for its turn. Leave out \`--weight idle\` of tools/bound.sh" >&2
+    exit 2
+  fi
   local p; p=$(cat "$host_time_first" 2>/dev/null) || true
   exec 6>>"$host_lock_dir/everygraph-cores.lock"
   if { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; } || ! flock -s -n 6; then

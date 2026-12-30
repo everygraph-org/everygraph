@@ -3,14 +3,17 @@
 //! The rows of `neighbors` and of `edges_between`: one for each pair, with the columns that
 //! the graph has (`docs/api-sketch.md` § 3.4). All of them, or the first ones by a column.
 
-use everygraph_core::{Memory, NodeArray, SegVec, usize_of, widen};
+use everygraph_core::{Memory, NodeArray, SegVec, widen};
 use everygraph_kernels::edge_map::{Error, one_segment_mut};
-use everygraph_kernels::operation::{Bytes, Column, First, Holder, Output, Shown, Truncated};
+use everygraph_kernels::operation::{self, Bytes, Column, First, Holder, Output, Shown, Truncated};
 use everygraph_kernels::result::Validity;
 
 use crate::graph::{Has, Value};
 
 pub(crate) const ROWS: &str = "query rows";
+
+/// The column of the number of edges.
+pub(crate) const EDGES: &str = "edges";
 
 /// The columns of a row at the most, two nodes, the edges, the weight and two times, and their
 /// bytes.
@@ -38,26 +41,48 @@ pub struct EdgeRows {
     pub truncated: Option<Truncated>,
     /// Whether a row has no value.
     nulls: bool,
-    ranking: Option<Ranking>,
+    ranking: Ranking,
     memory: Memory,
 }
 
-/// What keeps the first rows alone.
+/// Which rows an answer keeps, by the order that its operation declares or that its caller asks
+/// for. An answer that has no more keeps them all, and ranks none.
 #[derive(Clone, Copy, Debug)]
 struct Ranking {
     by: Key,
     lowest: bool,
-    /// The rows to keep.
-    keep: usize,
-    /// The rows given so far.
-    found: u64,
-    /// A row whose key is not above this one is not among the first: as many are, and came
-    /// before it.
+    /// Whether each row has one edge.
+    alike: bool,
+    limit: usize,
+    shown: Option<usize>,
+    /// The first row of the ones that compete: those of this part, or all of them.
+    from: usize,
+    /// The rows given of this part.
+    part: u64,
+    /// The rows given of the parts before it, and those of them that the limit leaves.
+    before: Count,
+    /// A row whose key is not above this one is not kept: enough are, and came before it.
     floor: Option<f64>,
 }
 
-/// The column that rows are ranked by.
+/// The rows that there are, and those that the limit leaves.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Count {
+    pub(crate) all: u64,
+    pub(crate) left: u64,
+}
+
+/// The most rows of an answer: of all its parts, those that the limit leaves, and of the largest
+/// part.
 #[derive(Clone, Copy, Debug)]
+pub(crate) struct Most {
+    pub(crate) all: u64,
+    pub(crate) left: u64,
+    pub(crate) part: u64,
+}
+
+/// The column that rows are ranked by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Key {
     Edges,
     Weight,
@@ -65,11 +90,73 @@ enum Key {
     Last,
 }
 
+/// How many rows are kept, and how many are held to find them: what a plan counts and a run holds.
+#[derive(Clone, Copy, Debug)]
+struct Kept {
+    /// The first of each part, by the ranking.
+    limit: usize,
+    /// The first of all, where the caller shows no others and no part gives more of them than its
+    /// limit: the rows of all the parts then compete at once.
+    alone: Option<usize>,
+    /// Whether they are the first that come, for no row ranks above another.
+    ties: bool,
+}
+
+impl Kept {
+    fn new(limit: usize, shown: Option<usize>, ties: bool) -> Self {
+        Self {
+            limit,
+            alone: shown.filter(|&shown| shown <= limit),
+            ties,
+        }
+    }
+
+    /// The rows that are kept of those that compete.
+    fn keep(self) -> usize {
+        self.alone.unwrap_or(self.limit)
+    }
+
+    /// The rows that compete, before the first are told from the rest: twice what is kept, so
+    /// that each row is looked at a few times at the most.
+    fn room(self) -> usize {
+        match self.ties {
+            true => self.keep(),
+            false => self.keep().saturating_mul(2).max(1024),
+        }
+    }
+
+    /// The most rows that compete, of an answer of at most these: none where they are all kept, or
+    /// are the first that come.
+    fn competing(self, most: Most) -> u64 {
+        let of = if self.alone.is_some() {
+            most.all
+        } else {
+            most.part
+        };
+        if self.ties || of <= widen(self.keep()) {
+            0
+        } else {
+            of.min(widen(self.room()))
+        }
+    }
+
+    /// The most rows that such an answer holds at once.
+    fn held(self, most: Most) -> u64 {
+        match self.alone {
+            Some(_) => most.all.min(widen(self.room())),
+            // The parts before the last one are cut to their limit.
+            None => {
+                let beyond = self.competing(most).saturating_sub(widen(self.limit));
+                most.left.saturating_add(beyond)
+            }
+        }
+    }
+}
+
 impl Ranking {
-    /// The rows held before the first are told from the rest: twice what is kept, so that each
-    /// row is looked at a few times at the most.
-    fn room(keep: usize) -> usize {
-        keep.saturating_mul(2).max(1024)
+    fn kept(&self) -> Kept {
+        let ties = self.alike && self.by == Key::Edges;
+        Kept::new(self.limit, self.shown, ties)
     }
 
     /// What `value` ranks by, the highest first (`Table::top`).
@@ -89,8 +176,10 @@ impl Ranking {
 }
 
 impl EdgeRows {
-    /// No rows, with the columns `has`.
+    /// No rows, with the columns `has`, of which the highest weight comes first, and without one
+    /// the most edges.
     pub(crate) fn empty(memory: &Memory, has: Has) -> Self {
+        let by = if has.weight { Key::Weight } else { Key::Edges };
         Self {
             source: SegVec::new(memory, ROWS),
             target: SegVec::new(memory, ROWS),
@@ -100,53 +189,65 @@ impl EdgeRows {
             last: has.time.then(|| SegVec::new(memory, ROWS)),
             truncated: None,
             nulls: false,
-            ranking: None,
+            ranking: Ranking {
+                by,
+                lowest: false,
+                alike: false,
+                limit: usize::MAX,
+                shown: None,
+                from: 0,
+                part: 0,
+                before: Count::default(),
+                floor: None,
+            },
             memory: memory.clone(),
         }
     }
 
-    /// The same, which keeps the `shown` rows alone, in that order.
+    /// The same, in the order of `shown`, and with the rows alone that its caller shows.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for a column that they do not have.
     pub fn showing(self, shown: Shown) -> Result<Self, Error> {
         let by = match shown.by.column() {
-            "edges" => Some(Key::Edges),
+            EDGES => Some(Key::Edges),
             "weight" => self.weight.is_some().then_some(Key::Weight),
             "first" => self.first.is_some().then_some(Key::First),
             "last" => self.last.is_some().then_some(Key::Last),
             _ => None,
         };
         Ok(Self {
-            ranking: Some(Ranking {
+            ranking: Ranking {
                 by: by.ok_or(Error::Invalid("rows by a column that they do not have"))?,
                 lowest: matches!(shown.by, First::Lowest(_)),
-                keep: shown.rows,
-                found: 0,
-                floor: None,
-            }),
+                shown: shown.rows,
+                ..self.ranking
+            },
             ..self
         })
     }
 
-    /// What the rows of an answer of at most `rows` rows hold, of which its caller shows the
-    /// `shown` ones.
-    pub(crate) fn holder(rows: u64, shown: Option<Shown>) -> Holder {
-        let bytes = match shown {
-            None => {
-                // A bit of each column, in words.
-                let validity = COLUMNS * 8 * rows.div_ceil(64);
-                rows.saturating_mul(ROW_BYTES).saturating_add(validity)
-            }
-            Some(Shown { rows: keep, .. }) => {
-                let held = rows.min(widen(Ranking::room(keep)));
-                // The numbers of the rows held, and a second copy of a column of those kept.
-                held.saturating_mul(ROW_BYTES + 4)
-                    .saturating_add(8 * rows.min(widen(keep)))
-            }
+    /// What the rows of an answer of at most `most` hold, `limit` of each part, of which the caller
+    /// shows the `shown` ones; `alike` as [`begin`](Self::begin) has it.
+    pub(crate) fn holders(
+        most: Most,
+        (limit, alike): (u64, bool),
+        shown: Option<Shown>,
+    ) -> impl Iterator<Item = Holder> {
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let ties = alike && shown.is_some_and(|shown| shown.by.column() == EDGES);
+        let kept = Kept::new(limit, shown.and_then(|shown| shown.rows), ties);
+        let (held, competing) = (kept.held(most), kept.competing(most));
+        // A bit of each column, in words; those that are shown alone have none without a value.
+        let validity = match kept.alone {
+            None => COLUMNS * 8 * held.div_ceil(64),
+            Some(_) => 0,
         };
-        Holder::upper("rows", Bytes::fixed(bytes))
+        let rows = held.saturating_mul(ROW_BYTES).saturating_add(validity);
+        let order = (competing > 0)
+            .then(|| Holder::upper("order of the rows", Bytes::fixed(8 * competing)));
+        std::iter::once(Holder::upper(operation::ROWS, Bytes::fixed(rows))).chain(order)
     }
 
     pub(crate) fn has(&self) -> Has {
@@ -156,16 +257,20 @@ impl EdgeRows {
         }
     }
 
-    /// Empties the rows, and makes room for the answer of at most `rows`; the memory is kept.
-    pub(crate) fn begin(&mut self, rows: u64) -> Result<(), Error> {
-        let rows = usize::try_from(rows).unwrap_or(usize::MAX);
-        let room = match &mut self.ranking {
-            Some(ranking) => {
-                (ranking.found, ranking.floor) = (0, None);
-                rows.min(Ranking::room(ranking.keep))
-            }
-            None => rows,
+    /// Empties the rows, and makes room for an answer of at most `most`, `limit` of each part;
+    /// `alike` where each row has one edge. The memory is kept.
+    pub(crate) fn begin(&mut self, most: Most, limit: usize, alike: bool) -> Result<(), Error> {
+        self.ranking = Ranking {
+            alike,
+            limit,
+            from: 0,
+            part: 0,
+            before: Count::default(),
+            floor: None,
+            ..self.ranking
         };
+        let room = self.ranking.kept().held(most);
+        let room = usize::try_from(room).unwrap_or(usize::MAX);
         empty(&mut self.source, room)?;
         empty(&mut self.target, room)?;
         empty(&mut self.edges, room)?;
@@ -192,21 +297,33 @@ impl EdgeRows {
         self.source.is_empty()
     }
 
-    /// The rows that there were, also those that a ranking did not keep.
-    pub(crate) fn found(&self) -> u64 {
-        self.ranking.map_or(widen(self.len()), |r| r.found)
+    /// The entries of the lists of this part that are still looked at for its rows: all, or where
+    /// none ranks above another as many as are kept, which are the first.
+    pub(crate) fn wanted(&self) -> usize {
+        let kept = self.ranking.kept();
+        match kept.ties {
+            true => kept.keep() - (self.len() - self.ranking.from),
+            false => usize::MAX,
+        }
+    }
+
+    /// This part has `rows` more, which were not looked at.
+    pub(crate) fn pass(&mut self, rows: u64) {
+        self.ranking.part += rows;
     }
 
     pub(crate) fn push(&mut self, source: u32, target: u32, v: Value) -> Result<(), Error> {
-        if let Some(ranking) = &mut self.ranking {
-            ranking.found += 1;
-            let key = ranking.key(&v);
-            if ranking.floor.is_some_and(|f| key.total_cmp(&f).is_le()) {
+        self.ranking.part += 1;
+        let Ranking { from, floor, .. } = self.ranking;
+        if floor.is_some_and(|f| self.ranking.key(&v).total_cmp(&f).is_le()) {
+            return Ok(());
+        }
+        let kept = self.ranking.kept();
+        if self.len() - from == kept.room() {
+            if kept.ties {
                 return Ok(());
             }
-            if self.source.len() == Ranking::room(ranking.keep) {
-                self.select()?;
-            }
+            self.select()?;
         }
         self.source.try_push(source)?;
         self.target.try_push(target)?;
@@ -221,14 +338,38 @@ impl EdgeRows {
         Ok(())
     }
 
-    /// A row without a value. A ranking leaves it out, as every ranking does.
+    /// A row without a value, a part of its own; the first ones by a ranking have none.
     pub(crate) fn push_null(&mut self) -> Result<(), Error> {
-        if let Some(ranking) = &mut self.ranking {
-            ranking.found += 1;
-            return Ok(());
+        if self.ranking.kept().alone.is_some() {
+            self.ranking.part += 1;
+        } else {
+            self.nulls = true;
+            self.push(0, 0, Value::default())?;
         }
-        self.nulls = true;
-        self.push(0, 0, Value::default())
+        self.end_part().map(drop)
+    }
+
+    /// The part ends, whose limit is its own; returns whether it had more rows than that.
+    pub(crate) fn end_part(&mut self) -> Result<bool, Error> {
+        let alone = self.ranking.kept().alone.is_some();
+        if !alone {
+            self.select()?;
+        }
+        let (all, limit) = (self.ranking.part, widen(self.ranking.limit));
+        let before = &mut self.ranking.before;
+        before.all += all;
+        before.left += all.min(limit);
+        self.ranking.part = 0;
+        if !alone {
+            (self.ranking.from, self.ranking.floor) = (self.len(), None);
+        }
+        Ok(all > limit)
+    }
+
+    /// The rows are complete: how many there are, and how many the limit leaves.
+    pub(crate) fn finish(&mut self) -> Result<Count, Error> {
+        self.select()?;
+        Ok(self.ranking.before)
     }
 
     /// The value of row `i`.
@@ -241,65 +382,37 @@ impl EdgeRows {
         }
     }
 
-    /// The numbers of the first rows by the ranking, the first one first, a tie in the order
-    /// of the rows; and the key of the last of them.
-    fn best(&self, ranking: &Ranking) -> Result<(SegVec<u32>, Option<f64>), Error> {
-        let key = |row: u32| ranking.key(&self.value(usize_of(row)));
+    /// Keeps the first of the rows that compete, in the order that they came: where they are no
+    /// more than those, all.
+    fn select(&mut self) -> Result<(), Error> {
+        let (from, keep) = (self.ranking.from, self.ranking.kept().keep());
+        if self.len() - from <= keep {
+            return Ok(());
+        }
+        let key = |row: usize| self.ranking.key(&self.value(row));
+        // A tie is for the row that came first.
+        let order = |a: &usize, b: &usize| key(*b).total_cmp(&key(*a)).then(a.cmp(b));
         let mut rows = SegVec::new(&self.memory, ROWS);
-        rows.try_reserve(self.len())?;
-        for row in 0..u32::try_from(self.len()).unwrap_or(u32::MAX) {
+        rows.try_reserve(self.len() - from)?;
+        for row in from..self.len() {
             rows.try_push(row)?;
         }
-        let order = |a: &u32, b: &u32| key(*b).total_cmp(&key(*a)).then(a.cmp(b));
-        if ranking.keep < rows.len() {
-            one_segment_mut(&mut rows)?.select_nth_unstable_by(ranking.keep, order);
-            rows.truncate(ranking.keep);
-        }
         let first = one_segment_mut(&mut rows)?;
-        first.sort_unstable_by(order);
-        let last = first.last().map(|&row| key(row));
-        Ok((rows, last))
-    }
-
-    /// Keeps the first rows alone, in the order that they came, which breaks the later ties.
-    fn select(&mut self) -> Result<(), Error> {
-        let Some(ranking) = self.ranking else {
-            return Ok(());
-        };
-        let (mut rows, last) = self.best(&ranking)?;
-        one_segment_mut(&mut rows)?.sort_unstable();
-        let rows = &rows;
-        keep(&mut self.source, rows);
-        keep(&mut self.target, rows);
-        keep(&mut self.edges, rows);
+        // As a caller that shows none asks for one row, there is a last one to keep.
+        let (_, &mut last, _) = first.select_nth_unstable_by(keep.saturating_sub(1), order);
+        let floor = Some(key(last));
+        first[..keep].sort_unstable();
+        rows.truncate(keep);
+        self.ranking.floor = floor;
+        let rows = (from, &rows);
+        keep_rows(&mut self.source, rows);
+        keep_rows(&mut self.target, rows);
+        keep_rows(&mut self.edges, rows);
         if let Some(c) = &mut self.weight {
-            keep(c, rows);
+            keep_rows(c, rows);
         }
         for c in [&mut self.first, &mut self.last].into_iter().flatten() {
-            keep(c, rows);
-        }
-        self.ranking = Some(Ranking {
-            floor: last,
-            ..ranking
-        });
-        Ok(())
-    }
-
-    /// Puts the rows kept in the order of the ranking.
-    pub(crate) fn finish(&mut self) -> Result<(), Error> {
-        let Some(ranking) = self.ranking else {
-            return Ok(());
-        };
-        let (rows, _) = self.best(&ranking)?;
-        let memory = &self.memory;
-        order(&mut self.source, &rows, memory)?;
-        order(&mut self.target, &rows, memory)?;
-        order(&mut self.edges, &rows, memory)?;
-        if let Some(c) = &mut self.weight {
-            order(c, &rows, memory)?;
-        }
-        for c in [&mut self.first, &mut self.last].into_iter().flatten() {
-            order(c, &rows, memory)?;
+            keep_rows(c, rows);
         }
         Ok(())
     }
@@ -311,17 +424,17 @@ impl EdgeRows {
         source: Option<&'static str>,
         target: &'static str,
     ) -> Result<Output, Error> {
-        let ranked = self.ranking.map(|r| r.found);
+        let ranked = self.ranking.kept().alone.map(|_| self.ranking.before.left);
         let mut columns = Vec::new();
         let nodes = |c: SegVec<u32>| Column::Node(NodeArray::from(c));
         columns.extend(source.map(|name| (name, nodes(self.source))));
         columns.push((target, nodes(self.target)));
-        columns.push(("edges", Column::U64(self.edges.into())));
+        columns.push((EDGES, Column::U64(self.edges.into())));
         columns.extend(self.weight.map(|c| ("weight", Column::F64(c.into()))));
         columns.extend(self.first.map(|c| ("first", Column::I64(c.into()))));
         columns.extend(self.last.map(|c| ("last", Column::I64(c.into()))));
         let mut valid = Vec::new();
-        let edges = columns.iter().find(|(name, _)| *name == "edges");
+        let edges = columns.iter().find(|(name, _)| *name == EDGES);
         if let (true, Some((_, Column::U64(edges)))) = (self.nulls, edges) {
             for (name, _) in &columns {
                 let nulls = (0..edges.len()).filter(|&row| edges[row] == 0);
@@ -342,25 +455,11 @@ fn empty<T: Copy>(column: &mut SegVec<T>, rows: usize) -> Result<(), Error> {
     Ok(column.try_reserve(rows)?)
 }
 
-/// Keeps the rows of `column` with these numbers alone, which rise.
-fn keep<T: Copy>(column: &mut SegVec<T>, rows: &SegVec<u32>) {
-    for (to, &from) in rows.iter().enumerate() {
-        column[to] = column[usize_of(from)];
+/// Keeps the rows of `column` before `from`, and of the others those with these numbers, which
+/// rise.
+fn keep_rows<T: Copy>(column: &mut SegVec<T>, (from, rows): (usize, &SegVec<usize>)) {
+    for (to, &row) in (from..).zip(rows.iter()) {
+        column[to] = column[row];
     }
-    column.truncate(rows.len());
-}
-
-/// Puts the rows of `column` with these numbers in their order.
-fn order<T: Copy>(
-    column: &mut SegVec<T>,
-    rows: &SegVec<u32>,
-    memory: &Memory,
-) -> Result<(), Error> {
-    let mut ordered = SegVec::new(memory, ROWS);
-    ordered.try_reserve(rows.len())?;
-    for &row in rows.iter() {
-        ordered.try_push(column[usize_of(row)])?;
-    }
-    *column = ordered;
-    Ok(())
+    column.truncate(from + rows.len());
 }

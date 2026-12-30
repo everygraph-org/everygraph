@@ -19,8 +19,9 @@ use crate::reading::Reading;
 /// Never: the engine's plan document is JSON.
 #[must_use]
 pub fn plan(plan: &Plan) -> Value {
-    let engine = serde_json::from_str(&plan.to_json()).expect("a plan document is JSON");
-    worded(engine, PythonCall::Call(plan.call()))
+    let engine: Value = serde_json::from_str(&plan.to_json()).expect("a plan document is JSON");
+    let opening = message::opening(engine["graph"]["path"].as_str());
+    worded(engine, PythonCall::of(plan.call(), &opening))
 }
 
 /// `doc` with the nodes `nodes` gives, by parameter, as the caller gave them, in place of
@@ -56,7 +57,7 @@ pub fn build(plan: &BuildPlan, site: &BuildSite<'_>, reading: &Reading, again: &
 pub fn worded(mut engine: Value, asked: PythonCall<'_>) -> Value {
     let regime = &engine["regime"];
     let ratio = regime["ratio"].as_f64().unwrap_or(0.0);
-    let build = matches!(asked, PythonCall::Written(_));
+    let build = engine["operation"] == "ingest";
     let reason = message::regime_because(&regime["because"], ratio, build);
     let read = message::read_because(&regime["read_mode_because"]);
     engine["regime"] = after(&engine["regime"], "name", "reason", reason.into());

@@ -15,7 +15,7 @@ use everygraph_format::container::Container;
 use everygraph_host::build::{Asked, unread};
 use everygraph_host::disks::check_file;
 use everygraph_host::message::{
-    self, Call, LastLine, Message, NoRoom, PythonCall, Shortfall, Warning, Way, Written,
+    self, Call, Counted, LastLine, Message, NoRoom, PythonCall, Shortfall, Warning, Way, Written,
 };
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
@@ -432,7 +432,7 @@ pub(crate) fn beyond_plan(
     operation: &str,
     limits: Limits,
     refused: &InsufficientBudget,
-    counted: Option<u64>,
+    counted: Option<Counted>,
     graph: &Path,
 ) -> Failure {
     let shortfall = Shortfall {

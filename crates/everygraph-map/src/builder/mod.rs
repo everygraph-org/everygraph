@@ -5,17 +5,19 @@
 //!
 //! The stages, each a function from what the ones before it made:
 //!
-//! 1. `frame`: the region table and the map order, from the tree.
-//! 2. `layers`: the values of each layer, with the statistics of every region.
-//! 3. `links`: the lists of the graph in map order, from one pass over them (two for a directed
+//! 1. `names`: the names of the nodes in their order, through the scratch space where they do not
+//!    fit the memory.
+//! 2. `frame`: the region table and the map order, from the tree.
+//! 3. `layers`: the values of each layer, with the statistics of every region.
+//! 4. `links`: the lists of the graph in map order, from one pass over them (two for a directed
 //!    graph), through a scratch space where they do not fit the memory; and `outer`: what joins
 //!    each region to those around it, from the same records.
-//! 4. `regions`: the matrix, the partners and the measures, from the tree's sibling graph and
+//! 5. `regions`: the matrix, the partners and the measures, from the tree's sibling graph and
 //!    the stored measures; then the main members.
-//! 5. `frame`: the discs and the places on the map, from the layout.
-//! 6. `shown` and `labels`: from which zoom each thing is drawn, and has its name; `given` has the
+//! 6. `frame`: the discs and the places on the map, from the layout.
+//! 7. `shown` and `labels`: from which zoom each thing is drawn, and has its name; `given` has the
 //!    names of regions that come from a column.
-//! 7. `tiles`: the tiles, zoom after zoom.
+//! 8. `tiles`: the tiles, zoom after zoom.
 //!
 //! [`Plan`] counts the memory, the scratch space and the passes before anything is held. The
 //! bytes of the map do not depend on it, nor on the threads.
@@ -27,6 +29,7 @@ mod given;
 mod labels;
 mod layers;
 mod links;
+mod names;
 mod outer;
 mod plan;
 mod regions;
@@ -53,7 +56,7 @@ use crate::egmap;
 use crate::egmap::members::{MOST, NONE};
 use crate::egmap::{
     EgmapError, Ends, Extent, KnownLayer, LayoutKind, Level, MapInfo, MapWriter, Measure, Metadata,
-    Origin, Source, Values, Weight,
+    NodeType, Origin, Source, Values, Weight,
 };
 use crate::layout::{self, StoredLayout};
 use amounts::Amounts;
@@ -101,6 +104,11 @@ pub struct Request<'a, S> {
     pub stored: bool,
     /// The names of the nodes.
     pub names: &'a Name<'a>,
+    /// The types of the nodes in the order of their ids: together they have all nodes. Empty for a
+    /// graph that has none.
+    pub types: &'a [NodeType],
+    /// Whether a reader of the map finds a node by its name ([`Plan::search`] is what it takes).
+    pub search: bool,
     /// The graph's name.
     pub name: &'a str,
     /// One line on what the map shows.
@@ -139,6 +147,8 @@ pub enum Asked {
     Measure(Counted),
     /// The layer of this place in [`Request::layers`].
     Layer(usize),
+    /// The types of the nodes.
+    Types,
 }
 
 /// Why a stored measure, or what a stage adds up, is not in the map.
@@ -288,6 +298,9 @@ pub fn build<S: ByteSource + Sync, K: ByteSink, T: ByteSink + Send>(
     let held = plan.layers.iter().map(layers::Known::held).sum();
     let held = memory.reserve("map layers", MemoryKind::Anonymous, held);
     let _held = held.map_err(MemoryError::from)?;
+    if plan.scratch > 0 && scratch.is_none() {
+        return Err(invalid("a plan with scratch space, and none is given"));
+    }
     let stored = Stored::open(request)?;
     let regions = Regions::read(&stored.tree, memory)?;
     let given = Given::find(request, &regions, memory)?;
@@ -305,8 +318,7 @@ pub fn build<S: ByteSource + Sync, K: ByteSink, T: ByteSink + Send>(
             layers: &layers,
             amounts: Amounts::open(request.file, request.lists, &known)?,
         };
-        let spare = scratch.as_deref_mut().filter(|_| plan.scratch > 0);
-        let Some(past) = build.write(sink, spare)? else {
+        let Some(past) = build.write(sink, scratch.as_deref_mut())? else {
             return Ok(left_out);
         };
         let what = match past {
@@ -338,7 +350,7 @@ impl<S: ByteSource + Sync> Build<'_, S> {
     fn write<K: ByteSink, T: ByteSink + Send>(
         &self,
         sink: &mut K,
-        scratch: Option<&mut T>,
+        mut scratch: Option<&mut T>,
     ) -> Result<Option<Past>, BuildError> {
         let (memory, regions) = (self.memory, self.regions);
         let nodes = regions.nodes[0] as usize;
@@ -349,6 +361,12 @@ impl<S: ByteSource + Sync> Build<'_, S> {
             summary: 0,
         };
         let mut writer = MapWriter::create(sink, memory, info)?;
+        if let Some(names) = &self.plan.names {
+            let (given, stop) = (self.request.names, self.request.stop);
+            let fit = self.plan.stages[plan::NAMES].part >= names.runs;
+            let spare = scratch.as_deref_mut().filter(|_| !fit);
+            names.write(given, stop, memory, &mut writer, spare)?;
+        }
         let past = |ends: &Sums| ends.iter().position(Option::is_none);
 
         let (order, inverse) = frame::order(&self.stored.tree, regions, memory)?;
@@ -400,6 +418,7 @@ impl<S: ByteSource + Sync> Build<'_, S> {
             (levels, undrawn),
             measures(&self.amounts.kinds, of_regions.into_iter().zip(of_nodes)),
             layers.collect::<Result<_, _>>()?,
+            self.plan.types,
         )?;
         writer.finish(&metadata)?;
         Ok(None)
@@ -427,10 +446,7 @@ impl<S: ByteSource + Sync> Build<'_, S> {
             workers: plan.workers,
             stop: request.stop,
         };
-        if plan.scratch > 0 && scratch.is_none() {
-            return Err(invalid("a plan with scratch space, and none is given"));
-        }
-        let mut scratch = scratch.map(Scratch::new);
+        let mut scratch = scratch.filter(|_| plan.ranges > 1).map(Scratch::new);
         let mut scratch = scratch.as_mut();
         let degrees = lists.lengths(memory)?;
         let (spare, most) = (scratch.as_deref_mut(), plan.stages[plan::LINKS].part);
@@ -543,6 +559,7 @@ fn metadata<S: ByteSource>(
     (levels, undrawn_nodes): (Vec<Level>, u64),
     measures: Vec<Measure>,
     layers: Vec<KnownLayer>,
+    types: bool,
 ) -> Result<Metadata, BuildError> {
     let named = |(place, layer)| (layers::name(place), egmap::Layer::Known(Box::new(layer)));
     Ok(Metadata {
@@ -574,6 +591,11 @@ fn metadata<S: ByteSource>(
         measures,
         levels,
         layers: layers.into_iter().enumerate().map(named).collect(),
+        node_types: if types {
+            request.types.to_owned()
+        } else {
+            Vec::new()
+        },
     })
 }
 

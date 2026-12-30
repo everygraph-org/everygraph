@@ -11,8 +11,9 @@
 //! map_bench measures --eg FILE.eg [--threads T] [--leaf L] [--fan-out F] [--sums A,B]
 //! map_bench map --eg FILE.eg --out FILE.egmap [--scratch FILE] [--threads T]
 //!     [--leaf L] [--fan-out F] [--source mmap|file|direct] [--budget-mib M | --budget B]
-//!     [--plan 1] [--counted events,pairs,A] [--names CHARACTERS|ids]
+//!     [--plan 1] [--counted events,pairs,A] [--names CHARACTERS|ids|hex] [--no-search 1]
 //! map_bench about|check --map FILE.egmap
+//! map_bench find --map FILE.egmap --texts A,B
 //! ```
 //!
 //! `encode` writes a graph file from a symmetric CSR directory (`offsets.u64`,
@@ -35,12 +36,13 @@
 //!
 //! `measures` stores what the map counts: the pairs, the events and the columns of `--sums`.
 //! `map` builds the map file of the stored tree, layout and measures, with the numbers of the
-//! nodes as their names, filled up to `--names` characters, or the text of their identifiers in
-//! the graph file, and prints one JSON line: as `layout`, and the seconds of each stage and the
-//! bytes that it read of the lists. `about`
-//! prints what is in a map file: the bytes of its arrays and its tiles, what the labels leave
+//! nodes as their names, filled up to `--names` characters, or their identifiers in the graph
+//! file, or addresses of 40 hexadecimal digits, and prints one JSON line: as `layout`, the seconds
+//! of each stage, the bytes that it read of the lists, and the peak of the stage of the names.
+//! `about` prints what is in a map file: the bytes of its arrays and its tiles, what the labels leave
 //! out, and which regions the rule of 9/10 (ADR 0043) does not draw. `check` runs the
-//! whole-file check.
+//! whole-file check. `find` looks each of `--texts` up, as a whole identifier and as the first
+//! letters of others, and prints the requests and the bytes of the open and of each step.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -540,6 +542,7 @@ struct Watched<'a, S> {
     source: &'a S,
     lists: Range<u64>,
     read: Arc<AtomicU64>,
+    requests: AtomicU64,
 }
 
 impl<S: ByteSource> ByteSource for Watched<'_, S> {
@@ -550,6 +553,7 @@ impl<S: ByteSource> ByteSource for Watched<'_, S> {
     fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<(), ReadError> {
         if self.lists.contains(&offset) {
             self.read.fetch_add(out.len() as u64, Ordering::Relaxed);
+            self.requests.fetch_add(1, Ordering::Relaxed);
         }
         self.source.read_at(offset, out)
     }
@@ -578,17 +582,20 @@ impl Run for Built {
                 source,
                 lists,
                 read,
+                requests: AtomicU64::new(0),
             },
         );
     }
 }
 
 /// The ledger of a build, with when each of its stages after the first began, at the first
-/// buffer that the stage alone has, and what was read of the lists until then.
+/// buffer that the stage alone has, and what was read of the lists until then. The first stage is
+/// that of the names, which has its peak apart.
 struct Staged {
     ledger: Budget,
     read: Arc<AtomicU64>,
-    began: Mutex<[Option<(Instant, u64)>; 5]>,
+    began: Mutex<[Option<(Instant, u64)>; 6]>,
+    names_peak: AtomicU64,
 }
 
 impl MemoryAccountant for Staged {
@@ -599,7 +606,8 @@ impl MemoryAccountant for Staged {
         bytes: u64,
     ) -> Result<(), InsufficientBudget> {
         let first = [
-            &["map events", "map degrees"][..],
+            &["map order"][..],
+            &["map events", "map degrees"],
             &["map matrix"],
             &["map discs"],
             &["map tile pairs"],
@@ -607,6 +615,10 @@ impl MemoryAccountant for Staged {
         ];
         if let Some(stage) = first.iter().position(|of| of.contains(&purpose)) {
             let mut began = self.began.lock().expect("no panic");
+            if stage == 0 && began[0].is_none() {
+                let peak = self.ledger.peak();
+                self.names_peak.store(peak, Ordering::Relaxed);
+            }
             began[stage].get_or_insert_with(|| self.now());
         }
         self.ledger.try_reserve(purpose, kind, bytes)
@@ -643,44 +655,63 @@ impl Staged {
     }
 }
 
-/// The texts that the nodes of a graph are identified by (`everygraph_ingest::ids`).
-struct Texts {
-    ends: Vec<u64>,
-    bytes: Vec<u8>,
+/// What the nodes of a graph are identified by (`docs/spec/eg-ids.md`).
+enum Texts {
+    Bytes { ends: Vec<u64>, bytes: Vec<u8> },
+    Numbers(Vec<u64>),
 }
 
 impl Texts {
-    /// Those in `file`, `None` where the identifiers are numbers.
-    fn of<S: ByteSource>(file: &Container<S>) -> Option<Self> {
+    /// Those in `file`.
+    ///
+    /// # Panics
+    ///
+    /// For identifiers that are neither texts nor numbers of a dense set.
+    fn of<S: ByteSource>(file: &Container<S>) -> Self {
         let read = |name: &str| {
             let section = file.section(name).ok()?;
             let mut bytes = vec![0; section.len() as usize];
             section.read_at(0, &mut bytes).expect("the identifiers");
             Some(bytes)
         };
-        let ends = read("ids.key_offsets")?;
-        let ends = ends.chunks_exact(8);
-        Some(Self {
-            ends: ends
+        let words = |bytes: Vec<u8>| -> Vec<u64> {
+            let words = bytes.chunks_exact(8);
+            words
                 .map(|c| u64::from_le_bytes(c.try_into().expect("8 bytes")))
-                .collect(),
-            bytes: read("ids.keys")?,
-        })
+                .collect()
+        };
+        if let Some(dense) = read("ids.dense") {
+            let words = words(dense);
+            let bits = (0..words.len() * 64).filter(|k| words[k / 64] >> (k % 64) & 1 == 1);
+            return Self::Numbers(bits.map(|k| k as u64).collect());
+        }
+        Self::Bytes {
+            ends: words(read("ids.key_offsets").expect("texts or a dense set")),
+            bytes: read("ids.keys").expect("the keys"),
+        }
     }
 
     fn of_node(&self, v: u32) -> std::borrow::Cow<'_, str> {
-        let [from, to] = [0, 1].map(|i| self.ends[v as usize + i] as usize);
-        String::from_utf8_lossy(&self.bytes[from..to])
+        match self {
+            Self::Numbers(keys) => keys[v as usize].to_string().into(),
+            Self::Bytes { ends, bytes } => {
+                let [from, to] = [0, 1].map(|i| ends[v as usize + i] as usize);
+                String::from_utf8_lossy(&bytes[from..to])
+            }
+        }
     }
 }
 
 fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
+    use std::fmt::Write as _;
+
     let threads = number(a, "threads", 1);
     let budget = number(a, "budget", number(a, "budget-mib", u64::MAX >> 20) << 20);
     let staged = Arc::new(Staged {
         ledger: Budget::new(budget).with_pages(everygraph_io::PAGES),
         read: Arc::clone(&source.read),
         began: Mutex::default(),
+        names_peak: AtomicU64::new(0),
     });
     let memory = Memory::from(Arc::clone(&staged));
     let file = Container::open(source).expect("a container");
@@ -688,11 +719,11 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let held = index.heap_bytes();
     let _held = memory.reserve("graph index", MemoryKind::Anonymous, held);
     let key = map::key(file.graph_identity().expect("an identity"), &options(a)).expect("a key");
-    let texts = Texts::of(&file).filter(|_| a.get("names").is_some_and(|names| names == "ids"));
-    let filled: usize = if texts.is_some() {
-        1
-    } else {
-        number(a, "names", 1)
+    let asked = a.get("names").map(String::as_str);
+    let texts = (asked == Some("ids")).then(|| Texts::of(&file));
+    let filled: usize = match asked {
+        Some("ids" | "hex") => 1,
+        _ => number(a, "names", 1),
     };
     // No path: a map says nothing of the machine that made it.
     let name = Path::new(&a["eg"]).file_stem().expect("a file");
@@ -709,11 +740,23 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
         names: &|v, out| {
             if let Some(texts) = &texts {
                 out.push_str(&texts.of_node(v));
-                return Ok(());
+            } else if asked == Some("hex") {
+                // 40 digits that nothing compresses, as an address has.
+                let mixed = |i: u64| {
+                    let z = (u64::from(v) * 3 + i + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                    let z = (z ^ z >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    let z = (z ^ z >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    z ^ z >> 31
+                };
+                let [a, b, c] = [mixed(0), mixed(1), mixed(2) >> 32];
+                write!(out, "0x{a:016x}{b:016x}{c:08x}").expect("a text");
+            } else {
+                write!(out, "{v:0filled$}").expect("a text");
             }
-            std::fmt::Write::write_fmt(out, format_args!("{v:0filled$}")).expect("a text");
             Ok(())
         },
+        types: &[],
+        search: !a.contains_key("no-search"),
         name: name.to_str().expect("a name in UTF-8"),
         description: "",
         attribution: "",
@@ -734,8 +777,9 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
         );
     }
     println!(
-        "{{\"peak\": {}, \"scratch\": {}, \"ranges\": {}, \"passes\": {}, \"tiles\": {}, \"plan_seconds\": {planned}}}",
+        "{{\"peak\": {}, \"search\": {}, \"scratch\": {}, \"ranges\": {}, \"passes\": {}, \"tiles\": {}, \"plan_seconds\": {planned}}}",
         plan.peak(),
+        plan.search,
         plan.scratch,
         plan.ranges,
         plan.passes,
@@ -764,9 +808,10 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let (seconds, read) = staged.stages(start, end);
     println!(
         "{{\"threads\": {threads}, \"seconds\": {}, \"stage_seconds\": {seconds:.2?}, \"index\": {held}, \"ledger_peak\": {ledger}, \
-         \"process_peak\": {process}, \"group_peak\": {}, \"scratch\": {}, \"left_out\": {}, \"lists_bytes\": {}, \
+         \"names_peak\": {}, \"process_peak\": {process}, \"group_peak\": {}, \"scratch\": {}, \"left_out\": {}, \"lists_bytes\": {}, \
          \"stage_lists_read\": {read:?}, \"storage_read\": {storage}, \"hash\": \"{:016x}\"}}",
         (end.0 - start.0).as_secs_f64(),
+        staged.names_peak.load(Ordering::Relaxed) - held,
         group_peak(),
         scratch.map_or(0, |s| s.len()),
         left.len(),
@@ -952,6 +997,47 @@ fn about_rule(map: &MapReader<FileSource>) {
     );
 }
 
+/// What each of `--texts` finds, one after the other in one search, as the requests of a reader
+/// and their bytes.
+fn find(a: &Args) {
+    let file = FileSource::open(&a["map"]).expect("the file");
+    let read = Arc::new(AtomicU64::new(0));
+    let watched = Watched {
+        lists: 0..file.len(),
+        source: &file,
+        read: Arc::clone(&read),
+        requests: AtomicU64::new(0),
+    };
+    let requests = &watched.requests;
+    let map = MapReader::open(&watched).expect("a map");
+    let taken = || {
+        (
+            requests.swap(0, Ordering::Relaxed),
+            read.swap(0, Ordering::Relaxed),
+        )
+    };
+    println!("{{\"open\": {:?}}}", taken());
+    let Some(mut search) = map.search() else {
+        return println!("{{\"search\": null}}");
+    };
+    println!("{{\"levels\": {}}}", search.levels());
+    for text in a["texts"].split(',') {
+        let exact = search.exact(text).expect("a search");
+        let of_exact = taken();
+        let begin = search.beginning(text).expect("a search");
+        let of_beginning = taken();
+        let first = search.names(begin.start..begin.end.min(begin.start + 5));
+        let first = first.expect("the names");
+        let first: Vec<_> = first.iter().map(|n| (&n.text, n.node)).collect();
+        println!(
+            "{{\"text\": \"{text}\", \"exact\": {exact:?}, \"of_exact\": {of_exact:?}, \"begin\": {}, \
+             \"of_beginning\": {of_beginning:?}, \"first\": {first:?}, \"of_first\": {:?}}}",
+            begin.end - begin.start,
+            taken(),
+        );
+    }
+}
+
 /// The whole-file check, and what it counts.
 fn check(a: &Args) {
     let map = MapReader::open(FileSource::open(&a["map"]).expect("the file")).expect("a map");
@@ -984,10 +1070,11 @@ fn main() -> ExitCode {
         "measures" => par::with_threads(threads, || measures(&a)).expect("a pool"),
         "map" => run::<Built>(&a),
         "about" => about_map(&a),
+        "find" => find(&a),
         "check" => par::with_threads(threads, || check(&a)).expect("a pool"),
         _ => {
             eprintln!(
-                "usage: map_bench encode|tree|layout|measures|map|about|check ... (see the source)"
+                "usage: map_bench encode|tree|layout|measures|map|about|find|check ... (see the source)"
             );
             return ExitCode::from(2);
         }

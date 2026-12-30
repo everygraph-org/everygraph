@@ -259,6 +259,19 @@ struct Directory {
     last: u64,
 }
 
+/// The next of the integers of 7 bits a byte that are in `bytes`; `None` at their end.
+pub(crate) fn next_int(bytes: &mut impl Iterator<Item = u8>) -> Option<u64> {
+    let (mut value, mut shift) = (0, 0);
+    loop {
+        let byte = bytes.next()?;
+        value |= u64::from(byte & 0x7F) << shift;
+        shift += 7;
+        if byte < 0x80 {
+            return Some(value);
+        }
+    }
+}
+
 /// The bits of the bytes of a segment of it: 1 MiB.
 const DIRECTORY_BITS: u32 = 20;
 
@@ -289,18 +302,8 @@ impl Directory {
     }
 
     fn entries(&self) -> impl Iterator<Item = Entry> + '_ {
-        let mut bytes = self.bytes.iter();
-        let mut next = move || {
-            let (mut value, mut shift) = (0, 0);
-            loop {
-                let byte = *bytes.next()?;
-                value |= u64::from(byte & 0x7F) << shift;
-                shift += 7;
-                if byte < 0x80 {
-                    return Some(value);
-                }
-            }
-        };
+        let mut bytes = self.bytes.iter().copied();
+        let mut next = move || next_int(&mut bytes);
         let (mut id, mut offset) = (0, 0);
         std::iter::from_fn(move || {
             id += next()?;
@@ -496,12 +499,17 @@ impl<K: ByteSink> MapWriter<K> {
     ///
     /// [`EgmapError::Invalid`] if no array is open; [`EgmapError::Write`] from the sink.
     pub fn end_array(&mut self) -> Result<(), EgmapError> {
-        let section = self.attempt(Self::end)?;
-        self.sections.push(section);
-        Ok(())
+        self.end_pages().map(drop)
     }
 
-    fn end(&mut self) -> Result<Section, EgmapError> {
+    /// The same, and gives where each of its chunks starts from the first, and where the last ends.
+    pub(crate) fn end_pages(&mut self) -> Result<SegVec<u64>, EgmapError> {
+        let (section, index) = self.attempt(Self::end)?;
+        self.sections.push(section);
+        Ok(index)
+    }
+
+    fn end(&mut self) -> Result<(Section, SegVec<u64>), EgmapError> {
         let mut open = self
             .open
             .take()
@@ -511,13 +519,13 @@ impl<K: ByteSink> MapWriter<K> {
     }
 
     /// Writes the chunk index of an array whose chunks end here.
-    fn index(&mut self, packing: Packing) -> Result<Section, EgmapError> {
+    fn index(&mut self, packing: Packing) -> Result<(Section, SegVec<u64>), EgmapError> {
         for part in packing.index.segments() {
             put(&mut self.sink, &mut self.at)(&sections::index_bytes(part))?;
         }
         let mut section = packing.section;
         section.len = self.at - section.offset;
-        Ok(section)
+        Ok((section, packing.index))
     }
 
     /// Adds `spooled`, whose chunks are in `scratch`: the bytes of an array written here.
@@ -531,7 +539,7 @@ impl<K: ByteSink> MapWriter<K> {
         mut spooled: Spooled,
         scratch: &mut S,
     ) -> Result<(), EgmapError> {
-        let section = self.attempt(|w| {
+        let (section, _) = self.attempt(|w| {
             w.free(
                 &spooled.packing.section.name,
                 spooled.packing.section.element,
@@ -592,7 +600,7 @@ impl<K: ByteSink> MapWriter<K> {
                 open.buffer
                     .try_extend_from_slice(&sections::encode_entries(own))?;
             }
-            head.push(self.end()?);
+            head.push(self.end()?.0);
         }
         head.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(head)

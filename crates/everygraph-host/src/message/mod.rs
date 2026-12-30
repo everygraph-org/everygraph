@@ -19,8 +19,8 @@ mod warning;
 pub(crate) use disk::will_not_keep;
 pub use disk::{Estimate, NoRoom, Places, Shortage, Written, disk_full};
 pub use engine::{
-    PlainCopy, PythonCall, Refused, because, call_error, cannot, refusal, refused,
-    refused_document, refused_read, threads_note, unsupported,
+    PlainCopy, PythonCall, Refused, because, call_error, cannot, opening, refusal, refused,
+    refused_call, refused_document, refused_read, threads_note, unsupported,
 };
 pub(crate) use input::if_last_has_no_name;
 pub use input::{
@@ -30,10 +30,10 @@ pub use input::{
     two_names_in_file, unkept, unknown_in_file, unknown_node, unreadable,
 };
 pub use memory::{
-    Shortfall, budget, budget_above_machine, memory_note, not_given, overrun, process,
+    Counted, Shortfall, budget, budget_above_machine, memory_note, not_given, overrun, process,
 };
 pub(crate) use plan::{read_because, regime_because, work};
-pub use query::{Kept, cut_at, cut_short, truncated, unknown_nodes};
+pub use query::{cut_at, cut_short, truncated, unknown_nodes};
 pub(crate) use warning::read_again;
 pub use warning::{AtCounts, Warning, of_plan};
 

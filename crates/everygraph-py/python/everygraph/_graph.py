@@ -629,11 +629,6 @@ class Graph(Operations):
         """The graph as messages name it: its file's name, or `this graph`."""
         return self.file.name if self.file else "this graph"
 
-    def _calling(self, operation: str, tell: Callable[[dict[str, Any]], None] | None = None,
-                 ) -> contextlib.AbstractContextManager[None]:
-        """What a call of the extension for `operation` runs in."""
-        return _errors.translated(operation, f"g.{operation}()", self._where(), path=self._path(), tell=tell)
-
     def _path(self) -> str | None:
         return str(self.file) if self.file else None
 
@@ -733,7 +728,8 @@ class Graph(Operations):
         _process()
         memory = self._pick(None, self._memory, "EVERYGRAPH_MEMORY", _parse_size)
         began = _clock()
-        with self._calling(name):
+        path = self._path()
+        with _errors.translated(name, _errors.opening(path), self._where(), path=path):
             table, info = self._native.query(name, {p: native for p, (_, native) in given.items()}, memory)
         took = _clock() - began
         if op["domain"] == "one":
@@ -769,7 +765,7 @@ class Graph(Operations):
         where = self._where()
         unchanged = f"nothing: {where} is unchanged" if self.file else "nothing: the graph is unchanged"
         began = _clock()
-        with (self._calling(operation, events.error),
+        with (_errors.translated(operation, f"g.{operation}()", where, path=self._path(), tell=events.error),
               _stopping(events, f"g.{operation}(…), the same call again", unchanged, f"{operation} kept in {where}")):
             table, info = native(settings, events)
         took = _clock() - began

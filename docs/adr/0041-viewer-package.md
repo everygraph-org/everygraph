@@ -79,9 +79,10 @@ Every sentence that the viewer shows is in `words.ts`, which any module may impo
 
 ### 6. From the file to the screen
 
-**The source** answers two questions, `tile(z, x, y)` and `values(array, from, to)`, each with a
-signal that cancels it. The static file answers by HTTP ranges or from a `File`. A live engine
-(#74) is another source with the same questions.
+**The source** answers three questions, `tile(z, x, y)`, `values(array, from, to)` and, of a map
+that can be searched for its nodes, `find(text, most)`, each with a signal that cancels it. The
+static file answers by HTTP ranges or from a `File`. A live engine (#74) is another source with the
+same questions.
 
 - An answer must be the range asked, of the same file as the first one. A server without ranges
   and a file that changed are errors with names.

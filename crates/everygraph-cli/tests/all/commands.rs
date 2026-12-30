@@ -35,22 +35,22 @@ fn graph(group: &str, name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// Every row of `run NAME g.eg` as `identifier → values`, from its result document.
+/// Every row of `run NAME g.eg` as `identifier → values`, as `--out` writes them.
 fn rows(dir: &Path, args: &[&str]) -> BTreeMap<String, Vec<Value>> {
-    let mut all = vec!["run"];
-    all.extend_from_slice(args);
-    all.push("--json");
-    let out = run(dir, &all);
+    let written = ["--json", "--out", "rows.json", "--overwrite"];
+    let out = run(dir, &[&["run"], args, &written].concat());
     assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
     let doc = document(&out);
     schema::check("result", &doc).unwrap_or_else(|e| panic!("{e}: {doc}"));
-    doc["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| {
-            let r = r.as_array().unwrap();
-            (r[0].as_str().unwrap().to_owned(), r[1..].to_vec())
+    let mut columns: Vec<String> = serde_json::from_value(doc["columns"].clone()).unwrap();
+    // The first rows, which the document has, are ranked.
+    assert_eq!(columns.pop().as_deref(), Some("rank"));
+    let text = std::fs::read(dir.join("rows.json")).unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&text).unwrap();
+    rows.iter()
+        .map(|row| {
+            let values = columns[1..].iter().map(|name| row[name].clone()).collect();
+            (row["node"].as_str().unwrap().to_owned(), values)
         })
         .collect()
 }
@@ -128,8 +128,10 @@ fn whole_graph_results_equal_an_independent_computation() {
         assert_eq!(component[v], c, "{v}");
     }
     let out = document(&run(&dir, &["run", "components", "g.eg", "--json"]));
-    assert_eq!(out["columns"], serde_json::json!(["component", "nodes"]));
-    assert_eq!(out["rows"], serde_json::json!([[0, 4], [1, 3], [2, 1]]));
+    let columns = ["component", "nodes", "rank"];
+    assert_eq!(out["columns"], serde_json::json!(columns));
+    let groups = [[0, 4, 1], [1, 3, 2], [2, 1, 3]];
+    assert_eq!(out["rows"], serde_json::json!(groups));
     assert_eq!(out["rows_total"], 3);
     let core = first(rows(&dir, &["kcore", "g.eg"]));
     for (v, k) in [
@@ -264,9 +266,12 @@ fn a_pair_counts_its_edges_by_default_whatever_its_file_holds() {
         let got = got.as_f64().unwrap();
         assert!((got - want).abs() < 5e-5, "{got} against {want}");
     };
+    let of_a = |doc: &Value| {
+        let mut rows = doc["rows"].as_array().unwrap().iter();
+        rows.find(|row| row[0] == "a").unwrap()[1].clone()
+    };
     let summed = result(&["pagerank", "sum.eg"]);
-    assert_eq!(summed["rows"][0][0], "a");
-    close(&summed["rows"][0][1], 0.3808);
+    close(&of_a(&summed), 0.3808);
     assert_eq!(summed["rows"], result(&["pagerank", "events.eg"])["rows"]);
     let ring = result(&["communities", "ring.eg"]);
     close(&ring["summary"]["modularity"], 0.2245);
@@ -274,7 +279,7 @@ fn a_pair_counts_its_edges_by_default_whatever_its_file_holds() {
         assert_eq!(doc["meta"]["weight"], "edges");
     }
     let summed = result(&["pagerank", "sum.eg", "--no-weight"]);
-    close(&summed["rows"][0][1], 0.2568);
+    close(&of_a(&summed), 0.2568);
     let ring = result(&["communities", "ring.eg", "--no-weight"]);
     close(&ring["summary"]["modularity"], 0.1667);
     for doc in [&summed, &ring] {
@@ -301,7 +306,6 @@ fn results_do_not_depend_on_the_order_or_the_names_of_the_input() {
         let b = rows(&dir, &[name, "r.eg"]);
         for (v, values) in &a {
             let x = &b[&format!("x{v}")];
-            // The first value: a rank follows it, which ties may order differently.
             match name {
                 "pagerank" => {
                     let (p, q) = (values[0].as_f64().unwrap(), x[0].as_f64().unwrap());
@@ -2231,7 +2235,8 @@ fn a_weight_column_is_the_weight_until_no_weight() {
         serde_json::json!([["d", 14.0, 2, 1], ["c", 10.0, 3, 2], ["e", 9.0, 1, 3]])
     );
     let bare = result(&["degrees", "g.eg", "--no-weight"]);
-    assert_eq!(bare["columns"], serde_json::json!(["node", "degree"]));
+    let columns = serde_json::json!(["node", "degree", "rank"]);
+    assert_eq!(bare["columns"], columns);
 }
 
 /// A column whose values cannot weigh a pair is refused before any work, by its statistics,
@@ -2253,7 +2258,7 @@ fn a_column_that_cannot_weigh_a_pair_has_the_exit_status_of_an_invalid_input() {
             let out = ask(&[name, "g.eg"]);
             if (name, value) == ("degrees", "-3") {
                 let first = &document(&out)["rows"][0];
-                assert_eq!(first, &serde_json::json!(["a", 1.0, 1]));
+                assert_eq!(first, &serde_json::json!(["a", 1.0, 1, 1]));
                 continue;
             }
             assert_eq!(out.status.code(), Some(3), "{name} {value}");

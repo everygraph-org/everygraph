@@ -36,6 +36,7 @@ mod mapped;
 #[path = "support/mod.rs"]
 mod support;
 
+use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -378,17 +379,29 @@ fn middle(z: u32, own: u32) -> Tile {
 /// What a build may hold beside its ledger: small vectors of its control flow. An array of one
 /// byte a node, or a buffer of a thread, is more.
 const UNRESERVED: u64 = 16 << 10;
+/// What a plan may hold, most of it for the text of the metadata. The lengths of the names of one
+/// range of nodes on the heap, of each of the three ranges here, are more.
+const PLAN: u64 = 28 << 10;
 
-/// Without layers, with one of each kind and names of the regions, and with as many as the
-/// metadata has room for, of the kinds that take the most for a byte of their text. The map and
-/// the scratch space are vectors with their room made before.
+/// Without layers, with one of each kind and names of the regions, with as many as the metadata has
+/// room for, of the kinds that take the most for a byte of their text, and with long names of nodes,
+/// whose merge holds the most of the build. The map and the scratch space are vectors with their
+/// room made before. A plan, which has no ledger, holds as little for any number of names.
 fn a_build_holds_no_more_than_its_ledger() {
     let most = 2_000;
+    let long = |v: u32, out: &mut String| {
+        // The last name of a page and the first one of the next begin alike up to the last letter.
+        let place = v * 7_919 % 30_000;
+        let begins = place - u32::from(place > 0 && place.is_multiple_of(15));
+        let _ = write!(out, "{begins:05}{:z<1018}{}", "", place - begins);
+        Ok(())
+    };
     for (n, directed, which, layers) in [
         (20_000, false, &[1][..], &[][..]),
         (20_000, true, &[4, 1, 2], &["count", "word"]),
         (40_000, false, &[1], &["far"]),
         (300, false, &[1], &vec!["letter"; most]),
+        (30_000, false, &[1], &[]),
     ] {
         let rows = random(n, 10 * n, 11);
         // Leaves of two nodes, each with a sum of floats that are far apart.
@@ -422,6 +435,7 @@ fn a_build_holds_no_more_than_its_ledger() {
             let request = &Request {
                 layers: &layers,
                 label,
+                names: if n == 30_000 { &long } else { request.names },
                 ..*request
             };
             let mut sink = MemorySource::new(Vec::new());
@@ -441,7 +455,7 @@ fn a_build_holds_no_more_than_its_ledger() {
                 let plan = Plan::new(request, &memory, 1).unwrap();
                 [
                     (counting::live() - before) as u64,
-                    plan.stages[2].state - (size_of::<&()>() * layers.len()) as u64,
+                    plan.stages[3].state - (size_of::<&()>() * layers.len()) as u64,
                 ]
             };
             let ([heap, said], [none, bare]) = (held(request.layers), held(&[]));
@@ -454,6 +468,19 @@ fn a_build_holds_no_more_than_its_ledger() {
                 let plan = Plan::new(request, &memory, threads).unwrap();
                 let room = |bytes: u64| MemorySource::new(Vec::with_capacity(bytes as usize));
                 let (mut sink, mut scratch) = (room(bytes as u64), room(plan.scratch));
+                counting::scope_of_pool(NonZeroUsize::new(threads).unwrap(), || {
+                    let request = &Request {
+                        layers: &[],
+                        label: None,
+                        ..*request
+                    };
+                    let (plan, peak) = counting::peak_of(|| Plan::new(request, &memory, threads));
+                    assert!(plan.is_ok());
+                    assert!(
+                        peak <= PLAN,
+                        "{threads} threads: {peak} bytes for a plan of {n}"
+                    );
+                });
                 counting::scope_of_pool(NonZeroUsize::new(threads).unwrap(), || {
                     counting::start();
                     build(request, &memory, &plan, &mut sink, Some(&mut scratch)).unwrap();

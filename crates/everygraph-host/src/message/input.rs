@@ -2358,8 +2358,13 @@ pub fn busy() -> Message {
 /// An error of the engine that no other class describes.
 #[must_use]
 pub fn internal(what: &str) -> Message {
-    Message::new("EverygraphError", what).ways(vec![Way::phrase(
+    Message::new("EverygraphError", what).ways(vec![report()])
+}
+
+/// The way forward from a defect of ours.
+pub(super) fn report() -> Way {
+    Way::phrase(
         "report it at https://github.com/everygraph-org/everygraph/issues",
         "",
-    )])
+    )
 }

@@ -414,6 +414,8 @@ impl Mapped {
                 out.push_str(&name(v as usize));
                 Ok(())
             },
+            types: &[],
+            search: true,
             name: "a graph",
             description: "its map",
             attribution: "a test",

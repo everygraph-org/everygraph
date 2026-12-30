@@ -30,7 +30,8 @@ use everygraph_kernels::edge_map::{
     blocks,
 };
 use everygraph_kernels::operation::{
-    Access, Call, Counts, Holder, Holds, Lists, Needs, Pass, Representation, SUM, Stage, Times,
+    Access, Call, Counts, Holder, Holds, Lists, Needs, Pass, ROWS, Representation, SUM, Stage,
+    Times, Work,
 };
 
 use super::choose::Supplies;
@@ -289,7 +290,9 @@ impl Cost {
             access: every.map(|s| s.access).max().unwrap_or(Access::Scan),
             nodes: graph.nodes.into(),
             // A kept column, and the validity of a nullable one, is read into an array.
-            output: output.bytes(graph.nodes) + pages.most(2 * output.columns.len() as u64),
+            output: output.bytes(graph.nodes)
+                + rows_of_query(call, &work, counts)
+                + pages.most(2 * output.columns.len() as u64),
             room,
             // A run whose kernel reads only what its session kept reads no lists.
             data: if work.passes().next().is_none() && builds.is_empty() {
@@ -340,6 +343,14 @@ impl Cost {
     pub(super) fn kept(&self) -> impl Iterator<Item = &HeldRep> {
         self.held.iter().filter(|h| h.kept)
     }
+}
+
+/// The most bytes of the rows that the query `call` gives, of the `work` on lists of these
+/// `counts`: their number is known at its end. 0 for a kernel.
+fn rows_of_query(call: &Call, work: &Work, counts: &Counts) -> u64 {
+    let mut holders = work.holders().filter(|_| call.entry().is_query());
+    let rows = holders.find(|h| h.name == ROWS);
+    rows.and_then(|h| h.most(counts)).unwrap_or(0)
 }
 
 /// What the build of a representation costs, for a session to keep it.

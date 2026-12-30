@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use everygraph_core::hex;
 use serde::de::{
@@ -36,6 +36,8 @@ const RESERVED: &str = "$serde_json::";
 const MAX_DEPTH: u32 = 64;
 /// The most characters of the `<name>` of a measure or a layer.
 const MAX_NAME: usize = 12;
+/// The most bytes of the name of a type of node.
+const MAX_TYPE: usize = 255;
 /// The most bytes of a kind in the legend of a category, and of a region's name.
 pub(crate) const MAX_TEXT: usize = 1024;
 /// The most kinds of a category and bins of a layer of numbers.
@@ -62,6 +64,18 @@ pub struct Metadata {
     pub levels: Vec<Level>,
     /// The layers by the `<name>` of their arrays (§ 5.6).
     pub layers: BTreeMap<String, Layer>,
+    /// The types of the nodes, in the order of the ids of their nodes; none for a graph without.
+    pub node_types: Vec<NodeType>,
+}
+
+/// A type of node: its nodes have ids that follow one another, after those of the type before
+/// it (§ 2.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeType {
+    /// Its name.
+    pub name: String,
+    /// The nodes of the map that have it.
+    pub nodes: u64,
 }
 
 /// An object of a name that this version does not know, which a reader shows by its keys
@@ -509,6 +523,11 @@ impl Metadata {
         if !self.layers.is_empty() {
             o.insert(layers.into(), Value::Null);
         }
+        if !self.node_types.is_empty() {
+            let types = self.node_types.iter();
+            let types = types.map(|t| json!({"name": t.name, "nodes": t.nodes}));
+            o.insert("node_types".into(), types.collect::<Vec<_>>().into());
+        }
         // Another crate of a build can make `serde_json` keep the order of insertion: the
         // bytes of a map do not follow from what it is built with.
         o.sort_keys();
@@ -522,6 +541,27 @@ impl Metadata {
             }
         });
         text
+    }
+
+    /// The type of node `node`, in a map that says it.
+    #[must_use]
+    pub fn type_of(&self, node: u32) -> Option<&NodeType> {
+        let mut end = 0;
+        self.node_types.iter().find(|t| {
+            end += t.nodes;
+            u64::from(node) < end
+        })
+    }
+
+    /// The ids of the nodes of the type `name`, in a map that has it.
+    #[must_use]
+    pub fn nodes_of(&self, name: &str) -> Option<Range<u64>> {
+        let mut end = 0;
+        self.node_types.iter().find_map(|t| {
+            let first = end;
+            end += t.nodes;
+            (t.name == name).then_some(first..end)
+        })
     }
 
     /// The names that this version does not know, for the user (§ 2.2): each what it is
@@ -625,6 +665,11 @@ impl Metadata {
         if m.has("time")? {
             m.object("time")?;
         }
+        let node_types = match (m.has("node_types")?, summary) {
+            (false, _) => Vec::new(),
+            (true, false) => parse_types(&m, info.nodes)?,
+            (true, true) => return Err(m.bad("node_types", "a key of a summary map")),
+        };
         Ok(Self {
             name: m.text("name")?,
             description: m.text("description")?,
@@ -640,6 +685,7 @@ impl Metadata {
             measures,
             levels,
             layers,
+            node_types,
         })
     }
 }
@@ -1427,6 +1473,46 @@ fn parse_kinds(l: &At<'_>) -> Result<Vec<String>, EgmapError> {
         return Err(bad());
     }
     Ok(kinds)
+}
+
+/// The types of the nodes, whose counts add up to the `nodes` of the map.
+fn parse_types(m: &At<'_>, nodes: u64) -> Result<Vec<NodeType>, EgmapError> {
+    let blank = NodeType {
+        name: String::new(),
+        nodes: 0,
+    };
+    let types = m.list("node_types", blank, |text| {
+        let of = At::new("node_types", text)?;
+        Ok(NodeType {
+            name: of.text("name")?,
+            nodes: of.count("nodes")?,
+        })
+    })?;
+    if types.is_empty() {
+        return Err(m.bad("node_types", "one type or more"));
+    }
+    check_types(&types, nodes).map_err(|what| m.bad("node_types", what))?;
+    Ok(types)
+}
+
+/// Checks that `types` can be the types of the nodes of a map of `nodes` nodes: else, what they
+/// have to be.
+pub(crate) fn check_types(types: &[NodeType], nodes: u64) -> Result<(), &'static str> {
+    let (mut names, mut left) = (BTreeSet::new(), Some(nodes));
+    for NodeType { name, nodes } in types {
+        let apart = |c: char| c.is_control() || c == ':' || c == ',';
+        if !(1..=MAX_TYPE).contains(&name.len()) || name.contains(apart) {
+            return Err("names of types of nodes");
+        }
+        if !names.insert(name) {
+            return Err("types with a name each");
+        }
+        left = left.and_then(|left| left.checked_sub(*nodes));
+    }
+    match left {
+        Some(0) => Ok(()),
+        _ => Err("types that have the nodes of the map"),
+    }
 }
 
 /// Checks the rules of § 2.2 on `text` that a JSON parser does not have: no key twice in an

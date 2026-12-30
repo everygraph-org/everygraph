@@ -3,7 +3,8 @@
 //! Test maps built from the rules of `docs/spec/egmap.md` alone, as a builder must write
 //! them: a random tile that passes § 4.3 (here), what is drawn of a tree of regions and its
 //! labels ([`tree`], [`labels`]), whole maps with their arrays ([`map`]), the same files laid
-//! out byte by byte with what the writer refuses to write ([`raw`]), and the fixtures that
+//! out byte by byte with what the writer refuses to write ([`raw`]), the search of the nodes
+//! ([`search`]), and the fixtures that
 //! every reader opens or refuses ([`fixtures`], [`framing`]).
 
 #![allow(dead_code)]
@@ -14,6 +15,7 @@ pub mod hues;
 pub mod labels;
 pub mod map;
 pub mod raw;
+pub mod search;
 pub mod tree;
 
 use everygraph_core::MemorySource;

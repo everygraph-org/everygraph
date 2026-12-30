@@ -196,7 +196,7 @@ class Operations:
         Parameters:
             nodes: one node, or several: a column `node` then says whose neighbour each row is
             direction: the edges that are followed: those that leave the node, those that reach it, or both
-            limit: the most rows, of each node when there are several; at least 1
+            limit: the most rows of each node: those with the highest weight, or without one the most edges; at least 1
         """
 
     def khop(self, node: Node, *, k: int, direction: Literal["out", "in", "both"] = "out", limit: int = 100000, timeout: float = 10.0) -> Table:
@@ -214,7 +214,7 @@ class Operations:
             node: the node to start from
             k: the most hops
             direction: the edges that are followed: those that leave the node, those that reach it, or both
-            limit: the most rows; at least 1
+            limit: the most rows, the first ones; at least 1
             timeout: the most seconds that it takes; at least 0
         """
 
@@ -240,7 +240,7 @@ class Operations:
         Parameters:
             a: a node
             b: the other node
-            limit: the most rows; at least 1
+            limit: the most rows, the first ones; at least 1
         """
 
     def edges_between(self, a: Nodes, b: Nodes, *, limit: int = 100000) -> Table:
@@ -257,5 +257,5 @@ class Operations:
         Parameters:
             a: a node, or a set of nodes
             b: the other node, or the other set
-            limit: the most rows; at least 1
+            limit: the most rows: those with the highest weight, or without one the most edges; at least 1
         """

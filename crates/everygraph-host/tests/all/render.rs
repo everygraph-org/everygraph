@@ -17,7 +17,7 @@ use everygraph_engine::planner::{
     self, Before, Change, Fixed, Origin, Refusal, Request, StillNeeds, WayNote,
 };
 use everygraph_host::build::{Asked, AskedRun, prepare};
-use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
+use everygraph_host::message::{self, Call, Counted, LastLine, Shortfall, Way};
 use everygraph_host::reading::Reading;
 use everygraph_host::render::{Event, Input, MadeReport, NodeTable, Surface, left_out, render};
 #[cfg(unix)]
@@ -831,6 +831,10 @@ fn a_suggested_command_is_read_by_a_shell_as_it_was_meant() {
     std::env::set_current_dir(&dir).unwrap();
     let call = Call::default();
     let below = shortfall(Some(61_000_000_000), true);
+    let counted = Counted {
+        bytes: 1,
+        by_wrong_statistics: true,
+    };
     for file in [
         "web.eg",
         "my web.eg",
@@ -853,7 +857,7 @@ fn a_suggested_command_is_read_by_a_shell_as_it_was_meant() {
         };
         let made = render(&[Event::Made(&made)], Surface::Command, Style::PLAIN, 80);
         let (_, next) = made.split_once("next: ").unwrap();
-        let overrun = message::overrun(Surface::Command, &below, Some(1), Some(file), &call);
+        let overrun = message::overrun(Surface::Command, &below, Some(counted), Some(file), &call);
         let read = Asked {
             path: file.into(),
             out: Some(file.into()),
@@ -1480,6 +1484,10 @@ fn the_memory_note_is_said_only_when_the_graph_file_holds_the_rest() {
 /// compare: its refusal says the figure alone and does not blame the statistics.
 #[test]
 fn a_run_that_passes_its_plan_says_by_how_much() {
+    let counted = Counted {
+        bytes: 271_000_000,
+        by_wrong_statistics: true,
+    };
     let refused = |subject| Shortfall {
         subject,
         step: "kcore",
@@ -1493,7 +1501,7 @@ fn a_run_that_passes_its_plan_says_by_how_much() {
     let command = message::overrun(
         Surface::Command,
         &refused("kcore"),
-        Some(271_000_000),
+        Some(counted),
         Some("web.eg"),
         &Call::default(),
     );
@@ -1529,7 +1537,7 @@ Nothing was changed.
     let python = message::overrun(
         Surface::Python,
         &refused("kcore()"),
-        Some(271_000_000),
+        Some(counted),
         None,
         &Call("g.kcore()".to_owned()),
     );
@@ -1540,6 +1548,24 @@ Nothing was changed.
     );
     assert_eq!(python.ways.len(), 1);
     assert_eq!(python.ways[0].python, "g.kcore(memory=\"310MB\")");
+    // Where the statistics are right it does not blame them.
+    let ours = message::overrun(
+        Surface::Command,
+        &refused("kcore"),
+        Some(Counted {
+            by_wrong_statistics: false,
+            ..counted
+        }),
+        Some("web.eg"),
+        &Call::default(),
+    );
+    assert_eq!(
+        ours.why,
+        ["kcore needs at least 300 MB, more than its plan counted (271 MB). The budget is 300 MB."]
+    );
+    let ways: Vec<_> = ours.ways.iter().map(|way| way.command.as_str()).collect();
+    let report = "report it at https://github.com/everygraph-org/everygraph/issues";
+    assert_eq!(ways, ["--memory 310MB", report]);
     let unbounded = message::overrun(
         Surface::Command,
         &refused("kcore"),

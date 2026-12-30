@@ -30,6 +30,7 @@ mod metadata;
 pub(crate) mod names;
 mod pmtiles;
 mod read;
+pub(crate) mod search;
 mod sections;
 pub(crate) mod sums;
 pub(crate) mod tally;
@@ -45,12 +46,13 @@ use everygraph_core::{MemoryError, ReadError, WriteError};
 
 pub use metadata::{
     Amount, Extent, KnownLayer, Later, Layer, LayerType, LayoutKind, Level, Measure, MeasureKind,
-    Metadata, Origin, Source, Step, TimeUnit, Weight, Window, ZoomRule,
+    Metadata, NodeType, Origin, Source, Step, TimeUnit, Weight, Window, ZoomRule,
 };
-pub(crate) use metadata::{MAX_BINS, MAX_TEXT};
+pub(crate) use metadata::{MAX_BINS, MAX_TEXT, check_types};
 pub(crate) use pmtiles::OnCurve;
 pub use pmtiles::{tile_id, tile_of_id};
 pub use read::MapReader;
+pub use search::{NodeName, Search};
 pub(crate) use sections::TABLE_ENTRIES;
 pub use sections::{Element, Section, Values};
 pub use tile::{Node, Region, RegionKind, Tile};
@@ -62,7 +64,7 @@ pub use write::{MapInfo, MapWriter};
 /// carry (§ 8). Until the freeze the major version is 0 and the minor version is the number of
 /// the format: it goes up by one with each change after which a writer would not write the
 /// same map, and a reader reads its own number alone.
-const VERSION: [u16; 2] = [0, 3];
+const VERSION: [u16; 2] = [0, 4];
 
 /// Refuses every version but [`VERSION`], earlier or later.
 fn check_version(found: [u16; 2]) -> Result<(), EgmapError> {
