@@ -11,6 +11,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+everygraph-community = { path = "../everygraph-community" }
 everygraph-core = { path = "../everygraph-core", default-features = false }
 everygraph-engine = { path = "../everygraph-engine" }
 everygraph-format = { path = "../everygraph-format" }

@@ -501,6 +501,7 @@ dependencies = [
  "everygraph-io",
  "everygraph-kernels",
  "everygraph-map",
+ "everygraph-memtest",
  "everygraph-oracle",
  "flate2",
  "parquet",
@@ -597,6 +598,7 @@ dependencies = [
 name = "everygraph-host"
 version = "0.0.0"
 dependencies = [
+ "everygraph-community",
  "everygraph-core",
  "everygraph-engine",
  "everygraph-fixtures",

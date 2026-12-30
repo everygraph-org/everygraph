@@ -730,7 +730,7 @@ fn an_ingest_checks_its_graph_file_alone_and_with_its_scratch() {
     );
     assert!(
         flat(&said).contains("to go on. g.eg takes at least ")
-            && said.contains("\nKept reading, identifiers in "),
+            && flat(&said).contains(" Kept reading, identifiers in "),
         "{said}"
     );
     leave(disk, blocks(&cut["needs_bytes"]));
@@ -745,7 +745,7 @@ fn an_ingest_checks_its_graph_file_alone_and_with_its_scratch() {
         "{said}"
     );
     assert!(
-        said.contains("\nKept reading, identifiers in ") && !here.exists(),
+        flat(&said).contains(" Kept reading, identifiers in ") && !here.exists(),
         "{said}"
     );
     fs::remove_file(fill).unwrap();
@@ -812,7 +812,7 @@ fn an_ingest_checks_its_disk_again_once_it_has_its_plain_copy() {
     assert!(said.starts_with(guess), "{said}");
     assert!(
         flat(&said).contains("ingest still writes at least ")
-            && said.contains("\nKept the plain copy in "),
+            && flat(&said).contains(" Kept the plain copy in "),
         "{said}"
     );
     let needs = copied["needs_bytes"].as_u64().unwrap();

@@ -362,6 +362,8 @@ pub struct MadeReport {
     pub merged: u64,
     /// The graph file made, which the next line names.
     pub file: Option<String>,
+    /// The graph file whose map was made: the next line opens it.
+    pub map_of: Option<String>,
     /// The name of the graph's file that keeps the result too, said at the end of the line.
     pub kept_in: Option<String>,
     /// The command that reads what was made as the graph that it was made from, when one
@@ -678,12 +680,17 @@ fn plan_text(
     if !graph.is_null() {
         let _ = writeln!(
             out,
-            "{}{dot}{}{dot}{} nodes{dot}{} edges",
+            "{}{dot}{}{dot}{}{dot}{}",
             style.bold(&name),
             size(bytes(&graph["bytes"])),
-            count(bytes(&graph["nodes"])),
-            count(bytes(&graph["edges"]))
+            counted(bytes(&graph["nodes"]), "node", "nodes"),
+            counted(bytes(&graph["edges"]), "edge", "edges")
         );
+    }
+    let map = &doc["map"];
+    if let Some(groups) = map["groups"].as_str() {
+        let line = wrap_clauses("  groups    ", 12, &style.symbols(groups), width);
+        let _ = writeln!(out, "\n  {}{}", style.dim("groups"), &line[8..]);
     }
     if !long {
         return;
@@ -798,7 +805,11 @@ fn needs_text(out: &mut String, doc: &Value, style: Style) {
         (bytes(&estimate["value"]), if shown { "about " } else { "" })
     };
     let (peak, known) = of("peak_memory_bytes");
+    let phase = doc["map"]["planned"].as_str();
     let mut needs = format!("peak {known}{}", rough_size(peak));
+    if let Some(phase) = phase {
+        let _ = write!(needs, " for {phase}");
+    }
     let _ = match of("scratch_bytes") {
         (0, _) => write!(needs, "{dot}no scratch"),
         (scratch, known) => write!(needs, "{dot}{known}{} scratch", rough_size(scratch)),
@@ -815,6 +826,9 @@ fn needs_text(out: &mut String, doc: &Value, style: Style) {
     let _ = writeln!(out, "  {}     {needs}", style.dim("needs"));
     if build && doc["estimate"]["scratch_bytes"]["basis"] == "model" {
         let _ = writeln!(out, "            a guess until the input is decompressed");
+    }
+    if phase.is_some() {
+        out.push_str("            each later phase is checked when it starts\n");
     }
 }
 
@@ -937,11 +951,10 @@ fn error_text(
         }
     }
     text.push_str(&ways_text(WAYS_FORWARD, &ways, surface, style, width));
-    let left = match (left, surface) {
-        (LastLine::Written, _) => "Nothing was written.",
-        (LastLine::Changed, _) => "Nothing was changed.",
-        (LastLine::Kept(line), Surface::Command) => line,
-        (LastLine::Kept(line), Surface::Python) => &wrap("", 0, line, width),
+    let left = match left {
+        LastLine::Written => "Nothing was written.",
+        LastLine::Changed => "Nothing was changed.",
+        LastLine::Kept(line) => &wrap("", 0, line, width),
     };
     let _ = writeln!(text, "\n{left}");
     out.push_str(&style.symbols(&text));
@@ -1030,6 +1043,14 @@ fn warning_text(out: &mut String, w: &Warning, surface: Surface, style: Style, w
     }
 }
 
+/// The line that says how the map of `graph` is opened.
+pub(crate) fn opens(graph: &str, surface: Surface, style: Style) -> String {
+    match surface {
+        Surface::Command => format!("  open it:   {}", style.bold(&command("open", graph, &[]))),
+        Surface::Python => "  see it     m.show()".to_owned(),
+    }
+}
+
 /// What an operation made (G-11 to G-13).
 fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style, width: usize) {
     let dot = style.dot();
@@ -1057,9 +1078,8 @@ fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style
     }
     if let Some(file) = &made.file {
         let _ = match surface {
-            // `map` is the contract's hint; until the command exists, `info` is.
             Surface::Command => {
-                writeln!(out, "  next: {}", style.bold(&command("info", file, &[])))
+                writeln!(out, "  next: {}", style.bold(&command("map", file, &[])))
             }
             Surface::Python => writeln!(
                 out,
@@ -1067,6 +1087,9 @@ fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style
                 serde_json::to_string(file).unwrap_or_default()
             ),
         };
+    }
+    if let Some(graph) = &made.map_of {
+        let _ = writeln!(out, "{}", opens(graph, surface, style));
     }
     if let Some(command) = &made.read_again {
         let _ = writeln!(out, "  next: {}", style.bold(command));

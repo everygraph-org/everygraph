@@ -732,13 +732,12 @@ fn lighter(change: &Value, asked: PythonCall<'_>) -> (String, String) {
 /// left out. The `weight` of `docs/api-sketch.md` § 2.4 is spelled as each interface
 /// takes it: `--no-weight` and `weight=False` for pairs.
 fn instead(set: &Value, asked: PythonCall<'_>) -> (String, String) {
-    let PythonCall::Call(call) = asked else {
-        return (String::new(), String::new());
+    let flag = match asked {
+        PythonCall::Call(call) => call.entry().flag,
+        PythonCall::Written(_) => None,
     };
-    let flag = call.entry().flag;
     let set = set.as_object().cloned().unwrap_or_default();
-    let changed: Vec<&str> = set.keys().map(String::as_str).collect();
-    let mut given = python(call, &changed);
+    let mut given = Vec::new();
     let mut command = Vec::new();
     for (name, value) in &set {
         let option = name.replace('_', "-");
@@ -771,10 +770,15 @@ fn instead(set: &Value, asked: PythonCall<'_>) -> (String, String) {
         command.push(cli);
         given.extend(py);
     }
-    (
-        command.join(" "),
-        format!("g.{}({})", call.name(), given.join(", ")),
-    )
+    let python = match asked {
+        PythonCall::Written(_) => asked.with(&given),
+        PythonCall::Call(call) => {
+            let changed: Vec<&str> = set.keys().map(String::as_str).collect();
+            let arguments = [python(call, &changed), given].concat();
+            format!("g.{}({})", call.name(), arguments.join(", "))
+        }
+    };
+    (command.join(" "), python)
 }
 
 /// A number of a document, as Rust writes it: `0.000001`, not `1e-6`.

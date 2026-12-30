@@ -307,6 +307,7 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
 | `operation`, `parameters`, `call` | What was asked, with every default resolved; the call and the command that reproduce it. | — |
 | `input` | For an operation that reads a file: path, size, format, compression, rows. | headline |
 | `graph` | For an operation on a graph: path, size, nodes, edges, direction. Also `hints`: the counts that only a kept result gives, each with the result that it came from, else `null`: the nodes of the largest component and their share, and the levels of a breadth-first search (a search cut by `max_hops` gives none). | headline; `known` |
+| `map` | For `map`, what is of the map and of no phase: the phase that the rest of the document plans (`planned`), the phases that the file has (`kept`) and those `to_run`, whether the graph's file can keep them (`can_keep`), and the `weight` that a pair counts, with `groups`, its words. Where no phase to run has a plan, `planned` is `null` and the document has only `graph` and `map`: each later phase is checked when it starts. | `groups`; `needs` |
 | `detected` | What was understood from the input: of a text, whether its first line is a header, and how that is known (the caller, its words, a guess), and the warning `row-numbers` of § 6.2 (`header.note`); the kind of identifier; the decimal mark and the currency sign of the weight; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; the two types of node of the two columns, the two columns that give the types of each row, or whether two that may be are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `header`, `ids`, `edges`, `nodes`, `columns`, `numbers`, `comments` |
 | `machine` | Physical cores and hardware threads; memory installed and free, and a container limit if there is one; free disk. | `machine` |
 | `budget` | The memory budget and where it came from (the argument, the environment, the default); threads. | `budget`, `threads` |
@@ -1120,13 +1121,34 @@ this contract (plan, error, event, stop, file) and for the result document of
   "title": "Everygraph plan, version 1",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "schema", "operation", "parameters", "machine", "budget", "regime",
-    "holders", "phases", "estimate", "scratch", "output", "fits", "refusal"
+  "required": ["schema", "operation"],
+  "anyOf": [
+    {
+      "required": [
+        "parameters", "machine", "budget", "regime", "holders", "phases",
+        "estimate", "scratch", "output", "fits", "refusal"
+      ]
+    },
+    {"required": ["graph", "map"]}
   ],
   "properties": {
     "schema": {"const": 1},
     "operation": {"type": "string"},
+    "map": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "planned", "kept", "to_run", "can_keep", "weight", "groups"
+      ],
+      "properties": {
+        "planned": {"type": ["string", "null"]},
+        "kept": {"type": "array", "items": {"type": "string"}},
+        "to_run": {"type": "array", "items": {"type": "string"}},
+        "can_keep": {"type": "boolean"},
+        "weight": {"type": "string"},
+        "groups": {"type": "string"}
+      }
+    },
     "parameters": {"type": "object"},
     "given": {"type": "array", "items": {"type": "string"}},
     "forced": {
@@ -1906,7 +1928,7 @@ The `refusal` of § 3.5, inside a plan whose `fits` is `false`. It is the docume
 | `export`, `--out` | `writing` | rows | `212,418,907 rows` |
 | `compact` | `copying` | bytes | `9 sections` |
 | the first count of a view: `planned #1037` | `counting` | edges | `4,118,306 edges` |
-| `map`, `g.map()`: `planned #722`, #1033 | `communities` | passes over the edges | `31,960 · modularity 0.603`: the noun does not fit |
+| `map`; `g.map()`: `planned #1033` | `communities` | passes over the edges | `31,960 · modularity 0.603`: the noun does not fit |
 | | `hierarchy` | levels | `6 zoom levels` |
 | | `layout` | regions | (empty) |
 | | `tiles` | tiles | `1,204,118 tiles` |
@@ -1997,7 +2019,7 @@ When the last phase finishes, the result block follows after one empty line:
 
 ✓ transfers.eg · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges · 3 min 30 s
   dropped: 4,201 self-loops
-  next: everygraph info transfers.eg
+  next: everygraph map transfers.eg
 ```
 
 - **G-11** An operation that makes a file ends with the result block. Its first line is
@@ -2022,7 +2044,7 @@ When the last phase finishes, the result block follows after one empty line:
 ✓ transfers.eg · 8.4 GB · 212,418,907 nodes · 1,604,551,209 edges · 3 min 25 s
   dropped: 4,201 self-loops
   merged: 225,846,708 duplicates, summed into their pairs
-  next: everygraph info transfers.eg
+  next: everygraph map transfers.eg
 ```
 
 - **G-23** `left out:` follows the `✓` line of an `export` when the graph has something that
@@ -2055,11 +2077,11 @@ When the last phase finishes, the result block follows after one empty line:
   when an ingest without options does: `everygraph ingest FILE --undirected`, for the reader
   takes the columns `source,target` as a direction, with `--self-loops keep` and `--ids` where
   they are needed, and another `--out` when the graph exists already. A hint is a command that
-  runs: after an ingest it is `everygraph info NAME.eg`, until `map` exists (#722).
+  runs: after an ingest it is `everygraph map NAME.eg`.
 
-The result block of a map, `planned #722`. The working map holds every identifier, so the
-`share it:` hint is not the file but the command that writes a copy for sharing; it suggests
-regions and counts only (`docs/api-sketch.md` § 3.8):
+The result block of a map. The working map holds every identifier, so the `share it:` hint is
+not the file but the command that writes a copy for sharing; it suggests regions and counts
+only (`docs/api-sketch.md` § 3.8). That line comes with its option: `planned #75`.
 
 ```console
 ✓ transfers.egmap · 4.1 GB · 4 min 12 s
@@ -2107,7 +2129,7 @@ transfers.csv | 240 GB | ~1.83 B rows
 
 ok transfers.eg | 9.3 GB | 212,418,907 nodes | 1,830,397,917 edges | 3 min 30 s
   dropped: 4,201 self-loops
-  next: everygraph info transfers.eg
+  next: everygraph map transfers.eg
 ```
 
 - **G-14** A log keeps thousands separators in counts: it is read by people. What a program
@@ -2542,6 +2564,17 @@ The continued ingest of § 5.4, with `--json`:
     },
     "kept": {"type": "array", "items": {"type": "string"}},
     "elapsed_seconds": {"type": "number", "minimum": 0},
+    "map": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "description", "credit", "weight"],
+      "properties": {
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "credit": {"type": "string"},
+        "weight": {"type": ["string", "null"]}
+      }
+    },
     "run": {"type": "object"},
     "written": {
       "type": "object",
@@ -2575,13 +2608,14 @@ The continued ingest of § 5.4, with `--json`:
 
 | Key | What it is |
 |---|---|
-| `made.kind` | `graph` for a `.eg`; `file` for what `export` writes; `map` for a `.egmap`, with `reveal` when it was written for sharing, `planned #722` |
+| `made.kind` | `graph` for a `.eg`; `file` for what `export` writes; `map` for a `.egmap`, with `reveal` when it was written for sharing, planned #75 |
 | `kept` | The phases kept from an earlier run: empty when every phase ran, every phase for a graph that was up to date and only opened (§ 6.3). |
 | `written` | For `ingest`, as measured when each phase ran: the bytes that the build wrote in all, per stored edge, and for each phase that wrote, its bytes, its seconds and its write rate (null when no time was measured). |
 | `read` | For `ingest`, how the table was read: the names in its `header` or its `first_row`, and who said which it is (`header_from`: `caller`, `words`, `guess`; the three are `null` for Parquet); `directed`, and what said it; `note`, the warning `row-numbers` (§ 6.2), `null` where there is none. |
 | `weight` | For an `ingest` that built a graph with a weight, its `name`, `sum`, `min` and `max` (G-25), else `null`. |
 | `run` | For an `ingest` that built the graph, what was measured of this run, with the keys of a result's `meta.run`: `threads`, `peak_memory_bytes`, `untracked_peak_bytes`, `reserved_bytes`, `wall_ns`, `system` and `kernel_start`, each absent when it was not measured. |
 | `left_out` | For `export`, what the graph has and the file does not (G-23). |
+| `map` | For `map`, what the map says of itself: its `name`, `description` and `credit`, and the `weight` that a pair counted in its groups: `edges`, `pairs`, or the name of a column. |
 
 ---
 
@@ -2601,7 +2635,7 @@ The continued ingest of § 5.4, with `--json`:
 | `ingest`, `eg.read` of a file | `identifiers` (with `reading`), `building` | the job's scratch directory: the identifier dictionary, a digest of each block's identifiers, and the plain copy of a compressed input; the unfinished output as `NAME.eg.partial` beside its destination |
 | a whole-graph algorithm | none: it has one phase | the result is stored when the phase ends, or not at all |
 | `info`, `verify`, the queries on nodes | none | they write nothing |
-| `map`, `g.map()`: `planned #722` | `communities`, `hierarchy`, `layout` | the graph file, as kept results, when each phase finishes; `tiles` writes `NAME.egmap.partial`, removed if interrupted |
+| `map`; `g.map()`: `planned #1033` | `communities`, `hierarchy`, `layout` | the graph file, as kept results, when each phase finishes; `tiles` writes `NAME.egmap.partial`, removed if interrupted |
 
 What `reading` makes is the input of the identifier dictionary, which only the dictionary
 keeps: `reading` is kept together with `identifiers`, and a stop during `identifiers` keeps
@@ -2774,7 +2808,7 @@ Stopped at your request, during triangles.
   continue:  run the same command again
 ```
 
-A `map` that is stopped keeps its finished phases in the graph file: `planned #722`.
+A `map` that is stopped keeps its finished phases in the graph file.
 
 ```console
 Stopped at your request, during layout.
@@ -2855,7 +2889,7 @@ transfers.csv · 240 GB · ~1.83 B rows
 
 ✓ transfers.eg · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges · 1 min 11 s
   dropped: 4,201 self-loops
-  next: everygraph info transfers.eg
+  next: everygraph map transfers.eg
 ```
 
 When kept work cannot be used, the line says so instead (one line per case, in the order of
@@ -3029,7 +3063,7 @@ Nothing was changed.
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["phases", "path", "bytes"],
+          "required": ["phases", "path"],
           "properties": {
             "phases": {"type": "array", "items": {"type": "string"}},
             "path": {"type": "string"},
@@ -3786,7 +3820,7 @@ Plain sentences with no symbol, each fixed:
 | Nodes given to a call are not in the graph, and their rows are empty (Python) | `2 given not in the graph` (in the footer of the table) |
 | A copy without results | `✓ to-share.eg · 7.6 GB · the graph alone: 3 results left out · 38 s` |
 | The process peaked above its budget only by pages of the graph file | `the process peaked at 9.4 GB resident: the run held 3.9 GB, within its 4.0 GB budget; the rest are pages of lj.eg that the system can drop` (dim, on standard error, without `--json`). It is said only where it is known to be true: on Linux, not for a graph file held in memory, whose pages the system cannot drop, and not in Python, where the interpreter's memory is outside the ledger |
-| Serving the map: `planned #722` | `Serving on http://127.0.0.1:7461 (this computer only) — opening your browser.` then `Ctrl-C to stop.` (dim) |
+| Serving the map | `Serving on http://127.0.0.1:7461/9f86d081884c7d659a2feaa0c55ad015/`, `For this computer only, and who has this address. Opening your browser.`, then `Ctrl-C to stop.` (dim). The address has a secret, another one at each start: `design/preview/map.md` M11 |
 
 ### 6.4 Exit status
 

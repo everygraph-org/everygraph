@@ -10,6 +10,7 @@ mod disks;
 mod explain;
 mod graph;
 mod headers;
+mod phases;
 mod progress;
 mod render;
 mod serve;

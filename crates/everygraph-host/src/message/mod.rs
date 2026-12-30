@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 mod disk;
 mod engine;
 mod input;
+mod map;
 mod memory;
 mod plan;
 mod query;
@@ -28,6 +29,10 @@ pub use input::{
     no_format, no_node_type, no_order, nodes_of_text, not_converged, not_opened, one_text_column,
     output_exists, over_input, result_exists, several_in_file, several_nodes, tolerance,
     two_names_in_file, unkept, unknown_in_file, unknown_node, unreadable,
+};
+pub use map::{
+    map_halted, map_is_current, map_kept, map_not_read, more_than_a_line, no_map, no_map_there,
+    older_map, phases_unkept, serving,
 };
 pub use memory::{
     Counted, Shortfall, budget, budget_above_machine, memory_note, not_given, overrun, process,
