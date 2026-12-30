@@ -48,12 +48,17 @@ export class Known<V, K extends number | string = number> {
     if (entry !== undefined && !entry.isLoading) void this.#fill(id, entry);
   }
 
-  /** Leaves what nobody asked for since the last time. */
-  sweep(): void {
+  /** Leaves what nobody asked for since the last time, and says whether some of it was loading or had failed: no call comes for that. */
+  sweep(): boolean {
+    let isOther = false;
     for (const [id, entry] of this.#entries) {
-      if (!entry.isUsed) this.#leave(id, entry);
+      if (!entry.isUsed) {
+        isOther ||= entry.isLoading || entry.failure !== undefined;
+        this.#leave(id, entry);
+      }
       entry.isUsed = false;
     }
+    return isOther;
   }
 
   stop(): void {

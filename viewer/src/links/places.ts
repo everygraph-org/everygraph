@@ -120,8 +120,8 @@ export class Places implements LineLayer {
     return way;
   }
 
-  sweep(): void {
-    for (const known of this.#asides) known.sweep();
+  sweep(): boolean {
+    return this.#asides.map((known) => known.sweep()).includes(true);
   }
 
   protected get all(): readonly AnyKnown[] {
