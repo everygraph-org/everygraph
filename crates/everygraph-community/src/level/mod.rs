@@ -292,6 +292,11 @@ pub(crate) struct Ctx<'o> {
 }
 
 impl Ctx<'_> {
+    /// What a square costs: `γ·c` of "Objectives" ([`Worth`](crate::quality::Worth)).
+    pub(crate) fn unit(&self) -> f64 {
+        self.options.resolution * self.coefficient
+    }
+
     fn det(&self) -> bool {
         self.options.mode == Mode::Deterministic
     }
