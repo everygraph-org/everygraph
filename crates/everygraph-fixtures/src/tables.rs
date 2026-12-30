@@ -792,4 +792,12 @@ pub const TABLES: &[Table] = &[
         directed: false,
         edges: &[("10.0.0.1", "10.0.0.2", "", ""), ("10.0.0.2", "10.0.0.3", "", "")],
     },
+    Table {
+        name: "A person: a list in brackets after the two nodes, and a comma after it",
+        text: b"anna bruno (a, b), x\nbruno carla (a, b), x\n",
+        asked: &[],
+        ways: &[&["--separator", "space"]],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", "")],
+    },
 ];
