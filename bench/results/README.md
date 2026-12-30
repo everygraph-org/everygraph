@@ -40,7 +40,7 @@ them and made the tables, and the rows of the trials before.
 
 | File | What it holds |
 |---|---|
-| `20261230-check-` | The last check: `small` on 1 thread, `mid` on 4, `large` on 14. Variant `0` is what was the default, `1` the same with no limit on the levels, `c3` the default of now, `c2p.5` two iterations with prolongation |
+| `20261230-check-` | The last check: `small` on 1 thread, `mid` on 4, `large` on 14 and its last seeds on 8 (each row says it). Variant `0` is what was the default, `1` the same with no limit on the levels, `c3` the default of now, `c2p.5` two iterations with prolongation |
 | `20261230-networkit` | NetworKit's Leiden on com-orkut and europe-osm, seeds 1 to 7. The other references are in `quality/exploratory/` |
 | `20261230-one`, `20261230-forest` | The default of now and one iteration, by the program of #455 as it was merged; `forest` has `0` and `c3` beside them |
 

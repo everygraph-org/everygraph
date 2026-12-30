@@ -545,7 +545,7 @@ load. Rows: `bench/results/leiden-default/exploratory/`.
    of the best reference over its seeds; the default keeps the levels, which excludes
    prolongation; and a gap under 0.0002 on one family does not refuse a variant.
 5. The last check then ran four variants on seeds that nothing had used: 31 to 51, and 31 to 37 on
-   the five largest graphs. No setting was changed after it.
+   com-orkut and europe-osm. No setting was changed after it.
 
 **The last check.** Mean Q less that of the best reference, in units of 0.00001. **Bold:** below by
 more than the spread. ≠: an exact permutation test tells the two sets of seeds apart (p < 0.01).
@@ -557,17 +557,17 @@ half, with prolongation.
 | karate | social | leidenalg 0.41979 | 0.0 | **−38.7** | **−38.7** | 0 | 0 |
 | ego-facebook | social | NetworKit Leiden 0.83570 | 31.9 | **−74.5** ≠ | **−74.5** ≠ | −7.5 | −4.2 |
 | com-youtube | social | NetworKit Leiden 0.73126 | 283.0 | **−764.8** ≠ | **−764.8** ≠ | −6.1 | +48.5 |
-| com-livejournal | social | NetworKit Leiden 0.76705 | 538.3 | **−1658.0** ≠ | **−1658.0** ≠ | +99.6 | +220.7 |
+| com-livejournal | social | NetworKit Leiden 0.76705 | 538.3 | **−1573.7** ≠ | **−1573.7** ≠ | +151.5 | +224.5 |
 | com-orkut | social | NetworKit Leiden 0.68214 | 2156.6 | −815.6 | −815.6 | +1153.1 ≠ | +1228.7 ≠ |
 | web-google | web | NetworKit Leiden 0.97818 | 2.1 | **−62.9** ≠ | **−62.9** ≠ | −1.2 | **−2.7** ≠ |
 | roadnet-ca | road | NetworKit Leiden 0.99315 | 5.6 | **−84.7** ≠ | **−82.5** ≠ | +1.1 | −2.4 |
-| europe-osm | road | NetworKit Leiden 0.99903 | 0.1 | **−53.0** ≠ | **−9.3** ≠ | +0.4 ≠ | **−0.3** ≠ |
+| europe-osm | road | NetworKit Leiden 0.99903 | 0.1 | **−52.9** ≠ | **−9.2** ≠ | +0.4 ≠ | **−0.3** ≠ |
 | synth-bipartite-300x200 | bipartite | leidenalg 0.26480 | 1132.2 | **−1349.0** ≠ | **−1349.0** ≠ | +353.4 | +72.9 |
-| dblp-author-paper | bipartite | NetworKit Leiden 0.81769 | 111.2 | **−2867.5** ≠ | **−2859.5** ≠ | +319.0 ≠ | +462.4 ≠ |
+| dblp-author-paper | bipartite | NetworKit Leiden 0.81769 | 111.2 | **−2807.8** ≠ | **−2804.7** ≠ | +307.0 ≠ | +452.1 ≠ |
 | w-karate | weighted | GVE-Leiden 0.43120 | 0.0 | **−108.2** | **−108.2** | +45.6 | +101.2 |
 | wiki-clickstream | weighted | NetworKit Leiden 0.85233 | 58.3 | **−763.0** ≠ | **−763.0** ≠ | +37.2 ≠ | +45.2 ≠ |
 | soc-epinions1 | directed | NetworKit Leiden 0.45154 | 549.4 | **−730.4** ≠ | **−730.4** ≠ | −20.0 | −98.5 |
-| cit-patents | directed | igraph Leiden 0.83318 | 108.6 | **−2207.2** ≠ | **−2206.7** ≠ | +178.8 ≠ | +448.7 ≠ |
+| cit-patents | directed | igraph Leiden 0.83318 | 108.6 | **−2181.3** ≠ | **−2181.0** ≠ | +194.6 ≠ | +427.9 ≠ |
 | planted-20x100-80-8 | planted | igraph Leiden 0.28399 | 1212.8 | **−1982.9** ≠ | **−1982.9** ≠ | +294.5 | +3.4 |
 | lfr-0.2 | planted | igraph Leiden 0.77834 | 2.3 | **−14.5** ≠ | **−14.5** ≠ | **−3.6** ≠ | **−5.4** ≠ |
 | lfr-0.4 | planted | igraph Leiden 0.58089 | 8.8 | **−26.1** ≠ | **−26.1** ≠ | **−12.1** ≠ | **−10.7** ≠ |
@@ -588,24 +588,25 @@ half, with prolongation.
 **What it costs and gives.** Mean Q of the default and its standard deviation over the seeds, in
 units of 0.00001; then the default over what was the default, medians over the seeds, where "a →
 b" are the two values. The small graphs ran on 1 thread, com-youtube, web-google, roadnet-ca and
-wiki-clickstream on 4, the five largest on 14.
+wiki-clickstream on 4, the five largest on 14 up to seed 37 and on 8 after it (europe-osm: 14 up to
+seed 36).
 
 | Graph | Q | Its σ | Instructions | Time | Peak memory | Sweeps of level 0 | Levels | Communities | Of under 10 nodes |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
 | karate | 0.41979 | 0.0 | 2.72 | 1.42 | 1.12 | 4 → 6 | 3 → 3 | 4 → 4 | 2 → 2 |
 | ego-facebook | 0.83562 | 10.4 | 2.45 | 2.15 | 1.01 | 5 → 10 | 6 → 6 | 15 → 15 | 0 → 0 |
 | com-youtube | 0.73120 | 154.9 | 2.56 | 2.14 | 1.04 | 6 → 10 | 7 → 7 | 5,500 → 4,876 | 4,185 → 3,763 |
-| com-livejournal | 0.76805 | 237.1 | 2.32 | 2.28 | 1.01 | 6 → 13 | 8 → 7 | 1,325 → 1,506 | 529 → 676 |
+| com-livejournal | 0.76857 | 183.8 | 2.37 | 2.23 | 1.01 | 6 → 13 | 8 → 7 | 1,498 → 1,515 | 717 → 676 |
 | com-orkut | 0.69368 | 314.8 | 2.26 | 2.35 | 1.01 | 6 → 12 | 8 → 8 | 28 → 26 | 0 → 0 |
 | web-google | 0.97816 | 1.2 | 2.65 | 2.55 | 1.06 | 4 → 7 | 8 → 8 | 3,084 → 3,208 | 2,252 → 2,252 |
 | roadnet-ca | 0.99316 | 2.2 | 2.15 | 1.66 | 1.04 | 13 → 11 | 10 → 11 | 3,028 → 3,011 | 2,595 → 2,595 |
-| europe-osm | 0.99904 | 0.1 | 2.31 | 1.39 | 1.02 | 4 → 38 | 10 → 13 | 12,901 → 2,945 | 0 → 0 |
+| europe-osm | 0.99904 | 0.1 | 2.33 | 1.39 | 1.02 | 4 → 38 | 10 → 13 | 12,909 → 2,950 | 0 → 0 |
 | synth-bipartite-300x200 | 0.26833 | 378.9 | 2.29 | 1.97 | 1.04 | 8 → 15 | 6 → 6 | 10 → 10 | 0 → 0 |
-| dblp-author-paper | 0.82089 | 26.0 | 2.42 | 2.00 | 1.07 | 5 → 11 | 10 → 9 | 201,329 → 201,824 | 197,422 → 197,773 |
+| dblp-author-paper | 0.82076 | 31.7 | 2.42 | 2.33 | 1.07 | 5 → 11 | 10 → 9 | 201,333 → 204,001 | 197,421 → 199,860 |
 | w-karate | 0.43165 | 564.8 | 2.76 | 1.65 | 1.08 | 4 → 6 | 3 → 3 | 4 → 4 | 2 → 2 |
 | wiki-clickstream | 0.85270 | 29.4 | 2.33 | 2.10 | 1.01 | 5 → 10 | 9 → 8 | 4,371 → 4,448 | 4,286 → 4,342 |
 | soc-epinions1 | 0.45134 | 569.2 | 2.49 | 2.38 | 1.02 | 7 → 14 | 6 → 6 | 645 → 576 | 524 → 481 |
-| cit-patents | 0.83497 | 58.0 | 2.26 | 1.84 | 1.03 | 7 → 12 | 10 → 10 | 3,679 → 3,676 | 3,589 → 3,589 |
+| cit-patents | 0.83513 | 47.1 | 2.27 | 1.81 | 1.03 | 7 → 12 | 10 → 10 | 3,679 → 3,677 | 3,589 → 3,589 |
 | planted-20x100-80-8 | 0.28694 | 323.6 | 2.19 | 2.06 | 1.00 | 9 → 20 | 6 → 6 | 16 → 16 | 0 → 0 |
 | lfr-0.2 | 0.77830 | 2.8 | 2.55 | 2.48 | 1.00 | 4 → 6 | 5 → 5 | 125 → 125 | 0 → 0 |
 | lfr-0.4 | 0.58077 | 5.5 | 2.32 | 2.34 | 1.00 | 5 → 7 | 5 → 5 | 93 → 93 | 0 → 0 |
@@ -620,10 +621,10 @@ By family, the geometric mean over its graphs:
 
 | | Social | Web | Road | Bipartite | Weighted | Directed | Planted |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| Instructions | 2.46 | 2.65 | 2.23 | 2.35 | 2.53 | 2.38 | 2.28 |
-| Time (exploratory) | 2.04 | 2.55 | 1.52 | 1.99 | 1.86 | 2.09 | 2.16 |
+| Instructions | 2.47 | 2.65 | 2.24 | 2.35 | 2.53 | 2.38 | 2.28 |
+| Time (exploratory) | 2.03 | 2.55 | 1.52 | 2.15 | 1.86 | 2.07 | 2.16 |
 | Peak memory | 1.04 | 1.06 | 1.03 | 1.05 | 1.04 | 1.03 | 1.00 |
-| Instructions of two, prolonged | 2.12 | 2.39 | 2.03 | 2.03 | 2.29 | 1.99 | 1.98 |
+| Instructions of two, prolonged | 2.12 | 2.39 | 2.04 | 2.03 | 2.29 | 2.00 | 1.98 |
 
 - **The memory:** the state of a level takes 80 bytes a node in place of 49. It shows on graphs
   whose peak is on level 0, and not where the quotient graphs hold more.
