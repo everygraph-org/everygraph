@@ -129,7 +129,7 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
     const text = input.value;
     const reading = turn.then(async () => {
       const name: Entity | undefined = found?.hits[at]?.name;
-      return name === undefined || input.value !== text ? null : { name, place: await whenKnown(map, () => map.disc(name)) };
+      return name === undefined ? null : { name, place: await whenKnown(map, () => map.disc(name)) };
     });
     return whenRead(map, "step", reading, (to) => {
       if (to === null || input.value !== text) return;

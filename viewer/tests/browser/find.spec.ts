@@ -69,9 +69,13 @@ test("Shift and Enter adds the hit and leaves the field open, a click does as En
   await serves(server, TREE, NAMED);
   await drawn(viewer, server, "meeting", open);
   const selected = (): Promise<string[]> => viewer.evaluate(() => window.map.state.selection.map(({ value: { kind, id }, join }) => `${join} ${kind} ${id}`));
-  await field(viewer).fill("quay");
   // Enter comes before anything is read, and means what is typed.
-  await field(viewer).press("Shift+Enter");
+  await field(viewer).evaluate((one: HTMLInputElement) => {
+    one.focus();
+    one.value = "quay";
+    one.dispatchEvent(new Event("input"));
+    one.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true }));
+  });
   await expect.poll(selected).toEqual(["or region 7"]);
   await expect(viewer.locator(".hits small")).toHaveText("selected · in Old town › The old Harbour");
   await expect(field(viewer)).toBeFocused();

@@ -4,7 +4,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { CAPTION, COLOUR, FIGURE, NOTICE } from "../../src/words.ts";
-import { answerRange } from "../server.ts";
 import { dumpOf } from "../unit/expected.ts";
 import type { Graph } from "../unit/graph.ts";
 import { atRest, drawn, moved, select, selection } from "./map.ts";
@@ -146,13 +145,13 @@ test("the scale has the area of a group for its nodes, of the groups that one lo
   expect(inside.text).toContain("Size of the groups in the group of 0:");
   for (const { r, nodes } of inside.circles) expect(r).toBeCloseTo(Math.sqrt(nodes * 0.08 ** 2 / 2_000) * inside.k, 1);
 
-  server.answer = answerRange;
-  await drawn(viewer, server, "meeting", open);
+  await serves(server, { ...GROUPS, regions: GROUPS.regions.map((one, i) => (i === 2 ? { ...one, r: 1.1 * one.r } : one)) });
+  await drawn(viewer, server, "meeting", { ...open, height: 900 });
   expect((await scaleNow()).text).not.toContain("Size of the groups");
 });
 
 test("the picture is the drawing at twice its size, with the fonts of the page in it, and a view that moves is saved where it comes to rest", async ({ viewer, server }) => {
-  await drawn(viewer, server, "full", open);
+  await drawn(viewer, server, "full", { ...open, motion: true });
   await viewer.evaluate(() => {
     const create = URL.createObjectURL.bind(URL);
     Object.assign(window, { made: [] as Promise<string>[] });
