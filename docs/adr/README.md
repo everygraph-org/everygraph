@@ -88,7 +88,7 @@ would change it. This index is the only list of the decisions.
 |---|---|---|---|
 | [0032](0032-operation-registry.md) | **An operation is one declaration beside its kernel.** The planner, Python, the command line and the checks are derived from it | accepted | #641 |
 | [0033](0033-result-model.md) | **A result is named, typed columns over one of five domains,** known before the run, with a version for each operation | accepted | #1059, #114 |
-| [0015](0015-leiden-visiting-order.md) | **How Leiden runs:** blocks of nodes in a drawn order, three iterations by default, never a community in two parts | accepted | #1134, #60, #455, #61, #259 |
+| [0015](0015-leiden-visiting-order.md) | **How Leiden runs:** blocks of nodes in a drawn order, three iterations by default, never a community in two parts | accepted | #1134, #60, #61, #259 |
 | [0021](0021-queries-traversal-api.md) | **Questions on nodes are a traversal API with limits.** No engine of others goes inside; a small language of our own comes only after a trial | accepted | #840, #1043, #91, #110 |
 
 ### The map
