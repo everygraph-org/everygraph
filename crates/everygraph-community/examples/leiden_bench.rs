@@ -9,7 +9,7 @@
 //! leiden_bench arcs --text FILE --out DIR
 //! leiden_bench run --graph DIR [--store STORE]
 //!     [--source raw|compressed|mmap|streamed|eg]
-//!     [--threads T] [--reps R] [--mode det|fast] [--iterations K]
+//!     [--threads T] [--reps R] [--mode det|fast] [--quality low|normal|high]
 //!     [--seed S] [--gamma X] [--objective modularity|cpm]
 //!     [--weights ones|wide|f32|file]
 //!     [--chunk ENTRIES] [--budget-gib G | --budget-mib M] [--pages heap|io]
@@ -47,18 +47,19 @@
 //! over 2^-20 to 2^20, or an `f32` in (0, 1]; `file` reads the weight of each entry from
 //! `weights.f64` of the graph's directory.
 //!
-//! `run` prints one JSON line: the times of every repetition, the modularity, the
-//! number of communities and of those of fewer than 10 nodes (`small`), the hash of the levels
-//! (the same for every source, thread count and chunking in the deterministic mode), the
-//! statistics of each level, and with
-//! `--check 1` the modularity and the quality evaluated again on the result and the number of
-//! disconnected communities. `--budget-gib` bounds what Leiden reserves (not the graph,
-//! which is loaded first). `--pages io` allocates Leiden's arrays from the page backend
-//! of the command line (`everygraph_io::PAGES`) instead of the heap. `--hier FILE` then stores the hierarchy in a new
-//! container `FILE` and reports its time, its bytes, the budget's peak while Leiden ran
-//! and while the hierarchy was written, and the time to read the table of each level.
-//! With `--source eg`, Leiden reads the `adjacency.out` of the graph file `--hier FILE`
-//! (built by `everygraph ingest`, undirected), and the hierarchy is stored in it.
+//! `run` prints one JSON line: the word of `--quality` (`quality_asked`), the times of every
+//! repetition, the modularity, the value of the objective (`quality`), the number of
+//! communities and of those of fewer than 10 nodes (`small`), the hash of the levels (the same
+//! for every source, thread count and chunking in the deterministic mode), the statistics of
+//! each level, and with `--check 1` the modularity and the quality evaluated again on the
+//! result and the number of disconnected communities. `--budget-gib` bounds what Leiden
+//! reserves (not the graph, which is loaded first). `--pages io` allocates Leiden's arrays from
+//! the page backend of the command line (`everygraph_io::PAGES`) instead of the heap. `--hier
+//! FILE` then stores the hierarchy in a new container `FILE` and reports its time, its bytes,
+//! the budget's peak while Leiden ran and while the hierarchy was written, and the time to read
+//! the table of each level. With `--source eg`, Leiden reads the `adjacency.out` of the graph
+//! file `--hier FILE` (built by `everygraph ingest`, undirected), and the hierarchy is stored
+//! in it.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -82,7 +83,8 @@ use std::time::Instant;
 
 use everygraph_community::hierarchy::{self, Hierarchy, PairWeight};
 use everygraph_community::{
-    Communities, EdgeWeights, Mode, Objective, Options, STEPS, leiden_weighted, weighted_table,
+    Communities, EdgeWeights, Mode, Objective, Options, Quality, STEPS, leiden_weighted,
+    weighted_table,
 };
 use everygraph_core::{AccessHint, Budget, ByteSource, Memory, MemorySource, ReadError, par};
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, ListWriter};
@@ -122,8 +124,13 @@ fn options(a: &Args) -> Options {
     if a.get("mode").is_some_and(|m| m == "fast") {
         o.mode = Mode::Fast;
     }
-    if let Some(k) = a.get("iterations") {
-        o.iterations = k.parse().expect("--iterations");
+    if let Some(q) = a.get("quality") {
+        o.quality = match q.as_str() {
+            "low" => Quality::Low,
+            "normal" => Quality::Normal,
+            "high" => Quality::High,
+            other => panic!("--quality {other}: low, normal or high"),
+        };
     }
     if let Some(s) = a.get("seed") {
         o.seed = s.parse().expect("--seed");
@@ -395,14 +402,14 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
     }
     let small = nodes.iter().filter(|&&n| n < 10).count();
     let row = format!(
-        "\"mode\": \"{:?}\", \"iterations\": \"{}\", \"iterations_run\": {}, \"seed\": {}, \
+        "\"mode\": \"{:?}\", \"quality_asked\": \"{}\", \"iterations_run\": {}, \"seed\": {}, \
          \"seconds_all\": [{}], \"modularity\": {}, \"quality\": {}, \"weight_scale\": {}, \
          \"communities\": {}, \"small\": {}, \"level_sizes\": [{}], \
          \"hash_levels\": \"{levels:016x}\", \"hash_levels_low53\": {}, \"hash_membership\": \
          \"{flat:016x}\", \"read_bytes\": {read}, \"peak_reserved\": {}, \"rss_peak\": {}, \
          \"stats\": [{}]{check}{hier}",
         c.mode,
-        o.iterations,
+        format!("{:?}", o.quality).to_lowercase(),
         c.iterations,
         o.seed,
         all.join(", "),
@@ -699,12 +706,16 @@ fn run(a: &Args) {
         );
         return;
     };
-    println!(
+    let row = format!(
         "{{\"graph\": \"{}\", \"source\": \"{source}\", \"threads\": {threads}, \"chunk\": {}, \
          \"load_seconds\": {load}, {result}}}",
         graph.file_name().unwrap_or_default().to_string_lossy(),
         settings.chunk_entries,
     );
+    // Of two fields with one name a reader keeps the last: each has its own.
+    let read: serde_json::Value = serde_json::from_str(&row).expect("a row of JSON");
+    assert!(read["quality_asked"].is_string() && read["quality"].is_number());
+    println!("{row}");
 }
 
 fn encode_store(a: &Args) {

@@ -143,7 +143,7 @@ pub(crate) fn leiden_key(
     .with("method", "leiden")?
     .with("objective", options.objective.name())?
     .with(DIRECTION, &options.use_direction.to_string())?
-    .with("iterations", &options.iterations.to_string())?
+    .with("quality", options.quality.name())?
     .with("resolution", &options.resolution.to_string())?
     .with("seed", &options.seed.to_string())
 }

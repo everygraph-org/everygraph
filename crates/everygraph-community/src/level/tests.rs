@@ -5,6 +5,8 @@
 // Small generated graphs and draws: casts cannot truncate, and counts are exact floats.
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
+use std::sync::atomic::Ordering::Relaxed;
+
 use everygraph_core::rng::{Purpose, draw};
 use everygraph_kernels::edge_map::{Raw, Settings};
 
@@ -899,10 +901,12 @@ fn zero_weights_change_no_block() {
     }
 }
 
-/// Two triangles joined by a pair of weight 0, in one community: the split follows
-/// only entries of positive weight, so it gives the two triangles.
+/// Two triangles joined by a pair of weight 0, in one community, and a path of three nodes, in
+/// two: the split follows only entries of positive weight, so it gives the two triangles. The
+/// path is one community where a cut of it is worth no more, and stays in two where it is worth
+/// more, whatever the triangles are worth.
 #[test]
-fn the_split_does_not_follow_zero_weights() {
+fn the_split_follows_positive_weights_and_joins_what_was_cut_for_nothing() {
     let pairs = [
         (0, 1, 1),
         (0, 2, 1),
@@ -911,22 +915,71 @@ fn the_split_does_not_follow_zero_weights() {
         (3, 4, 1),
         (3, 5, 1),
         (4, 5, 1),
+        (6, 7, 1),
+        (7, 8, 1),
     ];
-    let (offsets, targets, weights) = weighted_lists(6, &pairs);
+    let (offsets, targets, weights) = weighted_lists(9, &pairs);
     let csr = Raw::new(&offsets, &targets).unwrap();
     let memory = Memory::unlimited();
     EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
-        let one = plan.node_cells(&memory).unwrap();
+        let w = Weights::Entries(&weights);
+        let k = strengths(&plan, &memory, w, &Options::default()).unwrap();
+        let g = LevelGraph::new(&plan, w, &k);
+        let cut = plan.node_cells(&memory).unwrap();
         plan.vertices((), |(): &mut (), (), _, v, _| {
-            one.store(v, plan.node(0).unwrap(), Relaxed);
+            let first = [0, 0, 0, 0, 0, 0, 6, 6, 8][v.index()];
+            cut.store(v, plan.node(first).unwrap(), Relaxed);
         })
         .unwrap();
-        let parts = split(&plan, &memory, Weights::Entries(&weights), &one).unwrap();
+        // The cut of the path loses 2 of the weight, and 4² − 3² − 1² = 6 of the squares.
+        for (unit, path) in [(0.1, 6), (1.0 / 3.0, 6), (0.34, 8)] {
+            let parts = split(g, &memory, &cut, unit).unwrap();
+            let got: Vec<u32> = (0..plan.nodes())
+                .filter_map(|v| plan.node(v))
+                .map(|v| parts.load(v, Relaxed).get())
+                .collect();
+            assert_eq!(got, [0, 0, 0, 3, 3, 3, 6, 6, path], "a square costs {unit}");
+        }
+    });
+}
+
+/// Node 0 is in the community of node 3, where it gains nothing, and node 1 has its label. So it
+/// has no community of its own to go to: with node 1, no neighbour of it, it would lose more.
+#[test]
+fn a_label_that_others_hold_is_not_a_community_of_ones_own() {
+    let (offsets, targets, _) = weighted_lists(4, &[(0, 3, 1), (1, 2, 1)]);
+    let csr = Raw::new(&offsets, &targets).unwrap();
+    let memory = Memory::unlimited();
+    let options = Options {
+        resolution: 8.0,
+        ..Options::default()
+    };
+    EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+        let w = Weights::Unit;
+        let k = strengths(&plan, &memory, w, &options).unwrap();
+        let ctx = Ctx {
+            options: &options,
+            total: k.total,
+            coefficient: 1.0 / k.total as f64,
+            weight_scale: None,
+            level: 0,
+            iteration: 0,
+        };
+        let ranks = Ranks::new(k.of.whole());
+        let st = Moving::new(&plan, &memory, &k, &ranks, None, &ctx).unwrap();
+        let g = LevelGraph::new(&plan, w, &k);
+        for (node, to) in [(0, 3), (1, 0)] {
+            let mut one = [Move::new(node, node, to, Gain(1))];
+            commit(g, &st, &mut one, &ctx);
+        }
+        let schedule = Schedule::moving(g, &ranks, &memory, &ctx).unwrap();
+        let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
+        local_move(g, &memory, &st, &schedule, &tables, &ctx, 0.0).unwrap();
         let got: Vec<u32> = (0..plan.nodes())
             .filter_map(|v| plan.node(v))
-            .map(|v| parts.load(v, Relaxed).get())
+            .map(|v| st.comm.load(v, Relaxed).get())
             .collect();
-        assert_eq!(got, [0, 0, 0, 3, 3, 3]);
+        assert_eq!(got, [3, 0, 2, 3]);
     });
 }
 

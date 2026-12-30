@@ -181,7 +181,7 @@ fn a_plan_says_that_its_run_is_decided_twice() {
     assert_eq!(doc["checkpoint"]["counts"], "the first quotient graph");
     // Each iteration makes a new quotient graph.
     assert_eq!(doc["checkpoint"]["then"], "the next quotient graphs");
-    let one = op.with("iterations", Arg::Count(1)).unwrap();
+    let one = op.with("quality", Arg::Choice("low")).unwrap();
     let doc = everygraph_host::document::plan(&plan_of(&one, &orkut(), None, Some(4 * GB)));
     assert_eq!(doc["checkpoint"]["then"], "the second quotient graph");
 }

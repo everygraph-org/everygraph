@@ -150,18 +150,17 @@ impl CommunityTable {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Worth {
     /// The weight inside the communities, `2·Σ L(c)`.
-    inside: u64,
+    pub(crate) inside: u64,
     /// `Σ M(c)² − D(c)²`, of the masses and the skews ([`level`](crate::level), "Objectives").
-    squares: u128,
+    pub(crate) squares: u128,
 }
 
 impl Worth {
     /// Of `count` communities, where `of` gives the mass and the skew of each.
     pub(crate) fn new(inside: u64, count: usize, of: impl Fn(usize) -> (u64, i64) + Sync) -> Self {
-        let square = |x: u64| u128::from(x) * u128::from(x);
         let one = |c| {
             let (mass, skew) = of(c);
-            square(mass) - square(skew.unsigned_abs())
+            square(mass, skew)
         };
         let sums = par::map_ranges(count, GRAIN, |r| r.map(one).sum::<u128>());
         Self {
@@ -179,6 +178,12 @@ impl Worth {
         let more = |a: u128, b: u128| (a as i128 - b as i128) as f64;
         more(self.inside.into(), other.inside.into()) < unit * more(self.squares, other.squares)
     }
+}
+
+/// `M² − D²`, of the mass and the skew of a community.
+pub(crate) fn square(mass: u64, skew: i64) -> u128 {
+    let square = |x: u64| u128::from(x) * u128::from(x);
+    square(mass) - square(skew.unsigned_abs())
 }
 
 /// `Σ x²` over `values`, exactly.

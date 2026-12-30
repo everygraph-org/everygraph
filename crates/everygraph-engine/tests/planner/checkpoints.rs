@@ -274,7 +274,7 @@ fn one_way(n: u32, m: usize, seed: u64) -> Stored {
 /// `the_communities_of_the_corpus_end_at_what_their_counts_name` follows every count.
 fn counted_twice(op: Call) -> Call {
     match op.name() {
-        "communities" => op.with("iterations", Arg::Count(1)).unwrap(),
+        "communities" => op.with("quality", Arg::Choice("low")).unwrap(),
         _ => op,
     }
 }

@@ -3,7 +3,6 @@
 - **Status:** accepted
 - **Open:** #1134, what refinement reads on com-friendster at three budgets
 - **Open:** #60, Leiden out of core
-- **Open:** #455, a mode of higher quality, and block order against id order on more families
 - **Open:** #61, our quality against the reference tools on six families of graphs
 - **Open:** #259, where the time goes
 
@@ -24,8 +23,10 @@ found, then a quotient graph for the next level.
 
 - **No community is disconnected.** The communities of the last level are split into their
   connected parts, in every mode.
-- **Three iterations are the default,** in both modes. `iterations=1` gives an answer sooner, with
-  communities a little less good.
+- **A person asks for a quality,** and not for a number of iterations: `quality="normal"`, the
+  default, is three of them; `"low"` is one, sooner and a little less good; `"high"` is ten, a
+  little better for about three times as long. A number says nothing to who wants good groups, and
+  the count behind a word can follow what we measure.
 - **An iteration ends** when refinement joins no two nodes, or when it leaves more than 80 % of
   them alone. Nodes without a neighbour are left out of that count. A level where no node moves
   does not end it: a community can still hold several refined ones, which move as wholes on the
@@ -42,8 +43,8 @@ found, then a quotient graph for the next level.
   of the moves of a level, what its communities are worth is counted without rounding. Where that
   is less than at the start of the level, the level takes back the communities that it began with.
   This holds in both modes, for each objective, seed and resolution.
-- **A graph is not cut for nothing.** Where the communities at the end of an iteration are worth no
-  more than all the nodes in one, the result is the connected parts of the graph.
+- **No connected part of a graph is cut for nothing.** Where the communities of a connected part are
+  worth no more at the end of an iteration than that part as one, it is one community.
 - **The deterministic mode is the default** (ADR 0014).
 
 **One level**
@@ -140,9 +141,20 @@ in graph files take a new version, so that an older one is not served.
 
 All figures are for 16 threads and exploratory unless a line says otherwise.
 
-**The order.** Visits in the order of the ids cost 2.0 to 2.1 points of modularity against blocks
-of 64 in random order (com-livejournal and orkut, fast mode, idle host), while Louvain and Leiden
-in the same order differ by 0.4 at most. The random order takes 1.38 to 1.63 times as long.
+**The order** ([FINDINGS](../FINDINGS.md#the-order-of-the-visits)). In the fast mode the drawn order
+is a reason for quality. Visits in the order of the ids cost 2.0 to 2.1 points of modularity against
+blocks of 64 in random order (com-livejournal and orkut, one iteration, idle host), while Louvain
+and Leiden in the same order differ by 0.4 at most. The random order took 1.38 to 1.63 times as long.
+With the present default, on 18 small and middle graphs, the draw wins by more than the spread between seeds on two:
+by 0.023 on soc-epinions1 and by 0.00001 on web-google.
+
+**In the deterministic mode the draw is no reason for quality.** On the same 18 graphs neither order
+is better by more than the spread on any: the largest gaps are 0.0032 on w-karate and 0.0021 on
+com-youtube, both for the ids. The draw is kept so that both modes have one rule. The reads speak
+for the ids: 1.54 times less on level 0 of com-friendster through a memory map and 1.17 times less
+in windows, with a hard limit of 8 GB, and 1.1 to 1.6 times less for a sweep in windows of 64 KiB.
+But a whole run reads 1.2 % less at the most today, because about 97 % of its reads are for the
+first quotient graphs. So the choice is made again when these are built in one pass (#60).
 
 **Blocks and swap prevention.** A 4 KiB page of Friendster holds the lists of about 26 nodes, so a
 draw for each node reads each page again in many sub-rounds. With blocks, local moving reads the
@@ -159,6 +171,13 @@ modularity on one family is one that no person can see, so it is still the defau
 121, with the repair of the joint moves and on the 18 small and middle graphs, it fails on lfr-0.2
 alone, by 0.00002. Without the repair it would have failed on two families there, by 0.0073 on
 lfr-0.2. It costs 2.1 to 2.8 times the instructions of one iteration before, and 35 more bytes for each node.
+
+**The other two qualities** ([FINDINGS](../FINDINGS.md#the-three-qualities)), on 21 graphs beside the
+default. `low` takes 0.45 times the instructions, and is below the best reference by more than the
+spread on 16 of them, by up to 0.029. `high` takes 2.9 times, is below on none, and gains at most
+0.0032 on the default.
+
+*What the default was compared with:*
 
 - *Two iterations with prolongation* cost less, 2.0 to 2.4 times, but the last communities then
   move on the finer levels, and the levels of the result are no longer those of the run. They fail
@@ -185,8 +204,8 @@ made it worse at a resolution of 50 and 100. Four rules repair it, and each is n
 
 - *Joint gain.* A star of 100 nodes, with the Constant Potts Model at 0.1: 18 of 21 runs
   ended below single nodes, which are worth 0, with a mean of −8.3. The best that there is, 4.5,
-  is now the result of all 21. Without this rule every run loses, takes back the communities that it
-  began with, and ends at 0.9.
+  is now the result of all 21. Without this rule every run loses and takes back the communities that
+  it began with: the mean is 0.9 and the lowest is 0.
 - *A community of its own.* The same star gives 1.0 without it, in place of 4.5: a node that joined
   what grew too large had nowhere to go. At a resolution of 1 it is worth 0.0001 on ego-facebook and
   0.00003 on web-google.
@@ -197,7 +216,11 @@ made it worse at a resolution of 50 and 100. Four rules repair it, and each is n
 - *No cut for nothing.* Three hubs with the same 3,000 leaves: each cut in equal parts has a
   modularity of 0, as the whole graph has, so the seed alone decides. Of 100 seeds the whole graph
   came out with 94 before the present default, with 58 before the repair, with 12 after the first
-  three rules, and with all 100 now.
+  three rules, and with all 100 now. Each connected part is judged alone: with the graph judged as
+  a whole, one separate edge beside these hubs was enough for 6 of 50 seeds to cut them.
+  Of 1,256 recorded results this changed four, all of the Constant Potts Model on graphs of
+  several parts: three are worth more, and one 0.01 % less, as its later iterations began from
+  other communities.
 
 The third and the fourth are for what is left, and ordinary graphs do not need them. At a resolution
 of 1, on 14 small graphs with 21 seeds and on four middle ones with 7, neither changes a run.
@@ -278,7 +301,7 @@ long on a graph with few communities.
   up to twice in each iteration, and only a count of the last names the smallest budget. The
   others name what is enough for sure, which is the plan of the start. Work is lost, more of it
   the later the count, and a run that a later count may still refuse says so at the first. With
-  `iterations=1` there are two counts.
+  `quality="low"` there are two counts.
 - Each thread above 16 adds a table of 1.3 MB. A graph of a few thousand nodes reserves the 16
   tables too.
 - On a graph with hardly any communities the quotient graph is almost as large as the graph, and
@@ -287,8 +310,8 @@ long on a graph with few communities.
 
 ## What would change it
 
-- On the families of the validation matrix, block order does not beat id order by more than the
-  spread between seeds, or costs more time than its quality is worth (#455).
+- In the deterministic mode, the order of the ids is better than the drawn one by more than the
+  spread between seeds on a family, or reads clearly less from the disk.
 - The default falls below the best reference tool by more than the spread, and by 0.0002 or more, on
   a family.
 - The reads of refinement do not follow the model on com-friendster (#1134).
