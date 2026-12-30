@@ -1183,7 +1183,8 @@ type FindPlaces<'a> = dyn Fn(Option<Nameless>, &[usize]) -> Result<Places, TextE
 /// The answer of a first line with these `names`, one fewer than the `columns` of each row. Where
 /// one of them is blank too, and its column is an end by an answer that nobody asked for it, the
 /// table is refused with no answer: two columns are then without a name, and no form of the list of
-/// [`nameless::of_whole`] is looked for. Two names that say a direction, and a blank after both
+/// [`nameless::of_whole`] is looked for. So it is where the line has more than one answer, and an
+/// end of one only by its place [seldom has nodes](seldom_has_nodes). Two names that say a direction, and a blank after both
 /// ends, leave the answers as they are.
 fn short_header(
     head: nameless::Head<'_>,
@@ -1205,15 +1206,30 @@ fn short_header(
     let is_open = has_blank_end(&rows, 1) || has_blank_end(&last, 0);
     let is_read = is_read && !is_open;
     let of = |at: &Nameless| {
-        let places = if *at == Nameless::Rows { &rows } else { &last };
-        Some(places.as_ref().ok()?.reading(at.clone(), direction))
+        let (places, first) = match at {
+            Nameless::Rows => (&rows, 1),
+            _ => (&last, 0),
+        };
+        Some((places.as_ref().ok()?, first))
     };
-    let answers = left.iter().filter(|_| !is_open).filter_map(of);
+    // An end of an answer that only its place says, and that may be none, is a second question.
+    let is_doubted = |(places, first): (&Places, usize)| {
+        let name = |at: usize| at.checked_sub(first).and_then(|at| names.get(at));
+        let is_none = |at: usize| places.finds(at) && seldom_has_nodes(name(at), head.column(at));
+        !places.name_direction && places.ends.into_iter().any(is_none)
+    };
+    let is_open = is_open || left.iter().filter_map(of).any(is_doubted);
+    let answers = (left.iter().filter(|_| !is_open))
+        .filter_map(|at| Some(of(at)?.0.reading(at.clone(), direction)));
     let others = (!is_read).then(|| answers.collect());
     let is_last = match left.first() {
         Some(first) => *first != Nameless::Rows,
         None => rows.is_err() && last.is_ok(),
     };
+    let (left_out, first) = if is_last { (columns - 1, 0) } else { (0, 1) };
+    let places = if is_last { last? } else { rows? };
+    let blank = (0..names.len()).filter(|&at| has_no_name(&names[at]));
+    let blank = (blank.map(|at| at + first)).filter(|&at| !places.asks_for(at));
     Ok(Answer {
         others,
         row_names: (is_read && !is_last).then(|| head.column(0).row_names()),
@@ -1227,8 +1243,8 @@ fn short_header(
             .then_some(columns - 1)
             .into_iter()
             .collect(),
-        passed: vec![if is_last { columns - 1 } else { 0 }],
-        places: if is_last { last? } else { rows? },
+        passed: blank.chain([left_out]).collect(),
+        places,
     })
 }
 
@@ -1294,6 +1310,11 @@ fn whole_header(
     })
 }
 
+/// Whether a column of this name, where it has one, seldom has nodes, by the name or by its values.
+fn seldom_has_nodes(name: Option<&String>, column: nameless::Column) -> bool {
+    name.is_some_and(|name| is_of_no_nodes(name)) || column.seldom_has_nodes()
+}
+
 /// The columns by `answer`, where an end that only its place says may be none: the two tables that
 /// the text may be are then the answer ([`nameless::of_doubtful`]). `head` has every row, and `names`
 /// are those of a header.
@@ -1308,7 +1329,6 @@ fn doubt(
     // The position of a name in a line that lacks the first one.
     let shift = usize::from(answer.nameless == Some(Nameless::Rows));
     let name = |at: usize| at.checked_sub(shift).and_then(|at| names.get(at));
-    let has_name_of_none = |at: usize| name(at).is_some_and(|name| is_of_no_nodes(name));
     let found = &answer.places;
     if answer.others.is_some() || found.name_direction {
         return None;
@@ -1335,15 +1355,14 @@ fn doubt(
             names: names.to_vec(),
         });
     }
-    let is_doubted =
-        |at: usize| found.finds(at) && (has_name_of_none(at) || head.column(at).seldom_has_nodes());
+    let is_doubted = |at: usize| found.finds(at) && seldom_has_nodes(name(at), head.column(at));
     let first = found.ends.into_iter().find(|&at| is_doubted(at))?;
     let of_rows = head.columns(columns.min(COLUMNS));
     let mut doubtful: Vec<usize> = (0..of_rows.len()).collect();
     doubtful.retain(|&at| {
         !found.asks_for(at)
             && !answer.passed.contains(&at)
-            && (has_name_of_none(at) || of_rows[at].seldom_has_nodes())
+            && seldom_has_nodes(name(at), of_rows[at])
     });
     let is_left = |at: &usize| {
         !answer.passed.contains(at) && (found.ends.contains(at) || !found.asks_for(*at))

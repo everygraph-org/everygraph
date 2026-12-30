@@ -10,31 +10,28 @@
 use std::fmt;
 use std::ops::ControlFlow;
 
-use everygraph_core::{ByteSink, ByteSource, Memory, NodeArray, index, par, widen};
-use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
+use everygraph_core::{ByteSink, ByteSource, Held, Memory, NodeArray, index, par, widen};
+use everygraph_format::adjacency::{AdjacencyEvents, AdjacencyIndex};
 use everygraph_format::columns::SectionNames;
 use everygraph_format::container::{
     Container, ContainerError, GraphIdentity, Input, Provenance, ResultKey, StoredResult, Writer,
 };
-use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Settings, Source, all, blocks};
+use everygraph_kernels::edge_map::{
+    Compressed, EdgeMap, Error, FRONTIER_GRAIN, Settings, Source, all, block_nodes, blocks,
+};
 
 use super::amount::{AmountType, Cells, Numbers, Value};
 use super::read::{Regions, StoredMap, column_input, declared, same};
 use super::store::{MEMBERSHIP, PARENT, SIBLINGS, invalid, store_parts};
 use crate::array::{Whole, array};
 use crate::hierarchy::HierarchyError;
-use crate::hierarchy::check::{OutLists, out_lists};
-use crate::hierarchy::read::{column, in_memory};
+use crate::hierarchy::graph::{EDGES, Lists, PAIR, is_directed};
+use crate::hierarchy::read::column;
 
 /// The operation of the result (`results/measure/<key>`).
 pub const OPERATION: &str = "measure";
 /// The version of the layout and of the algorithm that fills it, in the key.
 pub const VERSION: u32 = 1;
-
-/// The scope of the per-pair columns of the out-adjacency.
-const PAIR: &str = "adjacency.out.pair";
-/// The per-pair column of the multiplicities when the build added up the repeated pairs.
-const EDGES: &str = "edges";
 
 /// What a measure adds up over the pairs of the graph (`docs/spec/egmap.md` § 5.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,37 +115,37 @@ struct Pairs {
 }
 
 impl Pairs {
-    fn new<S: ByteSource>(
+    fn new<S: ByteSource + Sync>(
         tree: &StoredMap<'_, S>,
         memory: &Memory,
     ) -> Result<Self, HierarchyError> {
-        let s = tree.siblings()?;
-        let r = tree.regions() as usize;
-        let mut offsets = array(memory, "map siblings", r + 1, |_| 0_u64)?;
-        let mut all = array(memory, "map siblings", index(s.index().entries()), |_| {
-            0_u32
-        })?;
-        s.adjacency()?
-            .decode_all(offsets.whole_mut(), all.whole_mut())
-            .map_err(Error::from)?;
-        let after = |a: usize| {
-            let list = &all.whole()[index(offsets[a])..index(offsets[a + 1])];
-            &list[list.partition_point(|&b| b as usize <= a)..]
-        };
-        let mut starts = array(memory, "map siblings", r + 1, |_| 0_u64)?;
-        for a in 0..r {
-            starts[a + 1] = starts[a] + widen(after(a).len());
-        }
-        if 2 * starts[r] != s.index().entries() {
-            return Err(invalid(
-                "a sibling graph that does not hold each pair twice",
-            ));
-        }
-        let mut to = array(memory, "map siblings", index(starts[r]), |_| 0_u32)?;
-        for a in 0..r {
-            to.whole_mut()[index(starts[a])..index(starts[a + 1])].copy_from_slice(after(a));
-        }
-        Ok(Self { starts, to })
+        // The file is in memory: its lists are read without a window.
+        tree.read_siblings(memory, 0, |lists, _| {
+            // As large as `Compressed::batch_bytes` says.
+            let calls = index(block_nodes(lists.nodes()).into()).max(FRONTIER_GRAIN);
+            let mut reader = lists.reader(memory, 1, calls)?;
+            // The siblings after `a` in its list, for each `a`.
+            let mut each = |f: &mut dyn FnMut(usize, &[u32])| {
+                for a in 0..lists.nodes() {
+                    let list = lists.list(&mut reader, a)?.1;
+                    f(a as usize, &list[list.partition_point(|&b| b <= a)..]);
+                }
+                Ok::<_, Error>(())
+            };
+            let r = lists.nodes() as usize;
+            let mut starts = array(memory, "map siblings", r + 1, |_| 0_u64)?;
+            each(&mut |a, after| starts[a + 1] = starts[a] + widen(after.len()))?;
+            if 2 * starts[r] != lists.entries() {
+                return Err(invalid(
+                    "a sibling graph that does not hold each pair twice",
+                ));
+            }
+            let mut to = array(memory, "map siblings", index(starts[r]), |_| 0_u32)?;
+            each(&mut |a, after| {
+                to.whole_mut()[index(starts[a])..index(starts[a + 1])].copy_from_slice(after);
+            })?;
+            Ok(Self { starts, to })
+        })
     }
 
     /// The place of the pair `a < b`.
@@ -162,7 +159,7 @@ impl Pairs {
 /// Where the amount of each entry of the out-adjacency comes from.
 enum Amounts<'f> {
     One,
-    Events(AdjacencyEvents<'f>),
+    Events(Held<AdjacencyEvents<'f>>),
     Column(Numbers<'f>),
 }
 
@@ -170,8 +167,9 @@ impl<'f> Amounts<'f> {
     /// Those of `counted`, and the columns that hold them.
     fn open<S: ByteSource>(
         file: &'f Container<S>,
-        lists: &OutLists<'_>,
+        lists: &Lists<'f>,
         counted: &Counted,
+        memory: &Memory,
     ) -> Result<(Self, Option<String>), HierarchyError> {
         let record = file.provenance("adjacency.out.index")?.unwrap_or_default();
         let duplicates = record.parameters.get("duplicates").map(String::as_str);
@@ -187,11 +185,8 @@ impl<'f> Amounts<'f> {
             Counted::Pairs => Ok((Self::One, None)),
             Counted::Events if duplicates == Some("sum") => column(EDGES, false),
             Counted::Events => {
-                let Some(bytes) = in_memory(file, "adjacency.out.events")? else {
-                    return Ok((Self::One, None));
-                };
-                let events = AdjacencyEvents::parse(bytes, &lists.index)?;
-                Ok((Self::Events(events), None))
+                let events = lists.events(file, "adjacency.out", memory)?;
+                Ok((events.map_or(Self::One, Self::Events), None))
             }
             // Where repeated pairs are dropped, the column holds the kept row's value, and
             // not a sum.
@@ -251,20 +246,20 @@ fn pass(lists: &AdjacencyIndex, settings: Settings) -> u64 {
 /// The most bytes that a measure reserves of a tree of `regions` regions over `nodes` nodes
 /// with `pairs` pairs of siblings: a sum of `width` words and an amount of `words` for each
 /// region in every part of `of_regions`, and for each pair in every one of `of_pairs`;
-/// `pass` is what the pass over the lists takes.
+/// `making` is what the pass over the sibling graph takes, and `pass` that over the lists.
 fn bytes(
     (nodes, regions, pairs): (u64, u64, u64),
     (of_regions, of_pairs): (usize, usize),
     (width, words): (usize, usize),
-    pass: u64,
+    (making, pass): (u64, u64),
 ) -> u64 {
     let (width, words) = (8 * widen(width), 8 * widen(words));
     let lens = std::iter::repeat_n(regions, of_regions).chain(std::iter::repeat_n(pairs, of_pairs));
     let sums = width * lens.clone().sum::<u64>();
-    // The starts and the ends of the pairs. Making them takes less than the pass does.
+    // The starts and the ends of the pairs.
     let siblings = 8 * (regions + 1) + 4 * pairs;
     // A leaf a node, and the parent, the depth and the children of each region.
-    let passing = 4 * nodes + 12 * regions + siblings + sums + pass;
+    let passing = 4 * nodes + 12 * regions + siblings + making.max(sums + pass);
     // The parents alone, then a second copy of one part, then the amounts, a part at a time.
     let after = 4 * regions + siblings;
     let copied = after + sums + width * regions.max(pairs);
@@ -287,8 +282,9 @@ fn bytes(
 /// # Errors
 ///
 /// [`Error::Memory`] before any work but a pass over the column, when the budget has not the
-/// bytes it needs, which the error says; [`HierarchyError::Invalid`] for a file without its
-/// lists in memory or without the column, a column that has no sum (one that is not of
+/// bytes it needs, which the error says, beside the indexes and the events that it reads
+/// first; [`HierarchyError::Invalid`] for a file without its lists in memory or without the
+/// column, a column that has no sum (one that is not of
 /// numbers, or holds a value that is not finite), a sum past its type, a tree of another
 /// graph, or one whose sibling graph does not hold each pair twice; the errors of the lists
 /// and the file.
@@ -299,23 +295,28 @@ pub fn measure<S: ByteSource + Sync>(
     memory: &Memory,
     settings: Settings,
 ) -> Result<Measure, HierarchyError> {
-    let lists = out_lists(file)?.ok_or_else(|| invalid("no adjacency.out in memory"))?;
-    let source = Compressed::new(Adjacency::new(&lists.index, lists.data)?);
+    let no_lists = || invalid("no adjacency.out in memory");
+    let directed = is_directed(file)?.ok_or_else(no_lists)?;
+    let lists = Lists::of(file, "adjacency.out", memory)?.ok_or_else(no_lists)?;
+    let source = lists.source()?;
     if source.nodes() != tree.nodes() {
         return Err(invalid("a tree of another graph"));
     }
-    let (amounts, read) = Amounts::open(file, &lists, counted)?;
+    let (amounts, read) = Amounts::open(file, &lists, counted, memory)?;
     let (ty, width, unit) = amounts.sums(counted);
-    let (regions, siblings) = PARTS[usize::from(lists.directed)];
+    let (regions, siblings) = PARTS[usize::from(directed)];
+    let (pairs, making) = tree.read_siblings(memory, 0, |s, _| {
+        let mut longest = 0;
+        s.degrees(0..s.nodes(), |_, d| longest = longest.max(d));
+        let reader = Compressed::batch_bytes(s.nodes(), s.entries(), longest, 1);
+        Ok((s.entries() / 2, reader))
+    })?;
+    let making = making + tree.sibling_bytes(0, 0, 1)?.0;
     let need = bytes(
-        (
-            tree.nodes().into(),
-            tree.regions().into(),
-            tree.siblings()?.index().entries() / 2,
-        ),
+        (tree.nodes().into(), tree.regions().into(), pairs),
         (regions.len(), siblings.len()),
         (width, ty.words()),
-        pass(&lists.index, settings),
+        (making, pass(&lists.index, settings)),
     );
     declared(memory, "measure", need)?;
     let above = Regions::read(tree, memory)?;
@@ -336,7 +337,7 @@ pub fn measure<S: ByteSource + Sync>(
             amounts.each(row.first_entry, row.list.len(), |i, x| {
                 let v = row.list[i].index();
                 // Each pair once: an undirected one is in both lists.
-                if !lists.directed && v < u {
+                if !directed && v < u {
                     return ControlFlow::Continue(());
                 }
                 let lv = above.membership[v];
@@ -367,7 +368,7 @@ pub fn measure<S: ByteSource + Sync>(
     let (mut of_regions, of_pairs) = (settled(of_regions)?, settled(of_pairs)?);
     // A pair between two siblings is inside their parent. It left one of them and entered
     // the other: an undirected graph counted both in `external`.
-    let ends = if lists.directed { 1 } else { 2 };
+    let ends = if directed { 1 } else { 2 };
     for a in 1..parent.len() {
         let p = parent[a] as usize;
         for at in index(pairs.starts[a])..index(pairs.starts[a + 1]) {
@@ -406,7 +407,7 @@ pub fn measure<S: ByteSource + Sync>(
     }
     Ok(Measure {
         amount: ty,
-        directed: lists.directed,
+        directed,
         parts,
         inputs,
     })

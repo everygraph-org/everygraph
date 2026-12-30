@@ -19,16 +19,17 @@
 
 use std::cmp::Reverse;
 use std::num::NonZeroUsize;
-use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 
-use everygraph_core::{Memory, MemoryKind, NodeArray, par};
+use everygraph_core::{ExactSum, Memory, MemoryKind, NodeArray, par};
 use everygraph_kernels::edge_map::{EdgeMap, Error, NodeList, Raw, Settings, Source};
 
 use super::{Kind, Tree};
 use crate::aggregate::{DenseRef, Members, ix};
-use crate::array::{GRAIN, Whole, array, offsets};
-use crate::{Objective, Options, leiden};
+use crate::array::{GRAIN, Whole, array, offsets, settled};
+use crate::level::Weights;
+use crate::{EdgeWeights, Objective, Options, leiden_weighted};
 
 /// Entries (the sum of the members' degrees) from which a region is solved alone: its
 /// subgraph and Leiden state are then tens of megabytes or more.
@@ -49,7 +50,7 @@ pub(super) struct Done {
 /// `leaf` holds the leaf of each node and follows the splits.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn split<S: Source>(
-    source: &S,
+    (source, w): (&S, Weights<'_>),
     memory: &Memory,
     settings: Settings,
     options: &Options,
@@ -103,7 +104,8 @@ pub(super) fn split<S: Source>(
             .map_err(Error::from)?;
         let found = EdgeMap::with(source, memory, settings, |plan| {
             let solve = |i: usize| {
-                let found = region(i).solve(&plan, memory, settings, options, leaf, local.whole());
+                let places = (&*leaf, local.whole());
+                let found = region(i).solve((&plan, w), memory, settings, options, places);
                 found.map(Some)
             };
             let mut small: Vec<Outcome> = par::map_ranges(active.len(), NonZeroUsize::MIN, |r| {
@@ -190,36 +192,49 @@ impl Region<'_> {
     /// Leiden on the region's subgraph.
     fn solve<S: Source>(
         &self,
-        plan: &EdgeMap<'_, '_, S>,
+        graph: (&EdgeMap<'_, '_, S>, Weights<'_>),
         memory: &Memory,
         settings: Settings,
         options: &Options,
-        leaf: &[u32],
-        local: &[u32],
+        places: (&[u32], &[u32]),
     ) -> Result<Split, Error> {
-        let (offsets, targets) = self.induced(plan, memory, leaf, local)?;
+        let Induced {
+            offsets,
+            targets,
+            weights,
+        } = self.induced(graph, memory, places)?;
         let k = self.members.len();
-        let loops = (0..k)
-            .map(|i| {
-                let row = &targets.whole()[ix(offsets[i])..ix(offsets[i + 1])];
-                row.iter().filter(|&&t| t as usize == i).count() as u64
-            })
-            .sum::<u64>();
-        // Leiden makes each node of a region with no edge between two of its nodes a
+        // What the entries weigh together, and the kept loops among them.
+        let (mut all, mut loops) = (ExactSum::new(), ExactSum::new());
+        let mut joined = false;
+        for i in 0..k {
+            for e in ix(offsets[i])..ix(offsets[i + 1]) {
+                let x = weights.as_ref().map_or(1.0, |w| w[e]);
+                all.add(x);
+                if targets[e] as usize == i {
+                    loops.add(x);
+                } else {
+                    joined |= x > 0.0;
+                }
+            }
+        }
+        // Leiden makes each node of a region with no weight between two of its nodes a
         // community of its own: that is no split for the map.
-        if offsets[k] == loops {
+        if !joined {
             return Ok(Split::Whole);
         }
         let mut options = *options;
         if options.objective == Objective::Cpm {
             // 2L / (k(k − 1)): a list holds a pair in both directions and a kept loop
-            // once, so 2L is the entries plus the loops.
+            // once, so 2L is what the entries and the loops weigh.
+            all.merge(&loops);
             #[allow(clippy::cast_precision_loss)]
-            let density = (offsets[k] + loops) as f64 / (k as f64 * (k as f64 - 1.0));
+            let density = all.value() / (k as f64 * (k as f64 - 1.0));
             options.resolution = density;
         }
-        let found = leiden(
+        let found = leiden_weighted(
             &Raw::new(offsets.whole(), targets.whole())?,
+            (weights.as_ref()).map_or(EdgeWeights::Unit, |w| EdgeWeights::Pairs(w.whole())),
             memory,
             settings,
             &options,
@@ -264,15 +279,14 @@ impl Region<'_> {
         Ok(())
     }
 
-    /// The subgraph induced by the region, its nodes numbered by their place in
-    /// `members`, read by random access to the members' lists: a CSR.
+    /// The subgraph induced by the region, read by random access to the members' lists;
+    /// `leaf` is the region of each node and `local` its place in `members`.
     fn induced<S: Source>(
         &self,
-        plan: &EdgeMap<'_, '_, S>,
+        (plan, w): (&EdgeMap<'_, '_, S>, Weights<'_>),
         memory: &Memory,
-        leaf: &[u32],
-        local: &[u32],
-    ) -> Result<(NodeArray<u64>, NodeArray<u32>), Error> {
+        (leaf, local): (&[u32], &[u32]),
+    ) -> Result<Induced, Error> {
         let mut list = NodeList::new(memory);
         for &v in self.members {
             list.push(
@@ -296,15 +310,49 @@ impl Region<'_> {
             u64::from(degree[i].load(Relaxed))
         })?;
         drop(degree);
-        let mut targets = array(memory, "region lists", ix(offsets[k]), |_| 0_u32)?;
+        let entries = ix(offsets[k]);
+        let mut targets = array(memory, "region lists", entries, |_| 0_u32)?;
+        let weighted = !matches!(w, Weights::Unit);
+        let weights = array(
+            memory,
+            "region weights",
+            if weighted { entries } else { 0 },
+            |_| AtomicU64::new(0),
+        )?;
         let cells = AtomicU32::from_mut_slice(targets.whole_mut());
         plan.frontier(nodes, |(): &mut (), row, _| {
-            let first = ix(offsets[local[row.node.index()] as usize]);
-            let inside = row.list.iter().filter(|w| leaf[w.index()] == self.id);
-            for (at, w) in (first..).zip(inside) {
-                cells[at].store(local[w.index()], Relaxed);
-            }
+            let mut at = ix(offsets[local[row.node.index()] as usize]);
+            w.each(&row, |v, x| {
+                if leaf[v.index()] == self.id {
+                    cells[at].store(local[v.index()], Relaxed);
+                    if weighted {
+                        let x = if v == row.node { x / 2 } else { x };
+                        weights[at].store(x, Relaxed);
+                    }
+                    at += 1;
+                }
+            });
         })?;
-        Ok((offsets, targets))
+        #[expect(clippy::cast_precision_loss, reason = "rounded once, to 53 bits")]
+        let weights = weighted
+            .then(|| {
+                settled(memory, "region weights", &weights, |x| {
+                    x.load(Relaxed) as f64
+                })
+            })
+            .transpose()?;
+        Ok(Induced {
+            offsets,
+            targets,
+            weights,
+        })
     }
+}
+
+/// The subgraph of a region: a CSR, its nodes numbered by their place in the members, and
+/// what each entry weighs where the pairs do not weigh 1, in units of the graph's scale.
+struct Induced {
+    offsets: NodeArray<u64>,
+    targets: NodeArray<u32>,
+    weights: Option<NodeArray<f64>>,
 }

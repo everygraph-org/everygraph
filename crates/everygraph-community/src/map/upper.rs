@@ -80,7 +80,7 @@ pub(super) struct Groups {
 /// the smallest cover is then kept, the larger resolution on a tie.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn groups<S: Source>(
-    source: &S,
+    graph: (&S, EdgeWeights<'_>),
     memory: &Memory,
     settings: Settings,
     options: &Options,
@@ -94,7 +94,7 @@ pub(super) fn groups<S: Source>(
     let mut last = u32::MAX;
     for _ in 0..TRIES {
         resolution /= 2.0;
-        let found = coarse_leiden(source, memory, settings, options, resolution)?;
+        let found = coarse_leiden(graph, memory, settings, options, resolution)?;
         let vote = vote(memory, t, count, found.membership.whole())?;
         drop(found);
         // Number the groups densely, in the order of their first community.
@@ -140,9 +140,9 @@ pub(super) fn groups<S: Source>(
 ///
 /// # Errors
 ///
-/// As [`leiden`](crate::leiden).
+/// As [`leiden_weighted`](crate::leiden_weighted).
 pub fn coarse_leiden<S: Source>(
-    source: &S,
+    (source, weights): (&S, EdgeWeights<'_>),
     memory: &Memory,
     settings: Settings,
     options: &Options,
@@ -154,7 +154,7 @@ pub fn coarse_leiden<S: Source>(
     };
     leiden_with(
         source,
-        EdgeWeights::Unit,
+        weights,
         &Ledger::of(memory),
         settings,
         &run,

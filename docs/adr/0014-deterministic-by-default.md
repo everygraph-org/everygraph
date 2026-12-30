@@ -4,6 +4,7 @@
 - **Open:** #54, two budgets through the planner, the larger graphs, and full results in WebAssembly
 - **Open:** #60, Leiden out of core with the same result as in memory
 - **Open:** #93, a view that is saved
+- **Open:** #259, the normal mode of communities near the fast one
 
 ## Context
 
@@ -17,13 +18,24 @@ long it takes. Floating-point sums and choices between equals make this hard on 
 **A deterministic run is the default. It gives the same bits for any number of threads, on any
 platform, for any memory budget, and whichever way the planner runs it.**
 
+**The rule for an algorithm** ([ADR 0044](0044-two-guarantees.md) has it in the same words):
+
+1. An algorithm that can give the same bits every time does so by default.
+2. A form that does not repeat is offered beside it when a person notices what it gains. The caller
+   asks for it, and the result says it (`fast`).
+3. A useful algorithm that has no repeatable form may enter the product. Its entry, its help and
+   its result say so.
+
+**What follows from it:**
+
 - **The planner never takes a less precise form by itself.** It refuses and offers it. State is
   `f64` wherever the result is a float; `f32` is offered, never chosen.
-- **Not covered:** a result cut short by `timeout`, and `deterministic=False`, the fast mode of
-  community detection that the caller asks for.
+- **Not covered:** a result cut short by `timeout`; `deterministic=False`, the fast mode of
+  community detection that the caller asks for; and an algorithm of point 3, of which the product
+  has none today.
 - **The input is the stored graph with its stored order.** The same graph with other ids
   (`compact --order`, #179) is another input, and its communities may differ.
-- **A kernel that cannot keep the promise narrows it by an ADR,** never in silence.
+- **A kernel that keeps only a part of the promise narrows it by an ADR,** never in silence.
 
 **How it holds:**
 
@@ -91,6 +103,13 @@ Every test compares bits.
 - **It costs time only in Leiden.** The deterministic mode takes 1.14 to 1.56 times the fast one
   on four graphs, and 2.4 times on a road graph (16 threads, exploratory). The time goes into the
   decisions of the moves, not into the barriers.
+- **The fast mode stays while a person notices its gain.** Normal and fast, in seconds: roadnet-ca
+  0.56 and 0.24, com-livejournal 3.7 and 2.3, com-orkut 5.9 and 4.0, europe-osm 16 and 9,
+  com-friendster 260 and 215, with 18.0 and 14.4 GB (29 December 2026, 8 threads, a loaded host,
+  median of 3 runs, 2 for europe-osm and 1 for com-friendster, exploratory). #259 brings the normal
+  mode near it.
+- **A useful answer that does not repeat is better than none, when it says so.** To leave it out
+  sends the person to another tool, which often does not say it.
 
 **Tried and lost:**
 
@@ -103,7 +122,7 @@ Every test compares bits.
 ## Consequences
 
 - Every deterministic entry of the registry is in the grid of the determinism tests, with every
-  kind of source.
+  kind of source. One of point 3 is not, and its declaration says it.
 - A file built by appends gives results that depend on its batches, not on how its runs were
   merged (ADR 0028).
 - An optimisation that changes a bit of a result is a change of the result, and needs a reason of
@@ -111,6 +130,8 @@ Every test compares bits.
 
 ## What would change it
 
+- No person would notice the gain of the fast mode on any family of graphs, on an idle machine with
+  an official result file: `--fast` then leaves (#259).
 - Leiden out of core cannot reach the result it has in memory (#60). The ladder then applies.
 - The deterministic mode stays clearly slower than deterministic clustering elsewhere (1.16 to
   1.24 times in DetJet and Mt-KaHyPar), and the profile shows that our rounds are the cause.

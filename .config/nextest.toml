@@ -32,14 +32,63 @@ final-status-level = "slow"
 filter = "all()"
 slow-timeout = { period = "60s", terminate-after = 60 }
 
-# The mutant runs (tools/mutants.sh): no test is killed here. A killed test is a failed one, and
-# would make a mutant that never ends a caught one; cargo-mutants has the limit, and lists it
-# as a TIMEOUT.
+# The mutant runs (tools/mutants.sh): no test is killed here for its time. A killed test is a
+# failed one, and would make a mutant that never ends a caught one; cargo-mutants has the limit,
+# and lists it as a TIMEOUT.
+#
+# The first test that fails has caught the mutant, and ends those that run beside it. The slow
+# tests (10 s and more of a whole run, and the planner's builds) start after the fast ones, so
+# that only a mutant that the fast ones miss pays for them.
 [profile.mutants]
+fail-fast = { max-fail = 1, terminate = "immediate" }
+
+[[profile.mutants.overrides]]
+filter = """
+package(=everygraph-engine) & (
+    test(/^builds::/)
+    | test(=bits::every_choice_gives_the_bits_of_the_in_memory_run_on_a_star_and_a_path)
+    | test(=bits::every_choice_gives_the_bits_of_the_in_memory_run_on_the_corpus)
+    | test(=checkpoints::a_call_with_a_checkpoint_is_admitted_in_three_bands_and_refused_without_a_trace)
+    | test(=choices::a_plan_counts_the_pages_its_arrays_are_rounded_to)
+    | test(=own::triangles_count_every_array_they_hold_on_a_sparse_graph)
+    | test(=properties::plans_on_synthetic_counts_are_monotone_and_name_the_smallest_budget_that_runs)
+    | test(=properties::the_unforced_plan_runs_wherever_the_forced_compressed_plan_runs)
+    | test(=stops::every_phase_counts_and_stops_before_its_end)
+    | test(=weights::a_weighted_run_gives_the_same_bits_in_every_plan)
+    | test(=weights::an_operation_reads_the_weight_that_its_result_declares)
+    | test(=weights::rows_summed_into_one_edge_give_the_result_of_the_same_rows_as_events)
+)
+| package(=everygraph-format)
+    & test(=verify::every_single_bit_flip_of_a_file_of_two_commits_is_detected_or_harmless)
+| package(=everygraph-io) & test(=the_heap_counts_its_blocks_and_gives_large_ones_back)
+| package(=everygraph-ingest) & (
+    test(/^build_columns::the_(stored_columns|transposition)/)
+    | test(/^build::the_ci_corpus_is_stored/)
+    | test(=as_written::a_file_of_another_format_is_refused_by_its_name)
+    | test(=build::a_directed_build_is_refused_for_its_budget_before_it_writes)
+    | test(=build::every_reservation_of_a_build_covers_its_heap)
+    | test(=build::output_does_not_depend_on_threads_or_budget)
+    | test(=build::shifted_negative_identifiers_build_the_same_graph)
+    | test(=build::the_cut_counts_what_the_ledger_held_before_it)
+    | test(=build::the_transposition_in_a_small_ledger_holds_no_heap_beyond_it)
+    | test(=build::transpose::tests::a_transposition_of_pairs_not_counted_is_planned_at_the_least)
+    | test(=crash::every_crash_state_of_a_job_continues_to_the_same_graph)
+    | test(=dictionary::every_reservation_of_a_dictionary_covers_its_heap)
+    | test(=faults::every_failing_scratch_write_or_read_of_a_build_is_reported_and_leaves_no_trace)
+    | test(=ids::lengths::tests::a_sketch_bounds_a_bin_it_keeps_no_key_of)
+    | test(=ids::tests::a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned)
+    | test(=resume::a_build_whose_scratch_is_held_in_memory_counts_its_files)
+    | test(=resume::a_stop_at_each_phase_continues_to_the_same_bytes_on_every_oracle_graph)
+    | test(=zstd::a_plain_copy_of_zstd_frames_holds_what_its_ledger_counts)
+)
+"""
+priority = -100
 
 [[profile.mutants.overrides]]
 filter = "all()"
 slow-timeout = { period = "60s" }
+# Not that of the overrides of `default`, which start the slow tests first.
+priority = 0
 
 # Coverage runs (`cargo llvm-cov nextest --profile coverage`): instrumented code runs
 # slower: a test is reported after 5 minutes and killed after 25.

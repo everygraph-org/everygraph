@@ -110,8 +110,8 @@ class Defects(unittest.TestCase):
                  issue(8, "CI: lint failed", author="app/github-actions", state="CLOSED"),
                  issue(9, "The reader: it failed")]
         results = [
-            "2026-12-09T10:00:00 aaa1 mutants diff last: failed mutants=4 missed=1 exit=2 wall=9s log=x",
-            "2026-12-09T20:00:00 aaa2 mutants diff last: failed mutants=4 missed=1 exit=2 wall=9s log=x",
+            "2026-12-09T10:00:00 aaa1 mutants diff last: failed mutants=0 missed=0 exit=4 wall=9s log=x",
+            "2026-12-09T20:00:00 aaa2 mutants diff last: failed mutants=0 missed=0 exit=4 wall=9s log=x",
             "2026-12-10T08:00:00 bbb1 sizes: failed tests=9 failed=1 exit=1 wall=1s log=x",
             "2026-12-10T09:00:00 bbb2 sizes: ok tests=9 failed=0 exit=0 wall=1s log=x",
             "2026-12-10T09:00:00 ccc1 @side tier release: failed tests=9 exit=1 wall=1s log=x",
@@ -121,7 +121,7 @@ class Defects(unittest.TestCase):
         ]
         # A failed cadence job stays open, aged from its first failure, until an `ok` run;
         # a run off dev and a job outside the cadence do not count.
-        jobs = status.failed_jobs(results, dt.datetime(2026, 12, 10, 12, 0))
+        jobs = status.failed_jobs(results, dt.datetime(2026, 12, 10, 12, 0), "")
         self.assertEqual(sorted(x for _, x, _ in jobs), ["  mutants diff 26h: failed at aaa1",
                                                         "  oracle seeded 2h: failed at eee1"])
         red = status.reporter_issues(every, OWNER, NOW) + jobs
@@ -176,6 +176,7 @@ class Cadence(unittest.TestCase):
         "2026-12-09T11:00:00 eee5 gate merge --only oracle-seeded: ok steps=1 failed=0 exit=0 wall=1s log=x",
         "2026-12-09T12:00:00 ggg7 sizes: ok tests=9 failed=0 exit=0 wall=1s log=x",
         "2026-12-09T13:00:00 hhh8 fuzz text 600: ok runs=9 exit=0 wall=1s log=x",
+        "2026-12-09T10:00:00 jjj1 growth: ok cases=30 failed=0 exit=0 wall=99s log=x",
         "2026-12-08T12:00:00 iii9 tier release: ok tests=900 passed=900 exit=0 wall=1s log=x",
     ]
 
@@ -190,11 +191,31 @@ class Cadence(unittest.TestCase):
                    "2026-12-09T11:00:00 bbb2 tier nightly -E package(=everygraph-io): ok tests=9 exit=0 wall=9s log=x",
                    "2026-12-09T12:00:00 ccc3 tier release -E package(=everygraph-io): ok tests=9 exit=0 wall=9s log=x"]
         now = dt.datetime(2026, 12, 10, 12, 0)
-        self.assertEqual([x for _, x, _ in status.failed_jobs(results, now)],
+        self.assertEqual([x for _, x, _ in status.failed_jobs(results, now, "")],
                          [f"  {status.PLANNER_BUILDS} 26h: failed at aaa1"])
         self.assertEqual(status.cadence(status.last_runs(results), now, lambda c, paths: True)[2:4],
                          [f"  {status.PLANNER_BUILDS}: 26h ago at aaa1, failed - due",
                           "  tier release: never on dev - due at the session's end"])
+
+    def test_a_mutant_run_is_red_until_an_issue_has_what_it_missed(self):
+        now = dt.datetime(2026, 12, 10, 12, 0)
+        with tempfile.TemporaryDirectory() as d:
+            log = pathlib.Path(d) / "log"
+            log.write_text("MISSED   crates/everygraph-io/src/a.rs:1:2: x\n" * 2 + "MISSED   crates/everygraph-core/src/a.rs:1:2: x\n")
+            results = ["2026-12-09T10:00:00 aaa1 mutants diff last: failed mutants=0 missed=0 exit=4 wall=9s log=x",
+                       f"2026-12-09T12:00:00 bbb2 mutants diff last: failed mutants=9 missed=3 timeout=1 exit=3 wall=9s log={log}"]
+            red = lambda recorded, *more: [x for _, x, _ in status.failed_jobs([*results, *more], now, recorded)]
+            missed = ("  mutants diff 24h: 3 missed (everygraph-core 1, everygraph-io 2) at bbb2, and no issue says "
+                      "`mutants of bbb2`")
+            # It tested the lines of the run before it, which had tested nothing; those after it
+            # test other lines.
+            self.assertEqual(red("- [ ] mutants of aaa1"), [missed])
+            self.assertEqual(red("", "2026-12-10T10:00:00 ccc3 mutants diff last: ok mutants=9 missed=0 exit=0 wall=9s log=x"), [missed])
+            self.assertEqual(red("- [ ] mutants of bbb2: three"), [])
+            untested = "2026-12-10T10:00:00 ccc3 mutants diff last: failed mutants=0 missed=0 exit=1 wall=9s log=x"
+            self.assertEqual(red("mutants of bbb2, mutants of ccc3", untested), ["  mutants diff 2h: failed at ccc3"])
+            # One that only timed out says nothing of the tests.
+            self.assertEqual(status.failed_jobs(["2026-12-09T10:00:00 aaa1 mutants diff last: failed mutants=9 missed=0 timeout=1 exit=3 wall=9s log=x"], now, ""), [])
 
     def test_the_document_of_the_checks_has_the_daily_command(self):
         self.assertIn(f"`{status.PLANNER_BUILDS}`", (pathlib.Path(status.__file__).parent.parent / "docs/checks.md").read_text())
@@ -212,6 +233,7 @@ class Cadence(unittest.TestCase):
             "  tier release: 2d ago at iii9, ok",
             "  matrix validation (whole): 9d ago at ccc3, ok - due at the session's end",
             "  matrix: 24h ago at ddd4, ok",
+            "  growth: 26h ago at jjj1, ok - due",
             "  sizes: 24h ago at ggg7, ok - due"])
         # Daily jobs wait for product code to merge, the sizes for a memory, planner or
         # ingest merge; weekly jobs do not wait.
@@ -222,6 +244,7 @@ class Cadence(unittest.TestCase):
             "  tier release: 2d ago at iii9, ok",
             "  matrix validation (whole): 9d ago at ccc3, ok - due at the session's end",
             "  matrix: 24h ago at ddd4, ok",
+            "  growth: 26h ago at jjj1, ok",
             "  sizes: 24h ago at ggg7, ok"])
         seeded = status.cadence(last, now, lambda c, paths: "oracle/" in paths)
         self.assertEqual(seeded[:2], ["  mutants diff: 26h ago at aaa1, ok",

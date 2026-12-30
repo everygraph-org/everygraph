@@ -40,10 +40,10 @@ use everygraph_core::{
     MemoryKind, MemorySource, NodeArray, Pages, Rounding, par,
 };
 use everygraph_fixtures::encoded;
-use everygraph_format::adjacency::encode_events;
+use everygraph_format::adjacency::{Adjacency, Batch, encode_events};
 use everygraph_format::columns::{
-    Bits, CodeWidth, ColumnSpec, ColumnType, ColumnWriter, Dictionary, TimeUnit, Values,
-    write_column,
+    Bits, CodeWidth, ColumnSpec, ColumnType, ColumnWriter, Dictionary, SectionNames, TimeUnit,
+    Values, write_column,
 };
 use everygraph_format::container::{Container, Kind as Section, Provenance, ResultKey, Writer};
 use everygraph_format::identity;
@@ -61,11 +61,11 @@ use crate::map::{Parts, forged, reheaded, tree};
 use crate::support::{Plain as Lists, about, checked, nested};
 
 /// A graph file being written.
-type File = Writer<MemorySource<Vec<u8>>>;
+pub type File = Writer<MemorySource<Vec<u8>>>;
 
 /// The values of a weight column, one a row of the input.
 #[derive(Clone)]
-enum Weights {
+pub enum Weights {
     Float(ColumnType, Vec<f64>),
     Integer(ColumnType, Vec<i128>),
 }
@@ -134,7 +134,7 @@ impl Weights {
     }
 
     /// The sum of the values of `rows`.
-    fn sum(&self, rows: &[usize]) -> (f64, i128) {
+    pub fn sum(&self, rows: &[usize]) -> (f64, i128) {
         match self {
             Self::Float(_, v) => {
                 let mut sum = ExactSum::new();
@@ -296,15 +296,12 @@ fn nullable<T>(w: &mut File, spec: ColumnSpec<'_>, values: Values<'_>, valid: &[
     column.finish().unwrap();
 }
 
-/// The file of `g` under its semantics with the weight column `w` of `weights` and the node
-/// columns of `nodes`, as a build writes it, and the map tree of its undirected projection.
-fn stored(g: &Graph, weights: &Weights, nodes: &Nodes, o: &MapOptions) -> (Vec<u8>, ResultKey) {
-    let keep = g.semantics.self_loops == SelfLoops::Keep;
-    let duplicates = g.semantics.duplicates;
-    let mut pairs: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
-    let mut edges = 0_u64;
+/// The rows of each pair of `g` that a build keeps under its semantics: of an undirected graph,
+/// the smaller node first; one row where repeated pairs are dropped.
+pub fn rows_of(g: &Graph) -> BTreeMap<(u32, u32), Vec<usize>> {
+    let mut pairs: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for (row, (&u, &v)) in g.src.iter().zip(&g.dst).enumerate() {
-        if u == v && !keep {
+        if u == v && g.semantics.self_loops == SelfLoops::Drop {
             continue;
         }
         let pair = if g.directed {
@@ -313,25 +310,32 @@ fn stored(g: &Graph, weights: &Weights, nodes: &Nodes, o: &MapOptions) -> (Vec<u
             (u.min(v), u.max(v))
         };
         let rows = pairs.entry(pair).or_default();
-        if rows.is_empty() || duplicates != Duplicates::Collapse {
+        if rows.is_empty() || g.semantics.duplicates != Duplicates::Collapse {
             rows.push(row);
         }
-        edges += u64::from(rows.len() == 1 || duplicates == Duplicates::Events);
     }
-    let reversed = |by: &BTreeMap<(u32, u32), Vec<usize>>| {
-        by.iter()
-            .map(|(&(u, v), rows)| ((v, u), rows.clone()))
-            .collect::<BTreeMap<_, _>>()
+    pairs
+}
+
+/// The file of `g` under its semantics with the weight columns `columns`, as a build writes it.
+pub fn written(g: &Graph, columns: &[(&str, &Weights)]) -> File {
+    let duplicates = g.semantics.duplicates;
+    let mut pairs = rows_of(g);
+    let edges = match duplicates {
+        Duplicates::Events => pairs.values().map(Vec::len).sum(),
+        _ => pairs.len(),
     };
+    let mut reversed: BTreeMap<_, _> = pairs
+        .iter()
+        .map(|(&(u, v), rows)| ((v, u), rows.clone()))
+        .collect();
     let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
     if g.directed {
-        add_lists(&mut w, "adjacency.out", g, &pairs, weights);
-        add_lists(&mut w, "adjacency.in", g, &reversed(&pairs), weights);
+        add_lists(&mut w, "adjacency.in", g, &reversed, columns);
     } else {
-        pairs.append(&mut reversed(&pairs));
-        add_lists(&mut w, "adjacency.out", g, &pairs, weights);
+        pairs.append(&mut reversed);
     }
-    nodes.write(&mut w);
+    add_lists(&mut w, "adjacency.out", g, &pairs, columns);
     let name = |x: Value| x.as_str().unwrap().to_owned();
     let record = Provenance {
         engine: "everygraph test".into(),
@@ -350,6 +354,16 @@ fn stored(g: &Graph, weights: &Weights, nodes: &Nodes, o: &MapOptions) -> (Vec<u
     let memory = Memory::unlimited();
     identity::seal(&mut w, "provenance/ingest", record, g.directed, &memory).unwrap();
     w.commit().unwrap();
+    w
+}
+
+/// The file of `g` ([`written`]) with the weight column `w` of `weights` and the node columns
+/// of `nodes`, and the map tree of its undirected projection.
+fn stored(g: &Graph, weights: &Weights, nodes: &Nodes, o: &MapOptions) -> (Vec<u8>, ResultKey) {
+    let mut w = written(g, &[("w", weights)]);
+    nodes.write(&mut w);
+    w.commit().unwrap();
+    let memory = Memory::unlimited();
 
     let p = Projection::new(g);
     let (offsets, targets) = p.lists_with_loops(&p.undirected);
@@ -363,13 +377,13 @@ fn stored(g: &Graph, weights: &Weights, nodes: &Nodes, o: &MapOptions) -> (Vec<u
 }
 
 /// Writes the adjacency `scope` of `g` with the lists of `pairs`, the input rows of each
-/// pair, and its columns.
+/// pair, and `columns`.
 fn add_lists(
     w: &mut File,
     scope: &str,
     g: &Graph,
     pairs: &BTreeMap<(u32, u32), Vec<usize>>,
-    weights: &Weights,
+    columns: &[(&str, &Weights)],
 ) {
     let mut lists = vec![Vec::new(); g.n as usize];
     for &(u, v) in pairs.keys() {
@@ -389,14 +403,16 @@ fn add_lists(
         let e = encode_events(entries, events, multiplicities()).unwrap();
         section("events", Section::ADJACENCY_EVENTS, &e);
     }
-    let ty = if g.semantics.duplicates == Duplicates::Collapse {
-        weights.ty()
-    } else {
-        weights.summed()
-    };
-    let sums: Vec<_> = pairs.values().map(|rows| weights.sum(rows)).collect();
     let scope = format!("{scope}.pair");
-    add_numbers(w, &scope, "w", ty, &sums);
+    for (name, weights) in columns {
+        let ty = if g.semantics.duplicates == Duplicates::Collapse {
+            weights.ty()
+        } else {
+            weights.summed()
+        };
+        let sums: Vec<_> = pairs.values().map(|rows| weights.sum(rows)).collect();
+        add_numbers(w, &scope, name, ty, &sums);
+    }
     if g.semantics.duplicates == Duplicates::Sum {
         let counts: Vec<_> = multiplicities().map(|m| (0.0, i128::from(m))).collect();
         add_numbers(w, &scope, "edges", ColumnType::UInt64, &counts);
@@ -569,14 +585,14 @@ fn a_recount_of_the_rows_agrees_on_every_oracle_graph() {
 }
 
 /// The graph of these rows.
-fn graph(n: u32, directed: bool, semantics: Semantics, rows: &[(u32, u32)]) -> Graph {
+pub fn graph(n: u32, directed: bool, semantics: Semantics, rows: &[(u32, u32)]) -> Graph {
     let mut g = Graph::with_nodes("by hand", n, directed);
     (g.src, g.dst) = rows.iter().copied().unzip();
     g.semantics = semantics;
     g
 }
 
-const KEPT_LOOPS: Semantics = Semantics {
+pub const KEPT_LOOPS: Semantics = Semantics {
     self_loops: SelfLoops::Keep,
     duplicates: Duplicates::Events,
 };
@@ -762,16 +778,11 @@ fn a_sum_is_exact_up_to_the_end_of_its_type_and_refused_past_it() {
     };
     assert_eq!(decimal(&[half, half - 1]), Ok(2 * half - 1));
     assert_eq!(decimal(&[-half, 1 - half]), Ok(1 - 2 * half));
-    assert!(
-        decimal(&[half, half])
-            .unwrap_err()
-            .contains("past its type")
-    );
-    assert!(
-        decimal(&[-half, -half])
-            .unwrap_err()
-            .contains("past its type")
-    );
+    for past in [half, half + 1] {
+        for sum in [[half, past], [-half, -past]] {
+            assert!(decimal(&sum).unwrap_err().contains("past its type"));
+        }
+    }
     let integers = |v: &[i128]| {
         let v = Weights::Integer(ColumnType::Int64, v.to_vec());
         total(&v, Duplicates::Collapse)
@@ -815,6 +826,17 @@ fn with_columns(bytes: &[u8], add: impl FnOnce(&mut File)) -> Vec<u8> {
     add(&mut w);
     w.commit().unwrap();
     w.into_sink().into_inner()
+}
+
+/// `bytes` with the column `name` of `scope`, of `rows` rows, all ones.
+pub fn with_ones(bytes: &[u8], scope: &str, name: &str, rows: usize) -> Vec<u8> {
+    with_columns(bytes, |w| {
+        let old = SectionNames::new(scope, name);
+        for section in [old.column, old.layout, old.stats] {
+            w.remove(&section).unwrap();
+        }
+        add_numbers(w, scope, name, ColumnType::Float64, &vec![(1.0, 1); rows]);
+    })
 }
 
 #[test]
@@ -1012,9 +1034,10 @@ struct Buffers {
     held: AtomicU64,
     peak: AtomicU64,
     /// The readers of the edge map that wait for each other, each with its first batch, so
-    /// that a pass on as many threads holds them all at once; and those made.
+    /// that a pass on as many threads holds them all at once; and those made since the sums
+    /// of the pass, which come before it.
     readers: usize,
-    made: Mutex<usize>,
+    made: Mutex<Option<usize>>,
     all: Condvar,
 }
 
@@ -1029,13 +1052,16 @@ impl MemoryAccountant for Buffers {
             let held = self.held.fetch_add(bytes, Relaxed) + bytes;
             self.peak.fetch_max(held, Relaxed);
         }
+        if purpose == "map amounts" {
+            *self.made.lock().unwrap() = Some(0);
+        }
         if purpose == "edge-map decode batch" {
             let mut made = self.made.lock().unwrap();
-            *made += 1;
+            *made = made.map(|made| made + 1);
             self.all.notify_all();
             // A pass that makes fewer goes on, and its peak is too low.
             let limit = Duration::from_secs(20);
-            let few = |made: &mut usize| *made < self.readers;
+            let few = |made: &mut Option<usize>| made.is_some_and(|made| made < self.readers);
             drop(self.all.wait_timeout_while(made, limit, few).unwrap());
         }
         Ok(())
@@ -1052,32 +1078,56 @@ impl MemoryAccountant for Buffers {
     }
 }
 
+/// The bytes that `work` needs, as its refusals say: what it held when it was refused, and
+/// what it asked for. The first says the index of the graph, the last all the rest.
+fn needed<T: std::fmt::Debug>(
+    work: impl Fn(&Memory) -> Result<T, HierarchyError>,
+    budget: impl Fn(u64) -> Budget,
+) -> u64 {
+    let mut limit = 0;
+    loop {
+        match work(&Memory::from(Arc::new(budget(limit)))) {
+            Err(HierarchyError::Graph(Error::Memory(MemoryError::Budget(e)))) => {
+                let need = limit - e.available + e.needed;
+                assert!(need > limit, "{e} in {limit}");
+                limit = need;
+            }
+            Err(e) => panic!("in {limit}: {e}"),
+            Ok(_) => return limit,
+        }
+    }
+}
+
 /// Runs `work` in the memory it declares, and in one byte less, where it is refused and names
 /// what it needs. Returns that and the most its buffers hold.
 fn declared<T: PartialEq + std::fmt::Debug>(
     work: impl Fn(&Memory) -> Result<T, HierarchyError>,
 ) -> (u64, u64) {
-    let budget = |limit| Memory::from(Arc::new(Budget::new(limit)));
-    let refused = |limit| match work(&budget(limit)) {
-        Err(HierarchyError::Graph(Error::Memory(MemoryError::Budget(e)))) => e.needed,
-        other => panic!("in {limit}: {other:?}"),
-    };
-    let need = refused(0);
-    assert_eq!(refused(need - 1), need);
+    let need = needed(&work, Budget::new);
+    match work(&Memory::from(Arc::new(Budget::new(need - 1)))) {
+        Err(HierarchyError::Graph(Error::Memory(MemoryError::Budget(e)))) => {
+            assert_eq!(need - 1 - e.available + e.needed, need);
+        }
+        other => panic!("in a byte less than {need}: {other:?}"),
+    }
     let buffers = Arc::new(Buffers::default());
     let free = work(&Memory::new(buffers.clone())).unwrap();
-    assert_eq!(work(&budget(need)).unwrap(), free);
+    let budget = Memory::from(Arc::new(Budget::new(need)));
+    assert_eq!(work(&budget).unwrap(), free);
     // Arrays of whole pages take more, which the need has too.
     static GLOBAL: Global = Global;
     let pages = Pages::new("pages", &GLOBAL).with_rounding(|| Rounding {
         from: 1,
         page: 4096,
     });
-    let paged = |limit| Memory::from(Arc::new(Budget::new(limit).with_pages(pages)));
-    let Err(HierarchyError::Graph(Error::Memory(MemoryError::Budget(e)))) = work(&paged(0)) else {
-        panic!("a run in no memory");
-    };
-    assert_eq!(work(&paged(e.needed)).unwrap(), free);
+    needed(
+        |memory| {
+            let paged = work(memory)?;
+            assert_eq!(paged, free);
+            Ok(paged)
+        },
+        |limit| Budget::new(limit).with_pages(pages),
+    );
     (need, buffers.peak.load(Relaxed))
 }
 
@@ -1114,7 +1164,10 @@ fn a_measure_runs_in_the_memory_it_declares_and_is_refused_below_it() {
                     });
                     // Past the pass, it holds arrays of known lengths only. Which of the
                     // two has the peak depends on the target: a batch takes less on 32 bits.
-                    let exact = peak == need || peak + spare == need;
+                    // The root alone has no siblings, and the reader has room for a short list.
+                    let list = 4 * (Adjacency::part_entries(0, 0) - Batch::entries_for(0)) as u64;
+                    let alone = map.regions() == 1 && peak + list == need;
+                    let exact = peak == need || peak + spare == need || alone;
                     assert!(exact, "{c}, {} regions: {peak} of {need}", map.regions());
                 }
             }
@@ -1183,10 +1236,7 @@ fn a_measure_holds_on_several_threads_what_it_declares() {
         let threads = NonZeroUsize::new(THREADS).unwrap();
         par::with_threads(threads, || work(memory).map(drop)).unwrap()
     };
-    let none = Memory::from(Arc::new(Budget::new(0)));
-    let Err(HierarchyError::Graph(Error::Memory(MemoryError::Budget(e)))) = run(&none) else {
-        panic!("a run in no memory");
-    };
+    let need = needed(run, Budget::new);
     let buffers = Arc::new(Buffers {
         readers: THREADS,
         ..Buffers::default()
@@ -1194,7 +1244,7 @@ fn a_measure_holds_on_several_threads_what_it_declares() {
     run(&Memory::new(buffers.clone())).unwrap();
     // The blocks that hubs would add.
     let spare = 4 * (u64::from(n.div_ceil(4 * block_nodes(n))) - 1);
-    assert_eq!(buffers.peak.load(Relaxed) + spare, e.needed);
+    assert_eq!(buffers.peak.load(Relaxed) + spare, need);
 }
 
 /// A declaration one buffer short, or one buffer too long, fails here.
@@ -1413,22 +1463,40 @@ fn check_says_what_it_cannot_check() {
     }
 }
 
-/// A result of a tree that the file holds no more is not served, and not called wrong.
+/// A result of a tree or of a column that the file holds no more is not served, and not
+/// called wrong; the others are.
 #[test]
-fn a_result_of_another_tree_is_stale() {
+fn a_result_of_another_tree_or_column_is_stale() {
     let (g, bytes, tree) = shared_out();
     let (bytes, keys) = with_results(&bytes, &tree, &Memory::unlimited());
-    let bytes = by_hand(&bytes, &tree, &[0, 0], &vec![1; g.n as usize]);
-    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
-    let memory = Memory::unlimited();
-    assert!(Measure::find(&file, &keys[0], &memory).unwrap().is_none());
-    assert!(Summary::find(&file, &keys[3], &memory).unwrap().is_none());
-    let report = checked(&bytes);
-    let stale = |key: &ResultKey| {
-        let start = format!("{}: stale", key.section_name().unwrap());
-        report.unchecked.iter().any(|u| u.starts_with(&start))
+    let served = |bytes: &[u8]| {
+        let file = Container::open(MemorySource::new(bytes)).unwrap();
+        let (memory, report) = (Memory::unlimited(), checked(bytes));
+        let (measures, summaries) = keys.split_at(counted().len());
+        let measures = measures
+            .iter()
+            .map(|key| (key, Measure::find(&file, key, &memory).unwrap().is_some()));
+        let summaries = summaries
+            .iter()
+            .map(|key| (key, Summary::find(&file, key, &memory).unwrap().is_some()));
+        let served = measures.chain(summaries).map(|(key, served)| {
+            let start = format!("{}: stale", key.section_name().unwrap());
+            let stale = report.unchecked.iter().any(|u| u.starts_with(&start));
+            assert_ne!(stale, served, "{key:?}");
+            let wrong = |p: &Problem| p.section == key.section_name().ok();
+            assert!(!report.problems.iter().any(wrong), "{report:?}");
+            served
+        });
+        served.collect::<Vec<_>>()
     };
-    assert!(keys.iter().all(stale), "{:?}", report.unchecked);
+    assert_eq!(served(&bytes), [true; 5]);
+    let tree = by_hand(&bytes, &tree, &[0, 0], &vec![1; g.n as usize]);
+    assert_eq!(served(&tree), [false; 5]);
+    let entries = 2 * rows_of(&g).len();
+    let weights = with_ones(&bytes, "adjacency.out.pair", "w", entries);
+    assert_eq!(served(&weights), [true, true, false, true, true]);
+    let scores = with_ones(&bytes, "nodes", "score", g.n as usize);
+    assert_eq!(served(&scores), [true, true, true, true, false]);
 }
 
 #[test]

@@ -9,7 +9,7 @@
 //! Output format: two `#` comment lines, then one undirected edge per line as
 //! `u<TAB>v`, nodes numbered from 0 — the layout of a SNAP edge list. The weighted
 //! generator adds a third column, `u<TAB>v<TAB>w`, with `w >= 1`. Every generator but
-//! R-MAT writes `u < v` and no pair twice.
+//! R-MAT and the planted groups writes `u < v` and no pair twice.
 
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -121,6 +121,22 @@ pub enum Generator {
         /// Seed of the random stream.
         seed: u64,
     },
+    /// Planted groups: `edge_factor * 2^scale` rows, each from a uniform node to a uniform
+    /// node of its own group with probability `inside` thousandths, else to one of the whole
+    /// graph. A group is `group` nodes with neighbouring ids. Rows may repeat and may be
+    /// self-loops.
+    Groups {
+        /// `log2` of the number of nodes.
+        scale: u32,
+        /// Rows per node.
+        edge_factor: u32,
+        /// Nodes of a group; the size of the graph is a multiple of it.
+        group: u32,
+        /// Probability that a row stays in its group, in thousandths.
+        inside: u32,
+        /// Seed of the random stream.
+        seed: u64,
+    },
 }
 
 impl Generator {
@@ -137,7 +153,9 @@ impl Generator {
             Generator::Grid { rows, cols } => u64::from(rows) * u64::from(cols),
             Generator::Barbell { k } => 2 * u64::from(k),
             Generator::Bipartite { left, right, .. } => u64::from(left) + u64::from(right),
-            Generator::Rmat { scale, .. } | Generator::Forest { scale, .. } => 1 << scale,
+            Generator::Rmat { scale, .. }
+            | Generator::Forest { scale, .. }
+            | Generator::Groups { scale, .. } => 1 << scale,
         }
     }
 
@@ -158,6 +176,9 @@ impl Generator {
             | Generator::WeightedGnm { m, .. }
             | Generator::Bipartite { m, .. } => m,
             Generator::Rmat {
+                scale, edge_factor, ..
+            }
+            | Generator::Groups {
                 scale, edge_factor, ..
             } => u64::from(edge_factor) << scale,
             Generator::Forest {
@@ -210,6 +231,15 @@ impl Generator {
                 max_component,
                 seed,
             } => format!("forest scale={scale} max_component={max_component} seed={seed}"),
+            Generator::Groups {
+                scale,
+                edge_factor,
+                group,
+                inside,
+                seed,
+            } => format!(
+                "groups scale={scale} edge_factor={edge_factor} group={group} inside={inside} seed={seed}"
+            ),
         }
     }
 
@@ -397,6 +427,31 @@ impl Generator {
                     first += size;
                 }
             }
+            Generator::Groups {
+                scale,
+                edge_factor,
+                group,
+                inside,
+                seed,
+            } => {
+                let n = 1u64.checked_shl(scale).unwrap_or(0);
+                let group = u64::from(group);
+                if scale > 32 || group == 0 || !n.is_multiple_of(group) || inside > 1000 {
+                    return Err(invalid(
+                        "groups need scale <= 32, a size that divides 2^scale and inside <= 1000 thousandths",
+                    ));
+                }
+                let mut rng = SplitMix64(seed);
+                for _ in 0..u64::from(edge_factor) << scale {
+                    let u = rng.below64(n);
+                    let v = if rng.below(1000) < inside {
+                        u / group * group + rng.below64(group)
+                    } else {
+                        rng.below64(n)
+                    };
+                    writeln!(out, "{u}\t{v}")?;
+                }
+            }
         }
         Ok(())
     }
@@ -577,6 +632,15 @@ mod tests {
         seed: 2,
     };
 
+    /// 32 groups of 32 nodes, 9 rows of 10 inside a group.
+    const GROUPS: Generator = Generator::Groups {
+        scale: 10,
+        edge_factor: 8,
+        group: 32,
+        inside: 900,
+        seed: 3,
+    };
+
     const ALL: [Generator; 10] = [
         Generator::Path { n: 10 },
         Generator::Cycle { n: 10 },
@@ -629,6 +693,18 @@ mod tests {
         // gives hubs several times that.
         assert!(degrees(uniform) < 40, "{}", degrees(uniform));
         assert!(degrees(RMAT) > 100, "{}", degrees(RMAT));
+    }
+
+    #[test]
+    fn groups_keep_the_share_of_their_rows_that_was_asked() {
+        let e = edges(&generate(GROUPS));
+        assert_eq!(u64::try_from(e.len()).expect("fits"), GROUPS.edges());
+        assert!(e.iter().all(|&(u, v)| u < 1024 && v < 1024));
+        let inside = e.iter().filter(|(u, v)| u / 32 == v / 32).count();
+        // 900 thousandths, and one in 32 of the others by chance.
+        let share = inside as f64 / e.len() as f64;
+        assert!((share - 0.903).abs() < 0.01, "{share}");
+        assert!(e.iter().any(|(u, v)| u > v), "rows of both directions");
     }
 
     #[test]
@@ -774,5 +850,13 @@ mod tests {
             seed: 2,
         };
         assert!(tiny.write(&mut sink).is_err());
+        let uneven = Generator::Groups {
+            scale: 4,
+            edge_factor: 1,
+            group: 3,
+            inside: 900,
+            seed: 3,
+        };
+        assert!(uneven.write(&mut sink).is_err());
     }
 }

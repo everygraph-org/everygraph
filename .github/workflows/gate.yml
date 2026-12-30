@@ -9,10 +9,11 @@
 #
 # Called by ci.yml each night and each week on dev: the base is the head of the last
 # scheduled run whose paired rounds passed, so one run judges every commit merged since,
-# and a slower commit stays judged until it is fixed. With no such run the base is
-# `main`; with no base, or a base equal to dev, the gate is skipped with a notice. About
-# 28 runner minutes, so it does not run on each push. By hand it compares a branch with
-# dev: gh workflow run gate.yml --ref <branch>
+# and a slower commit stays judged until it is fixed, or until a decision accepts it in
+# bench/gate-accepted.txt. With no such run the base is `main`; with no base, or a base
+# equal to dev, the gate is skipped with a notice. About 28 runner minutes, so it does not
+# run on each push. By hand it compares a branch with dev:
+# gh workflow run gate.yml --ref <branch>
 
 name: Gate
 
@@ -67,6 +68,13 @@ jobs:
             if [ -z "$base" ]; then
               echo "::notice::No scheduled run's paired rounds passed yet: the base is main"
               base=origin/main
+            fi
+            # A slower pair that a decision accepted: its commit is the base from then on.
+            accepted="$(sed -nE 's/^([0-9a-f]{40}) .*/\1/p' bench/gate-accepted.txt | tail -n 1)"
+            if [ -n "$accepted" ] && git merge-base --is-ancestor "$base" "$accepted" \
+              && git merge-base --is-ancestor "$accepted" HEAD; then
+              echo "accepted in bench/gate-accepted.txt: $accepted"
+              base="$accepted"
             fi
           fi
           sha="$(git rev-parse -q --verify "$base^{commit}" || true)"

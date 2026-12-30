@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The slower pairs of the gate on `dev` that a decision accepted (bench/README.md, "The
+# regression gate"). A line is the commit of the run that found them, the pairs with their
+# ratios, and the decision. From then on the gate compares with that commit, until a later
+# run passes: what is slower after it is found as before. A line is added only when the
+# cause is measured and its decision is recorded.
+
+7073d71023e151b5d6799aac45c73be783ffa432 core numbers on roadnet-ca, 1.037 [1.024, 1.045]: each block of a graph file is checked at its first read (docs/FINDINGS.md, "Whole commands of the product": +4 to 5 % for the core numbers)
