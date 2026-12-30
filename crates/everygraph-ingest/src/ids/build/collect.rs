@@ -9,6 +9,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 
 use everygraph_core::{ByteSource, InsufficientBudget, MemoryAccountant, par, usize_of, widen};
 
+use super::forms::{Held, Pass, Stage};
 use super::needs::bitmap_limit;
 use super::phases::Distinct;
 use super::runs::{NO_RUN, Runs, Sample, Spilled, for_each_record, sample_bytes};
@@ -27,6 +28,7 @@ use crate::ids::lengths::{KeyLengths, KeySketch};
 use crate::ids::scratch::{Reservation, Scratch, Spill, buf, filled};
 use crate::ids::table::{Credit, Inserted, KeyTable};
 use crate::ids::{DictionaryError, IdOrder};
+use everygraph_core::stage::fault;
 
 pub(super) fn collect<Sc: Scratch>(
     source: &dyn KeySource,
@@ -155,6 +157,7 @@ pub struct Collector<'a, Sc: Scratch> {
     order: IdOrder,
     seed: u64,
     accountant: &'a dyn MemoryAccountant,
+    stage: Stage<'a>,
     scratch: &'a Sc,
     pool: Mutex<Pool<'a, Sc::Writer>>,
     returned: Condvar,
@@ -239,13 +242,16 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
                 SKETCHED_BASE,
             ),
         };
-        let first = Reservation::new(accountant, DISTINCT_KEYS, first)?;
+        let stage = Stage::open(accountant);
+        stage.enter(Pass::Read);
+        let first = Reservation::new(*stage.at(Held::Workers), DISTINCT_KEYS, first)?;
         Ok(Self {
             column,
             kind,
             order,
             seed: options.hash_seed,
             accountant,
+            stage,
             scratch,
             pool: Mutex::new(Pool {
                 idle: Vec::new(),
@@ -358,7 +364,8 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
                 break (first, None);
             }
             let beyond = self.dense.is_some() && pool.created >= BITMAP_WORKERS;
-            let reserve = |bytes| Reservation::new(self.accountant, DISTINCT_KEYS, bytes);
+            let workers = *self.stage.at(Held::Workers);
+            let reserve = |bytes| Reservation::new(workers, DISTINCT_KEYS, bytes);
             if pool.created < pool.cap
                 && let Ok(keep) = beyond.then(|| reserve(BITMAP_WORKER)).transpose()
                 && let Ok(base) = reserve(self.base)
@@ -616,6 +623,8 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
                 samples.push(spilled.sample.seal(self.scratch)?);
             }
         }
+        self.stage.enter(Pass::Merge);
+        let at = |term| *self.stage.at(term);
         // The workers' sketches merged into the first one's, through a buffer of one
         // sketch. A bitmap counts its keys itself: its workers give back all they hold.
         if self.dense.is_some() {
@@ -625,8 +634,15 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
         let sketch = match states.next() {
             Some(first) => {
                 let mut sketch = first.sketch;
-                let _spare =
-                    Reservation::new(self.accountant, "id dictionary sample", SKETCH_BYTES)?;
+                let _spare = Reservation::new(
+                    if fault(8) {
+                        self.accountant
+                    } else {
+                        at(Held::Spare)
+                    },
+                    "id dictionary sample",
+                    SKETCH_BYTES,
+                )?;
                 let mut spare = Vec::with_capacity(sketch.0.capacity());
                 for mut st in states {
                     sketch.0.merge(&mut st.sketch.0, &mut spare);
@@ -636,14 +652,14 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             }
             None => (
                 KeySketch::default(),
-                Reservation::new(self.accountant, "id dictionary sample", 0)?,
+                Reservation::new(at(Held::Spare), "id dictionary sample", 0)?,
             ),
         };
         // One entry per sampled key (a key spilled twice was sampled twice), with its
         // smallest position; then copied into arrays of exactly its size, so that the
         // memory held from here on depends on the input only.
         let fixed = self.kind.width();
-        let mut credit = Credit::new(self.accountant, "id dictionary sample", 0)?;
+        let mut credit = Credit::new(at(Held::Merged), "id dictionary sample", 0)?;
         credit.require(widen(READ_WINDOW))?;
         let mut window = filled(self.accountant.pages(), READ_WINDOW, 0_u8)?;
         let mut table = KeyTable::new(self.accountant.pages());
@@ -659,7 +675,7 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
         let key_bytes: usize = table.entries().iter().map(|e| table.key(e).len()).sum();
         let pages = self.accountant.pages();
         let sample_memory = Reservation::new(
-            self.accountant,
+            at(Held::Sample),
             "id dictionary sample",
             sample_bytes(widen(table.len()), widen(key_bytes), pages.rounding()),
         )?;
@@ -675,13 +691,18 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             sample.arena.extend_from_slice(key);
         }
         drop(table);
-        drop(credit);
+        if fault(4) {
+            std::mem::forget(credit);
+        } else {
+            drop(credit);
+        }
         Ok(Distinct {
             column: self.column,
             kind: self.kind,
             order: self.order,
             seed: self.seed,
             accountant: self.accountant,
+            stage: self.stage,
             scratch: self.scratch,
             runs,
             sample,

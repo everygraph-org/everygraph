@@ -17,6 +17,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use super::columns::FromRow;
 use super::layout::Lengths;
+use super::needs::cut::{Held, Stage};
 use super::needs::{Identifiers, Known, MappedRows, TALLIES, tallies_bytes};
 use super::types::{Found, Sets};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
@@ -57,13 +58,12 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
         fingerprints: &'r Fingerprints,
         threads: NonZeroUsize,
         progress: &'r dyn Progress,
+        memory: &Memory,
     ) -> Result<Self, MemoryError> {
         let blocks = fingerprints.blocks();
         let table = in_flight.table;
         let bytes = Self::tallies_on(threads, table, blocks);
-        let reserved = in_flight
-            .memory
-            .reserve(TALLIES, MemoryKind::Anonymous, bytes)?;
+        let reserved = memory.reserve(TALLIES, MemoryKind::Anonymous, bytes)?;
         Ok(Self {
             table,
             in_flight,
@@ -156,10 +156,13 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
 
     /// What the tallies of every block add up to.
     pub(super) fn summarize(self) -> Result<Counts, BuildError> {
-        let (tallies, _held) = self
+        let (tallies, held) = self
             .tallies
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
+        if everygraph_core::stage::fault(21) {
+            std::mem::forget(held);
+        }
         self.table.summarize(tallies.into_tallies())
     }
 }
@@ -395,15 +398,18 @@ const DIGESTS: &str = "block digests";
 impl Fingerprints {
     /// Of `blocks` blocks, none read yet, beside `scratch` bytes of scratch held in memory.
     pub(super) fn new(
-        memory: &Memory,
+        held: &Stage,
         blocks: usize,
         scratch: Option<u64>,
     ) -> Result<Self, MemoryError> {
+        let memory = held.at(Held::Scratch);
         Ok(Self {
             scratch: scratch
                 .map(|b| memory.reserve(SCRATCH_IN_MEMORY, MemoryKind::Anonymous, b))
                 .transpose()?,
-            digests: NodeArray::try_from_fn(memory, DIGESTS, blocks, |_| AtomicU64::new(0))?,
+            digests: NodeArray::try_from_fn(held.at(Held::Digests), DIGESTS, blocks, |_| {
+                AtomicU64::new(0)
+            })?,
         })
     }
 
@@ -431,7 +437,7 @@ impl Fingerprints {
     /// cannot be read.
     #[cfg(feature = "native")]
     pub(super) fn read(
-        memory: &Memory,
+        held: &Stage,
         file: &impl ByteSource,
         scratch: Option<u64>,
     ) -> Result<Self, BuildError> {
@@ -439,7 +445,7 @@ impl Fingerprints {
         let whole = file.len().is_multiple_of(widen(size_of::<u64>()));
         let blocks = usize::try_from(blocks).ok().filter(|_| whole);
         let blocks = blocks.ok_or(BuildError::InputChanged)?;
-        let read = Self::new(memory, blocks, scratch)?;
+        let read = Self::new(held, blocks, scratch)?;
         let mut piece = [0; 512 * size_of::<u64>()];
         for start in (0..blocks).step_by(512) {
             let piece = &mut piece[..size_of::<u64>() * (blocks - start).min(512)];
@@ -874,9 +880,10 @@ impl<'a, 'd, E: EdgeTable, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd, E, D, 
         graph: GraphOptions,
         progress: &'a dyn Progress,
         threads: usize,
-        memory: &Memory,
+        held: &Stage,
         cache: Option<Cache>,
     ) -> Result<Self, MemoryError> {
+        let memory = held.at(Held::Blocks);
         let super::Input {
             table,
             dictionary,
@@ -896,11 +903,12 @@ impl<'a, 'd, E: EdgeTable, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd, E, D, 
                 pieces,
                 widen(blocks),
                 memory.pages().rounding(),
-                memory.available().saturating_sub(c.counts),
+                held.available().saturating_sub(c.counts),
             )
         });
         let cache = match kept {
             Some(bytes) => {
+                let memory = held.at(Held::Rows);
                 let reservation = memory.reserve("mapped rows", MemoryKind::Anonymous, bytes)?;
                 Some(((0..blocks).map(|_| OnceLock::new()).collect(), reservation))
             }
@@ -1399,7 +1407,8 @@ mod tests {
             .collect();
         let mut bytes: Vec<u8> = digests.iter().flat_map(|d| d.to_le_bytes()).collect();
         let memory = Memory::unlimited();
-        let kept = Fingerprints::new(&memory, digests.len(), None).unwrap();
+        let held = Stage::open(memory.clone());
+        let kept = Fingerprints::new(&held, digests.len(), None).unwrap();
         for (kept, &digest) in kept.digests.iter().zip(&digests) {
             kept.store(digest, Ordering::Relaxed);
         }
@@ -1410,7 +1419,7 @@ mod tests {
         assert!(written == bytes);
         assert!(kept.read_at(kept.len() - 3, &mut [0; 4]).is_err());
 
-        let read = |bytes: &[u8]| Fingerprints::read(&memory, &MemorySource::new(bytes), None);
+        let read = |bytes: &[u8]| Fingerprints::read(&held, &MemorySource::new(bytes), None);
         let again = read(&bytes).unwrap();
         let again = again.digests.iter().map(|d| d.load(Ordering::Relaxed));
         assert!(again.eq(digests));

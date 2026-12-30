@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! PROTOTYPE of #1226: builds of random inputs in the ledger of the tests, whose plans tell it each
+//! table that comes in force: as they are, with a fault in each row, and with a fault in the run.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering::Relaxed;
+
+use everygraph_core::stage::{FAULT, How, Row, Table};
+use everygraph_ingest::build::{BuildNeeds, Cut, Identifiers, MappedRows, Progress, Transposition};
+use proptest::strategy::ValueTree as _;
+
+use super::*;
+
+#[path = "ledger.rs"]
+mod ledger;
+
+use ledger::{Fault, Ledger, Seen, never};
+
+/// What changes a table.
+type Wrong<'a> = dyn Fn(&mut Table) + Sync + 'a;
+
+/// The checkpoint, that tells the ledger each plan the build goes on with.
+struct Told<'a> {
+    checkpoint: &'a planner::Checkpoint<'a>,
+    ledger: &'a Ledger,
+    input: &'a BuildInput,
+    wrong: &'a Wrong<'a>,
+}
+
+impl Told<'_> {
+    fn declare(&self, needs: BuildNeeds) {
+        let mut table = needs.table.unwrap();
+        (self.wrong)(&mut table);
+        self.ledger.declare(table);
+    }
+}
+
+impl Progress for Told<'_> {
+    fn identifiers(&self, read: &Identifiers<'_>) -> Result<NonZeroUsize, InsufficientBudget> {
+        let threads = self.checkpoint.identifiers(read)?;
+        let plan = self.checkpoint.last();
+        self.declare(read.needs(&self.input.sample, plan.options(), plan.ledger()));
+        Ok(threads)
+    }
+
+    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+        let (resources, rows) = self.checkpoint.checkpoint(cut)?;
+        self.declare(cut.needs(resources.threads.get(), resources.ledger, rows));
+        Ok((resources, rows))
+    }
+
+    fn transposition(&self, cut: &Transposition<'_>) -> Result<Resources, InsufficientBudget> {
+        self.checkpoint.transposition(cut)
+    }
+}
+
+/// How a build ends, and what it held.
+struct Run {
+    ended: Ended,
+    seen: Vec<Seen>,
+}
+
+enum Ended {
+    Done,
+    /// Refused by a checkpoint, naming this budget.
+    Named(u64),
+    /// Refused in the middle.
+    Failed(String),
+}
+
+/// An input, and the host it is built on.
+struct Built {
+    text: Vec<u8>,
+    block: usize,
+    input: BuildInput,
+    host: Host,
+}
+
+impl Built {
+    /// A build in `budget`, where each table that comes in force is changed by `wrong`; with
+    /// `exact`, each pass has the room of its rows and no more.
+    fn run(&self, budget: u64, exact: bool, wrong: &Wrong<'_>) -> Run {
+        use everygraph_ingest::build::{Silent, build, needs};
+        use everygraph_ingest::hooks::open_with_chunk;
+        use everygraph_ingest::ids::MemoryScratch;
+        let (input, text) = (&self.input, &self.text[..]);
+        let m = self.host.machine();
+        let plan = planner::build(input, &m, &request(budget, Force::default())).unwrap();
+        assert!(plan.fits(), "at {budget}");
+        let root = planner::process_ledger(budget, self.host.pages()).unwrap();
+        let (plan, claim) = plan.admit(&root).unwrap();
+        let ledger = Arc::new(Ledger::new(Arc::clone(&claim), exact));
+        let checkpoint = planner::Checkpoint::new(&plan, &claim, &Silent);
+        let told = Told {
+            checkpoint: &checkpoint,
+            ledger: &ledger,
+            input,
+            wrong,
+        };
+        told.declare(needs(&input.sample, plan.options(), plan.ledger(), m.pages));
+        let memory = Memory::from(Arc::clone(&ledger));
+        let reader =
+            open_with_chunk(MemorySource::new(text), &text_options(text), self.block).unwrap();
+        let built = par::with_threads(threads(1), || {
+            let sink = MemorySource::new(Vec::new());
+            let options = plan.options();
+            let built = build(&reader, options, &memory, &MemoryScratch, sink, &told);
+            built
+                .and_then(|unfinished| unfinished.commit(Provenance::default()))
+                .map(drop)
+        });
+        let ended = match (built.unwrap(), checkpoint.refusal()) {
+            (Ok(()), _) => Ended::Done,
+            (Err(_), Some(refusal)) => {
+                let doc = json(&refusal.to_json());
+                Ended::Named(doc["needs_bytes"].as_u64().unwrap())
+            }
+            (Err(e), None) => Ended::Failed(e.to_string()),
+        };
+        let seen = ledger.seen();
+        Run { ended, seen }
+    }
+
+    fn as_it_is(&self, budget: u64, exact: bool) -> Run {
+        self.run(budget, exact, &|_| ())
+    }
+
+    /// The budgets that the refusals name one after the other, to the one that the build completes
+    /// in.
+    fn named(&self) -> Vec<u64> {
+        let mut named = vec![admitted_least(&self.input, self.host)];
+        loop {
+            let budget = *named.last().unwrap();
+            match self.as_it_is(budget, false).ended {
+                Ended::Named(needs) if needs > budget => named.push(needs),
+                _ => return named,
+            }
+        }
+    }
+}
+
+type Faults = BTreeSet<(usize, &'static str, Fault)>;
+
+/// What is not as the tables say, changed by `wrong`; of a build that did not end, not that it held
+/// less.
+fn faults(run: &Run, wrong: &Wrong<'_>) -> Faults {
+    let of = |seen: &Seen| {
+        let mut table = (*seen.table).clone();
+        wrong(&mut table);
+        let pass = seen.pass;
+        let faults = seen.faults(&table).into_iter();
+        faults.map(move |(term, fault, ..)| (pass, term, fault))
+    };
+    let ended = matches!(run.ended, Ended::Done);
+    let all = run.seen.iter().flat_map(of);
+    all.filter(|f| ended || f.2 != Fault::Under).collect()
+}
+
+fn env(name: &str, or: u32) -> u32 {
+    std::env::var(name).map_or(or, |n| n.parse().unwrap())
+}
+
+/// The first inputs of the property tests, of at most `LAB_ROWS` rows; every other one on the
+/// threads that it says, the others on one.
+fn cases(paged: &'static [bool]) -> impl Iterator<Item = Built> {
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let cases = (0..env("LAB_CASES", 60)).map(move |k| {
+        let mut case = inputs().new_tree(&mut runner).unwrap().current();
+        case.rows = case.rows.min(env("LAB_ROWS", 4_000).into());
+        (k, case)
+    });
+    cases.flat_map(move |(k, case)| {
+        paged.iter().map(move |&paged| {
+            let (text, input) = case.input();
+            let cores = if k % 2 == 0 { 1 } else { case.cores };
+            Built {
+                text,
+                block: case.block,
+                input,
+                host: Host { cores, paged },
+            }
+        })
+    })
+}
+
+fn row_name(table: &Table, k: usize) -> String {
+    let row = table.rows[k];
+    let how = match row.bytes.how {
+        How::Exactly => "exactly",
+        How::AtMost => "at most",
+        How::Elastic => "elastic",
+        How::Unreserved => "unreserved",
+    };
+    let (term, first) = (table.terms[row.term], table.passes[row.first]);
+    format!("{term} from {first} ({how})")
+}
+
+/// What the passes of builds hold that their tables do not say, in the least budget, in exactly the
+/// room of each pass and in ample budgets; the rows that no build met; and how near the bounds are.
+#[test]
+fn lab_1226_what_no_term_holds() {
+    let mut found: BTreeMap<String, u32> = BTreeMap::new();
+    let mut met = BTreeSet::new();
+    let mut slack: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    let mut last = None;
+    let mut builds = [0_u32; 4];
+    let mut k_of = BTreeSet::new();
+    for built in cases(&[false, true]) {
+        let least = *built.named().last().unwrap();
+        let runs = [
+            ("the least", least, false),
+            ("the room of each pass", least, true),
+            ("twice the least", least * 2, false),
+            ("1 GiB", 1 << 30, false),
+        ];
+        for (k, (name, budget, exact)) in runs.into_iter().enumerate() {
+            let run = built.as_it_is(budget, exact);
+            builds[k] += 1;
+            match &run.ended {
+                Ended::Done => {}
+                Ended::Named(_) => *found.entry(format!("{name}: named")).or_default() += 1,
+                Ended::Failed(e) => {
+                    let e: String = e.chars().filter(|c| !c.is_ascii_digit()).collect();
+                    *found.entry(format!("{name}: refused, {e}")).or_default() += 1;
+                }
+            }
+            for (pass, term, fault) in faults(&run, &|_| ()) {
+                let of = |s: &&Seen| s.pass == pass && s.table.terms.contains(&term);
+                for seen in run.seen.iter().filter(of) {
+                    let k = seen.table.terms.iter().position(|&t| t == term).unwrap();
+                    let said = seen.faults(&seen.table);
+                    if k_of.insert((pass, term, fault)) {
+                        println!("{name}: {pass} {term} {said:?} {:?}", seen.of[k]);
+                    }
+                }
+                let pass = run.seen[0].table.passes[pass];
+                let what = format!("{name}: {pass}: {term} {fault:?}");
+                *found.entry(what).or_default() += 1;
+            }
+            met.extend(run.seen.iter().flat_map(Seen::met));
+            for seen in run.seen.iter().filter(|s| s.whole) {
+                for (k, row) in seen.table.rows.iter().enumerate() {
+                    let of = |r: &&Row| r.term == row.term && r.lives(seen.pass);
+                    let one = seen.table.rows.iter().filter(of).count() == 1;
+                    if row.lives(seen.pass) && one && matches!(run.ended, Ended::Done) {
+                        let share = seen.peaks[row.term] as f64 / row.bytes.most.max(1) as f64;
+                        slack.entry(k).or_default().push(share);
+                    }
+                }
+            }
+            last = run.seen.last().map(|seen| (*seen.table).clone());
+        }
+    }
+    println!("builds: {builds:?}");
+    for (what, times) in found {
+        println!("{times:5} {what}");
+    }
+    let table = last.unwrap();
+    println!("rows never met: {:?}", never(&table, &met));
+    println!("| row | passes | held of the most: least | median | most |");
+    for (k, mut of) in slack {
+        of.sort_by(f64::total_cmp);
+        let (name, n) = (row_name(&table, k), of.len());
+        let [least, mid, most] = [of[0], of[n / 2], of[n - 1]];
+        println!("| {name} | {n} | {least:.4} | {mid:.4} | {most:.4} |");
+    }
+}
+
+/// `table` with the fault `how` in its row `k`, where it can have it.
+fn with(table: &mut Table, k: usize, how: &str) -> bool {
+    let row = &mut table.rows[k];
+    let bytes = row.bytes.least;
+    let less = |by: u64| match row.bytes.how {
+        How::Elastic | How::Unreserved => (bytes - by, row.bytes.most),
+        _ => (bytes - by, bytes - by),
+    };
+    match how {
+        "left out" => {
+            table.rows.remove(k);
+        }
+        "half of it" => (row.bytes.least, row.bytes.most) = less(bytes / 2),
+        "a tenth less" => (row.bytes.least, row.bytes.most) = less(bytes.div_ceil(10)),
+        "twice" => {
+            row.bytes.least = 2 * bytes;
+            row.bytes.most = row.bytes.most.saturating_mul(2);
+        }
+        _ => {
+            let last = row.last.unwrap_or(table.passes.len() - 1);
+            if last == row.first {
+                return false;
+            }
+            row.last = Some(last - 1);
+        }
+    }
+    true
+}
+
+/// A fault in each row of the tables: in how many builds the budget changes that the last plan
+/// names, the ledger sees it, and a build with exactly the room of each pass is refused.
+#[test]
+fn lab_1226_who_sees_a_fault_in_a_row() {
+    let mut rows: BTreeMap<(&str, usize), (String, [u32; 5])> = BTreeMap::new();
+    let mut builds = 0;
+    for built in cases(&[false]) {
+        let least = *built.named().last().unwrap();
+        let run = built.as_it_is(least, false);
+        let much = built.as_it_is(1 << 30, false);
+        let (as_it_is, as_much) = (faults(&run, &|_| ()), faults(&much, &|_| ()));
+        let table = (*run.seen.last().unwrap().table).clone();
+        builds += 1;
+        for k in 0..table.rows.len() {
+            for how in [
+                "left out",
+                "half of it",
+                "a tenth less",
+                "twice",
+                "to a pass sooner",
+            ] {
+                let mut wrong = table.clone();
+                if table.rows[k].bytes.least == 0 || !with(&mut wrong, k, how) {
+                    continue;
+                }
+                let wrong_in = |table: &mut Table| {
+                    with(table, k, how);
+                };
+                let row = rows
+                    .entry((how, k))
+                    .or_insert_with(|| (row_name(&table, k), [0; 5]));
+                let seen = faults(&run, &wrong_in) != as_it_is;
+                let seen_much = faults(&much, &wrong_in) != as_much;
+                let exact = built.run(least, true, &wrong_in);
+                let refused = matches!(exact.ended, Ended::Failed(_));
+                let found = [
+                    true,
+                    wrong.least() != table.least(),
+                    seen || seen_much,
+                    refused,
+                    seen || seen_much || refused,
+                ];
+                for (count, found) in row.1.iter_mut().zip(found) {
+                    *count += u32::from(found);
+                }
+            }
+        }
+    }
+    println!("{builds} inputs");
+    println!(
+        "| fault | row | builds | the budget changes | the ledger sees it | refused in the room of \
+         its pass | one of the two |"
+    );
+    for ((how, _), (name, [all, budget, seen, refused, one])) in rows {
+        println!("| {how} | {name} | {all} | {budget} | {seen} | {refused} | {one} |");
+    }
+}
+
+/// A fault in what the build does: in how many builds each check sees it.
+#[test]
+fn lab_1226_who_sees_a_fault_in_the_run() {
+    let faults_of_the_run = [
+        (20, "64 KiB more in the memory of the list buffers"),
+        (21, "the tallies never given back"),
+        (22, "half of the bucket directory reserved"),
+        (23, "the bucket directory held twice for a moment"),
+        (24, "the pass of the lists not said"),
+        (
+            25,
+            "the function of the tallies gives half, in the plan and in the run",
+        ),
+        (26, "4 KiB more for the counts, on two threads or more"),
+        (27, "4 KiB more for the counts, above 10,000 items"),
+        (28, "a unit of the dictionary takes twice its bytes"),
+        (29, "1 MiB more in the memory of the dictionary"),
+    ];
+    println!(
+        "| fault | builds | refused at the least | the ledger sees it | one of the two or refused in the room of its pass |"
+    );
+    let built: Vec<_> = cases(&[false]).collect();
+    let least: Vec<_> = built.iter().map(|b| *b.named().last().unwrap()).collect();
+    let clean = |b: &Built, budget| faults(&b.as_it_is(budget, false), &|_| ());
+    for (k, name) in faults_of_the_run {
+        let mut row = [0_u32; 4];
+        for (built, &least) in built.iter().zip(&least) {
+            let before = [least, 1 << 30].map(|budget| clean(built, budget));
+            FAULT.store(k, Relaxed);
+            let run = built.as_it_is(least, false);
+            let much = built.as_it_is(1 << 30, false);
+            let exact = built.as_it_is(least, true);
+            FAULT.store(0, Relaxed);
+            let refused = !matches!(run.ended, Ended::Done);
+            let seen = faults(&run, &|_| ())
+                .difference(&before[0])
+                .next()
+                .is_some()
+                || faults(&much, &|_| ())
+                    .difference(&before[1])
+                    .next()
+                    .is_some();
+            let found = seen || refused || !matches!(exact.ended, Ended::Done);
+            for (count, found) in row.iter_mut().zip([true, refused, seen, found]) {
+                *count += u32::from(found);
+            }
+        }
+        let [all, refused, seen, found] = row;
+        println!("| {name} | {all} | {refused} | {seen} | {found} |");
+    }
+}

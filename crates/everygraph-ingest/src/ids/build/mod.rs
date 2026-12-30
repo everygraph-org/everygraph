@@ -10,6 +10,8 @@
 //! not of the format, which a reader needs only to read.
 
 mod collect;
+#[path = "../../../../../lab/1226-one-declaration/forms/mod.rs"]
+mod forms;
 mod needs;
 mod phases;
 mod runs;

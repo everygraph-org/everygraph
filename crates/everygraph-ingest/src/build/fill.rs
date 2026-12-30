@@ -21,6 +21,7 @@ use everygraph_core::{
 
 use super::columns::Item;
 use super::layout::Layout;
+use super::needs::cut::{Held, Stage};
 use super::rows::{BlockCounts, Items, each_block};
 use super::{BuildError, Tuning, buffer};
 use crate::ids::{Buf, Scratch};
@@ -98,19 +99,20 @@ pub(super) type Filled<T, R> = (Resident<T>, Vec<R>, u64);
 pub(super) fn fill<T: Item, I: Items<T>, Sc: Scratch>(
     rows: &I,
     layout: &Layout,
-    memory: &Memory,
+    held: &Stage,
     scratch: &Sc,
     tuning: &Tuning,
 ) -> Result<Filled<T, Sc::Source>, BuildError> {
     let resident = layout.resident();
     let spilled_rounds = layout.round_count() - layout.sizing.resident_rounds;
     let items = usize::try_from(layout.resident_items()).map_err(|_| too_large())?;
+    let memory = held.at(Held::Items);
     let mut targets = SegVec::with_segment_bits(memory, "resident targets", tuning.segment_bits);
     targets.try_resize(items, T::default())?;
     let mut locals = SegVec::with_segment_bits(memory, "resident sources", tuning.segment_bits);
     locals.try_resize(items, 0)?;
     let batch_len = tuning.spill_batch;
-    let spills = Spills::create(scratch, memory, spilled_rounds, layout)?;
+    let spills = Spills::create(scratch, held.at(Held::Spills), spilled_rounds, layout)?;
     let spill_bytes = Mutex::new(0_u64);
 
     // Items of spilled buckets, gathered per block and written in chunks.

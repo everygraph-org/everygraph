@@ -726,7 +726,7 @@ where
         // The columns are opened beside what the items' pass holds (the filling stage),
         // not beside the counting pass's blocks and the counts.
         lists.keep(sets);
-        let layout = laid_out(counts, sizing, memory)?;
+        let layout = laid_out(counts, sizing, cx.held)?;
         let stored = multiplicities.map_or(entries, AdjacencyEvents::events);
         lists.columns = columns
             .iter()
@@ -1111,6 +1111,7 @@ impl<'a> Transposition<'a> {
             ],
             working_bytes: items.saturating_mul(self.sizes.costs.item),
             entries: items,
+            table: None,
         }
     }
 }
@@ -1182,9 +1183,11 @@ where
         (columns, record)
     };
     let mut writer = Writer::update(sink)?.within(memory);
+    let held = &super::needs::cut::Stage::undeclared(memory.clone());
     let cx = Context {
         graph: GraphOptions::default(),
         memory,
+        held,
         scratch,
         tuning,
         resources: Resources {

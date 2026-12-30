@@ -2656,3 +2656,6 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
     assert_eq!(doc["estimate"]["output_bytes"], exact(output));
     assert!(served.peak_bytes() > held && served.peak_bytes() < refused.peak_bytes());
 }
+
+#[path = "../../../../lab/1226-one-declaration/watch.rs"]
+mod watch;

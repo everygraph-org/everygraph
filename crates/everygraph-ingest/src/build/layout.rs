@@ -758,8 +758,16 @@ impl Layout {
         let Uncut {
             nodes, most, costs, ..
         } = sizing.items;
-        let directory =
-            memory.reserve(DIRECTORY, MemoryKind::Anonymous, sizing.holders.directory)?;
+        let of = if everygraph_core::stage::fault(22) {
+            2
+        } else {
+            1
+        };
+        let bytes = sizing.holders.directory / of;
+        let directory = memory.reserve(DIRECTORY, MemoryKind::Anonymous, bytes)?;
+        if everygraph_core::stage::fault(23) {
+            drop(memory.reserve(DIRECTORY, MemoryKind::Anonymous, bytes)?);
+        }
         let entries = index(sizing.limits.buckets(nodes, most)) + 1;
         let mut starts = Vec::with_capacity(entries);
         let mut offsets = Vec::with_capacity(entries);

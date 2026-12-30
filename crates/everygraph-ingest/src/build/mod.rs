@@ -68,6 +68,7 @@ use everygraph_format::identity;
 use crate::ids::{self, Buf, Dictionary, IdOrder, InvalidKeys, KeyKind, Scratch, Set, build_set};
 use crate::table::EdgeTable;
 use crate::text::{OnInvalid, Remarks};
+use needs::cut::{Held, Pass, Stage};
 
 pub(crate) use check::open_index;
 use check::read_section;
@@ -241,6 +242,7 @@ pub struct Keys<'a, D> {
     fingerprints: rows::Fingerprints,
     counts: KeyCounts,
     threads: NonZeroUsize,
+    held: Stage,
 }
 
 impl<D> fmt::Debug for Keys<'_, D> {
@@ -287,12 +289,14 @@ impl<'a, D: ByteSource> Keys<'a, D> {
         threads: NonZeroUsize,
         memory: &Memory,
     ) -> Result<Self, BuildError> {
-        let fingerprints = rows::Fingerprints::read(memory, blocks, scratch)?;
+        let held = Stage::open(memory.clone());
+        let fingerprints = rows::Fingerprints::read(&held, blocks, scratch)?;
         Ok(Self {
             dictionary,
             fingerprints,
             counts,
             threads,
+            held,
         })
     }
 
@@ -393,12 +397,28 @@ where
     }
     progress.admit()?;
     progress.begin(BuildPhase::Reading, Some(widen(blocks)));
-    table.hold_in(memory)?;
-    let fingerprints = rows::Fingerprints::new(memory, blocks, table.holds().scratch)?;
+    let held = Stage::open(memory.clone());
+    held.enter(Pass::Identifiers);
+    let of_sets = held.lend(memory, Held::Dictionary);
+    table.hold_in(held.at(Held::Reader))?;
+    let fingerprints = rows::Fingerprints::new(&held, blocks, table.holds().scratch)?;
     // Made at the start of each read of the dictionary, which takes what the budget
     // has left, and given back at its end.
-    let in_flight = InFlight::new(table, memory, options.threads.get(), blocks, 0);
-    let keys = TableKeys::new(&in_flight, &fingerprints, options.threads, progress)?;
+    let in_flight = InFlight::new(
+        table,
+        held.at(Held::Blocks),
+        options.threads.get(),
+        blocks,
+        0,
+    );
+    let tallies = held.at(Held::Tallies);
+    let keys = TableKeys::new(
+        &in_flight,
+        &fingerprints,
+        options.threads,
+        progress,
+        tallies,
+    )?;
     let mut of_set = options.ids;
     // Integer keys far above the keys the table can hold can only take the hashed form,
     // at any budget; the plan's sample counts the bitmap up to there.
@@ -414,7 +434,7 @@ where
         for (set, &kind) in kinds.iter().enumerate() {
             of_set.kind = kind;
             let source = keys.of((&of_table, set), &known);
-            let built = build_set(&source, &of_set, memory.accountant(), scratch)?;
+            let built = build_set(&source, &of_set, of_sets, scratch)?;
             invalid.merge(&source.in_the_table(built.invalid));
             lowered |= built.lowered;
             known.push(needs::Known::kept(&built.set));
@@ -446,7 +466,7 @@ where
     if invalid.count > 0 {
         return Err(BuildError::InvalidKeys(invalid));
     }
-    let dictionary = Dictionary::of_sets(of_table.names(), sets, memory.accountant(), scratch)?;
+    let dictionary = Dictionary::of_sets(of_table.names(), sets, of_sets, scratch)?;
     finish(
         progress,
         BuildPhase::Identifiers,
@@ -466,6 +486,7 @@ where
             },
         },
         threads,
+        held,
     })
 }
 
@@ -536,6 +557,7 @@ where
     let cx = Context {
         graph,
         memory,
+        held: &keys.held,
         scratch,
         tuning,
         resources: Resources {
@@ -581,7 +603,18 @@ where
         mut spilled_bytes,
         resources,
     } = out;
-    let cx = Context { resources, ..cx };
+    let next;
+    let cx = if in_adjacency {
+        next = Stage::undeclared(memory.clone());
+        let held = &next;
+        Context {
+            resources,
+            held,
+            ..cx
+        }
+    } else {
+        Context { resources, ..cx }
+    };
     let mut threads = resources.threads;
     let mut made = buckets;
     let in_lists = if in_adjacency {
@@ -600,7 +633,7 @@ where
         stats.size
     };
     stats.write(&mut writer, in_lists)?;
-    copy_dictionary(dictionary, &mut writer, memory)?;
+    copy_dictionary(dictionary, &mut writer, cx.held.at(Held::Items))?;
     finish(progress, BuildPhase::Building, widen(made))?;
 
     let events = graph.duplicates == Duplicates::Events;
@@ -664,7 +697,7 @@ where
         report,
         parameters,
         directed: graph.directed,
-        memory: memory.clone(),
+        memory: cx.held.at(Held::Items).clone(),
         threads,
     })
 }
@@ -788,6 +821,7 @@ where
         },
         row,
         digests,
+        reader: input.table.holds().header,
         scratch: input.fingerprints.scratch(),
         dictionary,
         tallies: needs::tallies_bytes(
@@ -799,6 +833,7 @@ where
         working: input.dictionary.working(memory.pages().rounding())?,
     };
     let nodes = input.dictionary.len();
+    cx.held.enter(Pass::Counting);
     let directed = cx.graph.directed;
     let events = cx.graph.duplicates == Duplicates::Events;
     let ends = rows::Ends::of(directed, in_adjacency, events);
@@ -814,7 +849,7 @@ where
         cx.graph,
         cx.progress,
         threads,
-        memory,
+        cx.held,
         cx.tuning.cache_rows.then_some(cache),
     )?;
     let layouts = Layouts::of_outputs(columns, needs::most_rows(input.rows));
@@ -823,7 +858,10 @@ where
     let (pass, isolates, spilled_bytes) = (filled.pass, filled.isolates, filled.spilled_bytes);
     let (regime, buckets) = (filled.layout().regime(), filled.layout().buckets());
     let resources = filled.resources;
-    let mut writer = Writer::create(sink)?.within(memory);
+    if !everygraph_core::stage::fault(24) {
+        cx.held.enter(Pass::Writing);
+    }
+    let mut writer = Writer::create(sink)?.within(cx.held.at(Held::Items));
     let written = par::with_threads(resources.threads, || {
         write_lists(filled, &mut writer, OUT, columns, cx)
     })??;

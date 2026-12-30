@@ -206,7 +206,7 @@ pub(crate) enum Sampled {
 
 impl Sampled {
     /// The part bits the sample gave, when they are known.
-    fn bits(self) -> Option<u32> {
+    pub(super) fn bits(self) -> Option<u32> {
         match self {
             Self::Unknown => None,
             Self::Parts(bits) => Some(bits),
@@ -217,7 +217,7 @@ impl Sampled {
 
 /// The parts the sample of `keys` keys gives a hash function, as part bits: at the least
 /// and at the most, its count four standard deviations above and below its mean.
-fn part_bits_range(keys: u64) -> (u32, u32) {
+pub(super) fn part_bits_range(keys: u64) -> (u32, u32) {
     let parts = |sampled: u64| part_bits_for(sampled << SAMPLE_BITS);
     (
         parts(below(keys >> SAMPLE_BITS)),
@@ -312,14 +312,14 @@ fn writers(ranges: u64) -> u64 {
 /// takes a count of keys that their number alone gives: at most the bytes of that many
 /// of the longest keys. With `anywhere`, no count rests on the hashes: every key may
 /// fall in one unit, one part and one bucket, and in the sample when it is not known.
-struct Passes<'a> {
-    lengths: &'a KeyLengths,
-    sample: Sampled,
-    anywhere: bool,
+pub(super) struct Passes<'a> {
+    pub(super) lengths: &'a KeyLengths,
+    pub(super) sample: Sampled,
+    pub(super) anywhere: bool,
     /// How the pages round the blocks of the passes.
-    rounding: Rounding,
+    pub(super) rounding: Rounding,
     /// The keys of the sample and their bytes: known, or at the most.
-    sampled: (u64, u64),
+    pub(super) sampled: (u64, u64),
     /// Bytes of a key of the sample on average, by which the build splits its phases:
     /// known, or the keys' own; and, for the most buckets and ranges, that of a sample
     /// at its most.
@@ -327,7 +327,12 @@ struct Passes<'a> {
 }
 
 impl<'a> Passes<'a> {
-    fn new(lengths: &'a KeyLengths, sample: Sampled, anywhere: bool, rounding: Rounding) -> Self {
+    pub(super) fn new(
+        lengths: &'a KeyLengths,
+        sample: Sampled,
+        anywhere: bool,
+        rounding: Rounding,
+    ) -> Self {
         let sampled = match sample {
             Sampled::Keys { keys, bytes } => (keys, bytes),
             _ if anywhere => (lengths.keys(), lengths.bytes()),
@@ -351,7 +356,7 @@ impl<'a> Passes<'a> {
     }
 
     /// Bytes the sample holds.
-    fn sample_bytes(&self) -> u64 {
+    pub(super) fn sample_bytes(&self) -> u64 {
         sample_bytes(self.sampled.0, self.sampled.1, self.rounding)
     }
 
@@ -359,7 +364,7 @@ impl<'a> Passes<'a> {
     /// most keys of the sample between two of them, the most ranges of phase D and the
     /// most keys of one, to the power of two above. The counts of buckets and ranges
     /// only grow as the task shrinks, and the keys of each only shrink.
-    fn split(&self, task: u64) -> [u64; 4] {
+    pub(super) fn split(&self, task: u64) -> [u64; 4] {
         let (keys, sampled) = (self.lengths.keys(), self.sampled.0);
         let (key, longest) = self.key;
         [
@@ -373,7 +378,15 @@ impl<'a> Passes<'a> {
     /// The most the passes hold with phase C in `buckets` buckets, `between` keys of the
     /// sample between two of them, and phase D in `ranges` ranges of at most
     /// `range_keys` keys ([`split`](Self::split)).
-    fn held(&self, [buckets, between, ranges, range_keys]: [u64; 4]) -> u64 {
+    pub(super) fn held(&self, split: [u64; 4]) -> u64 {
+        let held = super::forms::Held::table(self, split).least();
+        // PROTOTYPE: the terms beside the sums of `dev`, in every plan of every run.
+        assert_eq!(held, self.old_held(split), "the terms are the sums");
+        held
+    }
+
+    /// PROTOTYPE: the sums of `dev`.
+    pub(super) fn old_held(&self, [buckets, between, ranges, range_keys]: [u64; 4]) -> u64 {
         let lengths = self.lengths;
         let keys = lengths.keys();
         let placed = |parts: u64| {
@@ -441,7 +454,7 @@ impl<'a> Passes<'a> {
 
     /// The most phase D holds to place a range of at most `keys` keys: its records
     /// loaded and placed.
-    fn range(&self, keys: u64) -> u64 {
+    pub(super) fn range(&self, keys: u64) -> u64 {
         placing(Some(4), keys * 8, keys, self.rounding)
     }
 
@@ -450,7 +463,7 @@ impl<'a> Passes<'a> {
     /// a room and not a larger one, so the rooms are tried from the largest task down,
     /// one run of tasks that split the phases alike at a time, to the first that does
     /// not hold what its tasks take.
-    fn least(&self) -> u64 {
+    pub(super) fn least(&self) -> u64 {
         let sample = self.sample_bytes();
         let mut task = TASK_MOST;
         // Every room from here fits.

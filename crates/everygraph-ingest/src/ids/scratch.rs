@@ -252,6 +252,10 @@ impl<'a> Reservation<'a> {
         self.bytes
     }
 
+    pub(crate) fn of(&self) -> &'a dyn MemoryAccountant {
+        self.accountant
+    }
+
     pub(crate) fn purpose(&self) -> &'static str {
         self.purpose
     }

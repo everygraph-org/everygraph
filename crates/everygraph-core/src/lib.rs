@@ -100,6 +100,7 @@ pub use byte_source::{AccessHint, ByteSource, MemorySource, ReadError};
 pub use clock::Clock;
 pub use exact_sum::ExactSum;
 pub use ids::{EdgeOffset, NodeId, NodeIdOverflow, OffsetOverflow};
+pub use memory::stage;
 pub use memory::{
     Budget, Claim, FileBytes, Held, InsufficientBudget, Kept, Memory, MemoryAccountant,
     MemoryError, MemoryKind, MemoryProbe, MemoryReport, PROCESS_ITSELF, PROCESS_RESERVE, Pages,

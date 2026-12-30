@@ -32,6 +32,10 @@ use crate::ids::{
 };
 use crate::table::{BlockSizes, Column, EdgeTable, Edges, SAMPLED_ROWS, Say};
 use crate::text::{IdType, ReaderBytes, SAMPLED, SCRATCH_IN_MEMORY, sampled_blocks};
+use everygraph_core::stage::{at_most, elastic};
+
+#[path = "../../../../lab/1226-one-declaration/cut.rs"]
+pub(super) mod cut;
 
 /// The input as sampled before the build.
 #[derive(Clone, Debug)]
@@ -740,6 +744,8 @@ pub struct BuildNeeds {
     /// Adjacency entries the build writes: one item each, twice with the in-adjacency
     /// of a directed graph.
     pub entries: u64,
+    /// PROTOTYPE of #1226: the table of the stages of the out-adjacency.
+    pub table: Option<everygraph_core::stage::Table>,
 }
 
 impl BuildNeeds {
@@ -777,6 +783,12 @@ pub(super) fn tallies_bytes(blocks: u64, sets: u64, block: &BlockSizes) -> u64 {
     if blocks == 0 {
         return 0;
     }
+    let blocks = blocks
+        / if everygraph_core::stage::fault(25) {
+            2
+        } else {
+            1
+        };
     blocks
         .saturating_mul(block.tally)
         .saturating_add(sets.saturating_mul(block.problems))
@@ -822,6 +834,11 @@ pub(super) struct Shape {
 }
 
 impl Shape {
+    /// The digests of its blocks (`rows::Fingerprints`).
+    fn digests(&self) -> u64 {
+        self.rounding.block(self.blocks.saturating_mul(8))
+    }
+
     /// The blocks read at once on `threads` threads.
     fn sets(&self, threads: usize) -> u64 {
         widen(threads).min(self.blocks)
@@ -1239,6 +1256,7 @@ fn staged_in(
     );
     // The budget that admits the build held the sample or the plain copy first.
     let before = sample.before.least.saturating_add(copy);
+    let own_identifiers = identifiers.clone();
     if !known && before > identifiers.held(rounding) {
         identifiers.needs = [sample.before].into_iter().chain(in_memory(copy)).collect();
         identifiers.arrays = 0;
@@ -1287,6 +1305,7 @@ fn staged_in(
         tuning,
         held: Held {
             digests,
+            reader: sample.reader.header,
             scratch,
             tallies: 0,
             dictionary: resident,
@@ -1320,6 +1339,11 @@ fn staged_in(
         name => per_node(name, need.least),
     };
     let [of_filling, of_writing] = cut.beyond_cut(threads, ledger, mapped);
+    let of_spills = of_filling.iter().map(|&need| planned(need));
+    let of_spills = of_spills
+        .filter(|n| n.name == SPILLS)
+        .map(|n| n.least)
+        .sum();
     filling.needs.extend(of_filling.into_iter().map(planned));
     writing.needs.extend(of_writing.into_iter().map(planned));
     filling.arrays += FILLING_ARRAYS;
@@ -1327,6 +1351,22 @@ fn staged_in(
     for stage in &mut next {
         stage.needs = stage.needs.iter().copied().map(planned).collect();
     }
+    let at = cut::At {
+        threads,
+        cut: Holders {
+            spill: of_spills,
+            ..cut.holders(threads, ledger, mapped)
+        },
+        read,
+        working: working.least,
+        building: building_files.unwrap_or(0),
+        mapped: [mapped; 2],
+        items: elastic(rounding.most(FILLING_ARRAYS)).up_to(working_bytes),
+    };
+    let table = cut::Held::table(&cut, &at);
+    let old = [own_identifiers, counting, filling, writing];
+    cut::compare(&table, &old, rounding);
+    let [_, counting, filling, writing] = old;
     let stages = with_transposition([identifiers, counting, filling, writing], next, rounding);
     BuildNeeds {
         stages: stages.into(),
@@ -1336,6 +1376,7 @@ fn staged_in(
         } else {
             1
         }),
+        table: Some(table.of_bounds()),
     }
 }
 
@@ -1501,6 +1542,8 @@ pub enum MappedRows {
 pub(super) struct Held {
     /// The digests, and what the reader holds.
     pub(super) digests: u64,
+    /// Of `digests`, what the reader holds.
+    pub(super) reader: u64,
     /// Of `digests`, the scratch where that is held in memory.
     pub(super) scratch: Option<u64>,
     /// What the first pass held for the tallies, given back by the cut.
@@ -1599,6 +1642,18 @@ impl Cut<'_> {
         for (stage, arrays) in stages.iter_mut().zip([0, 0, FILLING_ARRAYS, 0]) {
             stage.arrays = arrays;
         }
+        let cut = self.holders(threads, ledger, mapped);
+        let at = cut::At {
+            threads,
+            cut,
+            read: 0,
+            working,
+            building: held.scratch.unwrap_or(0),
+            mapped: [counted, mapped],
+            items: at_most(cut.items + shape.rounding.most(FILLING_ARRAYS)),
+        };
+        let table = cut::Held::table(self, &at);
+        cut::compare(&table, &stages, shape.rounding);
         let stages =
             with_transposition(stages, self.transposition(threads, ledger), shape.rounding);
         let items = self.lengths.items();
@@ -1610,6 +1665,7 @@ impl Cut<'_> {
             } else {
                 1
             }),
+            table: Some(table),
         }
     }
 
