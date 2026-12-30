@@ -262,8 +262,8 @@ fn narrow(c: &Counts) -> bool {
 /// sweep at least, [`MAX_SWEEPS`] at most), for the cuts of refinement (once, and once more
 /// where the level takes back the communities that it began with), in refinement, and to build
 /// the quotient graph (once or twice, and once more where a count that keeps rows is refused
-/// beside them), or for the last level's split and table. A list too wide for a table is read twice in a sweep and
-/// in refinement, and six times more to build the quotient graph.
+/// beside them), or for the last level's split and table. A list too wide for a table is read
+/// twice in a sweep and in refinement, and six times more to build the quotient graph.
 fn work(args: &Args, c: &Counts) -> Work {
     let (deterministic, cpm) = (args.get(REPEATABLE), cpm(args));
     let iterations = u64::from(quality(args).iterations());
