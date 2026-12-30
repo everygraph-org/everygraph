@@ -28,6 +28,7 @@
 //! the table of the names serves the four quarters of one.
 
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, index, par, widen};
@@ -378,8 +379,17 @@ pub(super) fn room(nodes: usize, regions: usize) -> u64 {
     widen(4 * slots + of_wave) + entity_bytes(all)
 }
 
+/// Those of a wave of `entities` entities: as each task finds them, in room that doubles, and all
+/// together.
 fn entity_bytes(entities: usize) -> u64 {
-    widen(2 * size_of::<u32>() * entities.min(WAVE))
+    let tasks = entities.min(WAVE).div_ceil(TASK.get());
+    widen(2 * size_of::<u32>() * tasks * TASK.get())
+}
+
+/// Those of the entities `order` for which `may` is true, as each task finds them.
+fn some_of(order: &[u32], may: impl Fn(u32) -> bool + Sync) -> Vec<Vec<u32>> {
+    let of = |r: Range<usize>| order[r].iter().copied().filter(|&g| may(g)).collect();
+    par::map_ranges(order.len(), TASK, of)
 }
 
 /// The nodes of a wave whose boxes overlap none of those before the wave.
@@ -824,11 +834,7 @@ impl Choice<'_> {
     /// Those of the entities `order` for which `may`, which asks for the state of no other one
     /// of them, is true.
     fn some(&self, order: &[u32], may: impl Fn(&Self, usize) -> bool + Sync) -> Vec<u32> {
-        let of = |r: std::ops::Range<usize>| {
-            let some = order[r].iter().copied();
-            some.filter(|&g| may(self, g as usize)).collect::<Vec<_>>()
-        };
-        par::map_ranges(order.len(), TASK, of).concat()
+        some_of(order, |g| may(self, g as usize)).concat()
     }
 
     /// Goes through those of the regions `order` for which `may`, which asks for the state of no
@@ -1227,13 +1233,24 @@ fn node_order(content: &Content<'_>, memory: &Memory) -> Result<NodeArray<u32>, 
 mod tests {
     use super::*;
 
-    /// The entities of a wave are held twice: as each thread finds them, and all together.
+    /// What the tasks find in a wave, and the same all together, fit what is counted for them, also
+    /// where the room of a task has just doubled; and a task less would not do.
     #[test]
-    fn a_wave_holds_its_entities_twice() {
-        for (entities, of_wave) in [(0, 0), (1000, 1000), (WAVE, WAVE), (WAVE + 1, WAVE)] {
-            let all = array(&Memory::unlimited(), "a wave", of_wave, id).unwrap();
-            let bytes = widen(size_of_val(whole(&all)));
-            assert_eq!(entity_bytes(entities), 2 * bytes, "{entities}");
+    fn a_wave_holds_no_more_than_is_counted_for_it() {
+        for len in [0, 1000, TASK.get(), WAVE] {
+            let order: Vec<u32> = (0..len).map(id).collect();
+            let held = |least: u32| {
+                let found = some_of(&order, |g| g % id(TASK.get()) >= least);
+                let each: usize = found.iter().map(Vec::capacity).sum();
+                widen(size_of::<u32>() * (each + found.concat().len()))
+            };
+            let most = [0, 1, 511, 512, 1023].map(held).into_iter().max();
+            let counted = entity_bytes(len);
+            assert!(most <= Some(counted), "{len}: {most:?} of {counted}");
+            assert!(
+                most > counted.checked_sub(1 << 13),
+                "{len}: {most:?} of {counted}"
+            );
         }
     }
 

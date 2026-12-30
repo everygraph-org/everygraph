@@ -657,7 +657,10 @@ fn a_build_stays_within_its_plan_and_its_budget() {
                     let tight = budget < u64::MAX;
                     assert_eq!([plan.ranges > 1, scratch.len() > 0], [tight; 2], "{what}");
                     assert!(scratch.len() <= plan.scratch, "{}: {what}", scratch.len());
-                    // And no plan asks for much more than the build takes.
+                    // And no plan asks for much more than the build takes. The bounds are the
+                    // largest of these ratios, rounded up: a plan that counts twice the links, the
+                    // threads or what waits passes the first, and one that counts twice the runs,
+                    // the columns or the outer rows of the scratch space the second.
                     assert!(
                         2 * plan.peak() <= 3 * ledger.peak(),
                         "{}: {what}",
@@ -682,18 +685,22 @@ fn a_build_stays_within_its_plan_and_its_budget() {
 #[test]
 fn a_leaf_of_any_size_is_built_within_the_plan() {
     let n = tier().pick(100_001, 100_001, 1_000_001);
-    // On a directed graph no list is long, but the row of the hub is: no node is named so often.
-    for directed in [false, true] {
+    // On the directed graph each list has one entry, and the hub is in all of them: its row holds
+    // all that the lists do. With so many nodes, on one thread, it is what the least budget is for,
+    // and the part of the links has room for it: 8 bytes a neighbour.
+    for (directed, n, workers) in [(false, n, 4), (true, 3 * n, 1)] {
         let star: Vec<_> = (1..n)
             .map(|v| if directed { (v, 0, 1) } else { (0, v, 1) })
             .collect();
         let m = Mapped::new(Graph::new(n, directed, &star), None, &MapOptions::default());
         let file = m.asked(&[1], |request| {
-            let ledger = Arc::new(Budget::new(least(request, 4)));
+            let ledger = Arc::new(Budget::new(least(request, workers)));
             let memory = Memory::from(ledger.clone());
-            let plan = Plan::new(request, &memory, 4).unwrap();
+            let plan = Plan::new(request, &memory, workers).unwrap();
+            let row = 8 * u64::from(n - 1);
+            assert!(!directed || plan.stages[1].part >= row, "{row}: {plan:?}");
             let (mut sink, mut scratch) = (Mem::new(vec![]), Mem::new(vec![]));
-            let made = par::with_threads(NonZeroUsize::new(4).unwrap(), || {
+            let made = par::with_threads(NonZeroUsize::new(workers).unwrap(), || {
                 build(request, &memory, &plan, &mut sink, Some(&mut scratch))
             });
             made.unwrap().unwrap();

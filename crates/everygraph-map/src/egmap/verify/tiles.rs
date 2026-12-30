@@ -611,9 +611,12 @@ mod tests {
         let (memory, mut rng) = (Memory::unlimited(), SplitMix64::new(5));
         let mut found = [0; 2];
         for _ in 0..2000 {
-            // Each region in the one before it or in one before that, near one tile of a zoom.
+            // Each region in the one before it or in one before that, near one tile of a zoom: of any
+            // size, or about the least that covers it, 0.71 of its side from its middle.
             let z = 1 + (rng.next_u64() % 8) as u8;
             let side = 1.0 / f64::from(1_u32 << z);
+            let least = rng.next_u64().is_multiple_of(4);
+            let off = if least { side / 16.0 } else { side / 2.0 };
             let at = (z, 1_u32 << (z - 1), 1_u32 << (z - 1));
             let mut part = |of: f64| of * (rng.next_u64() % 1000) as f64 / 1000.0;
             let mut rows = vec![Region {
@@ -631,9 +634,13 @@ mod tests {
                     child: g + 2,
                     children: if parent { 2 } else { 0 },
                     disc: (
-                        (middle + part(side / 2.0)) as f32,
-                        (middle - part(side / 2.0)) as f32,
-                        r.min(2.0 * side) as f32,
+                        (middle + part(off)) as f32,
+                        (middle - part(off)) as f32,
+                        if least {
+                            (0.7 * side + part(0.3 * side)) as f32
+                        } else {
+                            r.min(2.0 * side) as f32
+                        },
                     ),
                     zmin: z - 1 + part(3.0) as u8,
                     ..Region::default()
