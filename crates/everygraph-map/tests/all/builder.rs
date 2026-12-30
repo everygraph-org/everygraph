@@ -753,20 +753,28 @@ fn faulty<S: ByteSource + Sync>(
 #[test]
 fn a_stop_or_a_failure_at_any_point_leaves_no_map() {
     let m = Mapped::new(Graph::new(60, true, &random(60, 150, 5)), None, &small());
+    let (m, label) = (colourful(m, 1), by("word", 1));
     let which = &[4, 1][..];
-    let (whole, _) = m.map(which, &Memory::unlimited());
+    let layers = ["count", "word"].map(of_column);
+    let asked = |stop: &(dyn Fn() -> bool + Sync), faults: &Arc<Faults>| {
+        m.asked(which, |request| {
+            let request = Request {
+                layers: &layers,
+                label: Some(&label),
+                stop,
+                ..*request
+            };
+            faulty(&request, faults)
+        })
+    };
+    let whole = asked(&|| false, &Faults::new(FaultPlan::NONE)).1;
+    assert!(open(whole.clone()).unwrap().metadata().layers.len() == 2);
 
     let asks = AtomicU64::new(0);
     let never = AtomicU64::new(u64::MAX);
     let stopped = |at: &AtomicU64| {
-        m.asked(which, |request| {
-            let stop = || asks.fetch_add(1, Relaxed) >= at.load(Relaxed);
-            let request = Request {
-                stop: &stop,
-                ..*request
-            };
-            faulty(&request, &Faults::new(FaultPlan::NONE))
-        })
+        let stop = || asks.fetch_add(1, Relaxed) >= at.load(Relaxed);
+        asked(&stop, &Faults::new(FaultPlan::NONE))
     };
     assert!(stopped(&never).1 == whole);
     let all = asks.load(Relaxed);
@@ -780,11 +788,11 @@ fn a_stop_or_a_failure_at_any_point_leaves_no_map() {
     }
 
     let clean = Faults::new(FaultPlan::NONE);
-    assert!(m.asked(which, |request| faulty(request, &clean)).1 == whole);
+    assert!(asked(&|| false, &clean).1 == whole);
     assert!(clean.ops() > 50, "{} operations", clean.ops());
     for k in 0..clean.ops() {
         let faults = Faults::new(FaultPlan::at(k));
-        let (made, left) = m.asked(which, |request| faulty(request, &faults));
+        let (made, left) = asked(&|| false, &faults);
         let failed = matches!(
             made,
             Err(BuildError::Map(EgmapError::Write(_) | EgmapError::Read(_)))
@@ -878,6 +886,28 @@ fn a_measure_with_a_sum_past_its_type_is_left_out_and_named() {
     }
 }
 
+/// The layer of the column `name` of the nodes.
+fn of_column(name: &str) -> Layer<'_> {
+    Layer {
+        title: name,
+        unit: None,
+        from: LayerFrom::Column(name),
+    }
+}
+
+/// `m` with a column of numbers, `count`, and one of 40 texts, `word`, whose `k` most common ones
+/// are stored for each region. Each ninth node has no value.
+fn colourful(m: Mapped, k: u32) -> Mapped {
+    let n = m.graph.n;
+    let count = |v: u32| (v % 9 > 0).then(|| i64::from(v));
+    let word = |v: u32| (v % 9 > 0).then(|| format!("a word {}", v % 40));
+    let m = m.with(|w| {
+        Rows::I64((0..n).map(count).collect()).of_nodes(w, "count", ColumnType::Int64);
+        Rows::Text((0..n).map(word).collect()).of_nodes(w, "word", TEXT);
+    });
+    m.summed_up("word", k)
+}
+
 /// An unlimited ledger that keeps the peaks of each stage of a build, by what the plan counts
 /// each purpose in: the state, the threads, what the budget cuts, and the directory of the tiles.
 /// A stage starts with an array of its own.
@@ -951,20 +981,9 @@ fn each_stage_holds_what_the_plan_says() {
             let which = if directed { &[4, 2, 1][..] } else { &[1, 2] };
             // Of the first the statistics are the most of its stage, and of the second the bars;
             // the names are found in more than the order takes, and in less.
-            let count = |v: u32| (v % 9 > 0).then(|| i64::from(v));
-            let word = |v: u32| (v % 9 > 0).then(|| format!("a word {}", v % 40));
-            let m = m.with(|w| {
-                let all = || 0..n;
-                Rows::I64(all().map(count).collect()).of_nodes(w, "count", ColumnType::Int64);
-                Rows::Text(all().map(word).collect()).of_nodes(w, "word", TEXT);
-            });
             let label = by("word", if directed { 1 } else { 20 });
-            let m = m.summed_up("word", label.k);
-            let layers = ["count", "word"].map(|name| Layer {
-                title: name,
-                unit: None,
-                from: LayerFrom::Column(name),
-            });
+            let m = colourful(m, label.k);
+            let layers = ["count", "word"].map(of_column);
             let ledger = Arc::new(Stages::default());
             let (plan, map) = m.asked(which, |request| {
                 let request = &Request {
