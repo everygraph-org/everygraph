@@ -476,6 +476,28 @@ fn what_is_not_there_is_an_error() {
         let error = refused(&[], Some(&label));
         assert!(error.contains(says), "{error}");
     }
+    // A stored summary whose values are those of no node: an error where a region has one.
+    let label = by("text", 2);
+    for count in [0, 1] {
+        let of = |n| Mapped::new(Graph::new(n, false, &random(n, n, 5)), None, &small());
+        let m = of(n).with(|w| columns(w, n)).summed_up_as("text", 2, |of| {
+            for (part, value) in [(0, 40), (1, 40), (2, count)] {
+                of.parts[part].1.fill(value);
+            }
+        });
+        let made = made_by(&m, |request, memory| {
+            let request = &Request {
+                label: Some(&label),
+                ..*request
+            };
+            let plan = Plan::new(request, memory, 1).unwrap();
+            let none = None::<&mut Mem>;
+            build(request, memory, &plan, &mut Mem::default(), none)
+        });
+        let error = made.err().map(|e| e.to_string());
+        let says = "the most common value of a region is that of no node";
+        assert_eq!(error.as_deref(), Some(says).filter(|_| count > 0));
+    }
 }
 
 /// A region has the most common value of its nodes as its name, in the file whole and on its label

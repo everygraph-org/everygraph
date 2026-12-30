@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use everygraph_community::map::measure::{self, Counted};
-use everygraph_community::map::summary::{self, By, Kept};
+use everygraph_community::map::summary::{self, By, Kept, Summary};
 use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{Options, leiden};
 use everygraph_core::{Budget, ByteSource, InsufficientBudget, Memory, MemoryError, MemorySource};
@@ -351,12 +351,18 @@ impl Mapped {
     /// The same whose file has the `k` most common values of the node column `column` in each
     /// region.
     pub fn summed_up(self, column: &str, k: u32) -> Self {
+        self.summed_up_as(column, k, |_| ())
+    }
+
+    /// The same, as `change` leaves it.
+    pub fn summed_up_as(self, column: &str, k: u32, change: impl Fn(&mut Summary)) -> Self {
         let kept = by(column, k);
         let bytes = self.bytes.clone();
         let source = MemorySource::new(&bytes[..]);
         let file = Container::open(&source).unwrap();
         let tree = StoredMap::find(&file, &self.tree).unwrap().unwrap();
-        let made = summary::summarize(&file, &tree, &kept, &Memory::unlimited()).unwrap();
+        let mut made = summary::summarize(&file, &tree, &kept, &Memory::unlimited()).unwrap();
+        change(&mut made);
         let key = summary::key(self.tree.graph(), &self.tree, &kept).unwrap();
         self.with(|w| summary::store(w, &key, &about(), &made).unwrap())
     }
