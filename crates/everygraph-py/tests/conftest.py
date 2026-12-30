@@ -5,12 +5,16 @@ JSON schemas of `docs/ux-contract.md`."""
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import random
 import re
 
 import networkx as nx
 import pytest
+
+# What a test's own Python prints: on Windows a pipe has else the encoding of the system.
+os.environ["PYTHONIOENCODING"] = "utf-8"
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 

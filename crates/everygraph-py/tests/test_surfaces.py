@@ -222,8 +222,8 @@ QUESTIONS = [
 @pytest.mark.filterwarnings("ignore::everygraph.TruncatedWarning")
 def test_a_question_has_the_same_answer_on_both_surfaces(tmp_path, directed, edges):
     given = "g.csv" if edges is WEIGHTED else "g.txt"
-    (tmp_path / given).write_text(edges)
-    (tmp_path / "nodes.txt").write_text("c\na\n")
+    (tmp_path / given).write_text(edges, encoding="utf-8")
+    (tmp_path / "nodes.txt").write_text("c\na\n", encoding="utf-8")
     built = command(tmp_path, "ingest", given, "--directed" if directed else "--undirected",
                     *(["--weight", "w"] if edges is WEIGHTED else []))
     assert built.returncode == 0, built.stderr.decode()

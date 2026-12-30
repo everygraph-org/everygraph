@@ -42,7 +42,7 @@ def payments(rng, nodes: int, edges: int):
 def opened(tmp_path, rows, directed: bool, name: str = "pay"):
     path = tmp_path / f"{name}.csv"
     lines = [f"{u},{v},{amount},{at(day):%Y-%m-%d}" for u, v, amount, day in rows]
-    path.write_text("\n".join(["from,to,amount,day", *lines]) + "\n")
+    path.write_text("\n".join(["from,to,amount,day", *lines]) + "\n", encoding="utf-8")
     return eg.read(path, weight="amount", time="day", directed=directed, progress=False)
 
 
@@ -163,7 +163,7 @@ def test_an_answer_is_a_table_as_the_others(both, tmp_path):
     # Every form of file has the rows.
     whole = pa.table(t)
     assert pq.read_table(t.write(tmp_path / "t.parquet", overwrite=True)).to_pylist() == whole.to_pylist()
-    lines = t.write(tmp_path / "t.csv", overwrite=True).read_text().splitlines()
+    lines = t.write(tmp_path / "t.csv", overwrite=True).read_text(encoding="utf-8").splitlines()
     assert lines[0] == "neighbor,edges,amount,first,last" and len(lines) == 1 + len(whole)
     assert lines[1].split(",")[3] == str(whole["first"][0].as_py().date())
 
@@ -283,7 +283,8 @@ def forms(nodes: list) -> dict:
 def test_nodes_are_given_in_every_form(tmp_path, text):
     name = (lambda i: f"n{i}") if text else (lambda i: i)
     path = tmp_path / "g.csv"
-    path.write_text("from,to\n" + "".join(f"{name(i)},{name(j)}\n" for i in range(6) for j in range(i)))
+    rows = "".join(f"{name(i)},{name(j)}\n" for i in range(6) for j in range(i))
+    path.write_text("from,to\n" + rows, encoding="utf-8")
     g = eg.read(path, progress=False)
     nodes = [name(i) for i in (4, 2, 5)]
     want = rows_of(g.neighbors(nodes))
@@ -316,7 +317,7 @@ def test_nodes_are_given_in_every_form(tmp_path, text):
 
 def test_a_node_of_two_types_comes_from_a_table_with_its_type(tmp_path):
     path = tmp_path / "ratings.csv"
-    path.write_text("user,film\n1,1\n1,2\n2,1\n")
+    path.write_text("user,film\n1,1\n1,2\n2,1\n", encoding="utf-8")
     g = eg.read(path, node_types=("user", "film"), progress=False)
     assert rows_of(g.neighbors(("film", 1))) == [
         {"neighbor_type": "user", "neighbor": 1, "edges": 1}, {"neighbor_type": "user", "neighbor": 2, "edges": 1}]

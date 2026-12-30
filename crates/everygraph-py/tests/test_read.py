@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import base64
 import gzip
-import json
 import io
+import json
+import os
 import pathlib
 import random
 import re
@@ -622,13 +623,15 @@ def test_a_file_with_no_header_has_no_named_column(tmp_path, validate):
     validate(e.value.to_dict(), "urn:everygraph:schema:error:1")
 
 
-def test_system_errors_keep_their_class(tmp_path, validate):
-    import os
+def test_a_directory_is_no_graph(tmp_path):
+    with pytest.raises(IsADirectoryError):
+        eg.open(tmp_path)
 
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a user that a file's mode holds")
+def test_system_errors_keep_their_class(tmp_path, validate):
     path = write_edges(tmp_path / "e.csv", [(1, 2)])
     eg.read(path, out=tmp_path / "e.eg", progress=False)
-    if os.geteuid() == 0:
-        pytest.skip("root reads any file")
     # A scratch directory that cannot be written fails the read once it is planned: the
     # plan first, then the `error` event of the IoError document, not a stop (G-16).
     locked = tmp_path / "locked"
@@ -647,8 +650,6 @@ def test_system_errors_keep_their_class(tmp_path, validate):
         eg.read(path, out=tmp_path / "other.eg", progress=False)
     with pytest.raises(PermissionError):
         eg.open(tmp_path / "e.eg")
-    with pytest.raises(IsADirectoryError):
-        eg.open(tmp_path)
 
 
 def test_the_budget_refuses_before_any_work(tmp_path, validate):
