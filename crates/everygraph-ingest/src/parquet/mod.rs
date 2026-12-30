@@ -325,6 +325,8 @@ pub struct ParquetTable<F> {
     most_rows: u64,
     /// What the row group that names the most identifiers does.
     named: [Named; 2],
+    /// What the names of its columns take.
+    names: u64,
     /// The ledger's count of what is kept, in the budget that the table was opened in, where each
     /// file has its own, or in that of its build.
     held: Mutex<Vec<Reservation>>,
@@ -342,6 +344,12 @@ impl<F: Files> ParquetTable<F> {
     #[must_use]
     pub const fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// Its [`layout`](Self::layout) alone: what else it holds is given back.
+    #[must_use]
+    pub fn into_layout(self) -> Layout {
+        self.layout
     }
 
     /// The files.

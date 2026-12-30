@@ -334,6 +334,9 @@ jobs:
             echo "RUSTC_WRAPPER=sccache"
             echo "SCCACHE_GHA_ENABLED=true"
             echo "SCCACHE_GHA_RW_MODE=$MODE"
+            # The server ends by itself after 10 minutes with nothing to compile, which the tests take:
+            # the next compile then starts it again, and did not always reach it in time.
+            echo "SCCACHE_IDLE_TIMEOUT=0"
           } >> "$GITHUB_ENV"
       # Before the cargo-fuzz install, so that the cargo-fuzz it builds is new to the
       # cache and gets saved (binaries already in ~/.cargo/bin at restore are left out).
