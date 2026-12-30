@@ -910,6 +910,21 @@ fn read(asked: &Asked) -> Outcome {
     }
 }
 
+/// What a read gives, or the read by the first option of its refusal whose condition is true as
+/// `says` has it, where there is one.
+fn read_as_said(asked: &Asked, says: &dyn Fn(&str) -> Option<bool>) -> Outcome {
+    let outcome = read(asked);
+    let Outcome::Refused(e) = &outcome else {
+        return outcome;
+    };
+    let ways = invalid_input(e, asked, BUDGET).map_or(Vec::new(), |message| message.ways);
+    let mut are_true = ways.iter().filter(|way| says(&way.note) == Some(true));
+    match are_true.find_map(|way| with(asked, &way.command)) {
+        Some(next) => read_as_said(&next, says),
+        None => outcome,
+    }
+}
+
 /// What `asked` is with the options `command`; `None` where it is a phrase.
 fn with(asked: &Asked, command: &str) -> Option<Asked> {
     let mut asked = asked.clone();
@@ -1216,6 +1231,36 @@ enum Form {
     Quotes,
 }
 
+/// What the first line of a table has no cell for.
+#[derive(Clone, Debug, PartialEq)]
+enum Short {
+    /// Nothing: it has a name or a blank for each column.
+    Whole,
+    /// The mark that ends each row.
+    Marks,
+    /// The name that each row starts with, as `write.table()` of R writes these.
+    RowNames(Vec<String>),
+}
+
+impl Short {
+    /// The lines of a table, each row with what the first line has no cell for.
+    fn of(&self, lines: &str, sep: &str, quote: bool) -> String {
+        let mut text = String::new();
+        for (at, line) in lines.lines().enumerate() {
+            match (self, at.checked_sub(1)) {
+                (Self::Marks, Some(_)) => writeln!(text, "{line}{sep}"),
+                (Self::RowNames(names), Some(row)) if quote => {
+                    writeln!(text, "\"{}\"{sep}{line}", names[row])
+                }
+                (Self::RowNames(names), Some(row)) => writeln!(text, "{}{sep}{line}", names[row]),
+                _ => writeln!(text, "{line}"),
+            }
+            .unwrap();
+        }
+        text
+    }
+}
+
 /// A table whose columns had a name each, with columns without a name put in, and the names of
 /// its ends taken away or not.
 struct Put {
@@ -1227,6 +1272,7 @@ struct Put {
     weight: Option<&'static str>,
     /// The types of node that the call gives.
     types: Option<[&'static str; 2]>,
+    short: Short,
 }
 
 impl Put {
@@ -1245,7 +1291,8 @@ impl Put {
         let in_quotes = |cell: &Cell| matches!(cell, Cell::Text(_) | Cell::Date(_));
         let is_unique =
             (column.cells.iter().enumerate()).all(|(at, cell)| !column.cells[..at].contains(cell));
-        if at > 0 {
+        // No form is looked for under a first line that is one name short.
+        if at > 0 || self.short != Short::Whole {
             None
         } else if numbers.as_ref().is_some_and(counts) {
             Some(Form::Count)
@@ -1273,8 +1320,10 @@ impl Put {
         Some(match note {
             FIRST => !self.columns[0].has_name() && !self.has_nodes(0),
             "if the first line names the columns" => true,
-            // The first line is no title, and it has a cell for each column.
-            ROWS | LAST | TITLE | LAST_OR_TITLE | "if the first line is an edge" => false,
+            ROWS => matches!(self.short, Short::RowNames(_)),
+            LAST | LAST_OR_TITLE => self.short == Short::Marks,
+            // The first line is no title.
+            TITLE | "if the first line is an edge" => false,
             _ if note.starts_with("if line ") || note.starts_with("its table starts on") => false,
             // What the first line is, is another question than what a column is: where it is
             // taken for a row that is not valid, the option that leaves it out reads a table
@@ -1334,19 +1383,32 @@ fn of_names(rng: &mut Rng) -> Put {
                 .any(|cell| matches!(cell, Cell::Empty | Cell::Date(_)))
     };
     let weight = columns.iter().any(is_weight) && rng.once_in(2);
+    // R numbers the rows from 1, or they have names, no two the same.
+    let from_one = rng.once_in(2);
+    let row_name = |at: usize| match from_one {
+        true => (at + 1).to_string(),
+        false => format!("r{at}"),
+    };
+    let short = match rng.below(4) {
+        0 => Short::Marks,
+        1 => Short::RowNames((0..rows).map(row_name).collect()),
+        _ => Short::Whole,
+    };
     Put {
         from: (0..columns.len()).map(Some).collect(),
         columns,
         quote: rng.once_in(3),
         weight: weight.then_some("amount"),
         types: types(rng, ends),
+        short,
     }
 }
 
 /// Any table whose columns have a name each, with one, two or three columns without a name put
 /// in at any places, each under a blank cell or under the name that pandas gives one, with values
 /// of any kind. No program is the model: the source of truth is the read of the same table
-/// without those columns. The table gives that graph, or it is refused, and then each option
+/// without those columns, by the option of its refusal whose condition is true where it has one.
+/// The table gives that graph, or it is refused, and then each option
 /// whose condition is true gives it; one is true. It never gives another graph.
 ///
 /// In one table of three whose two ends are the first two columns, one of them or both lose their
@@ -1357,9 +1419,14 @@ fn of_names(rng: &mut Rng) -> Put {
 /// dates, numbers with a fraction and whole numbers in any order are nodes without a name as they
 /// are under one.
 ///
+/// One table of four has a mark at the end of each row, and one has the name of each row before
+/// it, as `write.table()` of R writes them: the first line is then one name short. The source of
+/// truth is the same, with the same marks or names of rows. No form of the list is looked for
+/// there: a column without a name that is an end by an answer makes a refusal.
+///
 /// Left out, each for its reason:
-/// - A first line with one name fewer than each row has fields: its signs are those of the
-///   programs that write it, which the test above has.
+/// - Names of rows before a last column that has no value: a mark that ends each row has the same
+///   bytes.
 /// - Blanks between the columns: a blank cell is no field there, and `Unnamed: 0` is two.
 /// - The name of an end is taken away only in a table of 20 rows at most: a form is seen in the
 ///   first 100 rows, and may not hold after them.
@@ -1373,7 +1440,8 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
     let mut rng = Rng(SplitMix64::new(0x0984_0002));
     // The tables that are wrong, by their form: how many, and the first.
     let mut wrong: BTreeMap<String, (usize, String)> = BTreeMap::new();
-    let (mut read_of, mut graphs, mut forms_met) = ([0; 2], 0, BTreeMap::new());
+    // By what the first line has no cell for: the tables that are refused, and those that are read.
+    let (mut read_of, mut graphs, mut forms_met) = ([[0; 2]; 3], 0, BTreeMap::new());
     for case in 0..12_000 {
         let mut table = of_names(&mut rng);
         let sep = rng.one_of(&[",", ",", ";", "\t", "|"]);
@@ -1383,18 +1451,25 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
         };
         asked.text.weight = table.weight.map(str::to_owned);
         asked.text.node_types = table.types.map(|types| types.map(str::to_owned));
-        let outcome = |columns: &[Column]| {
-            fs::write(&path, written(columns, sep, table.quote)).unwrap();
+        let lines = |columns: &[Column], short: &Short| {
+            short.of(&written(columns, sep, table.quote), sep, table.quote)
+        };
+        let outcome = |columns: &[Column], short: &Short| {
+            fs::write(&path, lines(columns, short)).unwrap();
             read(&asked)
         };
         let named = table.columns.clone();
         let rows = named[0].cells.len();
-        let mut forms = Vec::new();
+        let mut forms = vec![match table.short {
+            Short::Whole => "a whole first line".to_owned(),
+            Short::Marks => "a mark at the end of each row".to_owned(),
+            Short::RowNames(_) => "names of rows".to_owned(),
+        }];
         // Where the names have the types in another order than the columns are, the table without
         // them has other nodes.
         if let Outcome::Graph {
             mut ends, types, ..
-        } = outcome(&named)
+        } = outcome(&named, &Short::Whole)
             && (types.is_none() || ends == [0, 1] && types == asked.text.node_types)
             && rows <= 20
             && rng.once_in(3)
@@ -1458,7 +1533,14 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
             .filter(|(at, _)| by_form.iter().all(|&end| table.from[end] != Some(*at)))
             .map(|(_, column)| column.clone())
             .collect();
-        let text = written(&table.columns, sep, table.quote);
+        let has_no_value = |column: &Column| column.cells.iter().all(|cell| *cell == Cell::Empty);
+        let ends_empty = |columns: &[Column]| columns.last().is_some_and(has_no_value);
+        if matches!(table.short, Short::RowNames(_))
+            && (ends_empty(&table.columns) || ends_empty(&without))
+        {
+            continue;
+        }
+        let text = lines(&table.columns, &table.short);
         let start: String = text
             .lines()
             .take(9)
@@ -1468,7 +1550,8 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
         let form = forms.join(", ");
         let said = format!("{case}, {form}, {:?}:\n{start}", table.types);
         let is_meant = ends.len() > by_form.len();
-        let found = match outcome(&without) {
+        fs::write(&path, lines(&without, &table.short)).unwrap();
+        let found = match read_as_said(&asked, &|note| table.says(note)) {
             // What the first line is, is another question than what a column is.
             Outcome::Graph { is_row: true, .. } => continue,
             Outcome::Graph {
@@ -1485,7 +1568,13 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
                     has_way: !is_meant,
                 };
                 fs::write(&path, &text).unwrap();
-                follow(&asked, &meant, &said).map(|is_read| read_of[usize::from(is_read)] += 1)
+                let short = match table.short {
+                    Short::Whole => 0,
+                    Short::Marks => 1,
+                    Short::RowNames(_) => 2,
+                };
+                follow(&asked, &meant, &said)
+                    .map(|is_read| read_of[short][usize::from(is_read)] += 1)
             }
             // Fewer than two columns are left without them: a table of two columns has no other
             // ends than these, and the rule reads it.
@@ -1516,11 +1605,11 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
         writeln!(report, "{form}: {tables} tables. The first: {first}").unwrap();
     }
     assert!(report.is_empty(), "{report}");
-    // Most tables are a graph without those columns, many are read and many are refused, and
-    // each form of a column of nodes is met.
-    let [refused, read] = read_of;
+    // Most tables are a graph without those columns, many are read and many are refused under
+    // each kind of first line, and each form of a column of nodes is met.
+    let of_each = read_of.iter().flatten().min();
     assert!(
-        graphs > 8_000 && read > 3_000 && refused > 2_500,
+        graphs > 8_000 && of_each > Some(&150),
         "{graphs} {read_of:?}"
     );
     assert_eq!(forms_met.len(), 2, "{forms_met:?}");
