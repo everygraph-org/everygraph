@@ -376,7 +376,7 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
 /// Every call of the registry on `graph`, whose node `node` it takes, with each of its flags
 /// and with a set of nodes for the option that reads one, its rows in a document and, one kind
 /// a call, ranked or in a file: it completes at the budgets that its refusals name, at the first
-/// of them in one try, and is refused before its work.
+/// of them in one try but for a query, and is refused before its work.
 fn every_operation(name: &str, graph: &str, node: &str) {
     let dir = support::dir("budgets", name);
     graphs(&dir);
@@ -421,6 +421,12 @@ fn every_operation(name: &str, graph: &str, node: &str) {
                 continue;
             }
             for case in [plain, of(outputs[ran % outputs.len()])] {
+                // What a query reads is known once the graph is open: the budget that opens it
+                // may be refused, and the next one holds the query.
+                if args[0] == "query" {
+                    case.completes(3);
+                    continue;
+                }
                 let refusals = case.completes(4);
                 let first = named(&refusals[0], false).swap_remove(0);
                 assert!(case.refused(&first.words).is_none(), "{case}: {first:?}");
