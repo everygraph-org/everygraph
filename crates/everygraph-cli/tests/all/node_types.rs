@@ -16,7 +16,7 @@ use everygraph_core::{ByteSource, MemorySource};
 use everygraph_fixtures::command::words;
 use everygraph_format::container::{Container, Kind, Writer};
 use everygraph_ingest::build::TYPE_COLUMNS;
-use everygraph_kernels::operation::{Shape, Type};
+use everygraph_kernels::operation::{Param, Shape, Type};
 use everygraph_kernels::result::{Domain, ResultColumnType};
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -891,15 +891,18 @@ fn the_first_rows_are_those_of_one_type() {
     }
 }
 
-/// Every operation of the registry gives each of its columns of nodes the types of these nodes
-/// before it, and none in a graph without types; and no column of the input may take such a
+/// Every operation of the registry and every query gives each of its columns of nodes the types of
+/// these nodes before it, and none in a graph without types; and no column of the input may take such a
 /// name.
 #[test]
 fn each_column_of_nodes_has_its_types_before_it() {
     let typed = graph("columns", RATINGS, &TYPES);
     let plain = graph("columns-plain", RATINGS, &[]);
-    for entry in everygraph_kernels::operations() {
-        let name = entry.name;
+    let runs = everygraph_engine::operations().into_iter();
+    let queries = everygraph_engine::queries().into_iter();
+    let all = (runs.map(|entry| ("run", entry))).chain(queries.map(|entry| ("query", entry)));
+    for (verb, entry) in all {
+        let name = &*entry.name.replace('_', "-");
         let schema = entry.variants(0)[0].result(Shape::default());
         let has_node = schema.domain == Domain::Nodes;
         let nodes = schema
@@ -910,23 +913,33 @@ fn each_column_of_nodes_has_its_types_before_it() {
             .chain(nodes.map(|c| c.name))
             .collect();
         for (dir, node, has_types) in [(&typed, "user:1", true), (&plain, "1", false)] {
-            let given = entry.params.iter().any(|p| p.ty == Type::Node);
-            let mut args = vec!["run", name, "g.eg"];
-            args.extend(given.then_some(node));
+            let is_asked = |p: &&Param| p.default.is_none();
+            let mut args = vec![verb, name, "g.eg"];
+            for param in entry.params.iter().filter(is_asked) {
+                match param.ty {
+                    Type::Node | Type::Nodes => args.push(node),
+                    _ => args.extend(["--k", "1"]),
+                }
+            }
             args.extend(["--out", "r.csv", "--overwrite"]);
-            let out = run(dir, &args);
-            assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
-            let rows = fs::read_to_string(dir.join("r.csv")).unwrap();
-            let columns: Vec<&str> = rows.lines().next().unwrap().split(',').collect();
-            for column in &nodes {
-                let at = columns.iter().position(|c| c == column).unwrap();
-                let of_type = format!("{column}_type");
-                assert_eq!(
-                    at > 0 && columns[at - 1] == of_type,
-                    has_types,
+            // The neighbours of several nodes have a column that says of which.
+            let two = (name == "neighbors").then(|| [&args[..], &[node]].concat());
+            for args in [Some(args), two].into_iter().flatten() {
+                let out = run(dir, &args);
+                assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+                let rows = fs::read_to_string(dir.join("r.csv")).unwrap();
+                let columns: Vec<&str> = rows.lines().next().unwrap().split(',').collect();
+                assert!(
+                    nodes.iter().all(|node| columns.contains(node)),
                     "{name}: {columns:?}"
                 );
-                assert!(TYPE_COLUMNS.contains(&&*of_type), "{of_type}");
+                for (at, column) in columns.iter().enumerate() {
+                    let of_type = format!("{column}_type");
+                    let has_name = TYPE_COLUMNS.contains(&&*of_type);
+                    assert!(has_name || !nodes.contains(column), "{of_type}");
+                    let is_after = at > 0 && columns[at - 1] == of_type;
+                    assert_eq!(is_after, has_name && has_types, "{name}: {columns:?}");
+                }
             }
         }
     }
