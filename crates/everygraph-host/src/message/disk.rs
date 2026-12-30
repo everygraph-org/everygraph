@@ -311,8 +311,8 @@ mod tests {
     /// place and what is free there; and as ways, for each file that the disk has no room for,
     /// another place with room for that file alone. The source of truth is the figures given,
     /// rounded by hand, up where they are needed and down where they are free. It fails when both
-    /// figures come out as the same words, when the two files of one disk are told as one, or when a
-    /// way asks for the room of the two.
+    /// figures come out as the same words, when the two files of one disk are told as one, or when
+    /// a way asks for the room of the two.
     #[test]
     fn a_step_says_what_its_disk_has_no_room_for_and_where_there_would_be() {
         const GB: u64 = 1_000_000_000;
@@ -406,8 +406,8 @@ mod tests {
         }
     }
 
-    /// A disk with no room is found under what wraps the error of the system, and no other error
-    /// is taken for one. A file in the scratch of a job is told by its folder. It fails when only the
+    /// A disk with no room is found under what wraps the error of the system, and no other error is
+    /// taken for one. A file in the scratch of a job is told by its folder. It fails when only the
     /// kind of the outer error is read, or when the manifest of a job is told by its name.
     #[test]
     fn a_full_disk_is_found_under_what_wraps_its_error() {

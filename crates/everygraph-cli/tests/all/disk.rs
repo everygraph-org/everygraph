@@ -526,12 +526,12 @@ fn a_disk_that_fills_under_the_scratch_of_an_ingest_is_a_refusal() {
 const BLOCKS: u64 = 8 * 4096;
 
 /// An ingest compares its scratch with the free bytes of its disk before it reads, in a dry run
-/// too: the least that it writes refuses, and what is likely only warns. At its cut it compares what
-/// it still writes, and keeps what it finished. The same command goes on once there is the room that
-/// is asked for, with less than the first run needed: what the stopped run left counts as room. The
-/// source of truth is the disk, which has at each run the bytes that the refusal before it named.
-/// It fails when what is likely refuses, when the cut has no check, or when the files that are there
-/// are counted again.
+/// too: the least that it writes refuses, and what is likely only warns. At its cut it compares
+/// what it still writes, and keeps what it finished. The same command goes on once there is the
+/// room that is asked for, with less than the first run needed: what the stopped run left counts as
+/// room. The source of truth is the disk, which has at each run the bytes that the refusal before
+/// it named. It fails when what is likely refuses, when the cut has no check, or when the files
+/// that are there are counted again.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_ingest_checks_its_scratch_before_it_reads_and_at_its_cut() {
@@ -618,8 +618,8 @@ fn an_ingest_checks_its_scratch_before_it_reads_and_at_its_cut() {
 /// is likely, never of the most, which can be many times what it writes. A graph that the disk does
 /// not take in the end, though its least did, is a refusal, and no error to report. The source of
 /// truth is the disk, as above. It fails when the two files are compared one by one, when the
-/// scratch of another disk counts, when the most warns, or when a write of the graph file that fails
-/// is told as an error of the build.
+/// scratch of another disk counts, when the most warns, or when a write of the graph file that
+/// fails is told as an error of the build.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_ingest_checks_its_graph_file_alone_and_with_its_scratch() {
@@ -745,8 +745,8 @@ fn an_ingest_checks_its_graph_file_alone_and_with_its_scratch() {
 
 /// A compressed input whose plain text is not known has a guess for its files: it warns and does
 /// not refuse, for the text may be short. Once the plain copy is there its sample decides, and the
-/// copy is kept. The source of truth is the disk, as above. It fails when the guess refuses, or when
-/// the check after the copy is left out.
+/// copy is kept. The source of truth is the disk, as above. It fails when the guess refuses, or
+/// when the check after the copy is left out.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_ingest_checks_its_disk_again_once_it_has_its_plain_copy() {

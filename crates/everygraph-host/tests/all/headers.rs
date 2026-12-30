@@ -1113,11 +1113,12 @@ fn a_column_without_a_name_that_has_a_late_value_has_a_way_that_reads_the_table(
     }
 }
 
-/// The refusal of a column that a table of 30 does not have shows the first 20 names, 40 characters of
-/// each, and how many more there are; or it says that what was asked for is two columns. A way asks
-/// for a column by its name where that is no longer than the graph takes, 512 bytes, and by its
-/// position from there on, and gives the graph in both. It fails when a name is shown whole, when
-/// the others are not counted, and when the position is asked for a byte too early or too late.
+/// The refusal of a column that a table of 30 does not have shows the first 20 names, 40 characters
+/// of each, and how many more there are; or it says that what was asked for is two columns. A way
+/// asks for a column by its name where that is no longer than the graph takes, 512 bytes, and by
+/// its position from there on, and gives the graph in both. It fails when a name is shown whole,
+/// when the others are not counted, and when the position is asked for a byte too early or too
+/// late.
 #[test]
 fn a_refusal_of_a_wide_table_shows_the_start_of_the_first_names() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("headers-wide");

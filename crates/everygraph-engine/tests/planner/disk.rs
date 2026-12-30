@@ -359,7 +359,8 @@ fn the_files_of_a_build_take_what_its_plan_says() {
                     let slack = 10 << 20;
                     10 * said + slack >= low * took && 10 * said <= high * took + slack
                 };
-                // On more threads each has a table of the identifiers, as full as its blocks make it.
+                // On more threads each has a table of the identifiers, as full as its blocks make
+                // it.
                 let of_scratch = match (when, cores) {
                     ("before", 1) => [8, 15],
                     ("before", _) => [8, 30],

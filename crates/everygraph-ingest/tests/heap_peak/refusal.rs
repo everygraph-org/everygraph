@@ -37,8 +37,8 @@ fn keeps_little<T>(said: &str, open: impl FnOnce() -> (T, String)) {
 /// of a type with the name of a column, of a text and of a file in Parquet; and of a text that of a
 /// column without a name, of a number and of times in more than one form, and of rows that are not
 /// valid. So does the layout that the message keeps of a table that opens, and a refusal of a table
-/// of a few names of megabytes. The truth is the counting allocator. It fails when one of them has a
-/// copy of all the names, or a whole name to show.
+/// of a few names of megabytes. The truth is the counting allocator. It fails when one of them has
+/// a copy of all the names, or a whole name to show.
 #[test]
 fn a_refusal_keeps_little_of_a_table_of_many_names() {
     let _alone = alone();

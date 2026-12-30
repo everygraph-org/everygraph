@@ -861,7 +861,8 @@ impl Build<'_> {
         self.tell(input, &document);
     }
 
-    /// Sends the plan `document` of the build of `input`, and the warning of how its table was read.
+    /// Sends the plan `document` of the build of `input`, and the warning of how its table was
+    /// read.
     fn tell(&self, input: &Prepared, document: &serde_json::Value) {
         self.events.send(Event::Plan(document.to_string()));
         if let Some(warning) = input.reading.warning() {

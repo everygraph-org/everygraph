@@ -987,11 +987,11 @@ impl<S: ByteSource + Sync> TextReader<S> {
         decompress::reader(&self.source, self.layout.compression, group, memory)
     }
 
-    /// Gives the whole decompressed text, header and comments included, to `write`, a
-    /// piece at a time: a plain copy that [`TextReader::open_within`] reads with the same
-    /// layout and the same line numbers, in blocks; with each piece the bytes of the source read
-    /// since the one before it. What it holds is reserved in `memory`: with `streamed` no more than a piece and one decoder, whatever `memory` has
-    /// free, for a caller who keeps the text there too.
+    /// Gives the whole decompressed text, header and comments included, to `write`, a piece at a
+    /// time: a plain copy that [`TextReader::open_within`] reads with the same layout and the same
+    /// line numbers, in blocks; with each piece the bytes of the source read since the one before
+    /// it. What it holds is reserved in `memory`: with `streamed` no more than a piece and one
+    /// decoder, whatever `memory` has free, for a caller who keeps the text there too.
     ///
     /// # Errors
     ///

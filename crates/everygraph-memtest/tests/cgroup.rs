@@ -516,9 +516,10 @@ fn parquet_file(path: &Path, schema: &str, rows: impl IntoIterator<Item = Vec<u3
     writer.close().expect("a Parquet file");
 }
 
-/// Ingests the file or folder `input` within `budget` bytes on one thread, for the allocator's count is
-/// loose by 128 KiB for each, and the graph in a pool of its own, as the command line does; `Err`
-/// is the least budget that its refusal names. Beside its ledger it allocates [`OWN`] at the most.
+/// Ingests the file or folder `input` within `budget` bytes on one thread, for the allocator's
+/// count is loose by 128 KiB for each, and the graph in a pool of its own, as the command line
+/// does; `Err` is the least budget that its refusal names. Beside its ledger it allocates [`OWN`]
+/// at the most.
 fn ingest(input: &Path, budget: u64) -> Result<(), u64> {
     use everygraph_core::{par, untracked};
     use everygraph_engine::planner::{Origin, Refusal, Request};

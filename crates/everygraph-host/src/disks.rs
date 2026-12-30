@@ -24,8 +24,8 @@ pub struct Disks<'a> {
 
 impl Disks<'_> {
     /// Checks the disks before the work of the job `spec`, whose files take `room`: the refusal
-    /// where even the least does not fit, a warning where what is likely does not. What a run of the
-    /// same job left there is room for its files. Where the system does not say what is free,
+    /// where even the least does not fit, a warning where what is likely does not. What a run of
+    /// the same job left there is room for its files. Where the system does not say what is free,
     /// nothing is said. `asked` is the call in Python, which the ways of the refusal write again.
     ///
     /// # Errors
