@@ -130,7 +130,7 @@ fn growing_hubs() -> Pairs {
     (n, pairs)
 }
 
-/// The options of each run, by name: both modes, and the randomized refinement.
+/// The options of each run, by name: both modes.
 fn runs() -> Vec<(&'static str, Options)> {
     let of = |mode| Options {
         mode,
@@ -139,12 +139,6 @@ fn runs() -> Vec<(&'static str, Options)> {
     vec![
         ("deterministic", of(Mode::Deterministic)),
         ("fast", of(Mode::Fast)),
-        #[cfg(feature = "arms")]
-        ("randomized", {
-            let mut o = Options::default();
-            o.arms.refinement = everygraph_community::Refinement::Randomized { theta: 0.01 };
-            o
-        }),
     ]
 }
 

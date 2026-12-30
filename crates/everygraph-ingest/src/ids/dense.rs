@@ -36,7 +36,7 @@ use super::hash::index;
 use super::scratch::Reservation;
 
 /// Bits of a key that choose its place in its container.
-const CONTAINER_BITS: u32 = 16;
+pub(crate) const CONTAINER_BITS: u32 = 16;
 const WORDS: usize = 1 << (CONTAINER_BITS - 6);
 const CONTAINERS: usize = 1 << (32 - CONTAINER_BITS);
 /// The containers are made in groups of this many (2^25 keys), a group when first

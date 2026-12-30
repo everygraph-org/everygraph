@@ -269,6 +269,15 @@ fn one_way(n: u32, m: usize, seed: u64) -> Stored {
     }
 }
 
+/// `op` with one iteration, which counts twice at the most: a later one counts again, and
+/// `the_communities_of_the_corpus_end_at_what_their_counts_name` follows every count.
+fn counted_twice(op: Call) -> Call {
+    match op.name() {
+        "communities" => op.with("iterations", Arg::Count(1)).unwrap(),
+        _ => op,
+    }
+}
+
 /// Admission in three bands (ADR 0031, step 1; ux-contract P-22), for every entry that
 /// declares a checkpoint and has a bound, the registry's and two made here, on several
 /// graphs, also on a raw copy and on in-lists that the run builds first. With `high` the
@@ -311,7 +320,8 @@ fn a_call_with_a_checkpoint_is_admitted_in_three_bands_and_refused_without_a_tra
         let calls = entries
             .iter()
             .filter(|e| e.checkpoint.is_some())
-            .flat_map(|e| e.variants(s.nodes() / 2));
+            .flat_map(|e| e.variants(s.nodes() / 2))
+            .map(counted_twice);
         for op in calls {
             let what = format!(
                 "{} {:?} on {} nodes, {:?}",
@@ -629,7 +639,8 @@ fn a_call_beside_others_completes_at_the_budgets_that_its_counts_name() {
                         },
                     };
                     tries += 1;
-                    assert!(tries < 4, "{what} at {budget}: {refused:?}");
+                    // Two counts for each iteration, of which there are three.
+                    assert!(tries < 8, "{what} at {budget}: {refused:?}");
                     at_a_count += u32::from(refused.when == planner::RefusedAt::Checkpoint);
                     let shortfall = refused.shortfall.as_ref().unwrap();
                     assert_eq!(
@@ -937,6 +948,7 @@ fn a_call_whose_counts_change_ends_at_every_budget_that_it_is_told() {
     });
     let s = Stored::of(&Projection::new(&graph));
     let fast = call("communities", vec![("deterministic", Arg::Bool(false))]);
+    let fast = counted_twice(fast);
     let root = process(PLENTY, s.graph().held);
     let four = Force {
         threads: Some(threads(4)),

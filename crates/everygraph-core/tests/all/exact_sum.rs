@@ -56,10 +56,10 @@ fn exact(values: &[f64]) -> f64 {
 
 #[test]
 fn agrees_with_xsum() {
-    let ranks = values(400, |x| rng::unit_f64(x) * 1e-4);
+    let ranks = values(400, |x| crate::numerics_golden::unit_f64(x) * 1e-4);
     let wide_range = values(400, wide);
     let tiny = values(400, |x| f64::from_bits(x & 0x83FF_FFFF_FFFF_FFFF));
-    let mut cancelling = values(200, |x| rng::unit_f64(x) * 1e300);
+    let mut cancelling = values(200, |x| crate::numerics_golden::unit_f64(x) * 1e300);
     cancelling.extend(cancelling.clone().iter().map(|x| -x));
     cancelling.push(f64::MIN_POSITIVE / 3.0);
     for case in [ranks, wide_range, tiny, cancelling] {
@@ -113,7 +113,10 @@ fn rounds_once_at_the_edges() {
 fn dangling_mass_is_the_same_for_any_chunking_full_size() {
     let ranks: Vec<f64> = (0..70_000)
         .map(|i| match i % 3 {
-            0 => rng::unit_f64(rng::draw(7, rng::Purpose::TEST, [i, 1, 0, 0])) / 7e4,
+            0 => {
+                crate::numerics_golden::unit_f64(rng::draw(7, rng::Purpose::TEST, [i, 1, 0, 0]))
+                    / 7e4
+            }
             _ => 0.0,
         })
         .collect();

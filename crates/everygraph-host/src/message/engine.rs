@@ -355,15 +355,15 @@ fn capital(text: &str) -> String {
         .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
-/// What a kernel counts, as `checkpoint` names it, in the words of its run: `its first
-/// quotient graph is counted`.
-pub(super) fn is_counted(checkpoint: &Value) -> String {
-    let verb = if checkpoint["then"].is_null() {
-        "are"
+/// By what a run says what it needs, at a count of `checkpoint`: `now its kept lists are
+/// counted`, or `by what it has counted so far` where more counts follow, for this may be any
+/// of them but the last.
+pub(super) fn by_count(checkpoint: &Value) -> String {
+    if checkpoint["then"].is_null() {
+        format!("now {} are counted", its(checkpoint))
     } else {
-        "is"
-    };
-    format!("{} {verb} counted", its(checkpoint))
+        "by what it has counted so far".to_owned()
+    }
 }
 
 /// What a kernel counts first, as `checkpoint` names it, as its own: `its first quotient
@@ -458,16 +458,10 @@ fn needs(d: &Value) -> (String, String) {
             format!("needs at least {needs} for its out-adjacency, now counted exactly")
         }
         "identifiers" => format!("needs at least {needs}, now its identifiers are read"),
-        "first_count" => format!(
-            "needs at least {needs}, now {}",
-            is_counted(&cause["checkpoint"])
-        ),
+        "first_count" => format!("needs at least {needs}, {}", by_count(&cause["checkpoint"])),
         "this_run" => match &cause["checkpoint"] {
             Value::Null => format!("needs {needs} in this run"),
-            first => format!(
-                "needs at least {needs} in this run, now {}",
-                is_counted(first)
-            ),
+            first => format!("needs at least {needs} in this run, {}", by_count(first)),
         },
         _ => format!("needs {needs}, now counted exactly"),
     };

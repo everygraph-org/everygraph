@@ -11,8 +11,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# The variants of Leiden that open issues compare against the default (`leiden::Arms`):
-# for tests and benchmarks, never for a product build.
+# What only a benchmark asks of a run (`leiden::Arms`): never for a product build.
 arms = []
 
 [dependencies]

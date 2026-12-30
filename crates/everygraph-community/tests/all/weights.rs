@@ -28,11 +28,9 @@
     clippy::float_cmp
 )]
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
-#[cfg(feature = "arms")]
-use everygraph_community::{Arms, Refinement, SplitAt};
 use everygraph_community::{
     Communities, EdgeWeights, Objective, Options, leiden, leiden_weighted, weighted_table,
 };
@@ -43,7 +41,8 @@ use serde_json::Value;
 
 use crate::support;
 use support::{
-    Lists, SplitMix64, Weighted, karate, ring, sparse_planted, weighted, weighted_planted,
+    Lists, SplitMix64, Weighted, karate, one_iteration, ring, sparse_planted, weighted,
+    weighted_planted,
 };
 
 fn references() -> Value {
@@ -172,12 +171,12 @@ fn shortfall(l: &Lists, o: &Options, reference: f64, what: &str) -> f64 {
 
 /// Modularity at each resolution against igraph's Leiden, and CPM against leidenalg's,
 /// on weighted graphs with loops: the mean over ten seeds within 1% of the reference's
-/// mean in the quality mode, and within 3% by default (the gates of
+/// mean by default, and within 3% with one iteration (the gates of
 /// #61, there against a best). The margins are printed.
 ///
 /// Except `w-karate`, 34 nodes, where the deterministic sub-rounds stop at weaker local
-/// optima: its means are pinned at 6% (modularity, default), 1% (modularity, quality), 6%
-/// (CPM, default) and 4% (CPM, quality) below the references'.
+/// optima: its means are pinned at 6% (modularity, one iteration), 1% (modularity, default), 6%
+/// (CPM, one iteration) and 4% (CPM, default) below the references'.
 #[test]
 fn weighted_results_are_within_the_gates_of_the_references() {
     let refs = references();
@@ -191,8 +190,8 @@ fn weighted_results_are_within_the_gates_of_the_references() {
             let resolution: f64 = gamma.parse().unwrap();
             let mean = reference["mean"].as_f64().unwrap();
             for (mode, o) in [
+                ("one iteration", one_iteration()),
                 ("default", Options::default()),
-                ("quality", Options::quality()),
             ] {
                 runs.push((
                     format!("{name}, {mode}, γ = {gamma}"),
@@ -203,8 +202,8 @@ fn weighted_results_are_within_the_gates_of_the_references() {
         }
         let resolution = r["cpm"]["resolution"].as_f64().unwrap();
         for (mode, o) in [
+            ("one iteration", one_iteration()),
             ("default", Options::default()),
-            ("quality", Options::quality()),
         ] {
             let o = Options {
                 objective: Objective::Cpm,
@@ -218,7 +217,7 @@ fn weighted_results_are_within_the_gates_of_the_references() {
             ));
         }
         for (what, o, mean) in runs {
-            let gate = match (name, what.contains("quality"), o.objective) {
+            let gate = match (name, what.contains("default"), o.objective) {
                 ("w-karate", false, _) => 0.06,
                 ("w-karate", true, Objective::Cpm) => 0.04,
                 (_, true, _) => 0.01,
@@ -235,7 +234,7 @@ fn weighted_results_are_within_the_gates_of_the_references() {
 }
 
 /// With direction used, Leiden maximizes the Leicht–Newman modularity: the mean over ten
-/// seeds of the quality mode within 3% of the mean of leidenalg's Leiden, which reads
+/// seeds within 3% of the mean of leidenalg's Leiden, which reads
 /// direction. On the planted graph with loops and on the graph whose arcs run mostly
 /// forward, where direction changes the best partition (`flow`).
 #[test]
@@ -248,7 +247,7 @@ fn directed_modularity_is_within_the_gate_of_leidenalg() {
     same_graph("flow", &r["flow"], &f);
     let o = Options {
         use_direction: true,
-        ..Options::quality()
+        ..Options::default()
     };
     for (what, g, r) in [
         ("planted, directed", g, r),
@@ -321,74 +320,20 @@ fn outcome(c: &Communities) -> (Vec<Vec<u32>>, Vec<u32>, u32, u64, u64) {
     )
 }
 
-/// `o` with randomized refinement, under the `arms` feature; `o` itself otherwise.
-#[cfg(feature = "arms")]
-fn randomized(o: Options) -> Options {
-    Options {
-        arms: Arms {
-            refinement: Refinement::Randomized { theta: 0.01 },
-            ..o.arms
-        },
-        ..o
-    }
-}
-
-/// See the other `randomized`.
-#[cfg(not(feature = "arms"))]
-fn randomized(o: Options) -> Options {
-    o
-}
-
-/// Whether `o` refines at random.
-#[cfg(feature = "arms")]
-fn is_randomized(o: &Options) -> bool {
-    matches!(o.arms.refinement, Refinement::Randomized { .. })
-}
-
-/// See the other `is_randomized`.
-#[cfg(not(feature = "arms"))]
-fn is_randomized(_: &Options) -> bool {
-    false
-}
-
-/// The options of the interfaces, and with the `arms` feature the arms.
+/// The options of the interfaces.
 fn variants() -> Vec<(&'static str, Options)> {
-    #[cfg_attr(not(feature = "arms"), allow(unused_mut))]
-    let mut out = vec![
+    vec![
         ("default", Options::default()),
-        ("quality", Options::quality()),
+        ("one iteration", one_iteration()),
         (
             "CPM",
             Options {
                 objective: Objective::Cpm,
                 resolution: 0.05,
-                ..Options::quality()
-            },
-        ),
-    ];
-    #[cfg(feature = "arms")]
-    out.extend([
-        (
-            "randomized",
-            randomized(Options {
-                seed: 3,
-                ..Options::default()
-            }),
-        ),
-        (
-            "prolong, split every level, γ = 0.7",
-            Options {
-                arms: Arms {
-                    prolong: true,
-                    split: SplitAt::EveryLevel,
-                    ..Arms::default()
-                },
-                resolution: 0.7,
                 ..Options::default()
             },
         ),
-    ]);
-    out
+    ]
 }
 
 /// Weights of 1.0 give the unweighted bits, and so do the weights of a graph all
@@ -436,9 +381,8 @@ fn scaled_weights_give_the_same_bits() {
                 Some(59 - e.log2().floor() as i32),
                 "{what}"
             );
-            // CPM's resolution and randomized refinement's theta are in the units of
-            // the weights: only modularity with greedy refinement has no unit.
-            if o.objective == Objective::Modularity && !is_randomized(&o) {
+            // CPM's resolution is in the units of the weights; modularity has no unit.
+            if o.objective == Objective::Modularity {
                 let w = leiden_weighted(&csr, EdgeWeights::Pairs(&real.out), &memory, s, &o);
                 let x = leiden_weighted(&csr, EdgeWeights::Pairs(&times), &memory, s, &o);
                 let (w, x) = (w.unwrap(), x.unwrap());
@@ -498,18 +442,18 @@ fn weighted_results_do_not_depend_on_threads_chunks_sources_or_budgets() {
         (
             "wide, CPM",
             Lists::new(&(n, edges.clone(), wide.clone()), false),
-            randomized(Options {
+            Options {
                 objective: Objective::Cpm,
                 resolution: 100.0,
                 ..Options::default()
-            }),
+            },
         ),
         (
             "wide, directed",
             Lists::new(&(n, arcs, wide), true),
             Options {
                 use_direction: true,
-                ..Options::quality()
+                ..Options::default()
             },
         ),
     ];
@@ -645,8 +589,7 @@ fn bad_weights_and_options_are_refused() {
         out: &l.out,
         inn: &l.out,
     };
-    #[cfg_attr(not(feature = "arms"), allow(unused_mut))]
-    let mut invalid = vec![
+    let invalid = [
         (
             EdgeWeights::Unit,
             Options {
@@ -685,17 +628,6 @@ fn bad_weights_and_options_are_refused() {
             },
         ),
     ];
-    #[cfg(feature = "arms")]
-    invalid.push((
-        EdgeWeights::Unit,
-        Options {
-            arms: Arms {
-                refinement: Refinement::Randomized { theta: 0.0 },
-                ..Arms::default()
-            },
-            ..o
-        },
-    ));
     for (w, o) in invalid {
         let e = leiden_weighted(&csr, w, &memory, s, &o).unwrap_err();
         assert!(matches!(e, Error::Invalid(_)), "{e}");
@@ -878,7 +810,6 @@ fn flow(
 
 /// The largest gain in Leicht–Newman modularity of moving one node of `membership` to
 /// a community of one of its neighbours.
-#[cfg(feature = "arms")]
 fn best_single_move(l: &Lists, membership: &[u32]) -> f64 {
     let csr = Raw::new(&l.offsets, &l.targets).unwrap();
     let memory = Memory::unlimited();
@@ -909,24 +840,19 @@ fn best_single_move(l: &Lists, membership: &[u32]) -> f64 {
 }
 
 /// Leiden with direction used optimizes the Leicht–Newman modularity, on graphs whose
-/// arcs run mostly from lower to higher ids. Run to convergence, its result is a local
+/// arcs run mostly from lower to higher ids. After 50 iterations its result is a local
 /// optimum: no single node gains by moving to a neighbour's community (a flipped sign of
 /// the skew term leaves gains, and so does the run that ignores direction). And it
 /// scores higher than the run that ignores direction, on every seed (a skew left out
 /// scores the same).
-#[cfg(feature = "arms")]
 #[test]
 fn leiden_optimizes_the_directed_modularity() {
     let memory = Memory::unlimited();
     for seed in 100..104 {
         let l = Lists::new(&flow(4, 50, 200, 100, 8.0, 0.1, seed), true);
         let csr = Raw::new(&l.offsets, &l.targets).unwrap();
-        let converge = |use_direction| Options {
-            iterations: std::num::NonZeroU32::new(50).unwrap(),
-            arms: Arms {
-                converge: true,
-                ..Arms::default()
-            },
+        let long = |use_direction| Options {
+            iterations: NonZeroU32::new(50).unwrap(),
             use_direction,
             seed,
             ..Options::default()
@@ -941,7 +867,7 @@ fn leiden_optimizes_the_directed_modularity() {
             );
             t.unwrap().directed_modularity(1.0).unwrap()
         };
-        let (with, without) = (run(&l, &converge(true)), run(&l, &converge(false)));
+        let (with, without) = (run(&l, &long(true)), run(&l, &long(false)));
         let gain = best_single_move(&l, with.membership.as_slice().unwrap());
         let (q_with, q_without) = (q(&with), q(&without));
         eprintln!("seed {seed}: best move {gain:e}, directed {q_with:.5} against {q_without:.5}");

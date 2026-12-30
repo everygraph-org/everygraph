@@ -485,6 +485,154 @@ fn a_dictionary_at_one_worker_of_a_large_input_stays_within_its_budget() {
     }
 }
 
+/// What a process that ingests on one thread has beside its ledger, of the reserve for it: 1.5 MB of
+/// heap, its stacks and its pages. The rest of the reserve would hide a holder that nothing counts.
+const OWN: u64 = 4 << 20;
+
+/// The folder of Parquet files that a child ingests, and its budget.
+const ROW_GROUPS: &str = "EVERYGRAPH_MEMTEST_ROW_GROUPS";
+const ROW_GROUPS_BUDGET: &str = "EVERYGRAPH_MEMTEST_ROW_GROUPS_BUDGET";
+
+/// Writes `files` Parquet files of `groups` row groups, each of an edge.
+fn row_groups(dir: &Path, files: u32, groups: u32) {
+    use parquet::data_type::Int32Type;
+    use parquet::file::writer::SerializedFileWriter;
+
+    let schema = "message m { required int32 source; required int32 target; }";
+    let schema = Arc::new(parquet::schema::parser::parse_message_type(schema).expect("a schema"));
+    for file in 0..files {
+        let path = dir.join(format!("{file}.parquet"));
+        let path = std::fs::File::create(path).expect("a file");
+        let mut writer = SerializedFileWriter::new(path, Arc::clone(&schema), Arc::default())
+            .expect("a Parquet file");
+        for group in 0..groups {
+            let edge = file * groups + group;
+            let mut row = writer.next_row_group().expect("a row group");
+            for id in [edge, edge.wrapping_mul(7919) % (files * groups)] {
+                let mut column = row.next_column().expect("a column").expect("one is left");
+                let id = [id.cast_signed()];
+                (column.typed::<Int32Type>().write_batch(&id, None, None)).expect("a value");
+                column.close().expect("a column");
+            }
+            row.close().expect("a row group");
+        }
+        writer.close().expect("a Parquet file");
+    }
+}
+
+/// Ingests the folder `dir` within `budget` bytes on one thread, for the allocator's count is
+/// loose by 128 KiB for each, and the graph in a pool of its own, as the command line does; `Err`
+/// is the least budget that its refusal names. Beside its ledger it allocates [`OWN`] at the most.
+fn ingest_folder(dir: &Path, budget: u64) -> Result<(), u64> {
+    use everygraph_core::{par, untracked};
+    use everygraph_engine::planner::{Origin, Refusal, Request};
+    use everygraph_format::container::Provenance;
+    use everygraph_host::build::{self, Asked, PrepareError};
+    use everygraph_ingest::build::{BuildError, Silent};
+    use everygraph_ingest::native::{Job, Output};
+
+    let named = |refusal: &Refusal| {
+        let ways = refusal.ways_forward.iter();
+        ways.filter_map(|way| way.needs_bytes).min().expect("a way")
+    };
+    let one = std::num::NonZeroUsize::MIN;
+    // Its limit in the child is below the budget.
+    let machine = planner::Machine {
+        memory: None,
+        ..everygraph_host::machine(None)
+    };
+    let limited = |bytes| Arc::new(Budget::new(bytes).with_pages(everygraph_io::PAGES));
+    let untracked = untracked::Measure::start();
+    let opening = limited(build::opening(budget));
+    let memory = Memory::from(Arc::clone(&opening));
+    let asked = Asked {
+        path: dir.to_path_buf(),
+        ..Asked::default()
+    };
+    let from = (budget, Origin::Argument);
+    let opened = par::with_threads(one, || {
+        let input = build::prepare(&asked, &memory)?;
+        let (sample, _) = input.sample(&memory, &Silent).expect("a sample");
+        Ok((input, sample))
+    });
+    let (mut input, sample) = opened.expect("a pool").map_err(|e| match e {
+        PrepareError::Read(BuildError::Budget(e)) => {
+            named(&build::not_opened(&e, &opening, from, None, machine.memory))
+        }
+        e => panic!("{e:?}"),
+    })?;
+    let request = Request {
+        memory: Some(from),
+        threads: Some((one, Origin::Argument)),
+        ..Request::default()
+    };
+    let plan = build::plan(sample, input.options(one), &machine, &request).expect("a plan");
+    if let Some(refusal) = plan.refusal() {
+        return Err(named(refusal));
+    }
+    let root = limited(ledger_within(budget, 0, FileBytes::NONE));
+    let admitted = input.admit(&plan, &root).expect("its plan fits");
+    let out = dir.join("graph.eg");
+    let job = Job::open(dir, &input.spec("memory".into()), &Silent).expect("a job");
+    let memory = Memory::from(Arc::clone(&admitted.budget));
+    let checkpoint = planner::Checkpoint::new(&admitted.plan, &admitted.budget, &Silent);
+    let built = par::with_threads(one, || {
+        let (plan, record) = (&admitted.plan, Provenance::default());
+        let out = Output::File(&out);
+        input.write(plan, &memory, &job, out, record, &checkpoint, &|| true)
+    });
+    if let Some(refusal) = checkpoint.refusal() {
+        let _ = job.fail(false);
+        return Err(named(refusal));
+    }
+    built.expect("a pool").expect("a graph");
+    let beyond = untracked.peak().expect("an allocator that counts");
+    assert!(beyond <= OWN, "{beyond} B beyond the ledger");
+    Ok(())
+}
+
+/// An ingest of a table of 180,000 row groups completes within the budget that it names, less what
+/// the reserve has beyond [`OWN`]: what it holds for each row group is in its ledger, and the
+/// allocator keeps nothing of what it held for one. The source of truth is the control group,
+/// which kills a process that takes more. A list with an element for each row group that no budget
+/// has breaks it, also between the opening and the build; so do lists of their own for each row
+/// group in the walk of the footers, which the allocator keeps once they are freed.
+#[test]
+fn a_table_of_many_row_groups_is_ingested_within_the_budget_that_it_names() {
+    if !cgroup::required() {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "everygraph-memtest-row-groups-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    row_groups(&dir, 6, 30_000);
+    let mut budget = 1;
+    while let Err(named) = ingest_folder(&dir, budget) {
+        assert!(named > budget, "{budget} B names {named} B");
+        budget = named;
+    }
+    let [folder, bytes] = [dir.display().to_string(), budget.to_string()];
+    let env = [(ROW_GROUPS, &folder[..]), (ROW_GROUPS_BUDGET, &bytes)];
+    let limit = budget - PROCESS_RESERVE + OWN;
+    let child = cgroup::scoped("a_child_ingests_the_row_groups", limit, &env);
+    let _ = std::fs::remove_dir_all(&dir);
+    eprintln!("a budget of {budget} B in {limit} B: {}", child.status);
+    let output = String::from_utf8_lossy(&child.stderr);
+    assert!(child.status.success(), "{budget} B in {limit} B: {output}");
+}
+
+/// Does nothing in the parent.
+#[test]
+fn a_child_ingests_the_row_groups() {
+    if let (Ok(dir), Ok(budget)) = (std::env::var(ROW_GROUPS), std::env::var(ROW_GROUPS_BUDGET)) {
+        on_one_cpu();
+        let budget = budget.parse().expect("bytes");
+        assert_eq!(ingest_folder(Path::new(&dir), budget), Ok(()));
+    }
+}
+
 /// The nightly matrix: larger graphs of four families, budgets across each operation's
 /// peak and the fixed budgets of issue #53 from 0.5 to 8 GiB, and the ingest of text
 /// identifiers at 1 to 16 threads, directed too ([`INGESTS`]).

@@ -35,12 +35,12 @@ pub use check::check;
 pub use read::{Hierarchy, StoredWeights};
 pub use write::{store, store_levels, store_weighted};
 
-use crate::leiden::{Mode, Options, Refinement, SplitAt};
+use crate::leiden::{Mode, Options};
 
 /// The operation of the result (`results/communities/<key>`).
 pub const OPERATION: &str = "communities";
 /// The version of the layout and of the algorithm that fills it, in the key.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The parts of a level `level` (`<level>/nodes` and so on), and of the result.
 fn part(level: u32, name: &str) -> String {
@@ -134,20 +134,6 @@ pub(crate) fn leiden_key(
     version: u32,
     options: &Options,
 ) -> Result<ResultKey, ContainerError> {
-    let arms = options.arms();
-    let iterations = if arms.converge {
-        format!("converge {}", options.iterations)
-    } else {
-        options.iterations.to_string()
-    };
-    let refinement = match arms.refinement {
-        Refinement::Greedy => "greedy".to_owned(),
-        Refinement::Randomized { theta } => format!("randomized {theta}"),
-    };
-    let split = match arms.split {
-        SplitAt::Last => "last",
-        SplitAt::EveryLevel => "every level",
-    };
     ResultKey::new(
         graph,
         operation,
@@ -157,12 +143,9 @@ pub(crate) fn leiden_key(
     .with("method", "leiden")?
     .with("objective", options.objective.name())?
     .with(DIRECTION, &options.use_direction.to_string())?
-    .with("iterations", &iterations)?
+    .with("iterations", &options.iterations.to_string())?
     .with("resolution", &options.resolution.to_string())?
-    .with("seed", &options.seed.to_string())?
-    .with("refinement", &refinement)?
-    .with("prolong", &arms.prolong.to_string())?
-    .with("split", split)
+    .with("seed", &options.seed.to_string())
 }
 
 /// Why a hierarchy could not be stored or read.
