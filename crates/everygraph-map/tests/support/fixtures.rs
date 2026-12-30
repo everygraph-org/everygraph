@@ -621,6 +621,7 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
                 .searched(&crossings(), 8, |_, _, _| ())
                 .build(),
         ),
+        ("unvalued", unvalued().build()),
         ("one-node", alone(&[node(0.5, 0.3)], &[]).write(64)),
         (
             "two-nodes",
@@ -726,6 +727,19 @@ pub fn take_region(t: &mut Tile, id: u32) {
 
 /// What a map of another version is called.
 pub const OTHER: &str = "another version of Everygraph wrote this map";
+
+/// A layer of numbers in which no node has a value, and which has bins: no value is below the
+/// first.
+fn unvalued() -> Raw {
+    let mut raw = Raw::of(&small(), 64);
+    let of_layer = raw.arrays.iter_mut();
+    for a in of_layer.filter(|a| a.name.starts_with("layers.l1.")) {
+        a.bytes.fill(0);
+    }
+    raw.array("layers.l1.bins", |a| {
+        a.bytes = [5_i32, 6, 7].iter().flat_map(|v| v.to_le_bytes()).collect();
+    })
+}
 
 /// A name, a part of the error, and the file.
 pub type Refused = Vec<(String, &'static str, Vec<u8>)>;
@@ -2044,12 +2058,7 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
         poke(small, "layers.l1.region.count", 1, &3_u64.to_le_bytes())
     });
     raw("layer-min-above-max", "disagree", {
-        poke(
-            small,
-            "layers.l1.region.max",
-            last(small),
-            &(-10_i32).to_le_bytes(),
-        )
+        poke(small, "layers.l1.region.max", 1, &(-10_i32).to_le_bytes())
     });
     let mut none = self::small();
     add_numbers(&mut none, "l3", LayerType::Int32, outside(), |_| None, &[]);

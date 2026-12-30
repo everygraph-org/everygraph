@@ -401,12 +401,15 @@ fn a_build_holds_no_more_than_its_ledger() {
         (20_000, false, &[1][..], &[][..]),
         (20_000, true, &[4, 1, 2], &["count", "word"]),
         (40_000, false, &[1], &["far"]),
+        // More values and more statistics of regions than wait at once.
+        (150_000, false, &[1], &["wide"]),
         (300, false, &[1], &vec!["letter"; most]),
         (30_000, false, &[1], &[]),
     ] {
-        let rows = random(n, 10 * n, 11);
+        let wide = layers == ["wide"];
+        let rows = random(n, if wide { n } else { 10 * n }, 11);
         // Leaves of two nodes, each with a sum of floats that are far apart.
-        let pairs = (layers == ["far"]).then(|| (0..n).map(|v| v / 2).collect());
+        let pairs = (wide || layers == ["far"]).then(|| (0..n).map(|v| v / 2).collect());
         let m = Mapped::new(
             Graph::new(n, directed, &rows),
             pairs,
@@ -418,6 +421,16 @@ fn a_build_holds_no_more_than_its_ledger() {
             Rows::I64(count.collect()).of_nodes(w, "count", ColumnType::Int64);
             let far = (0..n).map(|v| Some([f64::MIN_POSITIVE, 1e150][v as usize % 2]));
             Rows::F64(far.collect()).of_nodes(w, "far", ColumnType::Float64);
+            let wide = (0..n).map(|v| {
+                let mut value = [0; 32];
+                value[..4].copy_from_slice(&v.to_le_bytes());
+                Some(value)
+            });
+            let ty = ColumnType::Decimal256 {
+                precision: 10,
+                scale: 0,
+            };
+            Rows::I256(wide.collect()).of_nodes(w, "wide", ty);
             text(&|v| format!("a word {}", v % 40)).of_nodes(w, "word", TEXT);
             text(&|v| char::from_u32(0x23 + v % 256).unwrap().to_string())
                 .of_nodes(w, "letter", TEXT);

@@ -697,8 +697,13 @@ fn a_build_stays_within_its_plan_and_its_budget() {
         for workers in [1, 4] {
             m.asked(which, |request| {
                 let least = least(request, workers);
-                let tight = Memory::from(Arc::new(Budget::new(least - 1)));
-                Plan::new(request, &tight, workers).unwrap_err();
+                let within = |budget| Memory::from(Arc::new(Budget::new(budget)));
+                Plan::new(request, &within(least - 1), workers).unwrap_err();
+                // The links are in the memory as soon as they have their room.
+                let planned = |budget| Plan::new(request, &within(budget), workers).unwrap();
+                let held = links(&mut planned(u64::MAX)).bytes();
+                assert_eq!(planned(held).ranges, 1);
+                assert!(planned(held - 1).ranges > 1);
                 for budget in [least, least + 300_000, u64::MAX] {
                     let ledger = Arc::new(Budget::new(budget));
                     let memory = Memory::from(ledger.clone());
