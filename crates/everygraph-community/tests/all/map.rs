@@ -35,7 +35,7 @@ use std::sync::Arc;
 use everygraph_community::map::{
     self, Kind, MapOptions, MapTree, RegionCounts, StoredMap, SuperLevel,
 };
-use everygraph_community::{EdgeWeights, Objective, Options, leiden, modularity};
+use everygraph_community::{Objective, Options, leiden, modularity};
 use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemorySource, par};
 use everygraph_fixtures::counted::Counted;
 use everygraph_fixtures::encoded;
@@ -335,13 +335,11 @@ fn rules(name: &str, lists: &Lists, partition: &[u32], t: &MapTree, o: &MapOptio
         .collect();
     let groups_at = |gamma: f64| {
         let memory = Memory::unlimited();
-        let found = map::coarse_leiden(
-            (&lists.csr(), EdgeWeights::Unit),
-            &memory,
-            Settings::default(),
-            &o.leiden,
-            gamma,
-        );
+        let run = Options {
+            resolution: gamma,
+            ..o.leiden
+        };
+        let found = leiden(&lists.csr(), &memory, Settings::default(), &run);
         let mut groups = vote(partition, found.unwrap().membership.as_slice().unwrap());
         groups.retain(|c, _| region_of.contains_key(c));
         let mut nodes: HashMap<u32, u64> = HashMap::new();
@@ -1632,58 +1630,6 @@ fn a_graph_of_one_node_and_a_graph_without_edges_have_trees() {
         rules("no edges", &lists, &partition, &t, &o);
         let (bytes, _) = stored(&lists, &t, &o);
         assert!(checked(&bytes).is_intact());
-    }
-}
-
-/// A grid of `side` × `side` nodes.
-fn grid(side: u32) -> (u32, Vec<(u32, u32)>) {
-    let mut pairs = Vec::new();
-    for y in 0..side {
-        for x in 0..side {
-            let v = y * side + x;
-            if x + 1 < side {
-                pairs.push((v, v + 1));
-            }
-            if y + 1 < side {
-                pairs.push((v, v + side));
-            }
-        }
-    }
-    (side * side, pairs)
-}
-
-/// The super level's Leiden coarsens on: on grids at a low resolution, the usual rule
-/// of `leiden` stops with 15 to 17 communities, the super level's with 2 or 3.
-#[test]
-fn the_super_level_leiden_coarsens_further_than_leiden() {
-    let memory = Memory::unlimited();
-    for (name, (n, pairs), gamma) in [
-        ("grid of 300 x 300", grid(300), 1.0 / 128.0),
-        ("grid of 400 x 400", grid(400), 1.0 / 128.0),
-    ] {
-        let lists = Lists::from_pairs(n, &pairs);
-        let o = Options::default();
-        let usual = leiden(
-            &lists.csr(),
-            &memory,
-            Settings::default(),
-            &Options {
-                resolution: gamma,
-                ..o
-            },
-        )
-        .unwrap()
-        .count;
-        let coarse = map::coarse_leiden(
-            (&lists.csr(), EdgeWeights::Unit),
-            &memory,
-            Settings::default(),
-            &o,
-            gamma,
-        )
-        .unwrap()
-        .count;
-        assert!(2 * coarse < usual, "{name}: usual {usual}, coarse {coarse}");
     }
 }
 

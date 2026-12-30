@@ -24,8 +24,7 @@ everygraph-oracle = { path = "../everygraph-oracle" }
 [dev-dependencies]
 everygraph-format = { path = "../everygraph-format" }
 everygraph-io = { path = "../everygraph-io" }
-# Leiden's arms are in the grid.
-everygraph-community = { path = "../everygraph-community", features = ["arms"] }
+everygraph-community = { path = "../everygraph-community" }
 # The build reads gzip and zstd inputs; the tests write them.
 everygraph-ingest = { path = "../everygraph-ingest", features = ["native"] }
 everygraph-query = { path = "../everygraph-query" }

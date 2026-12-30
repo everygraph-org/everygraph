@@ -47,7 +47,7 @@ use everygraph_oracle::projection::Projection;
 use everygraph_oracle::reference;
 use std::sync::Arc;
 
-use crate::support::{facts, of_version};
+use crate::support::{self, facts, of_version};
 
 type File = Writer<MemorySource<Vec<u8>>>;
 
@@ -248,7 +248,7 @@ fn every_level_matches_the_oracle_and_conserves_modularity() {
         let p = Projection::new(&e.graph);
         let lists = Lists::of(&p);
         loops += usize::from((0..p.undirected.n()).any(|v| p.kept_loops(v) > 0));
-        for o in [Options::default(), Options::quality()] {
+        for o in [Options::default(), support::one_iteration()] {
             let c = leiden(&lists.csr(), &memory, Settings::default(), &o).unwrap();
             let (bytes, key) = stored(&lists, &c, &o);
             let report = checked(&bytes);
@@ -373,7 +373,7 @@ fn a_level_stored_alone_from_the_graph_is_the_same_level() {
 fn the_same_input_and_seed_give_the_same_bytes_at_any_thread_count() {
     let (n, pairs) = planted(200, 5);
     let lists = Lists::from_pairs(n, &pairs);
-    let o = Options::quality();
+    let o = Options::default();
     let run = |threads: usize| {
         par::with_threads(NonZeroUsize::new(threads).unwrap(), || {
             let memory = Memory::unlimited();

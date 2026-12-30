@@ -70,8 +70,8 @@ who reads the code can hold.
 
   Every purpose is a constant of `Purpose`, with what its counter holds; no two are equal. A
   thread, a chunk, a budget, a regime, a position in a buffer or a count of earlier draws
-  never enters the key. `unit_f64` gives `(bits >> 11) · 2^-53` and `below` gives
-  `⌊bits · n / 2^64⌋`; both work on `u64`, never on `usize`. The distributions of `rand` are
+  never enters the key. `below` gives `⌊bits · n / 2^64⌋` and works
+  on `u64`, never on `usize`. The distributions of `rand` are
   not used: they may change with its version. Clippy and `deny.toml` refuse the generators of
   `rand`, `getrandom` and `fastrand`.
 

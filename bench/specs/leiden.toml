@@ -12,9 +12,7 @@
 #   again on level 0 and must equal `modularity`.
 # - `sources`: the deterministic mode at 16 threads over the compressed format in the heap,
 #   mapped and streamed. The hash must equal that of `modes`.
-# - `quality`: deterministic, 16 threads, lj and orkut: 1 iteration with prolongation
-#   against 3 iterations; greedy against randomized refinement at 3 and 10 iterations; a
-#   split at every level against one at the end; iterations until stable.
+# - `quality`: deterministic, 16 threads, lj and orkut: 1, 3 and 10 iterations.
 # - `friendster`: in memory, both modes, 1 and 3 iterations, 16 threads, under 48 GiB (the
 #   graph takes 15 GB of the heap; the reservations of the kernel are at most 30 GiB).
 #
@@ -27,7 +25,7 @@
 
 schema = 1
 name = "leiden"
-description = "The communities of the product: both modes, the sources, the quality of the variants, Friendster in memory"
+description = "The communities of the product: both modes, the sources, the iterations, Friendster in memory"
 reference = "#457; docs/adr/0015-leiden-visiting-order.md"
 binaries = ["{bench}"]
 
@@ -92,7 +90,7 @@ dataset_path = "export/{graph}"
 threads = [16]
 repetitions = 1
 matrix = { graph = ["lj", "orkut"], source = ["compressed", "mmap", "streamed"] }
-command = ["{bench}", "run", "--graph", "{dataset}", "--store", "{stores}/store-{graph}", "--source", "{source}", "--threads", "{threads}"]
+command = ["{bench}", "run", "--graph", "{dataset}", "--store", "{stores}/store-{graph}", "--source", "{source}", "--threads", "{threads}", "--iterations", "1"]
 conditions = { graph = "{graph}", code = "everygraph-community", algorithm = "Leiden, 1 iteration, det", storage = "{source}" }
 record_json = { hash = "/hash_levels" }
 metric = [
@@ -105,14 +103,14 @@ primary = "seconds"
 [[benchmark]]
 name = "quality"
 group = "quality"
-description = "deterministic, 16 threads: prolongation, randomized refinement, split every level, iterations until stable"
+description = "deterministic, 16 threads: what more iterations bring"
 dataset_path = "export/{graph}"
 threads = [16]
 repetitions = 1
 warmup = 0
-matrix = { graph = ["lj", "orkut"], variant = ["it1", "it1-prolong", "it3", "it3-prolong", "it3-random", "it10", "it10-random", "it1-split-every", "it3-split-every", "converge"] }
-shell = "case {variant} in it1) a='--iterations 1';; it1-prolong) a='--iterations 1 --prolong 1';; it3) a='--iterations 3';; it3-prolong) a='--iterations 3 --prolong 1';; it3-random) a='--iterations 3 --refine random';; it10) a='--iterations 10';; it10-random) a='--iterations 10 --refine random';; it1-split-every) a='--iterations 1 --split every';; it3-split-every) a='--iterations 3 --split every';; converge) a='--iterations converge';; esac; exec {bench} run --graph {dataset} --threads {threads} --check 1 $a"
-conditions = { graph = "{graph}", code = "everygraph-community", algorithm = "Leiden, det, {variant}", storage = "raw CSR in the heap" }
+matrix = { graph = ["lj", "orkut"], iterations = [1, 3, 10] }
+command = ["{bench}", "run", "--graph", "{dataset}", "--threads", "{threads}", "--check", "1", "--iterations", "{iterations}"]
+conditions = { graph = "{graph}", code = "everygraph-community", algorithm = "Leiden, {iterations} iteration(s), det", storage = "raw CSR in the heap" }
 metric = [
   { name = "seconds", json = "/seconds_all", reduce = "median", unit = "s" },
   { name = "modularity", json = "/modularity" },
