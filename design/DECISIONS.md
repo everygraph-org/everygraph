@@ -497,6 +497,11 @@ the opposite. The page is D11 of `preview/own-data.md`.
   read.
 - **More than 64 types are refused:** a column with so many values names nodes and not types, and each
   type costs one read of the table.
+- **`--no-types` (`types=False`) reads the nodes as one set, whatever the file says of their types:**
+  the columns before the ends, the groups of a header, the line `% bip`. A table with a type missing in
+  some rows had no other way than to lose the rows. Its note says that a name that two types have is
+  then one node. Not `--one-set`: it is the opposite of the options that name the types, as
+  `--no-comments` is of the comments. Not an empty type as a type of its own: nobody can name it.
 
 ---
 
