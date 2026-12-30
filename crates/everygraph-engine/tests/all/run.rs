@@ -45,7 +45,7 @@ fn computed(call: &Call, csr: &Raw<'_>, n: u32) -> Result<Table, RunError> {
 
 /// Every operation declares what a person sees first of its result: by a column that the
 /// result has, of values that have an order or of group numbers, whatever its parameters and
-/// its graph.
+/// its graph. Rows that stay in their order may be by a node.
 #[test]
 fn every_operation_declares_its_first_rows() {
     let lists = [(false, false), (true, false), (true, true)];
@@ -54,9 +54,12 @@ fn every_operation_declares_its_first_rows() {
             directed,
             in_lists,
             repeats,
+            weight: repeats,
+            time: repeats,
         })
     });
-    for entry in everygraph_engine::operations() {
+    let entries = everygraph_engine::operations().into_iter();
+    for entry in entries.chain(everygraph_engine::queries()) {
         for call in entry.variants(0) {
             for shape in shapes.as_flattened() {
                 let schema = call.result(*shape);
@@ -66,6 +69,7 @@ fn every_operation_declares_its_first_rows() {
                 let spec = spec.unwrap_or_else(|| panic!("{what}: no column {column}"));
                 match schema.first {
                     First::Groups(_) => assert_eq!(spec.ty, ResultColumnType::U32, "{what}"),
+                    First::Order(_) => {}
                     _ => assert_ne!(spec.ty, ResultColumnType::Node, "{what}"),
                 }
             }
@@ -192,7 +196,7 @@ fn a_stored_result_is_found_under_its_own_operation_only() {
         c.result(Shape {
             directed,
             in_lists: directed,
-            repeats: false,
+            ..Shape::default()
         })
         .stored
     };
@@ -222,8 +226,8 @@ fn a_value_outside_its_range_is_refused_with_the_range() {
         "tol must be at least 0, not NaN"
     );
     assert_eq!(
-        refused("communities", vec![("iterations", Value::Count(0))]),
-        "iterations must be at least 1, not 0"
+        refused("communities", vec![("seed", Value::Int(-1))]),
+        "seed must be at least 0, not -1"
     );
     assert!(call("pagerank", [("damping", Value::Real(1.0))]).is_ok());
     assert!(call("components", [("strong", Value::Count(1))]).is_err());
@@ -293,7 +297,7 @@ fn the_schema_before_the_run_is_the_schema_of_the_result() {
             let shape = Shape {
                 directed: true,
                 in_lists: true,
-                repeats: false,
+                ..Shape::default()
             };
             match result {
                 // The projection's degrees are the executor's column.
@@ -738,7 +742,7 @@ fn a_result_is_kept_under_the_key_it_is_found_by() {
         let shape = Shape {
             directed: true,
             in_lists: true,
-            repeats: false,
+            ..Shape::default()
         };
         let output = EdgeMap::with_pair(&o, &i, &memory, Settings::default(), |o, i| {
             let lanes = KernelInput {

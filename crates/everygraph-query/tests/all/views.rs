@@ -15,9 +15,10 @@
 use std::sync::{Arc, Mutex};
 
 use everygraph_core::{Budget, ByteSource, Memory, ReadError};
-use everygraph_engine::planner::{self, ViewForm};
 use everygraph_format::adjacency::{Adjacency, encode};
-use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw, Settings, Source, all, ids};
+use everygraph_kernels::edge_map::{
+    Compressed, EdgeMap, Error, Raw, Settings, Source, ViewForm, all, ids,
+};
 use everygraph_oracle::rng::SplitMix64;
 use everygraph_query::{ColumnView, Predicate, Scalar, Test, Values, ViewSpec};
 use proptest::prelude::*;
@@ -273,10 +274,10 @@ fn check_on<S: Source>(
     let s = f.event_sums(&g.amount, &memory).unwrap();
     assert_eq!(s.as_slice().unwrap(), &sums[..]);
     assert_eq!(lists(f.view()), want, "mask, {ask:?}");
-    assert_eq!(f.hold(2, &memory).unwrap(), ViewForm::Materialized);
+    f.hold(ViewForm::Materialized, &memory).unwrap();
     assert!(f.view().materialized_bytes() > 0);
     assert_eq!(lists(f.view()), want, "materialized, {ask:?}");
-    assert_eq!(f.hold(1, &memory).unwrap(), ViewForm::Mask);
+    f.hold(ViewForm::Mask, &memory).unwrap();
     assert_eq!(f.view().materialized_bytes(), 0);
 }
 
@@ -560,7 +561,7 @@ fn a_view_holds_what_it_reserves() {
     let peak = budget.peak();
     let event_bits = g.events.last().unwrap().div_ceil(64) * 8;
     assert_eq!(budget.used(), f.view().mask_bytes() + event_bits);
-    f.hold(2, &memory).unwrap();
+    f.hold(ViewForm::Materialized, &memory).unwrap();
     assert_eq!(
         f.view().materialized_bytes(),
         8 * (u64::from(f.view().nodes()) + 1) + 4 * f.view().entries()
@@ -580,20 +581,21 @@ fn a_view_holds_what_it_reserves() {
     assert!(matches!(built, Err(Error::Memory(_))), "{built:?}");
     assert_eq!(budget.used(), 0);
 
-    // With less free than the copy takes, the rule keeps the mask.
-    let (_, memory, built) = build(u64::MAX);
+    // A copy that does not fit is refused, and leaves the view a mask.
+    let (_, _, built) = build(u64::MAX);
     let mut f = built.unwrap();
-    let copy = planner::materialized_bytes(f.view().nodes(), f.view().entries());
-    let tight = Memory::from(Arc::new(Budget::new(copy - 1)));
-    assert_eq!(f.hold(20, &tight).unwrap(), ViewForm::Mask);
-    assert_eq!(f.hold(20, &memory).unwrap(), ViewForm::Materialized);
-    assert_eq!(f.hold(1, &memory).unwrap(), ViewForm::Mask);
+    let copy = 8 * (u64::from(f.view().nodes()) + 1) + 4 * f.view().entries();
+    let tight = Arc::new(Budget::new(copy - 1));
+    let refused = f.hold(ViewForm::Materialized, &Memory::from(Arc::clone(&tight)));
+    assert!(matches!(refused, Err(Error::Memory(_))), "{refused:?}");
+    assert_eq!((tight.used(), f.view().materialized_bytes()), (0, 0));
 }
 
 /// Every whole-graph kernel runs on an empty view and on a view of one node.
 #[test]
 fn kernels_run_on_empty_and_tiny_views() {
-    use everygraph_engine::run::{self, KernelInput};
+    use everygraph_kernels::operation::KernelInput;
+    let entries = everygraph_kernels::operations();
     let g = square();
     let csr = Raw::new(&g.offsets, &g.targets).unwrap();
     let memory = Memory::unlimited();
@@ -604,8 +606,9 @@ fn kernels_run_on_empty_and_tiny_views() {
             .unwrap();
         EdgeMap::with(f.view(), &memory, Settings::default(), |plan| {
             for name in ["components", "kcore", "degrees"] {
-                let op = everygraph_engine::call(name, []).unwrap();
-                let out = run::run(&op, &KernelInput::out(&plan, false), &memory).unwrap();
+                let entry = *entries.iter().find(|e| e.name == name).unwrap();
+                let call = entry.call([]).unwrap();
+                let out = call.run(&KernelInput::out(&plan, false), &memory).unwrap();
                 assert_eq!(out.columns.len(), 1);
             }
         });

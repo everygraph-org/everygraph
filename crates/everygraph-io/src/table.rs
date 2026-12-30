@@ -13,7 +13,10 @@
 //! The values of each format: integers and floating-point values as they are; a null
 //! is Arrow's and Parquet's null, an empty CSV field, a JSON `null`; a floating-point
 //! value that is not finite is written as Rust prints it in CSV (`NaN`, `inf`) and as
-//! `null` in JSON, which has no such numbers.
+//! `null` in JSON, which has no such numbers; a time is Arrow's and Parquet's timestamp in UTC,
+//! and ISO 8601 text in CSV and JSON ([`TimeForm`]).
+
+mod time;
 
 use std::fmt::{self, Write as _};
 use std::fs::File;
@@ -23,20 +26,25 @@ use std::sync::Arc;
 
 use arrow_array::builder::StringBuilder;
 use arrow_array::{
-    ArrayRef, BooleanArray, Float32Array, Float64Array, Int64Array, RecordBatch, UInt32Array,
-    UInt64Array,
+    ArrayRef, BooleanArray, Float32Array, Float64Array, Int64Array, RecordBatch,
+    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    TimestampSecondArray, UInt32Array, UInt64Array,
 };
 use arrow_schema::{ArrowError, DataType, Field, Schema};
 use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Reservation, widen};
 use parquet::arrow::ArrowWriter;
 use parquet::errors::ParquetError;
+use parquet::file::metadata::KeyValue;
 
 use crate::AppendSink;
 use crate::sink::APPEND_BUFFER;
+pub use time::{TimeForm, TimeUnit};
 
 /// The rows after which `parquet` closes a page, and its bytes: also those of a dictionary.
 const PAGE_ROWS: u64 = 20_000;
 const PAGE_BYTES: u64 = 1 << 20;
+/// The time zone of every column of times.
+const UTC: &str = "UTC";
 
 /// A file format of tables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +94,7 @@ impl Format {
             let (width, characters) = match *ty {
                 Type::Text(_) => (4 + text, text),
                 Type::I64(_) | Type::U64(_) => (8, text),
+                Type::Time(form, _) => (8, form.characters()),
                 Type::U32(_) => (4, text),
                 Type::F64(_) => (8, 26),
                 Type::F32(_) => (4, 17),
@@ -171,6 +180,8 @@ pub enum Type {
     F32(bool),
     /// `true` or `false`.
     Bool(bool),
+    /// Times in UTC.
+    Time(TimeForm, bool),
 }
 
 /// The values of one column in one batch; `None` is a null.
@@ -190,6 +201,8 @@ pub enum Values<'a> {
     F32(&'a [Option<f32>]),
     /// `true` or `false`.
     Bool(&'a [Option<bool>]),
+    /// Times.
+    Time(TimeForm, &'a [Option<i64>]),
 }
 
 impl Values<'_> {
@@ -202,6 +215,7 @@ impl Values<'_> {
             Self::F64(v) => v.len(),
             Self::F32(v) => v.len(),
             Self::Bool(v) => v.len(),
+            Self::Time(_, v) => v.len(),
         }
     }
 
@@ -229,6 +243,19 @@ impl Values<'_> {
             Self::F64(v) => Arc::new(v.iter().copied().collect::<Float64Array>()),
             Self::F32(v) => Arc::new(v.iter().copied().collect::<Float32Array>()),
             Self::Bool(v) => Arc::new(v.iter().copied().collect::<BooleanArray>()),
+            Self::Time(form, v) => {
+                macro_rules! times {
+                    ($array:ty) => {
+                        Arc::new(v.iter().copied().collect::<$array>().with_timezone(UTC))
+                    };
+                }
+                match form.unit() {
+                    TimeUnit::Second => times!(TimestampSecondArray),
+                    TimeUnit::Millisecond => times!(TimestampMillisecondArray),
+                    TimeUnit::Microsecond => times!(TimestampMicrosecondArray),
+                    TimeUnit::Nanosecond => times!(TimestampNanosecondArray),
+                }
+            }
         }
     }
 
@@ -253,6 +280,12 @@ impl Values<'_> {
             Self::F64(v) => show(v[i].filter(|x| !json || x.is_finite()), json, out),
             Self::F32(v) => show(v[i].filter(|x| !json || x.is_finite()), json, out),
             Self::Bool(v) => show(v[i], json, out),
+            Self::Time(form, v) => {
+                let quote = if json && v[i].is_some() { "\"" } else { "" };
+                out.push_str(quote);
+                show(v[i].map(|time| form.text(time)), json, out);
+                out.push_str(quote);
+            }
         }
     }
 }
@@ -266,7 +299,7 @@ impl Type {
         let valid = buffer(rows.div_ceil(8));
         match self {
             Self::Text(_) => buffer(4 * (rows + 1)) + buffer(text) + valid,
-            Self::I64(_) | Self::U64(_) | Self::F64(_) => buffer(8 * rows) + valid,
+            Self::I64(_) | Self::U64(_) | Self::F64(_) | Self::Time(..) => buffer(8 * rows) + valid,
             Self::U32(_) | Self::F32(_) => buffer(4 * rows) + valid,
             Self::Bool(_) => 2 * valid,
         }
@@ -294,7 +327,10 @@ impl Type {
         // The bytes of a value in a page, at the most, and in the vector of the dictionary.
         let (width, slot, nullable) = match self {
             Self::Text(nullable) => (4 + longest, 16, nullable),
-            Self::I64(nullable) | Self::U64(nullable) | Self::F64(nullable) => (8, 8, nullable),
+            Self::I64(nullable)
+            | Self::U64(nullable)
+            | Self::F64(nullable)
+            | Self::Time(_, nullable) => (8, 8, nullable),
             Self::U32(nullable) | Self::F32(nullable) => (4, 4, nullable),
             Self::Bool(nullable) => (1, 0, nullable),
         };
@@ -461,7 +497,9 @@ fn from_arrow(e: ArrowError) -> io::Error {
 
 impl TableWriter {
     /// Creates the table `file` in `format`, with the columns `columns`; what it holds is
-    /// reserved in `memory`.
+    /// reserved in `memory`. A file of Parquet or of Arrow has what is `said` of it, a value by
+    /// its key, in the metadata of its schema, and Parquet beside it, for a reader that knows no
+    /// Arrow. CSV and JSON have none.
     ///
     /// # Errors
     ///
@@ -472,6 +510,7 @@ impl TableWriter {
         file: File,
         format: Format,
         columns: &[(impl AsRef<str>, Type)],
+        said: &[(&str, &str)],
         memory: &Memory,
     ) -> Result<Self, TableError> {
         let held = memory
@@ -492,19 +531,31 @@ impl TableWriter {
                     Type::F64(nullable) => (DataType::Float64, nullable),
                     Type::F32(nullable) => (DataType::Float32, nullable),
                     Type::Bool(nullable) => (DataType::Boolean, nullable),
+                    Type::Time(form, nullable) => {
+                        (DataType::Timestamp(form.unit(), Some(UTC.into())), nullable)
+                    }
                 };
                 Field::new(name.as_ref(), data, nullable)
             })
             .collect();
-        let schema = Arc::new(Schema::new(fields));
+        let said = || {
+            said.iter()
+                .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+        };
+        let schema = Arc::new(Schema::new(fields).with_metadata(said().collect()));
         let columns: Vec<_> = (columns.iter())
             .map(|(name, ty)| (name.as_ref().to_owned(), *ty))
             .collect();
         let mut out = AppendSink::from_file(file)?;
         let sink = match format {
-            Format::Parquet => Sink::Parquet(
-                ArrowWriter::try_new(out, Arc::clone(&schema), None).map_err(from_parquet)?,
-            ),
+            Format::Parquet => {
+                let writer = ArrowWriter::try_new(out, Arc::clone(&schema), None);
+                let mut writer = writer.map_err(from_parquet)?;
+                for (key, value) in said() {
+                    writer.append_key_value_metadata(KeyValue::new(key, value));
+                }
+                Sink::Parquet(writer)
+            }
             Format::Arrow => Sink::Arrow(
                 arrow_ipc::writer::FileWriter::try_new(out, &schema).map_err(from_arrow)?,
             ),
@@ -657,16 +708,23 @@ mod tests {
         flags: Vec<Option<bool>>,
     }
 
-    const COLUMNS: [Type; 8] = [
-        Type::Text(true),
-        Type::I64(true),
-        Type::U64(true),
-        Type::U32(true),
-        Type::U32(false),
-        Type::F64(false),
-        Type::F32(false),
-        Type::Bool(false),
-    ];
+    fn types() -> [Type; 9] {
+        [
+            Type::Text(true),
+            Type::I64(true),
+            Type::U64(true),
+            Type::U32(true),
+            Type::U32(false),
+            Type::F64(false),
+            Type::F32(false),
+            Type::Bool(false),
+            Type::Time(times(), true),
+        ]
+    }
+
+    fn times() -> TimeForm {
+        TimeForm::of(TimeUnit::Microsecond, [])
+    }
 
     impl Columns {
         fn new(first: u32, rows: u32, spread: u32, url: bool) -> Self {
@@ -694,8 +752,8 @@ mod tests {
             }
         }
 
-        /// One of each type, `COLUMNS`.
-        fn all(&self) -> [Values<'_>; 8] {
+        /// One of each type, [`types`].
+        fn all(&self) -> [Values<'_>; 9] {
             [
                 Values::Text(&self.text),
                 Values::I64(&self.signed),
@@ -705,6 +763,7 @@ mod tests {
                 Values::F64(&self.reals),
                 Values::F32(&self.small),
                 Values::Bool(&self.flags),
+                Values::Time(times(), &self.signed),
             ]
         }
     }
@@ -721,7 +780,7 @@ mod tests {
             for (k, values) in columns.all().into_iter().enumerate() {
                 let case = format!("column {k}, {rows} rows, spread {spread}, url {url}");
                 let array = values.array();
-                let ours = COLUMNS[k].array_bytes(rows.into(), widen(values.text_size().0));
+                let ours = types()[k].array_bytes(rows.into(), widen(values.text_size().0));
                 // Each of its at most three buffers is rounded up to 64 bytes, and
                 // arrow-rs drops the validity of a column without a null.
                 let arrow = array.get_buffer_memory_size() as u64;
@@ -760,5 +819,12 @@ mod tests {
         Values::U32(&[Some(7), None]).text(1, true, &mut out);
         Values::U32(&[Some(7), None]).text(0, false, &mut out);
         assert_eq!(out, "nullnull7");
+        out.clear();
+        let days = [Some(0), None];
+        for (row, json) in [(0, true), (1, true), (0, false), (1, false)] {
+            Values::Time(times(), &days).text(row, json, &mut out);
+            out.push(' ');
+        }
+        assert_eq!(out, "\"1970-01-01\" null 1970-01-01  ");
     }
 }

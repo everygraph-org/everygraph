@@ -104,6 +104,7 @@ defect. Close: #1131.
 | Data in memory becomes a graph, in Python | #1025 |
 | A graph is opened by one plan, and refused once | #874 |
 | More than one kind of node; an address in any case | #984 |
+| A right table is read, or its refusal gives the command that reads it | #1216 |
 | The columns of the edges and of the nodes, whole | #839 |
 | JSON, Arrow and Excel files, as CSV; results in Excel | #1201 |
 | The public web graphs, in the format of WebGraph | #720 |
@@ -121,6 +122,7 @@ Close: #1132.
 | What a user gets | Issues |
 |---|---|
 | What is planned is what is taken | #298, #835 |
+| A build that is admitted ends: its plan and its run read one declaration | #1226 |
 | Plans and refusals in clear words | #1027 |
 | A run that stops says why, stops soon, and stops before the system kills it; nobody waits in silence | #1028 |
 | Directed graphs from disk | #435 |
@@ -287,13 +289,15 @@ too large for one review is cut by mechanism, not by issue. A box that changes n
 guarantee and nothing that a person meets (a test of code that is right, a constant to
 measure, a sentence) is polish: it is done at once when its file is open and it takes minutes,
 else it goes to #966, under its milestone, and all of them are done together before the close.
+That is for what was there before: the lines that a pull request adds or changes leave no such box.
 The blocks before the trial of the package (#450), beside the queues below:
 
 | Block | Boxes of |
 |---|---|
 | A budget that is named always works; then the disk | #298, #874, #1022, #1027 |
-| Text and identifiers | #1142, #984 |
-| Columns and values | #839, and the bug of U+FFFD in #837 |
+| The memory of a build, declared once: after the disk, a stage or two at a time | #1226 |
+| Text and identifiers; the layout of a text in one form, beside the row above | #1142, #984, #1216 |
+| Columns and values, on both rows above | #839, and the bug of U+FFFD in #837 |
 | Data in memory, in Python | #1025 |
 | The questions on nodes, then the map from the command line | #840, #722 |
 | The default of the communities | #455 |
@@ -304,7 +308,7 @@ The blocks before the trial of the package (#450), beside the queues below:
 | Lists and kernels | `everygraph-format`, `everygraph-kernels` | #438 · #670 · #585 · #435 · #448 · #434 · #472. When a file is free: #838, #834, then #1128, #52, #489, #65 |
 | Engine and entry points | `everygraph-engine`, `everygraph-host`, `everygraph-cli`, `everygraph-py`, `everygraph-query` | #837 · #874 · #298 and #835 · #1027 · #440, #641 and #613 · #840 · #1037 · #1043 · #1028 · #183 · #464 · #247 · #723 and #1146 · #1148. On the planner, after #298: #1054 |
 | Entry points of the map | the same crates, between two themes of the queue above | #722 · #1033 · #1039 · #76 |
-| Ingest | `everygraph-ingest` | #1022 · #1142 · #1025 · #984 · #839 · #439 · #752 · #1029 · #1112 · #1201 · #720. When Python is free: #83, #85 |
+| Ingest | `everygraph-ingest` | #1022 · #1226, with #1216 beside it and its stage of the readers last · #839 · #1025 · #439 · #752 · #1029 · #1112 · #1201 · #720. When Python is free: #83, #85 |
 | Groups | `everygraph-community`; the oracle | the early end of a level (the bug of #455) · #1134 in the long queue · #60 · #1059 · #281 · #1197 · #259 and #1052. Beside them, on the oracle: #61 and #455 · #456 |
 | Map | `everygraph-map` | #1047 · #1034 · #1126 · #459 · #75 and #196 · #1062 |
 | Viewer | `viewer/` | #72 · #1129 · #1145 · #1061 · #1127 · #197 and #77 · #78 |

@@ -2,7 +2,7 @@
 
 [package]
 name = "everygraph-engine"
-description = "The engine of Everygraph: the registry of whole-graph operations, their dispatch by name, and the planner that runs each, and each build of a graph, within its memory budget."
+description = "The engine of Everygraph: the registry of the operations and the queries, their dispatch by name, and the planner that runs each, and each build of a graph, within its memory budget."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,6 +19,8 @@ everygraph-format = { path = "../everygraph-format" }
 # The holders of a build, by its own rules (`planner::build`).
 everygraph-ingest = { path = "../everygraph-ingest" }
 everygraph-kernels = { path = "../everygraph-kernels" }
+# The entries of the queries.
+everygraph-query = { path = "../everygraph-query" }
 # The plan and error documents of `docs/ux-contract.md` § 3.6 and § 6.1, keys in the
 # order the schemas list them.
 serde_json = { version = "1", default-features = false, features = ["std", "preserve_order"] }

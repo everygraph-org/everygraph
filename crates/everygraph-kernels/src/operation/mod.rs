@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The declaration of a whole-graph operation (ADR 0032): one [`Entry`] beside each
+//! The declaration of an operation (ADR 0032): one [`Entry`] beside each
 //! kernel, listed by its crate's `operations()`. `everygraph-engine` collects the
 //! lists, dispatches and plans through them, and the command line and Python derive
 //! their forms from them. One entry declares one algorithm.
@@ -19,7 +19,8 @@
 //!   constants;
 //! - whether its kernel counts before it takes the holders that are not exact, and says
 //!   what it counted at a [`Checkpoint`];
-//! - how it runs ([`Kernel`]), on any source of the framework.
+//! - how it runs ([`Runs`]): a [`Kernel`] on any source of the framework, or a [`Query`] on
+//!   the lists of the nodes it is given.
 //!
 //! The registry checks a call's values against the parameters' types and ranges before
 //! anything plans or runs it ([`Entry::call`]). A kernel reads a value by an [`Arg`],
@@ -35,21 +36,25 @@ mod entry;
 mod needs;
 mod nodes;
 mod param;
+mod query;
 mod run;
 mod work;
 
 pub use crate::result::{
-    Column, ColumnSpec, Domain, Fact, FactSpec, FactType, First, Output, ResultColumnType, Schema,
-    Word,
+    Column, ColumnSpec, Domain, EdgeColumn, Fact, FactSpec, FactType, First, Output,
+    ResultColumnType, Schema, Word,
 };
 
 pub use capabilities::{Capabilities, Category, DETERMINISTIC, REGIMES, Regime, Stability};
 pub use derived::{Building, BuiltValue, Derived, Lent, Own};
-pub use entry::{Call, Entry, Returns, Shape};
+pub use entry::{Call, Entry, Returns, Runs, Shape};
 pub use needs::{Needs, Representation, Unsupported, Usage};
 pub use nodes::{NodeList, NodeSetBuilder};
 pub use param::{
-    Arg, ArgError, Args, Kind, Literal, Param, Range, Type, Value, Wants, Weight, kind,
+    Arg, ArgError, Args, Asked, Kind, Literal, Param, Range, Type, Value, Wants, Weight, kind,
+};
+pub use query::{
+    Cut, Deadline, LIMIT, PairValues, Query, QueryInput, Reached, Shown, TIMEOUT, Truncated,
 };
 pub use run::{
     Checkpoint, Counting, EntryValues, Holds, Kernel, KernelInput, KernelRunner, KernelSource,

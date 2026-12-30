@@ -1490,8 +1490,10 @@ fn counted_graph(
         inn: in_lists,
         in_size: in_lists_bound(nodes, entries),
         // Not known: the bound of the entries holds.
+        asked: None,
         union_growth: u64::MAX,
         hints: everygraph_engine::hints::Hints::default(),
+        times: false,
         in_memory: false,
         read_only: false,
         table_bytes: 0,

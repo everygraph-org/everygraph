@@ -317,8 +317,8 @@ fn a_map_says_what_it_is_of() {
 }
 
 /// The same map on each platform, of each graph: a rounding, a `usize` or an order that is of one
-/// platform changes a digest. So does a change of the tree, of the layout or of the format:
-/// then write the new ones.
+/// platform changes a digest. So does a change of the tree, of its key, of the layout or of the
+/// format: then write the new ones.
 #[test]
 fn a_map_holds_the_same_on_each_platform() {
     let of = |directed| {
@@ -328,7 +328,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0xC4AF_86FF_921D_FEC6, 0x66C2_97D1_0987_4372];
+    let expected = [0x36F9_A35A_7D7B_D128, 0xDCB5_4159_E30D_358E];
     assert_eq!([false, true].map(of), expected);
     // And with layers and names, of which one has fractions.
     let (m, label) = (
@@ -352,7 +352,7 @@ fn a_map_holds_the_same_on_each_platform() {
         build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
         sink.into_inner()
     });
-    assert_eq!(digest(made), 0xDB19_F8FB_0293_1CD8);
+    assert_eq!(digest(made), 0x3D49_0A2C_5DDC_8533);
 }
 
 /// What is stored for one graph is not taken for another, and an error gives its cause.

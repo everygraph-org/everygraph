@@ -109,14 +109,18 @@ open finding (§ 4). The script runs the gate, merges, writes the record in the 
   that holds the crate. The merge waits for it, and reads it, only when the change touches
   `everygraph-io`, an on-disk format, memory accounting or `unsafe`. `main` still moves only
   on green.
+- **A defect or a weakness in the lines that a pull request adds or changes is repaired in
+  that pull request, before the merge.** It is no box and no polish, whoever finds it.
+  Nothing enters in a form that we already know we will build again. A box is only for what
+  was there before, or for what needs a measurement or a decision that is missing.
 - **One fix round,** by the author, resumed with its context: the must-fixes, a red
-  `changed`, and the should-fixes on the lane's crates. A should-fix that needs another
-  crate, a preview or a decision becomes a box. A nit is fixed if it is small, else it is
-  polish. The round adds nothing beyond the findings: what the author finds is a box too.
+  `changed`, and every other finding on those lines, the nits too, also when a repair
+  reaches another crate. The round adds nothing else.
 - **The fixes are checked** on their diff only: by the coordinator when no mechanism
   changed, else by the reviewer that found them. In this check a new must-fix is only a
   wrong result with nothing said, lost data, a crash or a run that never ends, a broken
-  memory guarantee, or a red gate. Any other finding becomes a box, and the merge goes on.
+  memory guarantee, or a red gate. Any other finding on the lines of the pull request is
+  repaired too, and the coordinator reads that repair on its diff, with no further round.
   One later review per area reads the merged fixes of memory accounting and the formats
   together.
 - **Each verdict is a comment** on the pull request. Its first line starts with `Review:`

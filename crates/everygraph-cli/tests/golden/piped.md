@@ -181,7 +181,7 @@ Plan for communities() on g.eg
   known    largest component 4 nodes (50.00%), from components()
 
   1  keep per-node state  memory   2.4 kB
-  2  find communities     memory  14.6 kB  at most 76 passes
+  2  find communities     memory  14.6 kB  at most 79 passes
 
   stages
     opening                                                    18.9 MB

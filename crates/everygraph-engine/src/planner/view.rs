@@ -2,16 +2,7 @@
 
 //! The form of a filtered view (ADR 0010).
 
-/// How a filtered view is held (ADR 0010; `edge_map::View`). Either gives the same
-/// bits (ADR 0014).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ViewForm {
-    /// A mask over the parent's lists: the bitsets, the map to parent ids and the
-    /// offsets.
-    Mask,
-    /// The view's own lists, copied once into the budget.
-    Materialized,
-}
+use everygraph_kernels::edge_map::ViewForm;
 
 /// Bytes of a materialized view of `nodes` nodes and `entries` entries: its offsets and
 /// targets (`edge_map::Raw`).

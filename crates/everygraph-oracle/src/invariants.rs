@@ -12,7 +12,10 @@
 //!
 //! | Invariant | Applies to |
 //! |---|---|
-//! | `offsets_monotone`, `targets_in_range`, `lists_sorted_unique` | adjacency |
+//! | `offsets_monotone`, `targets_in_range`, `lists_sorted_unique` | adjacency, common neighbours, edges between two sets |
+//! | `edges_of_the_node_add_up` (as many as its degree, with its kept loop) | has edge |
+//! | `paths_of_two_edges_add_up` (Σ list lengths = Σ of the degrees of the node's neighbours: each path of two edges from the node, once) | common neighbours |
+//! | `ends_in_their_sets` (and an undirected edge in the list of its smaller end) | edges between two sets |
 //! | `self_loop_exactly_where_kept` (a node lists itself, once, exactly when it has a kept loop) | adjacency |
 //! | `adjacency_symmetric` | adjacency of an undirected graph |
 //! | `entries_equal_m` (Σ list lengths = 2m + loops undirected, m + loops directed) | adjacency |
@@ -79,6 +82,38 @@ pub fn check(
     match (kernel, output) {
         (Kernel::Adjacency, Output::Csr { offsets, targets }) => {
             adjacency(&mut c, p, offsets, targets);
+        }
+        (Kernel::HasEdge { node }, Output::Ints(has)) if has.len() == n => {
+            let node = ix(*node);
+            let want = to_u64(p.out.degree(node)) + p.kept_loops(node);
+            let found: u64 = has.iter().flatten().sum();
+            c.require(found == want, "edges_of_the_node_add_up", || {
+                format!("{found} edges of node {node}, its degree is {want}")
+            });
+        }
+        (Kernel::CommonNeighbors { node }, Output::Csr { offsets, targets }) => {
+            if well_formed(&mut c, n, offsets, targets).is_some() {
+                let near = p.undirected.list(ix(*node)).iter();
+                let want: u64 = near.map(|&u| to_u64(p.undirected.degree(ix(u)))).sum();
+                c.require(
+                    to_u64(targets.len()) == want,
+                    "paths_of_two_edges_add_up",
+                    || format!("{} entries, {want} paths from {node}", targets.len()),
+                );
+            }
+        }
+        (Kernel::EdgesBetween { a, b }, Output::Csr { offsets, targets }) => {
+            let lists = well_formed(&mut c, n, offsets, targets).unwrap_or_default();
+            for (u, v) in (0..p.n).zip(0..lists.n()) {
+                let list = lists.list(v);
+                let sound = |&v: &u32| {
+                    let across = |a: u32, b: u32| u.is_multiple_of(a) && v.is_multiple_of(b);
+                    (across(*a, *b) || across(*b, *a)) && (p.directed || u <= v)
+                };
+                c.require(list.iter().all(sound), "ends_in_their_sets", || {
+                    format!("node {u}: {list:?}")
+                });
+            }
         }
         (Kernel::Degree | Kernel::DegreeOut | Kernel::DegreeIn, Output::Ints(d))
             if d.len() == n =>
@@ -236,13 +271,14 @@ fn output_len(o: &Output) -> usize {
     }
 }
 
-fn adjacency(c: &mut Checker, p: &Projection, offsets: &[u64], targets: &[u32]) {
-    let n = p.len();
+/// The lists of `n` nodes, unless their offsets are wrong: each is checked to be sorted, without
+/// a duplicate, of nodes of the graph.
+fn well_formed(c: &mut Checker, n: usize, offsets: &[u64], targets: &[u32]) -> Option<Adjacency> {
     c.require(offsets.len() == n + 1, "shape", || {
         format!("{} offsets for n = {n}", offsets.len())
     });
     if offsets.len() != n + 1 {
-        return;
+        return None;
     }
     let monotone = offsets.first() == Some(&0)
         && offsets.windows(2).all(|w| w[0] <= w[1])
@@ -257,12 +293,31 @@ fn adjacency(c: &mut Checker, p: &Projection, offsets: &[u64], targets: &[u32]) 
         )
     });
     if !monotone {
-        return;
+        return None;
     }
     let adj = Adjacency {
         offsets: offsets.to_vec(),
         targets: targets.to_vec(),
         ..Adjacency::default()
+    };
+    for u in 0..n {
+        let list = adj.list(u);
+        c.require(list.iter().all(|&v| ix(v) < n), "targets_in_range", || {
+            format!("node {u}: {list:?}")
+        });
+        c.require(
+            list.windows(2).all(|w| w[0] < w[1]),
+            "lists_sorted_unique",
+            || format!("node {u}: {list:?}"),
+        );
+    }
+    Some(adj)
+}
+
+fn adjacency(c: &mut Checker, p: &Projection, offsets: &[u64], targets: &[u32]) {
+    let n = p.len();
+    let Some(adj) = well_formed(c, n, offsets, targets) else {
+        return;
     };
     let loops: u64 = (0..n).map(|v| p.kept_loops(v)).sum();
     let expected = loops + if p.directed { p.m() } else { 2 * p.m() };
@@ -275,14 +330,6 @@ fn adjacency(c: &mut Checker, p: &Projection, offsets: &[u64], targets: &[u32]) 
     });
     for u in 0..n {
         let list = adj.list(u);
-        c.require(list.iter().all(|&v| ix(v) < n), "targets_in_range", || {
-            format!("node {u}: {list:?}")
-        });
-        c.require(
-            list.windows(2).all(|w| w[0] < w[1]),
-            "lists_sorted_unique",
-            || format!("node {u}: {list:?}"),
-        );
         let own = list
             .iter()
             .filter(|&&v| v == u32::try_from(u).unwrap_or(u32::MAX))

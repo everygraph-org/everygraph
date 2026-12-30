@@ -1144,7 +1144,7 @@ fn a_kept_result_reads_no_raw_copy() {
 /// fits the room; other work gets a mask.
 #[test]
 fn a_view_is_materialized_for_more_than_one_pass_when_it_fits() {
-    use planner::ViewForm::{Mask, Materialized};
+    use everygraph_kernels::edge_map::ViewForm::{Mask, Materialized};
     assert_eq!(planner::materialized_bytes(3, 5), 8 * 4 + 4 * 5);
     let bytes = planner::materialized_bytes(1000, 4000);
     assert_eq!(planner::view_form(2, 1000, 4000, bytes), Materialized);

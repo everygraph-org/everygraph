@@ -21,6 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 
+use everygraph_bench::harness::gate::MIN_DURING_WINDOW;
 use everygraph_bench::harness::lock::{LOCK_ENV, OfficialLock};
 use everygraph_bench::harness::measure::Measurement;
 use everygraph_bench::harness::row::{Level, Row, Status, read_rows};
@@ -595,8 +596,12 @@ fn an_exploratory_run_records_every_field() {
         assert!(r.load_start.is_some() && r.mem_available_start_bytes.is_some());
         let a = &r.disturbance.activity;
         assert!(a.settle_busy_cores.is_some() && a.settle_io_mb_s.is_some());
-        // A run this short gets a settle window after it too.
-        assert!(a.after_busy_cores.is_some() && a.after_io_mb_s.is_some());
+        // A short run, as this one is but on a very busy host, gets a settle window after it too.
+        let short = r.time.expect("time").wall_seconds < MIN_DURING_WINDOW.as_secs_f64();
+        assert_eq!(
+            [a.after_busy_cores.is_some(), a.after_io_mb_s.is_some()],
+            [short; 2]
+        );
         assert_eq!(r.git.revision.len(), 40);
     }
 

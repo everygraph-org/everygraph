@@ -106,7 +106,7 @@ def _timed(call):
     return result, time.perf_counter() - start
 
 
-def _everygraph(fast: bool):
+def _everygraph(quality: str, *more: str):
     def run(job: Job) -> Iterator[Made]:
         # Without a weight column its default is the number of edges of a pair, which the
         # graph that the references read does not hold: a pair there counts 1.
@@ -114,13 +114,13 @@ def _everygraph(fast: bool):
         for seed in job.seeds:
             out = job.out / f"seed-{seed}.parquet"
             call = [job.everygraph, "run", "communities", job.graph / "graph.eg", "--seed", str(seed),
-                    "--iterations", str(job.iterations), "--resolution", str(job.resolution),
+                    "--quality", quality, *more, "--resolution", str(job.resolution),
                     "--threads", str(job.threads), "--out", out, "--overwrite", "--json"]
-            done = subprocess.run(call + ["--fast"] * fast + ["--no-weight"] * (not weighted), capture_output=True, text=True)
+            done = subprocess.run(call + ["--no-weight"] * (not weighted), capture_output=True, text=True)
             if done.returncode:
                 raise SystemExit(f"everygraph: exit status {done.returncode}: {done.stdout}{done.stderr}")
             said = json.loads(done.stdout)["meta"]
-            yield Made(seed, read_labels(out, _names(job.graph)), said["run"]["wall_ns"] / 1e9, {"reported_modularity": said["modularity"]})
+            yield Made(seed, read_labels(out, _names(job.graph)), said["run"]["wall_ns"] / 1e9, {"reported_modularity": said["modularity"], "iterations": said["iterations"]})
             out.unlink()
 
     return run
@@ -217,8 +217,10 @@ def _program(job: Job) -> str:
 
 
 TOOLS = {
-    "everygraph": Tool(_everygraph(False), "Leiden, deterministic", _program, 3),
-    "everygraph-fast": Tool(_everygraph(True), "Leiden, --fast", _program, 3),
+    "everygraph": Tool(_everygraph("normal"), "Leiden, deterministic", _program, None),
+    "everygraph-low": Tool(_everygraph("low"), "Leiden, --quality low", _program, None),
+    "everygraph-high": Tool(_everygraph("high"), "Leiden, --quality high", _program, None),
+    "everygraph-fast": Tool(_everygraph("normal", "--fast"), "Leiden, --fast", _program, None),
     "networkit-leiden": Tool(_networkit(lambda c, h, job: c.ParallelLeiden(h, iterations=job.iterations, gamma=job.resolution)),
                              "community.ParallelLeiden", _package("networkit"), 3),
     "networkit-plm": Tool(_networkit(lambda c, h, job: c.PLM(h, gamma=job.resolution)), "community.PLM (Louvain)", _package("networkit"), None),

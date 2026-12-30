@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The operations of the registry as the command line takes them (`docs/api-sketch.md`
-//! § 5.1, § 5.2): a subcommand of `run` and of `explain` per name, its options, the help
-//! and the JSON usage, all derived from `everygraph_engine::listing`. Nothing here names
+//! § 5.1, § 5.2): a subcommand of `run` and of `explain` per name, or of `query` for those that
+//! answer about the nodes given, its options, the help and the JSON usage, all derived from
+//! `everygraph_engine::listing`. Nothing here names
 //! an operation: a new entry of the registry is a new subcommand.
 //!
 //! A parameter is spelled by its type: a node that every call gives is an argument
@@ -10,11 +11,13 @@
 //! flag is `--NAME`, and when it is on by default its opposite is the word of § 2.4
 //! (`--fast`) or `--no-NAME`; a flag that selects another entry of the name is
 //! `--NAME` (`--strong`). The `weight` of § 2.4 is `--weight NAME` and `--no-weight`.
-//! A set of nodes is `--NAME FILE`; the one that selects rows is not there yet.
+//! A set of nodes is `--NAME FILE`; the one that selects rows is not there yet. The nodes that a
+//! query asks about are arguments too, or `--nodes-from FILE` in the place of one.
 
 use std::path::PathBuf;
 
 use clap::builder::PossibleValuesParser;
+use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use everygraph_core::ByteSource;
 use everygraph_engine::planner::Keep;
@@ -26,6 +29,7 @@ use serde_json::{Value as Json, json};
 
 use crate::args;
 use crate::failure::EXIT_STATUSES;
+use crate::node_set::As;
 use crate::render::{WIDTH, wrap};
 
 /// The commands that take an operation.
@@ -35,6 +39,8 @@ pub(crate) enum Verb {
     Run,
     /// `everygraph explain NAME GRAPH`: the plan of the same `run`.
     Explain,
+    /// `everygraph query NAME GRAPH NODE`.
+    Query,
 }
 
 impl Verb {
@@ -42,9 +48,29 @@ impl Verb {
         match self {
             Self::Run => "run",
             Self::Explain => "explain",
+            Self::Query => "query",
         }
     }
+
+    /// The operations that it takes, as the registry lists them.
+    pub(crate) fn listing(self) -> Vec<Listed> {
+        let mut all = everygraph_engine::listing();
+        all.retain(|listed| listed.entry.is_query() == (self == Self::Query));
+        all
+    }
+
+    /// The names of those, as they are typed.
+    pub(crate) fn names(self) -> Vec<String> {
+        (self.listing().iter())
+            .map(|listed| dashed(listed.entry.name))
+            .collect()
+    }
 }
+
+/// The argument that has the nodes typed for a [`Spelling::Asked`], and the option that has
+/// files of them.
+const ASKED: &str = "asked";
+const NODES_FROM: &str = "nodes-from";
 
 /// The words of § 2.4 for a flag that is on by default, turned off.
 const OFF: [(&str, &str); 1] = [("deterministic", "fast")];
@@ -54,6 +80,8 @@ const OFF: [(&str, &str); 1] = [("deterministic", "fast")];
 enum Spelling {
     /// An argument after the graph.
     Node,
+    /// A node or a set of them: an argument after the graph, or `--nodes-from FILE`.
+    Asked,
     /// `--NAME VALUE`, with the name of its value.
     Value(String),
     /// `--NAME`, and its opposite when it is on by default.
@@ -78,6 +106,7 @@ fn spelling(listed: &Listed, p: &Param) -> Spelling {
     match (p.ty, p.default) {
         (Type::Node, None) => Spelling::Node,
         (Type::Node, _) => Spelling::Absent,
+        (Type::Nodes, None) => Spelling::Asked,
         (Type::Nodes, _) => Spelling::File,
         (Type::Bool, Some(Literal::Bool(true))) => {
             let off = OFF.iter().find(|(name, _)| *name == p.name).map_or_else(
@@ -94,7 +123,8 @@ fn spelling(listed: &Listed, p: &Param) -> Spelling {
     }
 }
 
-fn dashed(name: &str) -> String {
+/// `name` as it is typed.
+pub(crate) fn dashed(name: &str) -> String {
     name.replace('_', "-")
 }
 
@@ -125,7 +155,7 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
     listing
         .iter()
         .map(|listed| {
-            let mut cmd = Command::new(listed.entry.name)
+            let mut cmd = Command::new(dashed(listed.entry.name))
                 .override_help(help.clone())
                 .allow_negative_numbers(true)
                 .arg(
@@ -142,6 +172,7 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
                             .required(true)
                             .allow_hyphen_values(true),
                     ),
+                    Spelling::Asked => cmd,
                     Spelling::Value(name) => cmd.arg(value(p, name)),
                     Spelling::File => cmd.arg(
                         Arg::new(p.name)
@@ -174,6 +205,23 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
                     Spelling::Absent => cmd,
                 };
             }
+            if asked_of(listed).next().is_some() {
+                // A node that starts with a dash is after `--`: an option is never one.
+                cmd = cmd
+                    .arg(
+                        Arg::new(ASKED)
+                            .value_name("NODE")
+                            .num_args(1..)
+                            .required_unless_present(NODES_FROM),
+                    )
+                    .arg(
+                        Arg::new(NODES_FROM)
+                            .long(NODES_FROM)
+                            .value_name("FILE")
+                            .action(ArgAction::Append)
+                            .value_parser(clap::value_parser!(PathBuf)),
+                    );
+            }
             for (flag, _) in &listed.flags {
                 cmd = cmd.arg(
                     Arg::new(*flag)
@@ -202,7 +250,9 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
                     .value_parser(args::rows),
             );
             cmd = cmd.arg(Arg::new("by").long("by").value_name("COLUMN"));
-            cmd = cmd.arg(Arg::new("node-type").long("node-type").value_name("TYPE"));
+            if verb != Verb::Query {
+                cmd = cmd.arg(Arg::new("node-type").long("node-type").value_name("TYPE"));
+            }
             if verb == Verb::Run {
                 cmd = cmd.arg(
                     Arg::new("dry-run")
@@ -210,10 +260,11 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
                         .action(ArgAction::SetTrue),
                 );
             }
-            let cmd = <args::Threads as clap::Args>::augment_args(cmd);
+            let threads = <args::Threads as clap::Args>::augment_args;
             match verb {
-                Verb::Run => <args::Common as clap::Args>::augment_args(cmd),
-                Verb::Explain => <args::Planned as clap::Args>::augment_args(cmd),
+                Verb::Run => <args::Common as clap::Args>::augment_args(threads(cmd)),
+                Verb::Explain => <args::Planned as clap::Args>::augment_args(threads(cmd)),
+                Verb::Query => <args::Queried as clap::Args>::augment_args(cmd),
             }
         })
         .collect()
@@ -226,9 +277,17 @@ fn keeps(listed: &Listed) -> bool {
     entries.flat_map(|l| l.kept).any(|kept| kept)
 }
 
+/// The parameters of `listed` that are nodes or sets of them ([`Spelling::Asked`]).
+fn asked_of(listed: &Listed) -> impl Iterator<Item = &'static Param> {
+    let mut all = params(listed);
+    all.retain(|p| spelling(listed, p) == Spelling::Asked);
+    all.into_iter()
+}
+
 /// The option of `p`, whose value is named `name`.
 fn value(p: &Param, name: String) -> Arg {
     let arg = Arg::new(p.name).long(dashed(p.name)).value_name(name);
+    let arg = arg.required(p.default.is_none());
     match p.ty {
         Type::Count => arg.value_parser(args::count),
         Type::Int => arg.value_parser(args::int),
@@ -252,6 +311,8 @@ pub(crate) enum Weight {
 /// What was asked of an operation.
 #[derive(Clone, Debug)]
 pub(crate) struct ParsedCall {
+    /// The command that asks.
+    pub(crate) verb: Verb,
     /// Its name.
     pub(crate) name: &'static str,
     /// The values given, by parameter, each of its type; flags that select an entry
@@ -267,6 +328,31 @@ pub(crate) struct ParsedCall {
     pub(crate) flags: Vec<(&'static str, bool)>,
     /// What it does with a kept result.
     pub(crate) keep: Keep,
+}
+
+impl ParsedCall {
+    /// The parameter that has several nodes typed for it, and those.
+    pub(crate) fn several(&self) -> Option<(&'static str, Vec<&str>)> {
+        let (name, _) = self.nodes.first()?;
+        let of: Vec<&str> = (self.nodes.iter())
+            .filter(|(of, _)| of == name)
+            .map(|(_, text)| text.as_str())
+            .collect();
+        (of.len() > 1).then_some((*name, of))
+    }
+
+    /// Whether a query asks about several nodes, or about those of a file.
+    pub(crate) fn asks_many(&self) -> bool {
+        self.verb == Verb::Query && (self.several().is_some() || !self.files.is_empty())
+    }
+
+    /// What the nodes of its files are for.
+    pub(crate) fn nodes_are(&self) -> As {
+        match self.verb {
+            Verb::Run | Verb::Explain => As::Set,
+            Verb::Query => As::Asked,
+        }
+    }
 }
 
 /// How the nodes of a graph are named: whether the identifiers of each type are integers, with
@@ -336,10 +422,20 @@ impl Names {
     }
 }
 
-/// What `matches`, the matches of the subcommand `name` of `listing`, ask.
-pub(crate) fn asked(listing: &[Listed], name: &str, matches: &ArgMatches) -> Option<ParsedCall> {
-    let listed = listing.iter().find(|l| l.entry.name == name)?;
+/// What `matches`, the matches of the subcommand `name` of `verb`, one of `listing`, ask.
+///
+/// # Errors
+///
+/// More nodes than the operation has a place for, or fewer.
+pub(crate) fn asked(
+    listing: &[Listed],
+    (verb, name): (Verb, &str),
+    matches: &ArgMatches,
+) -> Result<ParsedCall, clap::Error> {
+    let listed = (listing.iter()).find(|l| dashed(l.entry.name) == name);
+    let listed = listed.ok_or_else(|| clap::Error::new(ErrorKind::MissingSubcommand))?;
     let mut asked = ParsedCall {
+        verb,
         name: listed.entry.name,
         given: Vec::new(),
         nodes: Vec::new(),
@@ -396,7 +492,29 @@ pub(crate) fn asked(listing: &[Listed], name: &str, matches: &ArgMatches) -> Opt
                 let file = matches.get_one::<PathBuf>(p.name);
                 asked.files.extend(file.map(|f| (p.name, f.clone())));
             }
-            Spelling::Absent => {}
+            Spelling::Asked | Spelling::Absent => {}
+        }
+    }
+    let about: Vec<_> = asked_of(listed).collect();
+    if !about.is_empty() {
+        let typed = matches.get_many::<String>(ASKED).unwrap_or_default();
+        let files = matches.get_many::<PathBuf>(NODES_FROM).unwrap_or_default();
+        let (typed, files) = (typed.cloned(), files.cloned());
+        let wrong = |what: &str| Err(clap::Error::raw(ErrorKind::WrongNumberOfValues, what));
+        match (about.as_slice(), typed.len(), files.len()) {
+            ([all], _, 0) => asked.nodes.extend(typed.map(|node| (all.name, node))),
+            ([all], 0, 1) => asked.files.extend(files.map(|file| (all.name, file))),
+            ([_], ..) => return wrong("the nodes are either typed or in one --nodes-from FILE"),
+            (places, nodes, sets) if nodes + sets == places.len() => {
+                let mut places = places.iter().map(|p| p.name);
+                asked.nodes.extend(places.by_ref().take(nodes).zip(typed));
+                asked.files.extend(places.zip(files));
+            }
+            _ => {
+                return wrong(
+                    "this takes two nodes, or --nodes-from FILE in the place of one or of both",
+                );
+            }
         }
     }
     for (flag, _) in &listed.flags {
@@ -406,7 +524,7 @@ pub(crate) fn asked(listing: &[Listed], name: &str, matches: &ArgMatches) -> Opt
         }
         asked.flags.push((flag, on));
     }
-    Some(asked)
+    Ok(asked)
 }
 
 /// The options of `asked` as words of a command, each value after `=`, so that one that
@@ -431,7 +549,11 @@ pub(crate) fn options(asked: &ParsedCall) -> Vec<String> {
         });
     }
     for (name, file) in &asked.files {
-        words.push(format!("--{}={}", dashed(name), file.display()));
+        let option = match asked.verb {
+            Verb::Query => NODES_FROM.to_owned(),
+            Verb::Run | Verb::Explain => dashed(name),
+        };
+        words.push(format!("--{option}={}", file.display()));
     }
     match &asked.weight {
         Some((_, Weight::Column(column))) => words.push(format!("--weight={column}")),
@@ -492,25 +614,38 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         Verb::Explain => {
             "Show how a whole-graph algorithm would run, and run nothing.\n".to_owned()
         }
+        Verb::Query => {
+            let text = "Answer at once about particular nodes, from their lists alone. Nothing is \
+                        kept in GRAPH.";
+            format!("{}\n", wrap("", 0, text, WIDTH))
+        }
     };
     text.push_str(&format!(
         "\nUsage\n  everygraph {} NAME GRAPH{} [OPTIONS]\n\nNames\n",
         verb.word(),
-        if node { " [NODE]" } else { "" }
+        match verb {
+            Verb::Query => " NODE...",
+            _ if node => " [NODE]",
+            _ => "",
+        }
     ));
     for listed in listing {
-        let mut name = listed.entry.name.to_owned();
+        let mut name = dashed(listed.entry.name);
         for p in params(listed) {
-            if spelling(listed, p) == Spelling::Node {
-                name.push_str(" NODE");
+            match spelling(listed, p) {
+                Spelling::Node | Spelling::Asked => name.push_str(" NODE"),
+                _ => {}
             }
+        }
+        if asked_of(listed).count() == 1 {
+            name.push_str("...");
         }
         text.push_str(&line(&name, listed.entry.doc));
     }
     text.push_str("\nOptions\n");
     let mut common = Vec::new();
-    if verb == Verb::Run {
-        common.extend([
+    match verb {
+        Verb::Run => common.extend([
             (
                 "--top N",
                 "the first N rows, ranked: the highest scores, the nearest nodes, or the \
@@ -532,9 +667,8 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
                  .csv or .json",
             ),
             ("--overwrite", "replace FILE if it is in the way"),
-        ]);
-    } else {
-        common.extend([
+        ]),
+        Verb::Explain => common.extend([
             ("--top N", "the plan of run with --top N"),
             ("--by COLUMN", "the plan of run with --by COLUMN"),
             ("--node-type TYPE", "the plan of run with --node-type TYPE"),
@@ -542,25 +676,40 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
                 "--out FILE",
                 "the plan of run with --out FILE; nothing is written",
             ),
-        ]);
+        ]),
+        Verb::Query => common.extend([
+            (
+                "--top N",
+                "the first N rows (default: 10 on a terminal, all in a pipe): the pairs with the \
+                 highest weight, or with the most edges; the nearest nodes",
+            ),
+            (
+                "--by COLUMN",
+                "rank the rows by this column of the result, the highest first",
+            ),
+            (
+                "--out FILE",
+                "write every row to FILE: .parquet, .arrow, .csv or .json",
+            ),
+            ("--overwrite", "replace FILE if it is in the way"),
+        ]),
     }
-    common.extend([
-        ("--memory SIZE", "the memory budget, for example 8GB"),
-        ("--threads N", "the most threads to use"),
-    ]);
+    common.push(("--memory SIZE", "the memory budget, for example 8GB"));
+    if verb != Verb::Query {
+        common.push(("--threads N", "the most threads to use"));
+    }
+    common.push(match verb {
+        Verb::Explain => ("--json", "print the plan document, with nothing around it"),
+        Verb::Run | Verb::Query => (
+            "--json",
+            "print the result document, with nothing around it",
+        ),
+    });
     if verb == Verb::Run {
-        common.extend([
-            (
-                "--json",
-                "print the result document, with nothing around it",
-            ),
-            (
-                "--progress plain",
-                "progress as one line per finished phase, never redrawn",
-            ),
-        ]);
-    } else {
-        common.push(("--json", "print the plan document, with nothing around it"));
+        common.push((
+            "--progress plain",
+            "progress as one line per finished phase, never redrawn",
+        ));
     }
     common.push(("-h, --help", "this text"));
     for (option, doc) in common {
@@ -615,7 +764,12 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
                     options.push_str(&line("--weight NAME", &doc));
                     options.push_str(&line("--no-weight", without));
                 }
-                Spelling::Node | Spelling::Absent => {}
+                Spelling::Asked if !options.contains(NODES_FROM) => {
+                    let doc = "nodes from FILE in the place of NODE, or - for the standard input: one \
+                               identifier on each line, or a CSV or TSV table with a column node";
+                    options.push_str(&line(&format!("--{NODES_FROM} FILE"), doc));
+                }
+                Spelling::Asked | Spelling::Node | Spelling::Absent => {}
             }
         }
         for (flag, flagged) in &listed.flags {
@@ -632,7 +786,8 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
             ));
         }
         if !options.is_empty() {
-            text.push_str(&format!("\nOptions of {}\n{options}", listed.entry.name));
+            let name = dashed(listed.entry.name);
+            text.push_str(&format!("\nOptions of {name}\n{options}"));
         }
         if !listed.words.is_empty() {
             text.push_str(&format!("\nIn the columns of {}\n", listed.entry.name));
@@ -641,7 +796,11 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
             }
         }
     }
-    text.push_str("\nShort forms: -o for --out, -m for --memory, -t for --threads.\n");
+    text.push_str("\nShort forms: -o for --out, -m for --memory");
+    text.push_str(match verb {
+        Verb::Query => ".\n",
+        Verb::Run | Verb::Explain => ", -t for --threads.\n",
+    });
     text.push_str(EXIT_STATUSES);
     text
 }
@@ -660,8 +819,9 @@ fn line(what: &str, doc: &str) -> String {
 /// The JSON usage (`everygraph --json-usage`): every operation as
 /// `everygraph_engine::Listed::to_json` gives it, each parameter and flag with how the
 /// command line spells it: `option` (`--max-iter`), with `off` for the opposite of a
-/// flag on by default, or `argument` (`NODE`) for a node that every call gives, or
-/// neither when it is not on the command line yet.
+/// flag on by default, or `argument` (`NODE`) for a node that every call gives, or both where
+/// a file of nodes takes its place, or neither when it is not on the command line yet; and
+/// `command`, the words that ask for it.
 pub(crate) fn usage(listing: &[Listed]) -> Json {
     let operations: Vec<Json> = listing
         .iter()
@@ -672,6 +832,10 @@ pub(crate) fn usage(listing: &[Listed]) -> Json {
                 match spelling(listed, p) {
                     Spelling::Node => {
                         form.insert("argument".into(), json!("NODE"));
+                    }
+                    Spelling::Asked => {
+                        form.insert("argument".into(), json!("NODE"));
+                        form.insert("option".into(), json!(format!("--{NODES_FROM}")));
                     }
                     Spelling::Value(_) | Spelling::File => {
                         form.insert("option".into(), json!(format!("--{}", dashed(p.name))));
@@ -690,13 +854,18 @@ pub(crate) fn usage(listing: &[Listed]) -> Json {
                 }
             };
             spell(&mut doc, listed, &spelled);
+            let verb = match listed.entry.is_query() {
+                true => Verb::Query,
+                false => Verb::Run,
+            };
+            doc["command"] = json!(format!("{} {}", verb.word(), dashed(listed.entry.name)));
             doc
         })
         .collect();
     json!({
         "schema": 1,
         "version": env!("CARGO_PKG_VERSION"),
-        "commands": ["run", "explain"],
+        "commands": ["run", "explain", "query"],
         "operations": operations,
     })
 }
@@ -796,21 +965,21 @@ mod tests {
             ])
         );
         assert_eq!(op["params"][3]["off"], "--fast");
-        for verb in [Verb::Run, Verb::Explain] {
+        for at in [Verb::Run, Verb::Explain] {
             let cli = clap::Command::new("everygraph")
-                .subcommand(clap::Command::new("verb").subcommands(subcommands(&listing, verb)));
+                .subcommand(clap::Command::new("verb").subcommands(subcommands(&listing, at)));
             let line = ["everygraph", "verb", "toy", "g.eg", "x", "--size", "7"];
             let matches = cli.clone().try_get_matches_from(line).unwrap();
             let (_, verb) = matches.subcommand().unwrap();
             let (name, sub) = verb.subcommand().unwrap();
-            let got = asked(&listing, name, sub).unwrap();
+            let got = asked(&listing, (at, name), sub).unwrap();
             assert_eq!(got.nodes, [("from", "x".to_owned())]);
             assert_eq!(got.given, [("size", Value::Count(7))]);
             let line = ["everygraph", "verb", "toy", "g.eg", "x", "--fast", "--loud"];
             let matches = cli.try_get_matches_from(line).unwrap();
             let (_, verb) = matches.subcommand().unwrap();
             let (name, sub) = verb.subcommand().unwrap();
-            let got = asked(&listing, name, sub).unwrap();
+            let got = asked(&listing, (at, name), sub).unwrap();
             assert_eq!(
                 got.given,
                 [

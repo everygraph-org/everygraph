@@ -24,8 +24,8 @@
 //! - **Scans read ahead.** When a task needs a record outside the window, one read fills
 //!   the window from that record, up to the window's size or the task's end. The bytes
 //!   the window already holds from there on are moved, not read again, unless the
-//!   window grows (it starts small and doubles). So a scan reads about the data part
-//!   once: at most 1.05 times it at the smallest window, counted at the source in
+//!   window grows (it starts small and doubles). So a scan reads the data part once, and
+//!   again a page for each task and a few for each reader, counted at the source in
 //!   `tests/all/stream.rs`.
 //! - **Only active lists.** In a block where fewer than half the nodes pass the filter,
 //!   only the records of the nodes that pass are read, merged where they are less than

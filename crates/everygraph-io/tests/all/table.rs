@@ -45,6 +45,7 @@ fn write(format: Format) -> Scratch {
         File::create(&path).unwrap(),
         format,
         &COLUMNS,
+        &[],
         &Memory::unlimited(),
     )
     .unwrap();
@@ -177,7 +178,7 @@ fn a_failed_write_reaches_the_caller_with_the_system_s_error() {
             TableError::Io(e) => e,
             TableError::Memory(e) => panic!("{format:?}: {e}"),
         };
-        let error = TableWriter::create(read_only, format, &COLUMNS, &Memory::unlimited())
+        let error = TableWriter::create(read_only, format, &COLUMNS, &[], &Memory::unlimited())
             .map_err(io)
             .and_then(|mut table| {
                 table
@@ -214,7 +215,7 @@ fn a_batch_the_budget_cannot_hold_is_refused_before_it_is_written() {
         let path = dir.join("t");
         let small = Memory::from(Arc::new(Budget::new(1 << 19)));
         let file = File::create(&path).unwrap();
-        match TableWriter::create(file, format, &[("x", Type::F64(false))], &small) {
+        match TableWriter::create(file, format, &[("x", Type::F64(false))], &[], &small) {
             Err(TableError::Memory(refused)) => assert_eq!(refused.purpose, "a table's file"),
             other => panic!("{format:?}: {other:?}"),
         }
@@ -224,6 +225,7 @@ fn a_batch_the_budget_cannot_hold_is_refused_before_it_is_written() {
             File::create(&path).unwrap(),
             format,
             &[("x", Type::F64(false))],
+            &[],
             &memory,
         )
         .unwrap();
@@ -279,7 +281,7 @@ fn a_table_holds_no_more_than_its_bound() {
         let budget = Arc::new(Budget::new(u64::MAX));
         let memory = Memory::from(Arc::clone(&budget));
         let file = File::create(&path).unwrap();
-        let mut table = TableWriter::create(file, format, &COLUMNS, &memory).unwrap();
+        let mut table = TableWriter::create(file, format, &COLUMNS, &[], &memory).unwrap();
         for start in (0..rows).step_by(batch as usize) {
             let range = start..rows.min(start + batch);
             let text: Vec<Option<String>> = range
@@ -331,7 +333,7 @@ fn the_room_of_a_table_holds_its_file() {
             let names = columns.map(|(name, ty, _)| (name, ty));
             let file = File::create(&path).unwrap();
             let mut table =
-                TableWriter::create(file, format, &names, &Memory::unlimited()).unwrap();
+                TableWriter::create(file, format, &names, &[], &Memory::unlimited()).unwrap();
             for start in (0..rows).step_by(batch as usize) {
                 let range = start..rows.min(start + batch);
                 let text: Vec<_> = range

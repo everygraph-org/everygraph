@@ -28,7 +28,11 @@ at the end (#100).
 
 - **A stacked pull request** runs its whole gate only after the lower one is merged.
 - **Only the features of the trial version** are built now: #839, #1022, #1025, #837, #298, #1027, #840, #722,
-  #455 and #450, with #1226 (the memory plan of a build). Nothing else is added to it.
+  #455 and #450, with #1226 (the memory of a build) and #1216 (the layout of a text). Nothing else is added to it.
+- **Nothing provisional** (the owner's word, `CLAUDE.md` § 4): what a pull request adds or changes has its final
+  form and no known defect or weakness when it enters.
+- **The estimate given to the owner:** the features in `dev` on 5 or 6 January, then the whole reading. Say it to
+  the monitor session when something moves it by more than half a day.
 - **Then development stops for one whole reading** (#1227, the owner's word of 30 December): all the code of the
   product and all its tests, by readers who did not write them, written again where one would write it otherwise
   today. Then the pre-release (#1045). #434, with #60, #472, #448, #53 and #54, and the rest of the viewer
@@ -47,37 +51,39 @@ at the end (#100).
     (#1219). In review: #1229, six small boxes of #1022 on rare Parquet files, and the build that was refused in the
     middle at a budget that its plan admitted. Then the disk (#1022), built and tried on the branch
     `298-every-plan-counts-the-memory-its` on top of #1229. Then the open boxes of #298.
-  - *The memory plan of a build* (#1226): somebody studies whether each stage can declare once what it holds, for the
-    plan and for the run (branch `1226-one-declaration`). Step A, the plan keeps the stages apart and a ledger in the
-    tests finds a missing one, comes after the disk; step B, the run reserves through the declaration, goes with #1227.
-  - *Text and identifiers* is done: #984 is closed (#1210). A rare form that is still wrong is a box of #1216.
+  - *The memory of a build, declared once* (#1226, ADR 0047 in #1234): a stage is a table of terms, the plan sums them
+    and the run can reserve only through one. The author writes the record again in this one form, for every stage; a
+    reviewer tries the prototype. The first pull request comes straight after the disk, before #839 and #1025.
+  - *The layout of a text in one form* (#1216): the design is approved, and the code begins in new files
+    (`text/layout/`). It joins the old files when #1229 and the disk are in. The columns of #839 come on top of it,
+    and the stage of the readers of #1226 comes last.
   - *Results and options* is done (#1024, #1178).
   - *The trial on three systems*: the default budget is in (#852). The first part of #450 is #1232 (licences in the
-    wheels, the tests of Python on Windows and macOS), a draft that waits for its run on GitHub; the trial by
-    profiles is last.
+    wheels, the tests of Python on Windows and macOS), a draft: on Windows the path of a graph is shown with
+    `\\?\`, and the repair needs `everygraph-ingest`; the trial by profiles is last.
   - *The previews* of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
   - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both come after
     #1022 on `everygraph-ingest`.
 - **#722**, the map from the command line: its plan is approved. The new files (the four steps of a map, the server on
-  127.0.0.1, the page inside the program) are written now on the local branch `722-new-files`; the shared files wait
-  for #1214, #1224 and #1229, and the checksum of the header for #1230.
+  127.0.0.1 with a secret in its address, the page inside the program) are on the local branch `722-new-files`; the
+  shared files wait for #1229, and the map file for #1230.
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
   after #839 (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until then a
   trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
   box of #100: the branch `measure-blocks` and `scratch/blocks-data` stay for it.
-- **The map:** the layers and the names of a map are in (#1212). In review: #1230, the index of the names (#70, format
-  0.4 of the map file). #1224 and #1230 both change the digests of `a_map_holds_the_same_on_each_platform`: the
-  second to enter sets them again. #1209 (paths, rings and grids that cross themselves) comes after #455.
-- **#840** (#1214): `everygraph query` with five questions, and the same from Python, is approved and waits for its run
-  on GitHub. Its boxes of times need a free host and the files of `data/` built again.
+- **The map:** the layers and the names of a map are in (#1212). #1230, the index of the names (#70, format 0.4 of the
+  map file), is in its fix round. Then one pull request finishes the file: `regions.partner` leaves it, the checksum
+  of the header, and what #459 and #966 hold on `everygraph-map`. #1224 and #1230 both change the digests of
+  `a_map_holds_the_same_on_each_platform`: the second to enter sets them again. #1209 comes after #455.
+- **#840:** `everygraph query` with five questions, and the same from Python, is in (#1214). Its author finishes it in a
+  small pull request (how many rows leave and in which order, on each surface). Its boxes of times need a free host
+  and the files of `data/` built again.
 - **The viewer:** the search by the names of groups, the colours and the figure are in (#1217). Next, on the index of
   #70: a node is found by its identifier. Then only bugs and what #722 needs.
 - **#455:** three iterations by default and no result below single nodes or below one community are in (#1208). In
-  review: #1224 (worktree `wt-455-quality`), the same rule for a graph of several parts, `--quality low|normal|high` in
-  place of `--iterations`, the quality beside the other tools and the order of the visits. It enters before #1229 if
-  both are ready.
-- **Red on `dev`:** #1215 (a limit on the bytes read, too tight for 4 threads) closes with #1214. The mutants of the
-  last diff are not run again yet (#621).
+  its last round, approved: #1224 (worktree `wt-455-quality`), the same rule for a graph of several parts, `--quality low|normal|high` in
+  place of `--iterations`, the quality beside the other tools and the order of the visits. It enters before #1229.
+- **Red on `dev`:** nothing known. The mutants of the last diff are in the queue (#621).
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.

@@ -5,6 +5,7 @@
 
 mod hints;
 mod loops;
+mod queries;
 mod run;
 #[path = "../schema/mod.rs"]
 mod schema;

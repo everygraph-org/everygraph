@@ -12,6 +12,7 @@
 //! (`docs/spec/eg-container.md` § 7).
 
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use everygraph_core::par::{self, ThreadsError};
 use everygraph_core::{
@@ -19,8 +20,8 @@ use everygraph_core::{
     SEGMENT_ALIGN, widen,
 };
 use everygraph_format::adjacency::{
-    AdjacencyEvents, AdjacencyIndex, AdjacencyStats, DegreeProfile, InLists, ListCounts,
-    MAX_SECTION_BYTES, STATS_HEAP_BYTES,
+    AdjacencyEvents, AdjacencyIndex, AdjacencyStats, DegreeProfile, EventPlaces, InLists,
+    ListCounts, MAX_SECTION_BYTES, STATS_HEAP_BYTES,
 };
 use everygraph_format::container::{self, Container, ContainerError, Entry, Kind, Section};
 use everygraph_format::verify::{self, Depth};
@@ -40,6 +41,8 @@ const IN: [&str; 4] = [IN_INDEX, IN_DATA, IN_EVENTS, IN_STATS];
 const STATISTICS: &str = "adjacency statistics";
 /// What the events of an adjacency are held as.
 const EVENTS: &str = "adjacency events";
+/// What their places are held as.
+pub const PLACES: &str = "places of events";
 
 /// What opening a graph file takes in the ledger, piece by piece in the order that they are
 /// opened: counted from the table of contents, the record of the graph and the heads of its
@@ -142,6 +145,14 @@ impl Opening {
         })
     }
 
+    /// With the places of the events of each adjacency of `file` that has some
+    /// ([`places_bytes`]), which a graph opened for calls keeps for its queries.
+    #[must_use]
+    pub fn places<S: ByteSource>(self, file: &Container<S>) -> Self {
+        let held = places_bytes(file);
+        self.with(PLACES, held, held)
+    }
+
     /// With the check of the identifiers of `file` on one thread ([`Dictionary::verify`]),
     /// which are open for it alone.
     #[must_use]
@@ -165,6 +176,17 @@ fn adjacencies<S: ByteSource>(file: &Container<S>) -> impl Iterator<Item = [&'st
     [OUT, IN]
         .into_iter()
         .filter(|[index, ..]| file.get(index).is_some())
+}
+
+/// The most bytes that the places of the events of the adjacencies of `file` hold
+/// ([`EventPlaces`]), from the lengths of their sections: 0 when no pair repeats.
+pub fn places_bytes<S: ByteSource>(file: &Container<S>) -> u64 {
+    let of = |[_, _, events, _]: [&str; 4]| match file.get(events) {
+        // An entry takes a bit or more.
+        Some(entry) => EventPlaces::bytes(entry.len.saturating_mul(8)),
+        None => 0,
+    };
+    adjacencies(file).map(of).fold(0, u64::saturating_add)
 }
 
 /// What the events of a section of `len` bytes hold once they are decoded: their words and
@@ -595,6 +617,42 @@ impl<S: ByteSource + Sync> Graph<S> {
         self.events_of(&self.out, memory)
     }
 
+    /// The events of the out-adjacency, or with `inn` of the in-adjacency, for a reader of a
+    /// few entries: read where they are, by their `places`, which the first call finds by one
+    /// pass over them, while the others wait, and which hold what [`places_bytes`] counts. `None` as
+    /// [`events`](Self::events) and [`in_events`](Self::in_events).
+    ///
+    /// # Errors
+    ///
+    /// [`OpenError::Corrupt`] as [`events`](Self::events), and for events without a place for
+    /// each entry.
+    pub fn few_events(
+        &self,
+        inn: bool,
+        places: &Mutex<Option<Arc<EventPlaces>>>,
+    ) -> Result<Option<AdjacencyEvents<'_>>, OpenError> {
+        let lists = if inn {
+            self.inn.as_ref()
+        } else {
+            Some(&self.out)
+        };
+        let Some(lists) = lists else {
+            return Ok(None);
+        };
+        let Some((events, _)) = self.parsed_events(lists)? else {
+            return Ok(None);
+        };
+        let mut places = places.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = match &*places {
+            Some(found) => Arc::clone(found),
+            None => {
+                let found = EventPlaces::of(&events).map_err(|e| corrupt(lists.names[2], e))?;
+                Arc::clone(places.insert(Arc::new(found)))
+            }
+        };
+        Ok(Some(events.with_places(found)))
+    }
+
     /// The index of the in-adjacency of a directed graph (ADR 0006); `None` when the
     /// file does not hold one: an undirected graph, or one built without it.
     #[must_use]
@@ -645,6 +703,20 @@ impl<S: ByteSource + Sync> Graph<S> {
         lists: &'a Lists,
         memory: &Memory,
     ) -> Result<Option<(AdjacencyEvents<'a>, Reservation)>, OpenError> {
+        let Some((events, len)) = self.parsed_events(lists)? else {
+            return Ok(None);
+        };
+        let held = memory
+            .reserve(EVENTS, MemoryKind::Anonymous, events_bytes(len))
+            .map_err(OpenError::Budget)?;
+        Ok(Some((events, held)))
+    }
+
+    /// The events of `lists`, of which only the header is read, and the bytes of their section.
+    fn parsed_events<'a>(
+        &'a self,
+        lists: &'a Lists,
+    ) -> Result<Option<(AdjacencyEvents<'a>, u64)>, OpenError> {
         if !lists.index.has_events() {
             return Ok(None);
         }
@@ -655,11 +727,8 @@ impl<S: ByteSource + Sync> Graph<S> {
             .ok_or_else(|| corrupt(name, "missing, though the index announces it"))?;
         let bytes = section.in_memory()?;
         let bytes = bytes.ok_or_else(|| corrupt(name, "not held in memory"))?;
-        let held = memory
-            .reserve(EVENTS, MemoryKind::Anonymous, events_bytes(section.len()))
-            .map_err(OpenError::Budget)?;
         let events = AdjacencyEvents::parse(bytes, &lists.index).map_err(|e| corrupt(name, e))?;
-        Ok(Some((events, held)))
+        Ok(Some((events, section.len())))
     }
 
     /// The types of node, from the headers of the identifier dictionary alone, held under

@@ -15,12 +15,12 @@
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_community::{Objective, Options};
+use everygraph_community::{Objective, Options, Quality};
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource, par};
 use everygraph_determinism::{
     Config, Directed, Lists, Stored, THREADS, calls, communities, communities_hash, corpus,
@@ -176,7 +176,7 @@ fn the_grid_runs_every_deterministic_operation() {
 /// grid; below [`full`], a third of the pairs of graph and variant.
 fn leiden_on(part: Part) {
     let one = Options {
-        iterations: NonZeroU32::MIN,
+        quality: Quality::Low,
         seed: 7,
         ..Options::default()
     };
