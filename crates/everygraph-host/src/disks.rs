@@ -24,7 +24,7 @@ pub struct Disks<'a> {
 
 impl Disks<'_> {
     /// Checks the disks before the work of the job `spec`, whose files take `room`: the refusal
-    /// where even the least does not fit, a warning where the most does not. What a run of the
+    /// where even the least does not fit, a warning where what is likely does not. What a run of the
     /// same job left there is room for its files. Where the system does not say what is free,
     /// nothing is said. `asked` is the call in Python, which the ways of the refusal write again.
     ///
@@ -42,11 +42,7 @@ impl Disks<'_> {
             return Err(Box::new(short.refusal(INGEST, Some((asked, "out")))));
         }
         let next = "It counts again once its input is read, and stops there if it does not fit.";
-        let (files, known) = match room.most {
-            Some(most) => (most, Known::UpTo),
-            None => (room.likely, Known::About),
-        };
-        let may_be_short = self.short(files, left, known);
+        let may_be_short = self.short(room.likely, left, Known::About);
         Ok((may_be_short.iter())
             .map(|short| short.warning(INGEST, next))
             .collect())

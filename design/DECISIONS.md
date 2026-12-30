@@ -511,7 +511,8 @@ The words are in `docs/ux-contract.md` § 3, P-3 and P-5.
   check whether the directory exists. Standard output keeps its status 1: the command did not
   choose that file.
 - **An ingest checks its disks before it reads, and again once it has counted.** The low end
-  refuses, the high end warns: for text identifiers the high end is far above the truth. More memory
+  refuses, and what is likely warns. Not the high end: for text identifiers it is far above the
+  truth, and a warning that comes with every table of names is soon not read. More memory
   is not among the ways, though it can take away the scratch of the lists: the plain copy and the
   identifiers are written with any budget. When an ingest stops at the second check, the way is the
   room that is missing, and not another directory, which has none of the work that is kept.

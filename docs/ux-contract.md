@@ -217,14 +217,16 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
 
   Of the output of `run` and of `Table.write`, whose rows are counted, the upper estimate has to
   fit. What `ingest`, `export` and `compact` write is known only as a range before the work, so
-  they refuse when its low end does not fit (`compact`, the bytes of the sections that it copies),
-  and warn when the high one does not (`low-disk`, § 6.2).
+  they refuse when its low end does not fit (`compact`, the bytes of the sections that it copies).
+  An ingest warns when its likely size does not, and an `export` when its high end does not
+  (`low-disk`, § 6.2).
 
   An ingest writes scratch and a graph file, and compares each with its own disk. On one disk it
   compares the most that the two have at once, which is less than their sum: scratch is given back
   while the graph grows. It checks three times:
-  - before it reads its input, in a dry run too, by the sample. A compressed input that was not read
-    has no high end: the warning is then for its likely size, and says `about`;
+  - before it reads its input, in a dry run too, by the sample. The warning is for its likely size:
+    its high end can be many times what it writes, and is in the plan document alone. A compressed
+    input that was not read has none;
   - once the plain copy of a compressed input is written, by a sample of the copy;
   - at its cut (P-22), where it has counted its rows and its identifiers, for what it still writes.
     The figure of the scratch is then exact, but for the blocks that its files do not fill and the
@@ -3563,7 +3565,7 @@ Nothing was written.
 | Code in the `warning` event | When | Where |
 |---|---|---|
 | `read-only` | A result cannot be kept in the graph file, for its disk or because it cannot be written: said before the work when the plan knows it (P-5), else after it. The result is returned, and computed again next time. In Python it is a `RuntimeWarning`. | both |
-| `low-disk` | An output, or the scratch of an ingest, may take more than its disk has free: `rows.csv takes up to 12 GB, and 8.0 GB are free on its disk.` The work starts, and stops if the disk fills (P-5). An ingest says: `It counts again once its input is read, and stops there if it does not fit.` | the command line's `export`; an ingest on both |
+| `low-disk` | An output, or the scratch of an ingest, may take more than its disk has free: `rows.csv takes up to 12 GB, and 8.0 GB are free on its disk.` The work starts, and stops if the disk fills (P-5). An ingest says what is likely, `ingest writes about 9.2 GB of scratch in /tmp, and 8.0 GB are free there.`, and then: `It counts again once its input is read, and stops there if it does not fit.` | the command line's `export`; an ingest on both |
 | `old-scratch` | Another stopped run left scratch in the same place (R-10). | the command line's `ingest` |
 | `slow-gzip`: `planned #1112` | A gzip input is read on one core of several. | — |
 | `read-again` | The edges do not fit in the memory that is free beside a run on the memory map, so it reads the file again and again (P-23). Said before the work, or at a count that makes it so. | both |

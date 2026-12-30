@@ -477,11 +477,11 @@ fn a_disk_that_fills_under_the_scratch_of_an_ingest_is_a_refusal() {
 const BLOCKS: u64 = 8 * 4096;
 
 /// An ingest compares its scratch with the free bytes of its disk before it reads, in a dry run
-/// too: the least that it writes refuses, the most only warns. At its cut it compares what it still
-/// writes, and keeps what it finished. The same command goes on once there is the room that is
-/// asked for, with less than the first run needed: what the stopped run left counts as room. The
+/// too: the least that it writes refuses, and what is likely only warns. At its cut it compares what
+/// it still writes, and keeps what it finished. The same command goes on once there is the room that
+/// is asked for, with less than the first run needed: what the stopped run left counts as room. The
 /// source of truth is the disk, which has at each run the bytes that the refusal before it named.
-/// It fails when the high end refuses, when the cut has no check, or when the files that are there
+/// It fails when what is likely refuses, when the cut has no check, or when the files that are there
 /// are counted again.
 #[cfg(target_os = "linux")]
 #[test]
@@ -525,7 +525,7 @@ fn an_ingest_checks_its_scratch_before_it_reads_and_at_its_cut() {
     );
 
     leave(disk, blocks(&first["needs_bytes"]));
-    let may_not_fit = "warning: ingest writes up to ";
+    let may_not_fit = "warning: ingest writes about ";
     let (status, plan, said) = json(&home, &dry_run, "plan");
     assert_eq!((status, &plan["fits"]), (Some(0), &true.into()));
     assert!(said.starts_with(may_not_fit), "{said}");
@@ -565,11 +565,12 @@ fn an_ingest_checks_its_scratch_before_it_reads_and_at_its_cut() {
 }
 
 /// The graph file of an ingest is compared with the free bytes of its own disk, at the cut too, and
-/// with its scratch on the same disk the two together: each alone would fit there. A graph that the
-/// disk does not take in the end, though its least did, is a refusal, and no error to report. The
-/// source of truth is the disk, as above. It fails when the two files are compared one by one, when
-/// the scratch of another disk counts, or when a write of the graph file that fails is told as an
-/// error of the build.
+/// with its scratch on the same disk the two together: each alone would fit there. It warns of what
+/// is likely, never of the most, which can be many times what it writes. A graph that the disk does
+/// not take in the end, though its least did, is a refusal, and no error to report. The source of
+/// truth is the disk, as above. It fails when the two files are compared one by one, when the
+/// scratch of another disk counts, when the most warns, or when a write of the graph file that fails
+/// is told as an error of the build.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_ingest_checks_its_graph_file_alone_and_with_its_scratch() {
@@ -625,8 +626,27 @@ fn an_ingest_checks_its_graph_file_alone_and_with_its_scratch() {
     ] {
         assert!(said.contains(way), "{said}");
     }
-    // With the graph elsewhere the same room is enough.
-    assert_eq!(ingest(&home.join("g.eg"), disk, "file").0, Some(0));
+    // With the graph elsewhere the same room is enough, though less than what is likely, which is
+    // told. With that much nothing is said of the most, which is more than there is.
+    let elsewhere = home.join("g.eg");
+    let mut dry_run = call(&elsewhere, disk);
+    dry_run.push("--dry-run".to_owned());
+    let dry_run: Vec<_> = dry_run.iter().map(String::as_str).collect();
+    let (_, plan, _) = json(&home, &dry_run, "plan");
+    let (status, _, said) = ingest(&elsewhere, disk, "file");
+    assert_eq!(status, Some(0), "{said}");
+    assert!(
+        said.starts_with("warning: ingest writes about ") && flat(&said).contains(" 98.3 kB "),
+        "{said}"
+    );
+    let scratch = &plan["estimate"]["scratch_bytes"];
+    let likely = blocks(&scratch["value"]);
+    assert!(likely < scratch["high"].as_u64().unwrap(), "{scratch}");
+    leave(disk, likely);
+    fs::remove_file(&elsewhere).unwrap();
+    let (status, _, said) = ingest(&elsewhere, disk, "file");
+    assert_eq!(status, Some(0), "{said}");
+    assert!(!said.contains("warning"), "{said}");
     assert!(files(disk).into_keys().eq([fill.clone()]));
 
     // With the scratch elsewhere: refused before the work, then at the cut, where the figure is
