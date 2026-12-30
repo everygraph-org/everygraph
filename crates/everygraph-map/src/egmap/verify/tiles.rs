@@ -507,3 +507,154 @@ impl Rules {
 }
 
 const _: () = assert!(UNKNOWN > LAST_QUARTER);
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use everygraph_core::Memory;
+    use everygraph_oracle::rng::SplitMix64;
+
+    use super::*;
+
+    /// What begins has a mark of its own for each kind, entity, zoom, column and row: with one mark
+    /// for two, a tile that lacks the one and has the other would pass.
+    #[test]
+    fn no_two_things_that_begin_have_one_mark() {
+        let some = [0, 1, 2, 3, 1 << 16];
+        let mut marks = BTreeSet::new();
+        for (x, y) in some.iter().flat_map(|&x| some.map(|y| (x, y))) {
+            for z in 0..=MAX_ZOOM {
+                for id in some {
+                    for what in [What::Region, What::Node] {
+                        assert!(
+                            marks.insert(mark(what, id, (z, x, y))),
+                            "{id} in {z}/{x}/{y}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The record of a node in a second tile is another one when any part of it is.
+    #[test]
+    fn each_part_of_a_node_is_in_its_hash() {
+        let node = Node {
+            id: 7,
+            region: 3,
+            x: 0.25,
+            y: 0.5,
+            r: 0.125,
+            name: 0,
+            degree: 9,
+            colour: 0,
+            zmin: 2,
+            z_on: Some(9),
+            z_below: Some(12),
+        };
+        let changes: [fn(&mut Node); 9] = [
+            |_| (),
+            |v| v.region = 4,
+            |v| v.x = 0.75,
+            |v| v.y = 0.75,
+            |v| v.r = 0.25,
+            |v| v.degree = 10,
+            |v| v.zmin = 3,
+            |v| v.z_on = Some(10),
+            |v| v.z_below = None,
+        ];
+        let prints = changes.map(|change| {
+            let mut other = node;
+            change(&mut other);
+            fingerprint(&other, "ann")
+        });
+        let prints: BTreeSet<u64> = prints
+            .into_iter()
+            .chain([fingerprint(&node, "bob")])
+            .collect();
+        assert_eq!(prints.len(), 10);
+    }
+
+    fn rules() -> Rules {
+        Rules {
+            zoom: ZoomRule {
+                region_px: 1.0,
+                open_px: 1.0,
+                node_px: 1.0,
+                label_off_px: 1.0,
+            },
+            nodes: 1,
+            nested: true,
+            closest: 0,
+        }
+    }
+
+    /// What begins at a zoom past the first has a radius of less than 1,024 pixels there: 4 tiles.
+    /// So a file cannot ask for the tiles of a disc over a deep zoom.
+    #[test]
+    fn a_disc_that_begins_too_late_is_refused() {
+        for z in 0..=MAX_ZOOM {
+            for tiles in [0.5, 3.99, 4.0, 5.0] {
+                let r = tiles / (1_u32 << z) as f32;
+                let near = rules().around("node", 1, (0.5, 0.5, r), z);
+                assert_eq!(near.is_err(), z > 0 && tiles >= 4.0, "{tiles} at {z}");
+            }
+        }
+    }
+
+    /// A region in another covers a tile when a walk through all that is in it finds one that is
+    /// drawn there and covers it.
+    #[test]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn a_region_that_covers_a_tile_is_found_at_any_depth() {
+        let (memory, mut rng) = (Memory::unlimited(), SplitMix64::new(5));
+        let mut found = [0; 2];
+        for _ in 0..2000 {
+            // Each region in the one before it or in one before that, near one tile of a zoom.
+            let z = 1 + (rng.next_u64() % 8) as u8;
+            let side = 1.0 / f64::from(1_u32 << z);
+            let at = (z, 1_u32 << (z - 1), 1_u32 << (z - 1));
+            let mut part = |of: f64| of * (rng.next_u64() % 1000) as f64 / 1000.0;
+            let mut rows = vec![Region {
+                child: 1,
+                children: 2,
+                ..Region::default()
+            }];
+            let mut r = 0.5;
+            for g in 1..=6 {
+                // The first of each pair of children is the parent of the next pair.
+                let parent = g % 2 == 1 && g < 5;
+                r *= if parent { 0.4 + part(0.6) } else { 0.9 };
+                let middle = 0.5 + side / 2.0;
+                rows.push(Region {
+                    child: g + 2,
+                    children: if parent { 2 } else { 0 },
+                    disc: (
+                        (middle + part(side / 2.0)) as f32,
+                        (middle - part(side / 2.0)) as f32,
+                        r.min(2.0 * side) as f32,
+                    ),
+                    zmin: z - 1 + part(3.0) as u8,
+                    ..Region::default()
+                });
+            }
+            let regions =
+                NodeArray::try_from_fn(&memory, "regions", rows.len(), |g| rows[g]).unwrap();
+            // By every region below `g`, with no early end.
+            let mut below = vec![0_usize];
+            let mut any = false;
+            while let Some(g) = below.pop() {
+                for c in regions[g].children() {
+                    let c = usize_of(c);
+                    let r = &regions[c];
+                    any |= r.zmin <= z && covers(r.disc, at.0, at.1, at.2);
+                    below.push(c);
+                }
+            }
+            assert_eq!(covered_within(&regions, 0, at), any, "{at:?}");
+            found[usize::from(any)] += 1;
+        }
+        assert!(found.iter().all(|&n| n > 200), "{found:?}");
+    }
+}

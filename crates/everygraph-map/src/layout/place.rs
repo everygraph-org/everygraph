@@ -489,7 +489,7 @@ mod tests {
     use everygraph_oracle::rng::SplitMix64;
 
     use super::super::check::faulty;
-    use super::{Leaving, Room, narrow, place, scratch};
+    use super::{Leaving, PULL, Room, narrow, place, scratch};
 
     #[test]
     fn the_room_of_any_width_is_counted_in_64_bits() {
@@ -545,6 +545,20 @@ mod tests {
             (a, b)
         });
         assert!(ways[0] != ways[1] && ways[1] != ways[2] && ways[0] != ways[2]);
+    }
+
+    /// A child is drawn to the edge by the share of its links that leave: one without a link is
+    /// not, and stays a number.
+    #[test]
+    fn a_child_without_a_link_is_not_drawn_to_the_edge() {
+        let mut room: Vec<f64> = (0..scratch(3)).map(|_| 0.0).collect();
+        let mut s = Room::of(3, |_| 1.0, &mut room);
+        s.edge(&|i| Leaving {
+            toward: [[0.0, 0.0], [3.0, 0.0], [0.0, -4.0]][i],
+            links: [0.0, 3.0, 8.0][i],
+        });
+        assert_eq!(s.pull[0], [0.0, PULL, 0.0]);
+        assert_eq!(s.pull[1], [0.0, 0.0, -PULL / 2.0]);
     }
 
     /// The larger the share of its links that leave, the nearer to the edge a child goes.
