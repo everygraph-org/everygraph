@@ -213,6 +213,10 @@ fn each_way_of_a_text_with_an_arrow_gives_its_graph() {
         let out = run(&dir, &["ingest", "table.txt", "--json"]);
         assert_eq!(out.status.code(), Some(3), "{text}");
         let said = document(&out);
+        // `column 1 has ->, which may be between the two nodes of an edge`
+        let reason = said["reason"].as_str().unwrap();
+        let arrow = reason.split(' ').find_map(|word| word.strip_suffix(','));
+        let arrow = arrow.unwrap().to_owned();
         let said: Vec<_> = (said["ways_forward"].as_array().unwrap().iter())
             .map(|way| {
                 [&way["command"], &way["note"]].map(|part| part.as_str().unwrap().to_owned())
@@ -240,12 +244,7 @@ fn each_way_of_a_text_with_an_arrow_gives_its_graph() {
                 None => way.as_str(),
                 Some(mark) => {
                     let (mark, options) = mark.split_once("' for each arrow: ").unwrap();
-                    let arrows = ["<->", "=>", "->"];
-                    let arrow = arrows
-                        .into_iter()
-                        .find(|arrow| text.contains(arrow))
-                        .unwrap();
-                    written = written.replace(arrow, mark);
+                    written = written.replace(&arrow, mark);
                     options
                 }
             };
