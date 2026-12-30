@@ -158,13 +158,16 @@ fn scan_reads(
 /// however they share its tasks: each page once; for each task after the first the page that the
 /// one before ends in; and for each reader 6 pages, since its buffer, when it grows from 1 page to
 /// 2, to 4 and to its usual size, reads again what it held of one batch of lists: at most 1, 2 and
-/// 3 pages here. A second read of a task is above it: a task has about 64 pages.
+/// 3 pages here. There are no more readers than tasks, and no more pages than those of the data. A
+/// second read is above it, of the data and of a task alone, which has all of it or about 64 pages.
 fn most_read(stream: &Compressed<'_>, size: usize, threads: usize) -> u64 {
     // Every task but the last has its entries or more.
     let tasks = stream.entries().div_ceil(stream.settings().chunk_entries);
-    let again = tasks - 1 + 6 * threads as u64;
-    assert!(again < 50, "{again} pages");
-    size as u64 + 4096 * again
+    let size = size as u64;
+    let again = (tasks - 1 + 6 * tasks.min(threads as u64)).min(size / 4096);
+    let task = if tasks == 1 { size } else { 50 * 4096 };
+    assert!(4096 * again < task, "{again} pages for {tasks} tasks");
+    size + 4096 * again
 }
 
 /// One full scan reads the data part about once: the tail a window holds is moved, not

@@ -12,7 +12,7 @@
 //! (`docs/spec/eg-container.md` § 7).
 
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use everygraph_core::par::{self, ThreadsError};
 use everygraph_core::{
@@ -619,7 +619,7 @@ impl<S: ByteSource + Sync> Graph<S> {
 
     /// The events of the out-adjacency, or with `inn` of the in-adjacency, for a reader of a
     /// few entries: read where they are, by their `places`, which the first call finds by one
-    /// pass over them and which hold what [`places_bytes`] counts. `None` as
+    /// pass over them, while the others wait, and which hold what [`places_bytes`] counts. `None` as
     /// [`events`](Self::events) and [`in_events`](Self::in_events).
     ///
     /// # Errors
@@ -629,7 +629,7 @@ impl<S: ByteSource + Sync> Graph<S> {
     pub fn few_events(
         &self,
         inn: bool,
-        places: &OnceLock<Arc<EventPlaces>>,
+        places: &Mutex<Option<Arc<EventPlaces>>>,
     ) -> Result<Option<AdjacencyEvents<'_>>, OpenError> {
         let lists = if inn {
             self.inn.as_ref()
@@ -642,14 +642,15 @@ impl<S: ByteSource + Sync> Graph<S> {
         let Some((events, _)) = self.parsed_events(lists)? else {
             return Ok(None);
         };
-        let places = match places.get() {
-            Some(places) => places,
+        let mut places = places.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = match &*places {
+            Some(found) => Arc::clone(found),
             None => {
                 let found = EventPlaces::of(&events).map_err(|e| corrupt(lists.names[2], e))?;
-                places.get_or_init(|| Arc::new(found))
+                Arc::clone(places.insert(Arc::new(found)))
             }
         };
-        Ok(Some(events.with_places(Arc::clone(places))))
+        Ok(Some(events.with_places(found)))
     }
 
     /// The index of the in-adjacency of a directed graph (ADR 0006); `None` when the

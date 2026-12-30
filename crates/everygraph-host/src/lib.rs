@@ -44,7 +44,7 @@ use std::fs::File;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use everygraph_core::{
     Budget, ByteSource, Memory, MemoryError, MemoryKind, MemoryProbe, NoDirect, ReadError,
@@ -230,7 +230,7 @@ pub struct GraphFile<S: ByteSource> {
     pairs: PairColumns,
     /// Where the events of the entries of its out- and of its in-adjacency are, once a query
     /// asked for some.
-    places: [OnceLock<Arc<EventPlaces>>; 2],
+    places: [Mutex<Option<Arc<EventPlaces>>>; 2],
     _places_held: Reservation,
     /// What the planner reads of it, but whether it keeps a result and what the page
     /// cache holds.
