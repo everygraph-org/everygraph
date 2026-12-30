@@ -110,6 +110,8 @@ type Held = BTreeMap<&'static str, u64>;
 /// The stages that one plan declares.
 pub(super) struct Plan {
     pub(super) when: &'static str,
+    /// Whether it says that nothing that follows is left to count.
+    pub(super) counts_all: bool,
     pub(super) stages: Vec<BuildStage>,
 }
 
@@ -310,6 +312,24 @@ impl Trace {
         if found.is_empty() { Ok(()) } else { Err(found) }
     }
 
+    /// The moments that an earlier plan does not hold, where that plan said that it counted all.
+    pub(super) fn earlier(&self) -> Vec<(&'static str, Why)> {
+        let mut found = Vec::new();
+        for Moment { plan, stage, held } in &self.seen {
+            for before in self.plans[..*plan].iter().filter(|p| p.counts_all) {
+                match before.stages.iter().find(|s| s.name == *stage) {
+                    None => found.push((*stage, vec![("(no such stage)", 0)])),
+                    Some(of) => {
+                        if let Err(why) = holds(of, held, self.rounding) {
+                            found.push((*stage, why));
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// For each stage that the build came to and each group of its holders, in the last plan it
     /// had there: the most that was held, and the most that is declared.
     pub(super) fn used(&self) -> Vec<(&'static str, Vec<&'static str>, u64, Option<u64>)> {
@@ -360,9 +380,15 @@ struct Told<'a> {
 }
 
 impl Told<'_> {
-    fn go_on(&self, when: &'static str, needs: everygraph_ingest::build::BuildNeeds) {
+    fn go_on(
+        &self,
+        when: &'static str,
+        counts_all: bool,
+        needs: everygraph_ingest::build::BuildNeeds,
+    ) {
         self.watch.go_on(Plan {
             when,
+            counts_all,
             stages: if needs.apart.is_empty() {
                 needs.stages
             } else {
@@ -384,7 +410,7 @@ impl everygraph_ingest::build::Progress for Told<'_> {
         let threads = self.checkpoint.identifiers(read)?;
         let plan = self.checkpoint.last();
         let needs = read.needs(&self.input.sample, plan.options(), plan.ledger());
-        self.go_on("identifiers read", needs);
+        self.go_on("identifiers read", false, needs);
         Ok(threads)
     }
 
@@ -406,7 +432,7 @@ impl everygraph_ingest::build::Progress for Told<'_> {
                 }
             }
         }
-        self.go_on("cut", needs);
+        self.go_on("cut", cut.counts_all(), needs);
         Ok((resources, rows))
     }
 
@@ -425,7 +451,7 @@ impl everygraph_ingest::build::Progress for Told<'_> {
                 _ => "in: sealing",
             };
         }
-        self.go_on("cut of the in-adjacency", needs);
+        self.go_on("cut of the in-adjacency", true, needs);
         Ok(resources)
     }
 }
@@ -459,6 +485,7 @@ pub(super) fn watched(
         Arc::clone(&claim),
         Plan {
             when: "before the read",
+            counts_all: false,
             stages: before.apart,
         },
     ));
@@ -534,7 +561,7 @@ fn lab_1226_what_no_stage_holds() {
     let mut runner = proptest::test_runner::TestRunner::deterministic();
     let mut found: BTreeMap<String, (u32, String)> = BTreeMap::new();
     let mut names = BTreeSet::new();
-    let (mut builds, mut moments) = (0, 0);
+    let (mut builds, mut moments, mut told_twice) = (0, 0, 0);
     for k in 0..cases {
         let mut case = inputs().new_tree(&mut runner).unwrap().current();
         case.rows = case.rows.min(4_000);
@@ -565,6 +592,16 @@ fn lab_1226_what_no_stage_holds() {
                 };
                 moments += trace.moments();
                 names.extend(trace.purposes());
+                told_twice += u32::from(trace.plans.iter().rev().skip(1).any(|p| p.counts_all));
+                for (stage, why) in trace.earlier() {
+                    let what: Vec<_> = why.iter().map(|w| w.0).collect();
+                    let entry = found
+                        .entry(format!(
+                            "an earlier plan that counted all / {stage}: {what:?}"
+                        ))
+                        .or_insert_with(|| (0, format!("{why:?} at {budget} {host:?} {case:?}")));
+                    entry.0 += 1;
+                }
                 let mut keys = BTreeSet::new();
                 for (when, stage, why, all) in trace.check(&|_| None).err().unwrap_or_default() {
                     let what: Vec<_> = why.iter().map(|w| w.0).collect();
@@ -584,7 +621,7 @@ fn lab_1226_what_no_stage_holds() {
             drop(ended);
         }
     }
-    println!("{builds} builds, {moments} moments");
+    println!("{builds} builds, {moments} moments, {told_twice} with two plans that count all");
     println!("purposes: {names:#?}");
     for (what, (times, first)) in found {
         println!("{times:5} {what}\n      {first}");
@@ -656,7 +693,11 @@ fn lab_1226_who_sees_a_term_that_is_missing() {
                             None => lacks.clone(),
                         })
                     });
-                    let by_stages = found.err().unwrap_or_default().len() > as_it_is.len();
+                    // The bytes that are not held, so that a moment that is short as it is counts too.
+                    let short = |all: &[Missing]| -> u64 {
+                        all.iter().flat_map(|m| m.2.iter().map(|w| w.1)).sum()
+                    };
+                    let by_stages = short(&found.err().unwrap_or_default()) > short(&as_it_is);
                     let counts = seen.entry((at, stage.name, term.unwrap_or("(all of it)")));
                     let counts = counts.or_default();
                     counts[0] += 1;
