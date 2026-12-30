@@ -1513,6 +1513,8 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
             let lose = rng.one_of(&[[true, false], [false, true], [true, true]]);
             for at in (0..2).filter(|&at| ends == [0, 1] && lose[at]) {
                 let column = &mut table.columns[at];
+                // It has nodes under its name too.
+                table.ends.push(column.name.clone());
                 (column.role, column.name) = (Role::Source, blank(&mut rng, at));
                 forms.push(format!(
                     "an end of {:?} under {}",
@@ -1629,15 +1631,26 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
             // A type has the name of the other end of that table, where an end of that name is passed
             // over by a sign.
             Outcome::Refused(BuildError::Text(TextError::CrossedType(_))) => continue,
-            // No graph without them, and none with them.
+            // No graph without them, and none with them. Where a mark ends each row, their values may
+            // say that the first column is no name of a row: the graph is then that of the names.
             Outcome::Refused(_) => {
+                let named = match outcome(&without, &Short::Whole) {
+                    Outcome::Graph {
+                        directed, edges, ..
+                    } if matches!(table.short, Short::Marks) => {
+                        Some(sorted(edges.into_iter(), directed))
+                    }
+                    _ => None,
+                };
                 fs::write(&path, &text).unwrap();
                 match read(&asked) {
-                    Outcome::Graph { edges, .. } => Err(format!(
+                    Outcome::Graph {
+                        directed, edges, ..
+                    } if named != Some(sorted(edges.iter().cloned(), directed)) => Err(format!(
                         "{said}a graph of {} edges, and the table without them is refused\n",
                         edges.len()
                     )),
-                    Outcome::Refused(_) => Ok(()),
+                    _ => Ok(()),
                 }
             }
         };
