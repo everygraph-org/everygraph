@@ -46,7 +46,7 @@ use super::layout::{
 use super::lists::{
     Context, Names, batch_bytes, count, fill_cut, laid_out, list_buffers, tuned, write_lists,
 };
-use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, FINISHING, spilled};
+use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, spilled};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items};
 use super::{
     BuildError, BuildPhase, Duplicates, GraphOptions, IN_DATA, IN_EVENTS, IN_INDEX, IN_STATS,
@@ -1128,7 +1128,7 @@ impl<'a> Transposition<'a> {
                             index(index_bytes(self.nodes.into(), most)),
                             directory,
                             BuildNeed::exact(LISTS, cut.lists),
-                            BuildNeed::exact(FINISHING, cut.finishing),
+                            cut.to_finish(),
                         ],
                         in_all,
                     ),

@@ -21,7 +21,7 @@ use super::columns::Item;
 use super::fill::CHUNK_HEADER;
 use super::fill::{SPILL_BUFFER, SPILL_BUFFERS, record};
 use super::finish::ROUND_ENTRY;
-use super::needs::DIRECTORY;
+use super::needs::{BuildNeed, DIRECTORY, FINISHING};
 use super::rows::{Ends, ItemCounts};
 use super::{BuildError, Regime, SLACK_SHIFT, Tuning};
 
@@ -127,6 +127,9 @@ pub(super) struct Holders {
     /// of the steps checked against [`CutMemory::after`] (a spilled round loaded and finished
     /// among them) with what the cut keeps free of them, beyond the list buffers.
     pub(super) finishing: u64,
+    /// `finishing` with the items that are not counted, which that leaves out: about, for what a
+    /// plan says.
+    finishing_all: u64,
     /// The most that the spill files take, from the reads to the last list; and how much of it
     /// is for the heads of their chunks, of which there may be fewer.
     pub(super) spilled: u64,
@@ -485,6 +488,16 @@ struct Placed {
     spilled: Rounds,
 }
 
+impl Holders {
+    /// The holder of what finishes the lists.
+    pub(super) fn to_finish(self) -> BuildNeed {
+        BuildNeed {
+            sampled: self.finishing_all,
+            ..BuildNeed::exact(FINISHING, self.finishing)
+        }
+    }
+}
+
 impl Placed {
     /// The longest prefix of buckets that fits in `resident_limit` bytes with its scatter
     /// table; its rounds take `round_bytes`, and the others `after`.
@@ -668,6 +681,11 @@ impl Sizing {
                 free.saturating_sub(placed.items_bytes),
             )));
         }
+        let finishing = (room_for(step + work.lists) - work.lists).max(placed.finishing);
+        // As many of all the items as the memory holds, with a round of them.
+        let held = costs.item.saturating_mul(total).min(resident_limit);
+        let of_round = total.min(round_bytes / costs.finish + 1);
+        let round = finish_bytes(of_round, nodes.into(), costs).min(round_bytes);
         Ok(Self {
             items,
             limits,
@@ -681,7 +699,8 @@ impl Sizing {
                 spill,
                 items: placed.items_bytes,
                 lists: work.lists,
-                finishing: (room_for(step + work.lists) - work.lists).max(placed.finishing),
+                finishing,
+                finishing_all: finishing.max(held + round),
                 spilled: items_spilled + chunks,
                 chunks,
                 // At most a multiplicity of a byte an item.

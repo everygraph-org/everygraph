@@ -257,10 +257,8 @@ pub fn files(
         // What a memory of so many bytes holds of the items, it does not spill.
         let beyond = |memory: u64| {
             let items = cut.lengths.items();
-            let mut costs = [cut.sizes.costs, cut.in_costs()].map(|costs| costs.item);
-            costs
-                .each_mut()
-                .map(|cost| items.saturating_mul(*cost).saturating_sub(memory))
+            [cut.sizes.costs, cut.in_costs()]
+                .map(|costs| items.saturating_mul(costs.item).saturating_sub(memory))
         };
         let spilled = match end {
             End::Least => beyond(ledger),

@@ -860,7 +860,7 @@ pub struct BuildNeed {
     pub elastic: bool,
     /// The bytes it holds of the input that the sample shows, in the ledger of the plan: for what
     /// the plan says ([`BuildNeeds::sampled`]).
-    sampled: u64,
+    pub(super) sampled: u64,
 }
 
 impl BuildNeed {
@@ -1544,7 +1544,10 @@ fn staged_in(
         },
         LISTS => need,
         name if name == shape.block.name => need,
-        name => per_node(name, need.least),
+        name => BuildNeed {
+            sampled: need.sampled,
+            ..per_node(name, need.least)
+        },
     };
     let [of_filling, of_writing] = cut.beyond_cut(threads, ledger, mapped);
     filling.needs.extend(of_filling.into_iter().map(planned));
@@ -1858,7 +1861,7 @@ impl Cut<'_> {
                 directory,
                 BuildNeed::exact(shape.block.name, shape.sets(threads) * heap),
                 BuildNeed::exact(LISTS, cut.lists),
-                BuildNeed::exact(FINISHING, cut.finishing),
+                cut.to_finish(),
             ],
         ];
         for (needs, files) in needs
