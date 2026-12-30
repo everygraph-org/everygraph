@@ -11,8 +11,6 @@
 
 mod collect;
 mod needs;
-#[path = "../../../../../lab/1226-one-declaration/passes.rs"]
-mod passes;
 mod phases;
 mod runs;
 

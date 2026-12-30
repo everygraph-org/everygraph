@@ -67,12 +67,6 @@ pub trait Progress: Sync {
         let _ = (phase, made);
     }
 
-    /// The build comes to the stage `name` of its plan: from here on it holds what that
-    /// stage declares, and nothing else.
-    fn stage(&self, name: &'static str) {
-        let _ = name;
-    }
-
     /// Whether the caller asked the build to stop. Asked once per block of input, once per
     /// batch of a block and once per round of lists; the build then ends with [`BuildError::Stopped`].
     fn stopped(&self) -> bool {

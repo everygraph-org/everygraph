@@ -616,7 +616,6 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
                 samples.push(spilled.sample.seal(self.scratch)?);
             }
         }
-        super::passes::at(super::passes::Pass::Merge);
         // The workers' sketches merged into the first one's, through a buffer of one
         // sketch. A bitmap counts its keys itself: its workers give back all they hold.
         if self.dense.is_some() {
