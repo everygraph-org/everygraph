@@ -26,8 +26,8 @@ network.
 - **A tile that shows nothing new is not in the file.** A tile is there when an entity or a line
   of a label begins in it, and tile 0 always. A reader that finds none draws the nearest tile
   above that is there.
-- **The builder is a pipeline of stages:** the order of the map, the layers, the links, the
-  measures, the labels, the tiles, the names, the metadata. Each is a function of what the stages
+- **The builder is a pipeline of stages:** the names, the order of the map, the layers, the
+  links, the measures, the labels, the tiles, the metadata. Each is a function of what the stages
   before it made. Its plan says, before the start, the least budget, the ranges, the scratch space
   and the passes.
 - **A node is found by its identifier in the file itself.** The names of all nodes are a sorted

@@ -37,11 +37,12 @@
 //! `measures` stores what the map counts: the pairs, the events and the columns of `--sums`.
 //! `map` builds the map file of the stored tree, layout and measures, with the numbers of the
 //! nodes as their names, filled up to `--names` characters, or their identifiers in the graph
-//! file, or addresses of 40 hexadecimal digits, and prints one JSON line: as `layout`, and the seconds of each stage and the
-//! bytes that it read of the lists. `about`
-//! prints what is in a map file: the bytes of its arrays and its tiles, what the labels leave
+//! file, or addresses of 40 hexadecimal digits, and prints one JSON line: as `layout`, the seconds
+//! of each stage, the bytes that it read of the lists, and the peak of the stage of the names.
+//! `about` prints what is in a map file: the bytes of its arrays and its tiles, what the labels leave
 //! out, and which regions the rule of 9/10 (ADR 0043) does not draw. `check` runs the
-//! whole-file check.
+//! whole-file check. `find` looks each of `--texts` up, as a whole identifier and as the first
+//! letters of others, and prints the requests and the bytes of the open and of each step.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -588,11 +589,13 @@ impl Run for Built {
 }
 
 /// The ledger of a build, with when each of its stages after the first began, at the first
-/// buffer that the stage alone has, and what was read of the lists until then.
+/// buffer that the stage alone has, and what was read of the lists until then. The first stage is
+/// that of the names, which has its peak apart.
 struct Staged {
     ledger: Budget,
     read: Arc<AtomicU64>,
     began: Mutex<[Option<(Instant, u64)>; 6]>,
+    names_peak: AtomicU64,
 }
 
 impl MemoryAccountant for Staged {
@@ -612,6 +615,10 @@ impl MemoryAccountant for Staged {
         ];
         if let Some(stage) = first.iter().position(|of| of.contains(&purpose)) {
             let mut began = self.began.lock().expect("no panic");
+            if stage == 0 && began[0].is_none() {
+                let peak = self.ledger.peak();
+                self.names_peak.store(peak, Ordering::Relaxed);
+            }
             began[stage].get_or_insert_with(|| self.now());
         }
         self.ledger.try_reserve(purpose, kind, bytes)
@@ -704,6 +711,7 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
         ledger: Budget::new(budget).with_pages(everygraph_io::PAGES),
         read: Arc::clone(&source.read),
         began: Mutex::default(),
+        names_peak: AtomicU64::new(0),
     });
     let memory = Memory::from(Arc::clone(&staged));
     let file = Container::open(source).expect("a container");
@@ -800,9 +808,10 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let (seconds, read) = staged.stages(start, end);
     println!(
         "{{\"threads\": {threads}, \"seconds\": {}, \"stage_seconds\": {seconds:.2?}, \"index\": {held}, \"ledger_peak\": {ledger}, \
-         \"process_peak\": {process}, \"group_peak\": {}, \"scratch\": {}, \"left_out\": {}, \"lists_bytes\": {}, \
+         \"names_peak\": {}, \"process_peak\": {process}, \"group_peak\": {}, \"scratch\": {}, \"left_out\": {}, \"lists_bytes\": {}, \
          \"stage_lists_read\": {read:?}, \"storage_read\": {storage}, \"hash\": \"{:016x}\"}}",
         (end.0 - start.0).as_secs_f64(),
+        staged.names_peak.load(Ordering::Relaxed) - held,
         group_peak(),
         scratch.map_or(0, |s| s.len()),
         left.len(),
