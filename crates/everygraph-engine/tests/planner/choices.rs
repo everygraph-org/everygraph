@@ -782,13 +782,19 @@ fn smallest_budgets_are_rounded_up_to_a_value_that_can_be_typed() {
 
 /// The plan counts the pages the ledger rounds each array to (`Pages::rounding`): with
 /// pages of a forced size, every operation runs at the budget its own plan names, and
-/// the ledger's peak stays within it, on small graphs and the oracle's CI corpus
-/// ([`corpus`]; the graph of 2^21 sparse identifiers from `nightly` on); on the lists,
-/// and on a raw copy that the run decodes first, whose two arrays are rounded while it is
-/// decoded, under the kernel and beside the result. Once the run is done, what the
-/// ledger holds is within the plan's last stage less the caller's rows. Without the
-/// rounding in the plan, a plan that fits is refused during its run, or the caller's
-/// rows after it.
+/// the ledger's peak stays within it; on the lists, and on a raw copy that the run decodes
+/// first, whose two arrays are rounded while it is decoded, under the kernel and beside
+/// the result. Once the run is done, what the ledger holds is within the plan's last stage
+/// less the caller's rows. Without the rounding in the plan, a plan that fits is refused
+/// during its run, or the caller's rows after it.
+///
+/// A plan sizes its arrays by the nodes, the entries, the threads and the representations
+/// that a run builds: one graph for each way. A page is far larger than an array of the small
+/// ones, so that one array that is not counted shows there: in the lists of a directed graph,
+/// with its in-lists, without them and with the counts of its events; and of an undirected one
+/// of a few nodes, of some lists and of long lists. In the star the nodes and not the bytes
+/// bound the arrays, and two threads run. The calls of an operation that differ in no
+/// holder have one plan, and one of them runs.
 #[test]
 fn a_plan_counts_the_pages_its_arrays_are_rounded_to() {
     const ROWS: u64 = 8 << 20;
@@ -805,23 +811,22 @@ fn a_plan_counts_the_pages_its_arrays_are_rounded_to() {
     };
     let mut lacking = directed(300, 900, 7);
     lacking.inn = None;
-    let mut graphs: Vec<(String, Stored)> = vec![
-        ("directed".into(), directed(300, 900, 7)),
-        ("directed, no in-lists".into(), lacking),
+    let graphs = [
+        ("directed", directed(300, 900, 7)),
+        ("directed, no in-lists", lacking),
         (
-            "counted".into(),
+            "counted",
             Stored::with_counts(&multigraph(200, 700, 5, true), true),
         ),
-        ("star".into(), star(20_001)),
-        ("path".into(), path(20_001)),
+        ("small", small()),
+        ("grid", grid(12)),
+        ("dense", planted(1, 30, 30, 1)),
+        ("star", star(40_001)),
     ];
-    for graph in corpus(1, tier() != TestTier::Pr) {
-        let p = Projection::new(&graph);
-        graphs.push((graph.name.clone(), Stored::of(&p)));
-    }
     let (mut checked, mut on_a_copy) = (0, 0);
     for (name, s) in &graphs {
         let g = s.graph();
+        let mut planned = BTreeSet::new();
         for (op, force) in operations(s.nodes())
             .into_iter()
             .flat_map(|op| [(op.clone(), Force::default()), (op, raw_tier())])
@@ -840,6 +845,9 @@ fn a_plan_counts_the_pages_its_arrays_are_rounded_to() {
             let named = plenty.peak_bytes();
             let plan = ask(named, 0);
             let what = format!("{name} {} {:?}", op.name(), plan.tier());
+            if !planned.insert(format!("{what} {:?}", plan.stages())) {
+                continue;
+            }
             assert!(plan.fits(), "{what}: {plan:?}");
             // As Python does: the ledger gets the budget less the reserve and the open
             // graph.

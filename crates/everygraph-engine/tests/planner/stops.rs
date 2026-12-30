@@ -2,8 +2,6 @@
 
 //! A run that is asked to stop, and what a run counts of its passes (`run::Follow`).
 
-use std::collections::BTreeSet;
-
 use everygraph_core::par::Watch;
 use everygraph_engine::run::Follow;
 
@@ -45,23 +43,7 @@ impl Hook for Stopping {
     }
 }
 
-/// A square grid of `side` nodes a side: like a road graph, of low degree, with a
-/// diameter that grows with its nodes' root.
-fn grid(side: u32) -> Stored {
-    let mut offsets = vec![0];
-    let mut targets = Vec::new();
-    for v in 0..side * side {
-        let (row, col) = (v / side, v % side);
-        targets.extend((row > 0).then(|| v - side));
-        targets.extend((col > 0).then(|| v - 1));
-        targets.extend((col + 1 < side).then(|| v + 1));
-        targets.extend((row + 1 < side).then(|| v + side));
-        offsets.push(targets.len() as u64);
-    }
-    Stored::new(offsets, targets, false)
-}
-
-/// The same with the streets one way, in turns.
+/// A [`grid`] with the streets one way, in turns.
 fn one_way_grid(side: u32) -> Stored {
     let mut offsets = vec![0];
     let mut targets = Vec::new();
