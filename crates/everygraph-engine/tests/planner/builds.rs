@@ -220,7 +220,9 @@ impl Case {
                 Names::Types => format!("{s} n{t}"),
                 Names::TypesOfRows(types) => {
                     let type_of = |node: u64| node * 7 % types;
-                    format!("type{} {s} type{} {t}", type_of(s), type_of(t + row))
+                    // PROTOTYPE of #1226: `LAB_TEXT` names the nodes with text.
+                    let n = std::env::var("LAB_TEXT").unwrap_or_default();
+                    format!("type{} {n}{s} type{} {n}{t}", type_of(s), type_of(t + row))
                 }
             };
             text.extend_from_slice((line + &columns(row)).as_bytes());

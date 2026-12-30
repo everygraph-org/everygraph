@@ -501,15 +501,19 @@ fn lab_1226_who_sees_a_fault_in_the_run() {
 #[test]
 fn lab_1226_one_refusal_for_all_types() {
     println!("| rows | types | how | refusals | first | last |");
-    for (rows, nodes) in [(2_000, 20_000), (40_000, 4_000), (100_000, 50_000)] {
+    // With `LAB_LINES` and `LAB_NODES` one larger table of 23 types, read in blocks of 1 MiB.
+    let large = env("LAB_LINES", 0) > 0;
+    let one = [(env("LAB_LINES", 0).into(), env("LAB_NODES", 0).into())];
+    let small = [(2_000, 20_000), (40_000, 4_000), (100_000, 50_000_u64)];
+    for &(rows, nodes) in if large { &one[..] } else { &small[..] } {
         for types in [2, 5, 23, 64_u64] {
-            if rows * types * types > 200_000_000 {
+            if large && types != 23 || !large && rows * types * types > 200_000_000_u64 {
                 continue;
             }
             let case = Case {
                 rows,
                 nodes,
-                block: 1 << 16,
+                block: if large { 1 << 20 } else { 1 << 16 },
                 directed: true,
                 in_adjacency: true,
                 names: Names::TypesOfRows(types),
@@ -525,19 +529,24 @@ fn lab_1226_one_refusal_for_all_types() {
                 host,
             };
             let mut last = Vec::new();
-            for (how, then) in [("as it is", 41), ("all known", 42), ("all counted", 0)] {
+            let ways = [("as it is", 41), ("all known", 42), ("all counted", 0)];
+            for (how, then) in &ways[..env("LAB_WAYS", 3) as usize] {
                 let named = built.named();
                 let budget = *named.last().unwrap();
-                assert!(matches!(built.as_it_is(budget, false).ended, Ended::Done));
+                // With the bytes of `dev` a build can end in the middle at its last budget.
+                let ends = match built.as_it_is(budget, false).ended {
+                    Ended::Done => "",
+                    _ => ", **fails**",
+                };
                 println!(
-                    "| {rows} | {types} | {how} | {} | {} | {budget} |",
+                    "| {rows} | {types} | {how} | {} | {} | {budget}{ends} |",
                     named.len() - 1,
                     named[0]
                 );
                 last.push(budget);
                 FAULT.store(40, Relaxed);
                 built.as_it_is(1 << 30, false);
-                FAULT.store(then, Relaxed);
+                FAULT.store(*then, Relaxed);
             }
             FAULT.store(0, Relaxed);
         }
@@ -581,6 +590,69 @@ fn lab_1226_a_graph() {
             let held = seen.peaks[term];
             if said.abs_diff(held) > 1_000_000 {
                 println!("|   {name} | {held} | {said} |");
+            }
+        }
+    }
+}
+
+/// PROTOTYPE: 40,000 rows with `LAB_TYPES` types in `LAB_BYTES` bytes: each pass, what it holds and
+/// what the plan of the identifiers says of it.
+#[test]
+fn lab_1226_debug_types() {
+    let case = Case {
+        rows: env("LAB_LINES", 40_000).into(),
+        nodes: env("LAB_NODES", 4_000).into(),
+        block: env("LAB_BLOCK", 1 << 16) as usize,
+        directed: true,
+        in_adjacency: true,
+        names: Names::TypesOfRows(env("LAB_TYPES", 23).into()),
+        shape: InputShape::PLAIN,
+        cores: 1,
+    };
+    let (text, input) = case.input();
+    let (block, host) = (case.block, Host::from(1));
+    let built = Built {
+        text,
+        block,
+        input,
+        host,
+    };
+    let named = built.named();
+    println!("named {named:?}");
+    // With 0, the last budget that a refusal names.
+    let budget = match env("LAB_BYTES", 0) {
+        0 => *named.last().unwrap(),
+        bytes => bytes.into(),
+    };
+    let run = built.as_it_is(budget, false);
+    if let Ended::Failed(e) = &run.ended {
+        println!("failed {e}");
+    }
+    println!("done {}", matches!(run.ended, Ended::Done));
+    let mut before = None;
+    for seen in &run.seen {
+        let table = &seen.table;
+        let sum = |table: &Table| {
+            (0..table.passes.len())
+                .map(|p| table.held(p))
+                .collect::<Vec<_>>()
+        };
+        if before.as_ref() != Some(&sum(table)) {
+            println!("plan: least {} of {:?}", table.least(), sum(table));
+            before = Some(sum(table));
+        }
+        println!(
+            "  {}: held {}",
+            table.passes[seen.pass],
+            seen.peaks.iter().sum::<u64>()
+        );
+        for row in table.rows.iter().filter(|r| r.lives(seen.pass)) {
+            let (held, said) = (seen.peaks[row.term], row.bytes);
+            if held != said.least {
+                println!(
+                    "    {} held {held}, {:?} {}",
+                    table.terms[row.term], said.how, said.least
+                );
             }
         }
     }

@@ -292,7 +292,12 @@ pub static FAULT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new
 
 /// PROTOTYPE: whether the run has the fault `of`.
 pub fn fault(of: u8) -> bool {
-    FAULT.load(std::sync::atomic::Ordering::Relaxed) == of
+    static ALWAYS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let always = ALWAYS.get_or_init(|| {
+        let named = std::env::var("LAB_ALWAYS").unwrap_or_default();
+        named.split(',').filter_map(|n| n.parse().ok()).collect()
+    });
+    FAULT.load(std::sync::atomic::Ordering::Relaxed) == of || always.contains(&of)
 }
 
 /// PROTOTYPE: how many plans of a build were compared with those of `dev`, and in how many a stage
