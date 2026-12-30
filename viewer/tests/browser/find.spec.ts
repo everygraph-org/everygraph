@@ -104,6 +104,17 @@ test("Shift and Enter adds the hit and leaves the field open, a click does as En
   });
   await atRest(viewer);
   expect(await selected()).toEqual(["or region 2"]);
+  // So does who types on, also when the hits were there.
+  await field(viewer).fill("quay");
+  await expect(status(viewer)).toHaveText("1 found.");
+  await field(viewer).evaluate((one: HTMLInputElement) => {
+    one.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    one.value = "quayside";
+    one.dispatchEvent(new Event("input"));
+  });
+  await expect(status(viewer)).toHaveText(FIND.nothing("quayside", ["groups"]));
+  await atRest(viewer);
+  expect(await selected()).toEqual(["or region 2"]);
 });
 
 test("no hit is a sentence that says what was searched, and a map without names of groups or nodes has no field", async ({ viewer, server }) => {
