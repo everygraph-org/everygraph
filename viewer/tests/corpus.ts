@@ -50,10 +50,13 @@ for await (const line of expected(pathToFileURL(resolve(file)))) {
       continue;
     }
     assert.equal(error, undefined, "opened, and it breaks a rule");
+    const pages = [...map.about.arrays.values()].filter(({ name }) => /^search\.\d+$/.test(name));
     const watched: Source = {
       about: map.about, tile: (...at) => bounded(`tile ${at.slice(0, 3).join("/")}`, () => map.tile(...at)),
       // Three times the values at most, of 32 bytes the widest: the parts of the chunks, the chunks, and the copy.
       values: (array, from, to, signal) => bounded(`array ${array}`, () => map.values(array, from, to, signal), 3 * 32 * (to - from)),
+      // The same for the pages, and what each look-up of one holds beside it.
+      ...(map.find && { find: (text, most, signal) => bounded("the search", () => map.find!(text, most, signal), pages.reduce((sum, { count }) => sum + 4 * count, 0)) }),
     };
     await (dump === undefined ? assertItems(watched, line as Items, name) : assertDump(watched, dump, name));
     counts[dump === undefined ? "read in part" : "whole"]++;

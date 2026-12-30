@@ -112,9 +112,10 @@ The PMTiles metadata is a JSON object, gzip, at most the cap decoded. Its keys:
 | `levels` | an array with one object per level of the map tree from the top: `modularity` (of the level's partition, a number, or `null` when not computed), `baseline` (the same measure on a shuffled graph, a number or `null` when not computed), `weak` (whether the level's partition is weak, ADR 0016: `true`, `false`, or `null` when not computed) |
 
 All ten keys are required. `layers` and `time` (§ 5.6), each an object, are there when
-the map has such arrays, and `node_types`, below, when the graph has types of node. Other keys are allowed, in every object of the metadata but a
-step of a view: a reader ignores them, so nothing that changes what the map claims goes
-there. `source` has these keys, all required:
+the map has such arrays, and `node_types`, below, when the graph has types of node. Other
+keys are allowed, in every object of the metadata but a step of a view: a reader ignores
+them, so nothing that changes what the map claims goes there. `source` has these keys, all
+required:
 
 | Key | Value |
 |---|---|
@@ -1647,8 +1648,9 @@ letters is then one interval of the table for every kind of identifier.
 A **page** is a chunk of its array, whose `chunk` is from 4,096 to the cap; a writer uses 16,384.
 The levels have the numbers from 0, without a gap, and are at most 16. Each has fewer pages than the
 one below it, and `search.0` at most one for each node. The last level, and no other, has one page:
-the **root**. A reader refuses at the open a map whose levels are not so. A page has its content at its start, then zero bytes to the end of its
-chunk. The last chunk of an array ends with its content.
+the **root**. A reader refuses at the open a map whose levels are not so. A page has its content at
+its start, then zero bytes to the end of its chunk. The last chunk of an array ends with its
+content.
 
 The content is unsigned integers in LEB128, of at most 64 bits, and texts:
 
@@ -1688,18 +1690,22 @@ gives. The place of a name in the table is `before` and its place in the page.
 - **Other spellings.** The order is that of the bytes, so `roma` and `Roma` are apart. A reader
   that finds fewer names than it has room for asks again for the text in lower case, in upper case,
   and with only its first letter in upper case, all in Unicode's composed form (NFC), and shows what
-  these find after the exact ones, each as it is written. Hexadecimal identifiers and UUIDs are in lower
-  case (`eg-ids.md` § 3).
+  these find after the exact ones, each as it is written. Hexadecimal identifiers and UUIDs are
+  in lower case (`eg-ids.md` § 3).
 
 **What a look-up checks.** It trusts no page, and refuses the item with the page when: an integer or
 a text ends past the page, a byte after the content is not 0, or `more` is above 1; a `shared` is
-more than its `length` or than the text before has, a text is longer than 1,028 bytes, or one of the
-names is not UTF-8; the parts of the texts that follow do not add up to `bytes`, so that one wrong
-length is an error and never a name with the bytes of another;
-the names are not in strictly increasing order, or the bounds decrease; an id is not below `nodes`;
-the pages below lie outside the chunks of their array; or a page is not what the page above says of
-it: `before`, the number of its names, and that its texts are above the bound of the page before it
-and not above its own, where a text that goes on may be equal to both.
+more than its `length` or than the text before has; a text is longer than 1,028 bytes; a name is not
+UTF-8, or has more characters than the fewest that pass 1,024 bytes; the parts of the texts that
+follow do not add up to `bytes`, so that one wrong length is an error and never a name with the bytes
+of another; the names are not in strictly increasing order, or the bounds decrease; an id is not
+below `nodes`; the pages below lie outside the chunks of their array; or a page is not what the page
+above says of it: `before`, the number of its names, and that its texts are above the bound of the
+page before it and not above its own, where a text that goes on may be equal to both.
+
+A look-up sees only the pages that it reads. In a file made with a wrong table it can miss a name
+that a bound hides, or give a name the node of another: a viewer has the node's own name in the tile
+to which it then goes.
 
 **The whole-file check** makes these checks of every page, and refuses a map where, besides:
 
@@ -1708,6 +1714,9 @@ and not above its own, where a text that goes on may be equal to both.
 - a node has no name or two, or `more` is wrong;
 - a tile gives a node a name that is not its text, cut as § 3.3 says. This is compared by a sum of
   hashes, as the links are (§ 5.3).
+
+Of a node that no tile has, and of what a name has past its cut there, only the graph can say that
+the name is right: nothing in the file says it twice.
 
 A second table, of a node column, can have the same form under `search.<name>.*`; none is written.
 
@@ -1786,7 +1795,7 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   it reads side by side. The validator reserves this through the memory budget before it reads a
   tile, so its memory is known from the header and the tables of arrays alone; a smaller budget
   is refused with that size. Beside it, it holds at most 32 MiB: one tile or chunk as it
-  decodes, and a leaf directory of each level.
+  decodes, and a leaf directory of each level, or a page of each level of a search.
 - **Nothing decodes past the cap.** What a writer puts into a tile stays below it by arithmetic
   (§ 3.5); a reader trusts only its own count. One DEFLATE stream cannot exceed a ratio of
   1,032; the danger is pointers that let entries share bytes (Fifield, WOOT'19). Hence at most
@@ -1840,15 +1849,15 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   value refuses the item as § 1 says, and need not refuse the map.
 - **Text is bounded, and is only text.** The strings of a tile and of the metadata are
   within the cap, a region's name within 1,024 bytes, checked from its offsets before the
-  bytes are read (§ 5.3), and a text of `search.*` within 1,028 (§ 5.7). Names, titles, labels, and the keys and values of what a reader
-  does not know come from the file's writer: a reader shows them as text, never as
-  markup, and may cut them.
+  bytes are read (§ 5.3), and a text of `search.*` within 1,028 (§ 5.7). Names, titles,
+  labels, and the keys and values of what a reader does not know come from the file's
+  writer: a reader shows them as text, never as markup, and may cut them.
 - **The fuzz target** `egmap` (`crates/everygraph-format/fuzz`) decodes tile payloads,
   whole files raw and damaged, and files it lays out itself from uncompressed root,
-  leaf, tile and array bytes, metadata and second-level tables, so that their rules are
-  reached behind gzip's check. A
-  payload that decodes must encode back to the same bytes up to the optional blocks it
-  skipped.
+  leaf, tile and array bytes, pages of a search among them, metadata and second-level
+  tables, so that their rules are reached behind gzip's check. A payload that decodes must
+  encode back to the same bytes up to the optional blocks it skipped, and a look-up gives
+  no name of another text than it is asked for.
 
 ## 10. Decided here
 
@@ -1957,6 +1966,24 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   that a person reads has: 1 MiB is about 1,000 kinds of the longest names there are.
 - **Layers hold sufficient statistics** (§ 5.6), not means: a file written with means could
   never give an exact union.
+
+**The search of the nodes** (§ 5.7).
+
+- **A whole number is there as its decimal text**, not as a number. By their values, the numbers that
+  begin with `12` are one interval for each count of digits, and in a graph with several types of
+  node one may have numbers and another texts. One order for all needs one reader and one check, and
+  the texts of numbers that follow one another share all but the last digits.
+- **The builder sorts the names.** A graph file has its identifiers in the order of the ids, which
+  may be that of their first appearance (`eg-ids.md`), and never that of the decimal texts.
+- **A page has a fixed number of bytes, not of names.** A look-up then takes about the same bytes
+  for numbers and for addresses, and a page is a chunk (§ 5.2).
+- **The index says where each page is in the file**, which the chunk index says too. So a level is
+  one request and not two, and the whole-file check compares the two.
+- **Three runs in a page, not one record after the other:** the lengths, the texts and the ids each
+  compress better beside their like, and all lengths are checked before the first text is made.
+- **A long identifier is cut**, so that a page has room for any name, and a page of the index for more
+  than one bound. A text of more than 1,024 bytes says itself that it is cut, and needs no mark.
+- **The type of a node follows from its id** (§ 2.2), and is not in the table.
 
 **What a map says of its data** (ADR 0037).
 

@@ -128,15 +128,24 @@ fn around(name: &str) -> Vec<String> {
     out
 }
 
-/// Every name is found, by all of it and by each of its beginnings, in the file of the tests that
-/// has four levels, and what is not there is not found.
+/// Every name is found, by all of it and by each of its beginnings, in the files of the tests of
+/// one level and of three, and what is not there is not found.
 #[test]
 fn every_node_is_found_by_its_name_and_by_its_first_letters() {
-    for (fixture, names, levels) in [("searched", titles(), 3), ("typed", numbers(), 3)] {
-        let (_, file) = fixtures().into_iter().find(|f| f.0 == fixture).unwrap();
+    let one = fixtures::typed(64).searched(&numbers(), 8, |_, _, _| ());
+    let mut files = fixtures();
+    files.push(("of one page", one.build()));
+    for (fixture, names, levels) in [
+        ("searched", titles(), 3),
+        ("typed", numbers(), 3),
+        ("of one page", numbers(), 1),
+    ] {
+        let (_, file) = files.iter().find(|f| f.0 == fixture).unwrap().clone();
         let reader = open(file).unwrap();
         let mut search = reader.search().unwrap();
         assert_eq!(search.levels(), levels, "{fixture}");
+        let all = plain(search.names(0..u64::MAX).unwrap());
+        assert_eq!(all, in_order(&names), "{fixture}");
         let texts: BTreeSet<String> = names.iter().flat_map(|name| around(name)).collect();
         let texts: Vec<&str> = texts.iter().map(|text| &text[..]).collect();
         agrees(&mut search, &in_order(&names), &texts);

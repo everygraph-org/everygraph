@@ -184,17 +184,19 @@ pub fn numbers() -> Vec<String> {
     [1, 2, 3, 10, 1, 2, 3, 4].map(|n: u32| n.to_string()).into()
 }
 
-fn typed() -> Raw {
+/// These numbers, with their types, in chunks of `chunk` values.
+pub fn typed(chunk: u32) -> Raw {
     let types = json!([
         {"name": "user", "nodes": 4}, {"name": "place", "nodes": 0}, {"name": "film", "nodes": 4}
     ]);
-    Raw::of(&named(&numbers()), 64).json(|m| m["node_types"] = types)
+    Raw::of(&named(&numbers()), chunk).json(|m| m["node_types"] = types)
 }
 
-/// The search of a map with the names of [`titles`], with what `edit` changes.
-fn searched(edit: impl FnMut(usize, usize, &mut Page)) -> Raw {
+/// The search of a map with the names of [`titles`], in chunks of `chunk` values, with what `edit`
+/// changes.
+pub fn searched(chunk: u32, edit: impl FnMut(usize, usize, &mut Page)) -> Raw {
     let names = titles();
-    Raw::of(&named(&names), 64).searched(&names, 3, edit)
+    Raw::of(&named(&names), chunk).searched(&names, 3, edit)
 }
 
 /// A community that is the whole graph and opens at zoom 1. Its nodes are drawn from zoom 2:
@@ -614,13 +616,13 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("leaves", corners(100, 10).write(1024)),
         ("two-levels", two_levels.build()),
         ("deep", chain(255).write(100)),
-        ("searched", searched(|_, _, _| ()).build()),
+        ("searched", searched(64, |_, _, _| ()).build()),
         (
             "typed",
-            typed().searched(&numbers(), 2, |_, _, _| ()).build(),
+            typed(64).searched(&numbers(), 2, |_, _, _| ()).build(),
         ),
         // A map may say the types of its nodes and have no search.
-        ("typed-without-search", typed().build()),
+        ("typed-without-search", typed(64).build()),
         ("empty", bare(&[(0, RegionKind::Root, 0)]).write(1)),
     ]
 }
@@ -983,7 +985,7 @@ fn typed_wrong(out: &mut Refused, small: &Raw, summary: &Raw) {
 
 /// A search with another form, or whose pages disagree (§ 5.7).
 fn searched_wrong(out: &mut Refused, summary: &Raw) {
-    let good = searched(|_, _, _| ());
+    let good = searched(64, |_, _, _| ());
     let mut raw = |name: &str, what: &'static str, raw: Raw| {
         out.push((name.into(), what, raw.build()));
     };
@@ -1120,7 +1122,7 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
     ];
     for (name, what, at, change) in pages {
         let mut changed = false;
-        let wrong = searched(|level, page, of| {
+        let wrong = searched(64, |level, page, of| {
             if (level, page) == at {
                 changed = true;
                 change(of);

@@ -354,13 +354,15 @@ impl<S: ByteSource> Search<'_, S> {
         Ok(first..self.first(&after)?)
     }
 
-    /// The names at `places`, in their order; all of them are held, so the caller bounds how many.
+    /// The names at `places`, in their order, those after the last node left out; all of them are
+    /// held, so the caller bounds how many.
     ///
     /// # Errors
     ///
     /// As [`exact`](Self::exact).
     pub fn names(&mut self, places: Range<u64>) -> Result<Vec<NodeName>, EgmapError> {
         let mut found = Vec::new();
+        let places = places.start..places.end.min(self.map.info().nodes);
         let mut next = places.start;
         while next < places.end
             && let Some((page, told)) = self.find(&Key::Place(next))?

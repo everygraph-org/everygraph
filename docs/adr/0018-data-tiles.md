@@ -27,9 +27,12 @@ network.
   of a label begins in it, and tile 0 always. A reader that finds none draws the nearest tile
   above that is there.
 - **The builder is a pipeline of stages:** the order of the map, the layers, the links, the
-  measures, the labels, the tiles, the metadata. Each is a function of what the stages before it
-  made. Its plan says, before the start, the least budget, the ranges, the scratch space and the
-  passes.
+  measures, the labels, the tiles, the names, the metadata. Each is a function of what the stages
+  before it made. Its plan says, before the start, the least budget, the ranges, the scratch space
+  and the passes.
+- **A node is found by its identifier in the file itself.** The names of all nodes are a sorted
+  table in pages, with levels of pages above it, so that a look-up is one request a level on any
+  static host. A caller can leave it out, and the plan says how many bytes it has.
 - **Links larger than the memory are cut into ranges of map positions.** One pass over the graph
   writes each link to the run of its range in the scratch space; then each run is read once,
   sorted and written. With one range there is no scratch. The bytes of the map are the same for

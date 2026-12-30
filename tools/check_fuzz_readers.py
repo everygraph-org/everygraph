@@ -15,7 +15,7 @@ reader must both refuse it, or both read the same thing:
 
 These two check the whole file, which a viewer never does. So the three readers are held to
 each other also as a viewer reads, on each `.egmap`: the open, and if it is no refusal each
-tile that a directory names and each array, asked for alone. The Rust reader does it in
+tile that a directory names and each array, asked for alone, and the names of the search. The Rust reader does it in
 `everygraph-map`'s example `egmap_items`, the one of the viewer in `viewer/tests/corpus.ts`,
 where an error of another type than its own, or memory reserved past the limits of
 `docs/spec/egmap.md` § 9, is a difference too.
@@ -28,6 +28,7 @@ Exit status 0 if the readers agree on every file, 1 otherwise.
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -97,10 +98,14 @@ def tried(item):
         return None
 
 
+# What is wrong with a search and no look-up sees, as `UNSEEN` of `viewer/tests/unit/agrees.ts`.
+UNSEEN = re.compile(r"a node is twice in search\.0|a page of search\.\*: it is not about the pages below it|array search\.\d+: the chunk")
+
+
 def by_item(rust_reader, maps, said):
     """How many files the Rust reader reads in another way than `tools/egmap.py`, item by item."""
     opened = refused = differ = 0
-    places = {line["map"]: [place for place, _ in line.get("tiles", ())] for line in map(json.loads, said.open())}
+    lines = {line["map"]: line for line in map(json.loads, said.open())}
     for rust in map(json.loads, run([rust_reader, maps, said]).stdout.splitlines()):
         name = rust["map"]
         # `MapReader::open` takes a header that counts no tile, against § 2.1 (#459).
@@ -109,7 +114,12 @@ def by_item(rust_reader, maps, said):
         wrong = [] if is_refused == (m is None) else ["the open"]
         if m and not is_refused:
             opened += 1
-            for place, payload in zip(places[name], rust["tiles"], strict=True):
+            line = lines[name]
+            search = line["dump"]["search"] if "dump" in line else line.get("search")
+            error = search.get("error") if isinstance(search, dict) else None
+            alike = (rust["search"] == (None if error else search)) if "search" in rust else search is None
+            wrong += [] if alike or error and UNSEEN.match(error) else ["the search"]
+            for (place, _), payload in zip(line.get("tiles", ()), rust["tiles"], strict=True):
                 if place[0] > m.header["max_zoom"]:
                     # The one refuses it, and the other says that it is not there.
                     alike = payload == ""

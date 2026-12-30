@@ -250,6 +250,7 @@ export class NodeSearch {
   /** The names at the places `from` to `to`, `to` not included. All of them are held: the caller bounds how many. */
   async names(from: number, to: number): Promise<Pick<NodeHit, "node" | "text" | "isWhole">[]> {
     const names: Pick<NodeHit, "node" | "text" | "isWhole">[] = [];
+    to = Math.min(to, this.#nodes);
     while (from < to) {
       const { page, told } = (await this.#page((told) => told.before + told.names > from))!;
       let place = told.before;
