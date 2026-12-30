@@ -10,13 +10,15 @@ use everygraph_core::{Memory, MemoryKind, MemorySource, widen};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::parquet::{Files, ParquetError, ParquetOptions, ParquetTable, Summary};
 use everygraph_ingest::table::{EdgeTable, Edges, Say};
-use parquet::basic::{Compression, Encoding, GzipLevel};
+use parquet::basic::{
+    Compression, Encoding, GzipLevel, LogicalType, Repetition, Type as PhysicalType,
+};
 use parquet::column::writer::ColumnWriter;
-use parquet::data_type::{ByteArray, Int96};
+use parquet::data_type::{ByteArray, FixedLenByteArray, Int96};
 use parquet::file::properties::{WriterProperties, WriterVersion};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
-use parquet::schema::types::ColumnPath;
+use parquet::schema::types::{ColumnPath, Type};
 
 /// Files that a test holds in memory.
 pub type InMemory = Vec<MemorySource<Vec<u8>>>;
@@ -70,6 +72,21 @@ pub enum Ids {
     UInt32(Vec<Option<u32>>, Vec<Option<u32>>),
     /// Strings.
     Strings(Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>),
+    /// UUIDs, of 16 bytes each.
+    Uuids(Vec<Option<u128>>, Vec<Option<u128>>),
+}
+
+/// A UUID in its usual form.
+pub fn uuid_text(id: u128) -> String {
+    let hex = format!("{id:032x}");
+    let parts = [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ];
+    parts.join("-")
 }
 
 /// How a time column is stored.
@@ -137,6 +154,7 @@ impl Ids {
             Self::Int64(s, d) => Self::Int64(s[rows.clone()].to_vec(), d[rows].to_vec()),
             Self::UInt32(s, d) => Self::UInt32(s[rows.clone()].to_vec(), d[rows].to_vec()),
             Self::Strings(s, d) => Self::Strings(s[rows.clone()].to_vec(), d[rows].to_vec()),
+            Self::Uuids(s, d) => Self::Uuids(s[rows.clone()].to_vec(), d[rows].to_vec()),
         }
     }
 }
@@ -158,6 +176,7 @@ impl Table {
             Ids::Int64(s, _) => s.len(),
             Ids::UInt32(s, _) => s.len(),
             Ids::Strings(s, _) => s.len(),
+            Ids::Uuids(s, _) => s.len(),
         }
     }
 
@@ -171,6 +190,7 @@ impl Table {
             Ids::Int64(..) => ("int64", ""),
             Ids::UInt32(..) => ("int32", " (INTEGER(32,false))"),
             Ids::Strings(..) => ("binary", " (STRING)"),
+            Ids::Uuids(..) => ("fixed_len_byte_array(16)", " (UUID)"),
         };
         let mut s = format!(
             "message t {{ {rep} {0} src{1}; {rep} {0} dst{1};",
@@ -222,7 +242,7 @@ impl Table {
         let path = |name: &str| ColumnPath::new(vec![name.to_owned()]);
         if w.delta {
             let id = match self.ids {
-                Ids::Strings(..) => Encoding::DELTA_BYTE_ARRAY,
+                Ids::Strings(..) | Ids::Uuids(..) => Encoding::DELTA_BYTE_ARRAY,
                 _ => Encoding::DELTA_BINARY_PACKED,
             };
             props = props
@@ -302,6 +322,11 @@ impl Table {
                         let (v, l) = split(&[s, d][which][r]);
                         (None, None, None, Some((bytes(v), l)))
                     }
+                    Ids::Uuids(s, d) => {
+                        let (v, l) = split(&[s, d][which][r]);
+                        let v = v.into_iter().map(|id| id.to_be_bytes().to_vec());
+                        (None, None, None, Some((bytes(v.collect()), l)))
+                    }
                 }
             }
             ("w", _) => (
@@ -341,6 +366,12 @@ impl Table {
             }
             ColumnWriter::ByteArrayColumnWriter(w) => {
                 let (v, l) = write_bytes.unwrap();
+                w.write_batch(&v, optional.then_some(&l[..]), None).unwrap();
+            }
+            ColumnWriter::FixedLenByteArrayColumnWriter(w) => {
+                let (v, l) = write_bytes.unwrap();
+                let v: Vec<FixedLenByteArray> =
+                    v.into_iter().map(FixedLenByteArray::from).collect();
                 w.write_batch(&v, optional.then_some(&l[..]), None).unwrap();
             }
             _ => unreachable!("the schema's types"),
@@ -405,6 +436,22 @@ pub fn columns(schema: &str, columns: &[Values]) -> Vec<u8> {
 /// A file of no rows whose schema is the message `schema`.
 pub fn empty(schema: &str) -> Vec<u8> {
     columns(schema, &[])
+}
+
+/// A file of no rows whose required columns have these names, of any text, and these types.
+pub fn empty_of(columns: &[(&str, PhysicalType, Option<LogicalType>)]) -> Vec<u8> {
+    let field = |(name, physical, logical): &(&str, PhysicalType, Option<LogicalType>)| {
+        let field = Type::primitive_type_builder(name, *physical)
+            .with_repetition(Repetition::REQUIRED)
+            .with_logical_type(logical.clone());
+        Arc::new(field.build().unwrap())
+    };
+    let fields = columns.iter().map(field).collect();
+    let schema = Type::group_type_builder("m").with_fields(fields);
+    let props = Arc::new(WriterProperties::builder().build());
+    let schema = Arc::new(schema.build().unwrap());
+    let writer = SerializedFileWriter::new(Vec::new(), schema, props).unwrap();
+    writer.into_inner().unwrap()
 }
 
 /// A gzip level for [`Writing::compression`].

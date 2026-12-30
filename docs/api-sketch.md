@@ -329,7 +329,8 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
 ### 2.2 Identifiers in and out
 
 - **In.** A node is named by its identifier as the input has it: a `str`, an `int`, or
-  `bytes`. The short form (`0x28c6…1d60`) is for display and is never accepted.
+  `bytes`. An `int` and the text of its digits name the same node, also where a graph has two
+  types of node. The short form (`0x28c6…1d60`) is for display and is never accepted.
 - **Out.** Every result has the original identifiers, in a column `node` (or `neighbor`,
   `parent`, `source`, `target`, where a row is about another node or an edge). Its Arrow
   type is the type of the input column: integers of the same type, text, or binary. A
@@ -337,17 +338,32 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   negative. A column that mixes negative integers with integers above 2^63 − 1, or that
   has one that starts with a zero (`00100`), gives text, and the summary says why
   (`docs/spec/graph-semantics.md` § 2.3).
-- **Hexadecimal and UUIDs.** Text that is recognized as hexadecimal comes back in
-  lowercase, with `0x` when the input used a prefix. UUIDs come back in lowercase with
-  hyphens. Both are looked up in any case. A table of the user's with the same addresses
-  in mixed case (EIP-55) must be put in lowercase before a join.
-  **Present limit** (#984): `eg.read` and `ingest` keep such text as it is written, so one
-  address in two cases is two nodes, and a look-up needs the exact case.
-- **Two types of node in one table** (planned #984, ADR 0038), such as users and films that
-  both count from 1. `node_types=("user", "film")`, `--node-types user,film`: each column
-  has its own identifiers. A node is then `("film", 1)`, or `film:1` on the command line,
-  and each column of identifiers `X` in a result comes after a column `X_type`. Today the
-  two columns are one set, and the `nodes` line of the summary says so.
+- **Hexadecimal and UUIDs.** When every identifier of a column is hexadecimal with one number of
+  digits, and has a prefix or 16 digits or more, or every one is a UUID, one in two cases is one
+  node, whatever the other column has (`wallet,exchange`).
+  It comes back in lowercase, with `0x` when the input used a prefix, a UUID with hyphens. Both
+  are looked up in any case, and the summary says when some had uppercase letters. A UUID column
+  of Parquet, of 16 bytes, is the same as its text. One identifier of another form leaves those of
+  its column as they are written, unless the other column has their form alone, and so does
+  `ids="string"` with all. A table of the user's with the same
+  addresses in mixed case (EIP-55) must be put in lowercase before a join.
+- **Two types of node in one table** (ADR 0038), such as users and films that both count
+  from 1. `node_types=("user", "film")`, `--node-types user,film`: each column has its own
+  identifiers. A name is any text of 1 to 255 bytes, such as `Film noir` or `Città`, without a
+  control character, `:`, `,` or a blank at its ends. Where both are names of columns, these are the
+  ends. Without the option the two columns are one
+  set, and the summary says so, with the option. In a graph with types:
+  - a node is `("film", 1)`, or `film:1` on the command line and in a file of nodes. The type
+    may be left out where only one type has the identifier. Where two have it, the call is
+    refused with both (exit status 2). `film:1` is split at the first `:`, and only where the
+    part before it is one of the types;
+  - each column of identifiers `X` of a table comes after a column `X_type`: `node_type`,
+    `parent_type`, `source_type`. `node` has the values of the user's own column. Where one
+    type has integers and the other text, it is text. A table with a column `node` that is
+    given as a set of nodes is read with its column `node_type`, where it has one: so what
+    `--out` or a pipe wrote names the same nodes;
+  - a weight or a time that would be stored under the name of a column of types is refused
+    before the read.
 - **Node sets** (`Nodes` in the signatures), wherever a set of nodes is expected:
   - one identifier, a Python sequence or set of identifiers, or a NumPy array;
   - an Arrow or Polars array (planned #840);
@@ -361,7 +377,9 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
     line. Where `node` is the only column, a row is one identifier, whole, also with a comma
     in it, unless it is in quotes. In a table whose columns tabs separate, `\t`, `\n`,
     `\r` and `\\` are turned back into what a pipe wrote them for: every node that `run`
-    prints is the same node again.
+    prints is the same node again. In a graph with two nodes for one row, `c\d` and `c\\d`,
+    a table that no pipe wrote (`\\srv\x` in any of its rows: a pipe writes no `\x`), and one
+    whose only column may be the first of a piped one, `c\\d`, stop the call.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
   that is the input of a calculation (`personalize=`, and the sources of `reach`, planned
@@ -994,7 +1012,7 @@ transfers.eg · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges
   header    from, to, value, block_time, gas, nonce, input
   edges     directed (from the column names)
             to change: read it again with directed=False
-  format    0.2: a later version may not open this file; keep your data
+  format    0.3: a later version may not open this file; keep your data
 >>> eg.read("friends.csv")
 Graph in memory · 68,304 nodes · 999,962 edges
   header    user, friend
@@ -1015,7 +1033,7 @@ transfers.eg · 9.3 GB · created 2026-12-28 UTC from transfers.csv
   columns   value (weight), block_time (time)
   dropped   7 self-loops
   file      generation 2 · 38 sections · 850 MB reclaimable
-  format    0.2: a later version may not open this file; keep your data
+  format    0.3: a later version may not open this file; keep your data
   checked   each block of 4.1 kB, when a run first reads it
 
   computed so far, dates in UTC
@@ -1025,6 +1043,7 @@ transfers.eg · 9.3 GB · created 2026-12-28 UTC from transfers.csv
 - A kept result that is no longer served says why: `stale: of an earlier graph`,
   `stale: COLUMN changed since`, `stale: of another version`, or, where its record cannot be
   read, `damaged: everygraph verify says more`.
+- The nodes of a graph with two types of node are counted by type: `5 | 3 user, 2 film`.
 - When at least a fifth of the file would be freed, `next: everygraph compact FILE`
   follows.
 - Of a file that lost its newest commit, a line says what `verify` says, `lost  it has lost its
@@ -1786,8 +1805,8 @@ shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.6.
 shows the first ten without it. `--by COLUMN` ranks by another column, the highest first; in a
 pipe without `--top` it gives every row that has a value, in that order. `components`
 and `communities` print a row for each group, the largest first, with and without `--top`:
-the group of each node leaves through `--out`. `--node-type film`, the first rows of one
-type, is planned #984.
+the group of each node leaves through `--out`. In a graph with two types of node the rows of
+`--top` mix them.
 
 **The result document** holds the summary and the first rows, never the whole table. Its
 schema is closed, under the rules of compatibility of `docs/ux-contract.md` § 3.6. The
@@ -2063,6 +2082,20 @@ when there is none. Times are ISO 8601 in UTC.
         "self_loops": {"enum": ["drop", "keep", null]},
         "duplicates": {"enum": ["events", "collapse", "sum", null]},
         "ids": {"type": "string"},
+        "node_types": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "nodes", "ids"],
+            "properties": {
+              "name": {"type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f:,]{1,255}$"},
+              "nodes": {"$ref": "#/$defs/count"},
+              "ids": {"type": "string"}
+            }
+          }
+        },
         "weight": {"type": ["string", "null"]},
         "time": {"type": ["string", "null"]}
       }
@@ -2166,7 +2199,7 @@ After `run pagerank`, with the sections of the dictionary left out:
   "lost_generation": null,
   "notes": [],
   "format": {
-    "number": "0.2",
+    "number": "0.3",
     "note": "a later version may not open this file; keep your data"
   },
   "graph": {
@@ -2320,7 +2353,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `time_format=`, `header=`, `skip_lines=`, `separator=`, `decimal=`; `--time-format`, `--header`, `--skip-lines`, `--separator`, `--decimal` | yes | — |
 | `self_loops=`, `duplicates=`, `ids=`; `--self-loops`, `--duplicates`, `--ids` | yes | — |
 | `weight=`, `--weight`, `--no-weight` | yes | 2 |
-| `node_types=`, `--node-types`; `node_type=` of `top()`, `--node-type` | planned #984 | — |
+| `node_types=`, `--node-types` | yes | — |
 | `sources=`, `--sources` of `reach` | planned #440 | — |
 | `damping=`, `tol=`, `max_iter=`, `precision=`; `--damping`, `--tol`, `--max-iter`, `--precision` | yes | — |
 | `personalize=`; `--personalize` | yes | — |

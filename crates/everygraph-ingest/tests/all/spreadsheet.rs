@@ -382,7 +382,12 @@ fn dates_of_a_country_are_read_in_the_format_that_is_given() {
 /// reads in it, from every source, with the options that a refusal names.
 #[test]
 fn the_numbers_and_the_times_of_a_table_as_a_program_saves_it() {
-    for table in TABLES {
+    // A table whose only way is no option is refused, and has no row to compare.
+    let is_option = |way: &&[&str]| way[0].starts_with("--");
+    for table in TABLES
+        .iter()
+        .filter(|table| table.ways.iter().all(is_option))
+    {
         let mut options = TextOptions::default();
         let mut given = [table.asked, &table.ways.concat()].concat().into_iter();
         while let Some(option) = given.next() {
@@ -396,6 +401,12 @@ fn the_numbers_and_the_times_of_a_table_as_a_program_saves_it() {
                 "--separator" => options.delimiter = Delimiter::named(value()).unwrap(),
                 "--decimal" => options.decimal = Decimal::named(value()),
                 "--skip-lines" => options.skip_lines = value().parse().unwrap(),
+                "--header" => {
+                    options.header = match value() {
+                        "yes" => Header::Present,
+                        _ => Header::Absent,
+                    }
+                }
                 "--skip-invalid" => options.on_invalid = OnInvalid::Skip,
                 "--directed" => {}
                 other => panic!("{other}"),
@@ -449,7 +460,7 @@ fn integers_written_as_decimals_are_these_integers() {
 
     let (layout, ..) = read(first.as_bytes(), &auto);
     assert_eq!(
-        (layout.ids, layout.decimal_id.as_deref()),
+        (layout.all_ids(), layout.ids[0].decimal.as_deref()),
         (IdType::Integer, Some("10.0"))
     );
     for (text, found) in [

@@ -8,7 +8,8 @@
 //! ([`Keys::Coded`]). So a column holds a page, its dictionary and the values of a step, each
 //! of a size that the headers of its pages declare ([`Column::bytes`]). Only
 //! `DELTA_BYTE_ARRAY`, whose values begin as the one before, makes text that no page holds: a
-//! step of it ends where the bytes of its buffer do.
+//! step of it ends where the bytes of its buffer do. A UUID, of 16 bytes in its page, is written
+//! out as its text: so it is the same node as in a text file.
 
 use std::ops::Range;
 
@@ -21,7 +22,7 @@ use super::pages::{
 };
 use super::values::{Hybrid, Run, bad_run};
 use super::{ParquetError, invalid};
-use crate::ids::{Key, Keys};
+use crate::ids::{Key, Keys, UUID_TEXT, write_uuid};
 
 /// The bytes of a step of text in `DELTA_BYTE_ARRAY`, or one value of more.
 pub(super) const EXPANDED: usize = 1 << 20;
@@ -90,6 +91,7 @@ enum Values {
 /// table.
 pub(super) fn held_alike(a: Leaf, b: Leaf) -> bool {
     std::mem::discriminant(&Values::of(a)) == std::mem::discriminant(&Values::of(b))
+        && a.is_uuid() == b.is_uuid()
 }
 
 impl Values {
@@ -207,6 +209,19 @@ impl Values {
             })
     }
 
+    /// Writes these UUIDs, whose bytes are in `bytes`, out in `text`, and makes them those.
+    fn write_uuids(&mut self, bytes: &[u8], text: &mut Vec<u8>) {
+        let Self::Bytes(first, ends) = self else {
+            unreachable!("UUIDs are bytes")
+        };
+        text.clear();
+        let mut start = std::mem::take(first);
+        for end in ends {
+            write_uuid(&bytes[start..*end], text);
+            start = std::mem::replace(end, text.len());
+        }
+    }
+
     /// The values of `rows`, an identifier each.
     fn keys<'b>(&'b self, rows: Range<usize>, bytes: &'b [u8]) -> Keys<'b> {
         match self {
@@ -298,6 +313,9 @@ pub(super) struct Column {
     /// The bytes of text that no page holds, and its last value.
     expanded: Vec<u8>,
     previous: Vec<u8>,
+    /// The text of the UUIDs of the step, and of those of the dictionary.
+    uuids: Vec<u8>,
+    uuid_entries: Vec<u8>,
     /// Which rows are null, of an optional column: those of the step, then more of the page.
     nulls: Vec<bool>,
     /// The rows of the step, and those already given.
@@ -326,6 +344,8 @@ impl Column {
             coded: false,
             expanded: Vec::new(),
             previous: Vec::new(),
+            uuids: Vec::new(),
+            uuid_entries: Vec::new(),
             nulls: Vec::new(),
             rows: 0,
             given: 0,
@@ -350,11 +370,17 @@ impl Column {
         let (expanded, previous) = Self::expanded_room(room, leaf);
         // A null takes a byte, whatever file has the column optional.
         let row = width + 1 + if room.entries > 0 { 4 } else { 0 };
+        let uuids = if leaf.is_uuid() {
+            step.saturating_add(room.entries)
+        } else {
+            0
+        };
         [
             widen(step).saturating_mul(row),
             widen(room.entries).saturating_mul(width),
             widen(expanded),
             widen(previous),
+            widen(uuids).saturating_mul(widen(UUID_TEXT)),
         ]
         .into_iter()
         .fold(room.bytes(), u64::saturating_add)
@@ -372,6 +398,10 @@ impl Column {
         reserve(&mut self.dictionary, self.room.dictionary)?;
         reserve(&mut self.expanded, expanded)?;
         reserve(&mut self.previous, previous)?;
+        if self.leaf.is_uuid() {
+            reserve(&mut self.uuids, self.step * UUID_TEXT)?;
+            reserve(&mut self.uuid_entries, self.room.entries * UUID_TEXT)?;
+        }
         self.entries.reserve(self.room.entries)?;
         self.values.reserve(self.step)?;
         if self.room.entries > 0 {
@@ -467,6 +497,12 @@ impl Column {
         self.values.clear();
         self.codes.clear();
         let read = self.decode(present)?;
+        if self.leaf.is_uuid() && !self.coded {
+            let mut text = std::mem::take(&mut self.uuids);
+            let mut values = std::mem::replace(&mut self.values, Values::Bytes(0, Vec::new()));
+            values.write_uuids(self.decoded(), &mut text);
+            (self.values, self.uuids) = (values, text);
+        }
         if read < present {
             // The step ends before the row of the next value.
             let mut values = 0;
@@ -577,6 +613,10 @@ impl Column {
         if self.leaf.physical == Physical::ByteArray && end != self.dictionary.len() {
             return Err(invalid("plain byte arrays do not fill their page"));
         }
+        if self.leaf.is_uuid() {
+            self.entries
+                .write_uuids(&self.dictionary, &mut self.uuid_entries);
+        }
         self.empty_entry = match &self.entries {
             Values::Bytes(first, ends) => {
                 let starts = std::iter::once(first).chain(ends);
@@ -584,7 +624,7 @@ impl Column {
             }
             _ => false,
         };
-        self.utf8_entries = (self.entries).are_utf8(0..self.entries.len(), &self.dictionary);
+        self.utf8_entries = (self.entries).are_utf8(0..self.entries.len(), self.entry_bytes());
         self.has_entries = true;
         Ok(())
     }
@@ -740,6 +780,22 @@ impl Column {
 
     /// The bytes that the text of the step is in.
     fn text(&self) -> &[u8] {
+        if self.leaf.is_uuid() {
+            return &self.uuids;
+        }
+        self.decoded()
+    }
+
+    /// The bytes that the values of the dictionary are in.
+    fn entry_bytes(&self) -> &[u8] {
+        if self.leaf.is_uuid() {
+            return &self.uuid_entries;
+        }
+        &self.dictionary
+    }
+
+    /// The bytes of the values of the step, as their page has them.
+    fn decoded(&self) -> &[u8] {
         match self.encoded {
             Encoded::Split { .. } | Encoded::Prefixed { .. } => &self.expanded,
             _ => &self.page,
@@ -749,6 +805,7 @@ impl Column {
     /// The bytes of the text of the step that its page does not have as they are.
     pub(super) fn made(&self) -> usize {
         match self.encoded {
+            _ if self.leaf.is_uuid() => self.uuids.len(),
             Encoded::Split { .. } | Encoded::Prefixed { .. } => self.expanded.len(),
             _ => 0,
         }
@@ -791,7 +848,7 @@ impl Column {
         }
         Some(if self.coded {
             self.entries
-                .cell(self.codes[row] as usize, &self.dictionary)
+                .cell(self.codes[row] as usize, self.entry_bytes())
         } else {
             self.values.cell(row, self.text())
         })
@@ -816,7 +873,7 @@ impl Column {
 
     /// The values of the dictionary, where the step is coded by them.
     pub(super) fn dictionary(&self) -> Option<Keys<'_>> {
-        (self.coded).then(|| self.entries.keys(0..self.entries.len(), &self.dictionary))
+        (self.coded).then(|| self.entries.keys(0..self.entries.len(), self.entry_bytes()))
     }
 
     /// The next `rows` rows as identifiers; `dictionary` is [`dictionary`](Self::dictionary).
@@ -845,6 +902,7 @@ impl Column {
             }
             Values::Bytes(first, ends) => {
                 let text = match self.encoded {
+                    _ if self.leaf.is_uuid() => &mut self.uuids,
                     Encoded::Split { .. } | Encoded::Prefixed { .. } => &mut self.expanded,
                     _ => &mut self.page,
                 };

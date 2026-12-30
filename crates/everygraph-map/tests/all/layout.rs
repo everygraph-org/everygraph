@@ -199,6 +199,20 @@ fn leaves_beside_deep_ones() -> Mapped {
     )
 }
 
+/// A path of 300 nodes in one leaf, which has its pairs as a list, and 20 leaves of one node, each
+/// linked to three nodes of it.
+fn ones_beside_a_path() -> Mapped {
+    let path = (1..300).map(|v| (v - 1, v));
+    let ones = (0..20).flat_map(|v| [31, 97, 211].map(|step| (300 + v, (v * step + 7) % 300)));
+    let lists = Plain::from_pairs(320, &path.chain(ones).collect::<Vec<_>>());
+    let communities = (0..320_u32).map(|v| v.saturating_sub(299)).collect();
+    let o = MapOptions {
+        leaf: 1000,
+        ..MapOptions::default()
+    };
+    Mapped::new("ones beside a path", lists, Some(communities), &o)
+}
+
 /// A ring of 10 cliques of 7 nodes, node `i` of each linked to node `i` of the next: every node
 /// has links out of its leaf, and one of them has the place in the middle.
 fn linked_cliques() -> Mapped {
@@ -932,6 +946,7 @@ fn the_lists_of_one_direction_and_loops_give_the_same_layout() {
     for m in [
         Mapped::new("nested", nested_lists(), None, &small()),
         leaves_beside_deep_ones(),
+        ones_beside_a_path(),
     ] {
         let (whole, _) = m.laid(&Memory::unlimited(), 1);
         for (name, keep, loops) in [

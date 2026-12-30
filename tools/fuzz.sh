@@ -19,7 +19,7 @@
 #                                         prints the seconds it took
 #
 # TARGET is a name from `list` (adjacency, container, columns, hierarchy, egmap, text,
-# parquet, stats).
+# parquet, ids, stats).
 # The toolchain is the pinned nightly of tools/nightly-toolchain unless FUZZ_TOOLCHAIN
 # says otherwise; `compare` uses the default toolchain. Every libFuzzer run refuses a
 # single allocation above 64 MiB, so that a size an input declares (a zstd window) never
@@ -30,7 +30,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 toolchain="${FUZZ_TOOLCHAIN:-$(cat "$root/tools/nightly-toolchain")}"
-targets=(everygraph-format/adjacency everygraph-format/container everygraph-format/columns everygraph-format/hierarchy everygraph-format/egmap everygraph-ingest/text everygraph-ingest/parquet everygraph-engine/stats)
+targets=(everygraph-format/adjacency everygraph-format/container everygraph-format/columns everygraph-format/hierarchy everygraph-format/egmap everygraph-ingest/text everygraph-ingest/parquet everygraph-ingest/ids everygraph-engine/stats)
 
 # The libFuzzer options of a target. A container needs its two header blocks and a
 # table of contents at 8192 or beyond, so a whole file has at least 12,288 bytes.

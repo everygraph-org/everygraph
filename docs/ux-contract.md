@@ -253,7 +253,7 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
 | `operation`, `parameters`, `call` | What was asked, with every default resolved; the call and the command that reproduce it. | — |
 | `input` | For an operation that reads a file: path, size, format, compression, rows. | headline |
 | `graph` | For an operation on a graph: path, size, nodes, edges, direction. Also `hints`: the counts that only a kept result gives, each with the result that it came from, else `null`: the nodes of the largest component and their share, and the levels of a breadth-first search (a search cut by `max_hops` gives none). | headline; `known` |
-| `detected` | What was understood from the input: of a text, whether its first line is a header, and how that is known (the caller, its words, a guess); the kind of identifier; the decimal mark and the currency sign of the weight; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; whether two columns that may be two types of node are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `header`, `ids`, `edges`, `nodes`, `columns`, `numbers`, `comments` |
+| `detected` | What was understood from the input: of a text, whether its first line is a header, and how that is known (the caller, its words, a guess); the kind of identifier; the decimal mark and the currency sign of the weight; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; the two types of node of the two columns, or whether two that may be are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `header`, `ids`, `edges`, `nodes`, `columns`, `numbers`, `comments` |
 | `machine` | Physical cores and hardware threads; memory installed and free, and a container limit if there is one; free disk. | `machine` |
 | `budget` | The memory budget and where it came from (the argument, the environment, the default); threads. | `budget`, `threads` |
 | `regime` | How the operation will run, as one of four names, with the reason and its arithmetic; the read mode; the resident share. | `plan`; `reads` |
@@ -445,10 +445,10 @@ transfers.csv · 240 GB · ~1.83 B rows
 |---|---|---|
 | headline | name · size · rows | `~1.83 B rows` when the count is estimated from the sample; `no valid row` when none that was looked at is one. A Parquet file declares its rows, so they are exact. A folder or a pattern of them says how many files it has, with the size of all: `transfers · 366 Parquet files · 41 GB · 1,204,113,920 rows`. For a graph: name · size · nodes · edges |
 | `header` | what the first line of a text was taken for | the names, `from, to, amount`, or `none: the first row is anna, bruno`. Where its words do not say which, a second line has the option for the opposite: `if this is a row: --header no`, `if this names the columns: --header yes` |
-| `ids` | the kind of identifier | `integers`, `text`; `integers (10.0 is read as 10)`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)`; `text (00100 starts with a zero: as an integer it would be 100)` |
-| `nodes` | `one set: user 1 and film 1 are the same node` | only when two columns may be two types of node: the names of the columns are no known pair of a direction, and the identifiers are integers or text. Without a header `one set: 1 in column 1 and 1 in column 2 are the same node`. With a table of nodes, the line is its rows, its name and the column of its identifiers: `68,310,442 rows of accounts.parquet · address → identifier`, then `ignored:` the rest |
+| `ids` | the kind of identifier | `integers`, `text`; `integers (10.0 is read as 10)`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)`; `text (00100 starts with a zero: as an integer it would be 100)`; `text (1,2,3 is one node, and no list of nodes)`. Where two types of node have two kinds, each: `user: integers; film: text` |
+| `nodes` | `one set: user 1 and film 1 are the same node`, then `if they are two types of node: --node-types user,film` | only when two columns may be two types of node: the names of the columns are no known pair of a direction, and the identifiers are integers or text. Without a header `one set: 1 in column 1 and 1 in column 2 are the same node`; where the names of the columns cannot name a type, `--node-types NAME,NAME`. With two types `two types: user and film`; of a KONECT file that says so, `two types: left and right (the first line of the file says bip)`. With a table of nodes, the line is its rows, its name and the column of its identifiers: `68,310,442 rows of accounts.parquet · address → identifier`, then `ignored:` the rest |
 | `edges` | direction · repeated edges · self-loops | the direction, when the caller did not say it, has its origin and the option for the opposite: `directed (from the column names; to change: --undirected)`, `undirected (nothing says a direction; to change: --directed)`, `directed (from the comment # Directed graph; to change: --undirected)`. Repeated edges: `duplicates kept as events`, `duplicates collapsed`, `duplicates summed`. `self-loops dropped` or `self-loops kept`. A second line when one does not fit |
-| `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`docs/spec/graph-semantics.md` § 2.2), neither end was asked for, and a column with a name is left |
+| `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`, and one that is passed over for that says as what: `column 1 (it numbers the rows)`, `column 1 (it names the rows)`, `column 2 (it has no value)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`docs/spec/graph-semantics.md` § 2.2), neither end was asked for, and a column with a name is left |
 | `numbers` | how the numbers of the weight are written | only when a program does not write them so: `1.234,56 € is 1234.56 · € is left out` |
 | `comments` | `4 lines at the head, the first: ` and the start of that line, cut with `…` | only when lines at the head were passed over; a second line, `if they are rows: --no-comments`, when one of them has as many fields as the first row and no blank after its `#` or `%` |
 | `machine` | physical cores · memory installed (free) · free disk where the output goes | a figure that the platform does not report is left out, never shown as 0 |
@@ -1290,7 +1290,15 @@ this contract (plan, error, event, stop, file) and for the result document of
           "additionalProperties": false,
           "required": ["types", "columns"],
           "properties": {
-            "types": {"type": "null"},
+            "types": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "string",
+                "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f:,]{1,255}$"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
             "columns": {
               "type": "array",
               "items": {"type": "string"},
@@ -1941,6 +1949,7 @@ When the last phase finishes, the result block follows after one empty line:
   | Line | Key |
   |---|---|
   | `ids: 12 start with a zero and were read as the integers without it` (`--ids uint64` or `int64`) | `counts.leading_zeros` |
+  | `ids: read in lowercase: one address in two cases is one node` (some address or UUID has an uppercase letter) | `ids_lowered` |
   | `weights: 1,204 of value are above 2^53 in size and were rounded to the nearest number` | `counts.rounded_weights` |
   | `times: 12 of when have a digit beyond a microsecond, which was not kept` (a nanosecond with `--time-unit ns`) | `counts.truncated_times` |
   | `names: 12 are not UTF-8, the first at line 48; to convert: iconv -f CP1252 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c < FILE \| iconv -f CP1252 -t UTF-8 > NEW`, `zstd -d -c < FILE \| …`: its first bytes say so, not its name). Of Parquet, `names: 12 are not UTF-8` | `counts.not_utf8` |
@@ -3219,7 +3228,7 @@ The headline of each kind of error, and its exception (the classes are in
 |---|---|
 | `InsufficientBudget` | `Not enough memory for this step.`, or at a checkpoint `Not enough memory to go on.` |
 | `InsufficientDisk` | `Not enough disk space for this step.` |
-| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is not a Parquet file` (of one in a folder), `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`, `a node has at least 2,147,483,647 rows of edges, and a graph holds at most 268,435,456 for one node`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has more than one column named x`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
+| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is not a Parquet file` (of one in a folder), `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `what separates its columns is inside brackets or quotes`, `its first line names 2 columns, and each row has 3 fields`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`, `a node has at least 2,147,483,647 rows of edges, and a graph holds at most 268,435,456 for one node`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has more than one column named x`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`). For a file of nodes: `ID, on line N of FILE, may be two nodes of GRAPH: ID and ID.` |
 | `InvalidExpression`: `planned #1037` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
@@ -3236,7 +3245,7 @@ cannot name the input, because only the first bytes of a file keep their place i
 ```text
 error: Cannot read t.eg: a later version of Everygraph wrote it.
 
-  The file has format 0.3, and this version reads format 0.2 only.
+  The file has format 0.4, and this version reads format 0.3 only.
 
   Ways forward:
     update                  Everygraph, to the version that wrote the file
@@ -3246,7 +3255,7 @@ Nothing was changed.
 ```
 
 For a file of an earlier version the only way is to build it again. `info` and the text of a graph
-that was opened from a file say it before anybody relies on the file: `format    0.2: a later
+that was opened from a file say it before anybody relies on the file: `format    0.3: a later
 version may not open this file; keep your data`.
 
 **A damaged graph file.** Each block of a file is checked at its first read
@@ -3400,11 +3409,25 @@ Nothing was written.
   `--header`, `--skip-lines` and `--separator` make another table: each is offered where the first
   lines are one by it.
 - **M-14** What a file leaves open is refused before the read, with an option for each answer and
-  what the first value is by it, or the columns by each separator. Where the first line has few of
-  the names, each that makes a table is offered: a title, a header, an edge. One that has no
-  answer among the options names the program that wrote it, and what to change there. A mark that
-  a title alone has is no answer: the way is `--skip-lines N`, with `--separator` where the table
-  below does not say its own.
+  what the first value is by it, or the columns by each separator. The headline names those
+  separators only. Where the first line has few of the names, each that makes a table is offered: a
+  title, a header, an edge. One that has no answer among the options names the program that wrote
+  it, and what to change there. A mark that a title alone has is no answer: the way is
+  `--skip-lines N`, with `--separator` where the table below does not say its own. So is a first
+  line that was taken for a header, where no line under it is a row and each is one without it.
+  Where a column has no name, each answer that is left has its option, with the direction that the
+  names say: `--skip-lines 1 --header no --source 2 --target 3 --directed`, `if the first field of
+  each row is its name`; the same with `--source 1 --target 2`, `if the last column has no name`,
+  `if the first line is a title`, or both. Where a cell of the header is blank, its column is passed
+  over only in the three forms of `docs/spec/graph-semantics.md` § 2.3. Else the options are the
+  pairs of columns that may be the ends, four at most, the pair with more names first:
+  `--source 2 --target 3`, `if column 1 numbers or names the rows`, and `--source 1 --target 2`,
+  `if column 1 has nodes`, or, for a column after a name, `--source 1 --target 3`, `if column 2 has
+  no nodes`. Where two cells are blank, the condition says both columns, so that an option whose
+  condition is true gives the graph: `if columns 1 and 2 have no nodes`, `if column 2 has nodes and
+  column 1 has none`. Where an option passes over the first column of a text, the next way is that
+  of pandas, `df.to_csv(path, index=False)`, `in pandas, when it writes the file`. The last way is
+  `give each column a name`.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.

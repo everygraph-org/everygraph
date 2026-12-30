@@ -17,7 +17,8 @@ use super::{
 };
 use crate::table::EdgeTable as _;
 use crate::text::{
-    Comments, Compression, Delimiter, FirstLine, Layout, NodesLayout, time_of, weight_of,
+    Comments, Compression, Delimiter, FirstLine, IdType, Layout, NodeTypes, NodesLayout, time_of,
+    types_of_ends, weight_of,
 };
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
@@ -76,7 +77,7 @@ impl<F: Files> ParquetTable<F> {
         let nodes = (of_nodes > 0)
             .then(|| open(&files, 0, &first))
             .transpose()?;
-        let mut layout = layout(&edges, options);
+        let mut layout = layout(&edges, options)?;
         layout.nodes = nodes.as_ref().map(|nodes| NodesLayout {
             columns: nodes.names.clone(),
             id: nodes.picked.source,
@@ -102,7 +103,7 @@ impl<F: Files> ParquetTable<F> {
             starts: Vec::new(),
             batches: 0,
             most_rows: 0,
-            named: Named::default(),
+            named: Default::default(),
             held,
             opening: 0,
             on_invalid: options.on_invalid,
@@ -110,15 +111,16 @@ impl<F: Files> ParquetTable<F> {
             step: tuning.step,
             files,
         };
-        if let Some(nodes) = &table.nodes
-            && nodes.plan.role != table.edges.plan.role
-        {
-            let typed = |slot: &Slot| (slot.name.clone(), select::describe(slot.leaf));
+        if let Some(nodes) = &table.nodes {
+            let edges = &table.edges;
             let types = [
                 &nodes.slots[nodes.plan.source],
-                &table.edges.slots[table.edges.plan.source],
+                &edges.slots[edges.plan.source],
             ];
-            return Err(ParquetError::TwoTypes(types.map(typed)).in_file(&table.files, 0));
+            if nodes.plan.roles != edges.plan.roles || !types[0].leaf.is_of_type(types[1].leaf) {
+                let typed = |slot: &Slot| (slot.name.clone(), select::describe(slot.leaf));
+                return Err(ParquetError::TwoTypes(types.map(typed)).in_file(&table.files, 0));
+            }
         }
         let mut opening = Reservation::empty(memory, "Parquet table", MemoryKind::Anonymous);
         opening.try_grow(widen(count.min(AT_ONCE) * size_of::<OpenedFile>()))?;
@@ -304,8 +306,17 @@ fn grow<T>(v: &mut Vec<T>, more: usize) {
 }
 
 /// The layout that the first file of `edges` settles, read as `options` ask.
-fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
+fn layout(edges: &Opened, options: &ParquetOptions) -> Result<Layout, ParquetError> {
     let picked = &edges.picked;
+    let node_types = options.node_types.as_ref().map(|types| {
+        let ends = [picked.source, picked.target].map(|at| edges.names[at].as_str());
+        let asked = options.source.is_some() || options.target.is_some();
+        let names = types_of_ends(types, ends, asked).map_err(ParquetError::CrossedType)?;
+        Ok::<_, ParquetError>(NodeTypes {
+            names,
+            declared: false,
+        })
+    });
     let mut layout = Layout {
         compression: Compression::None,
         delimiter: Delimiter::Auto,
@@ -321,21 +332,21 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
         target: picked.target,
         weight: picked.weight,
         numbers: None,
+        empty: Vec::new(),
+        row_names: None,
         time: picked.time,
         times: picked.times,
         kind: None,
         extra: Vec::new(),
-        ids: picked.ids,
-        ids_asked: false,
-        ids_note: None,
-        decimal_id: None,
+        ids: picked.plan.roles.map(|role| role.ids().into()),
+        ids_asked: options.ids == IdType::String,
+        node_types: node_types.transpose()?,
         one_set: false,
-        digits: None,
         on_invalid: options.on_invalid,
         nodes: None,
     };
-    layout.one_set = !layout.names_direction();
-    layout
+    layout.one_set = layout.node_types.is_none() && !layout.names_direction();
+    Ok(layout)
 }
 
 /// What the files after the first are asked for, whose columns are `layout`.
@@ -353,8 +364,8 @@ fn asked_again(options: &ParquetOptions, layout: &Layout) -> Asked {
 }
 
 /// Of what two row groups name, the one with the most values.
-fn most_named(a: Named, b: Named) -> Named {
-    std::cmp::max_by_key(a, b, |named| named.values)
+fn most_named(a: [Named; 2], b: [Named; 2]) -> [Named; 2] {
+    std::cmp::max_by_key(a, b, |ends| ends[0].values + ends[1].values)
 }
 
 /// A file that was opened, whose rows are counted from 0.
@@ -369,7 +380,7 @@ struct Opened {
     /// The most batches of a block.
     batches: u64,
     /// What the row group that names the most identifiers does.
-    named: Named,
+    named: [Named; 2],
     /// The ledger's count of the lists.
     held: Reservation,
     /// The most that opening it takes, with `held`, its row groups walked one after the other.
@@ -477,13 +488,13 @@ impl Opened {
             blocks: Vec::new(),
             starts: Vec::new(),
             batches: 0,
-            named: Named::default(),
+            named: Default::default(),
             held,
             most: footer.most,
         };
         // The slots of the identifiers, of which nodes have one.
-        let ends = [opened.part.plan.source, opened.part.plan.target];
-        let ends = &ends[usize::from(ends[0] == ends[1])..];
+        let (source, target) = (opened.part.plan.source, opened.part.plan.target);
+        let target = Some(target).filter(|&target| target != source);
         // The lists of the file have room for those of all its row groups, beside them.
         let each = || walked.iter().flatten();
         let lists: u64 = each().map(|walked| walked.held.bytes()).sum();
@@ -506,8 +517,8 @@ impl Opened {
                 }));
             opened.starts.extend_from_slice(&walked.starts);
             opened.batches = opened.batches.max(walked.batches);
-            let named = ends.iter().map(|&slot| walked.named[slot]);
-            let named = named.fold(Named::default(), |sum, of| sum.and(of.values, of.bytes));
+            let named = [Some(source), target].map(|slot| slot.map(|slot| walked.named[slot]));
+            let named = named.map(Option::unwrap_or_default);
             opened.named = most_named(opened.named, named);
             for (slot, room) in opened.part.slots.iter_mut().zip(walked.rooms) {
                 slot.room = slot.room.both(room);

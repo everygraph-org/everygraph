@@ -40,10 +40,6 @@ pub enum Format {
     Dimacs,
     /// Matrix Market, whose line of sizes would be read as an edge.
     MatrixMarket,
-    /// The first line declares two kinds of node (KONECT's `% bip`), which both count from
-    /// 1, and no prefix on the identifiers of one column tells them apart in the first
-    /// lines: they would be read as one.
-    TwoKinds,
     /// Lines that end with `\r` alone.
     CarriageReturns,
     /// Other bytes that are not text.
@@ -69,7 +65,6 @@ impl fmt::Display for Format {
             Self::Json => "it is a JSON file, which is not read yet",
             Self::Dimacs => "it is a DIMACS file, which is not read yet",
             Self::MatrixMarket => "it is a Matrix Market file, which is not read yet",
-            Self::TwoKinds => "its first line, % bip, declares two kinds of node",
             Self::CarriageReturns => "its lines end with \\r, which is not read",
             Self::Binary => "it is not a text file",
         })
@@ -80,8 +75,7 @@ impl fmt::Display for Format {
 pub(super) const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// The format of the file whose first bytes, decompressed, are `start`; `None` for one that
-/// may be an edge list. A file of two kinds of node is one that may be
-/// ([`declares_two_kinds`]).
+/// may be an edge list.
 pub(super) fn of(start: &[u8]) -> Option<Format> {
     const FIRST: [(&[u8], Format); 9] = [
         (b"PK\x05\x06", Format::Zip),
@@ -277,8 +271,8 @@ pub(super) fn is_konect(text: &[u8]) -> bool {
     konect(text).is_some_and(|word| kinds.iter().any(|kind| word.eq_ignore_ascii_case(kind)))
 }
 
-/// Whether the first line of `text` declares two kinds of node as KONECT does: `% bip`, in
-/// any case.
-pub(super) fn declares_two_kinds(text: &[u8]) -> bool {
+/// Whether the first line of `text` says as KONECT does that its two columns are nodes of two
+/// types: `% bip`, in any case.
+pub(super) fn declares_types(text: &[u8]) -> bool {
     konect(text).is_some_and(|word| word.eq_ignore_ascii_case(b"bip"))
 }

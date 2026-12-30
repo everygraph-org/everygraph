@@ -52,11 +52,9 @@
 //! its first bytes; one without a line but comments ([`TextError::Empty`]); and one of whose
 //! first rows fewer than 1 in 10 are valid ([`TextError::NotATable`]).
 //!
-//! Two formats look like an edge list and are not one: a Matrix Market file, whose line of
-//! sizes would be an edge, and KONECT's `% bip` files, whose two kinds of node both count
-//! from 1. A file of the second is read when a prefix on the identifiers of one column tells
-//! its two kinds apart: one column has only digits, and no identifier of the other has only
-//! digits. A later row that breaks this is invalid ([`ProblemKind::OtherKind`]).
+//! A Matrix Market file looks like an edge list and is not one: its line of sizes would be an
+//! edge. The first line `% bip` of a KONECT file says that its two columns are nodes of two
+//! types, which both count from 1 ([`Layout::node_types`]).
 //!
 //! # Identifiers
 //!
@@ -66,7 +64,7 @@
 //! ([`IdType::Auto`]), and after them its row is invalid ([`ProblemKind::LeadingZero`]).
 //!
 //! A column of `10.0` is one of integers: pandas writes them so when a value of the column is
-//! missing. Each is read as the integer ([`Layout::decimal_id`]), but from 2^53, where its last
+//! missing. Each is read as the integer ([`IdsRead::decimal`]), but from 2^53, where its last
 //! digits are lost: the opening is refused ([`TextError::LostDigits`]).
 //!
 //! # Fields
@@ -110,6 +108,7 @@ mod fast;
 mod format;
 mod head;
 mod header;
+mod nameless;
 mod number;
 mod options;
 mod output;
@@ -134,17 +133,20 @@ use everygraph_core::{
 };
 
 pub use format::Format;
-pub(crate) use header::source_and_target;
+pub use header::CrossedType;
+pub(crate) use header::{ends_of_types, source_and_target, types_in_order, types_of_ends};
+pub(crate) use nameless::of_whole;
+pub use nameless::{Nameless, Reading, RowNames};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{
-    Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, Layout, NodesLayout,
-    OnInvalid, TextOptions, TimeUnit, Times,
+    Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout,
+    NodeTypes, NodesLayout, OnInvalid, TextOptions, TimeUnit, Times,
 };
-pub(crate) use options::{column_at, column_name};
+pub(crate) use options::{column_at, column_name, has_no_name};
 pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
-pub(crate) use output::{beyond_columns, no_column_left, same_column};
+pub(crate) use output::{beyond_columns, nameless, no_column_left, same_column};
 pub(crate) use parse::is_rounded;
 pub use parse::{Ids, Strings};
 #[cfg(feature = "native")]
@@ -452,7 +454,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             return Err(TextError::Format(Format::Dimacs, compression));
         }
         let text = sample.strip_prefix(format::BOM).unwrap_or(&sample);
-        let two_kinds = options.comments && format::declares_two_kinds(text);
+        let declares_types = options.comments && format::declares_types(text);
         // Where the sample starts in the text: after the lines that the head passes over,
         // however many they are.
         let mut start = widen(sample.len() - text.len());
@@ -495,7 +497,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         let found = detect::detect(
             &sample,
             complete,
-            two_kinds,
+            declares_types,
             head,
             options,
             &tuning,

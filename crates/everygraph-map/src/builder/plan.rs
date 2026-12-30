@@ -407,3 +407,41 @@ fn known<S: ByteSource>(request: &Request<'_, S>) -> Result<Counts, BuildError> 
     let known = known.map(|of| Known::of(request.file, request.lists, of));
     Ok((known.collect::<Result<_, _>>()?, left_out, [pairs, edges]))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use everygraph_core::{Budget, par};
+
+    use super::super::frame::id;
+    use super::*;
+
+    /// The table of a sort by buckets takes what the plan says, or a little less for each block.
+    #[test]
+    fn a_table_takes_what_the_plan_says() {
+        for (items, block, buckets) in [(1_usize, 7, 1), (100, 7, 3), (70, 7, 65), (1000, 1, 9)] {
+            let ledger = Arc::new(Budget::unlimited());
+            let blocks = items.div_ceil(block);
+            let mut out: Vec<u32> = (0..id(items)).collect();
+            par::scatter(
+                &Memory::from(ledger.clone()),
+                "table",
+                blocks,
+                NonZeroUsize::new(buckets).unwrap(),
+                |b, sink| {
+                    for i in b * block..items.min((b + 1) * block) {
+                        sink.push(i % buckets, id(i));
+                    }
+                    Ok::<_, BuildError>(())
+                },
+                [&mut out[..]],
+            )
+            .unwrap();
+            let (peak, planned) = (ledger.peak(), table(widen(items), block, buckets));
+            let spare = planned.checked_sub(peak).unwrap();
+            assert!(spare <= 16 * widen(blocks), "{peak} of {planned}");
+        }
+    }
+}

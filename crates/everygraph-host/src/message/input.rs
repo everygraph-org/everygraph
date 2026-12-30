@@ -14,8 +14,9 @@ use everygraph_ingest::build::{BuildError, Duplicates};
 use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
-    Compression, Decimal, Delimiter, FirstLine, Format, Header, IdType, Layout, OnInvalid, Problem,
-    ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Unclear, integer_of,
+    Compression, Decimal, Delimiter, FirstLine, Format, Header, IdType, Layout, Nameless,
+    OnInvalid, Problem, ProblemKind, Reading as TableReading, Summary, TextError, TextOptions,
+    TimeFormat, TimeUnit, Unclear, integer_of,
 };
 use everygraph_kernels::operation::{Call, Literal, Value as Arg};
 use everygraph_kernels::result::{Fact, FactSpec};
@@ -23,12 +24,14 @@ use serde_json::{Value, json};
 
 use super::engine::apart;
 use super::{Message, Warning, Way};
-use crate::build::{Asked, Settled, column_option, settled, text_option, unit_option};
+use crate::build::{
+    Asked, Settled, column_option, settled, text_option, types_option, unit_option,
+};
 use crate::reading::header_option;
 use crate::render::Surface;
 use crate::text::{
-    self, WIDTH, command, converted, count, counted, cut, phrases, printable, python_string,
-    shell_word,
+    self, WIDTH, command, converted, count, counted, cut, listed, phrases, printable,
+    python_string, shell_word,
 };
 
 /// A file in the way of an output (M-5): a graph file (`ours`), or another file.
@@ -208,6 +211,9 @@ fn of_another_version(path: &str, file: FormatVersion, reads: FormatVersion) -> 
         .ways(ways)
 }
 
+/// The way past a column without a name.
+const NAME_EACH: &str = "give each column a name";
+
 /// The two forms of "run the same command again", after `what`.
 fn again(what: &str) -> Way {
     Way::new(
@@ -227,12 +233,12 @@ pub fn invalid_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Messa
     let mut message = refused_input(e, asked, budget)?;
     let of_text = |e: &TextError| match e {
         TextError::Damaged { .. } => "CorruptFile",
-        TextError::SameColumn(_) => "UsageError",
+        TextError::SameColumn(_) | TextError::CrossedType(_) => "UsageError",
         _ => "InvalidInput",
     };
     let of_parquet = |e: &ParquetError| match e {
         ParquetError::InvalidInput(_) => "CorruptFile",
-        ParquetError::SameColumn(_) => "UsageError",
+        ParquetError::SameColumn(_) | ParquetError::CrossedType(_) => "UsageError",
         _ => "InvalidInput",
     };
     let (class, path) = match e {
@@ -264,6 +270,7 @@ fn refused_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> 
         BuildError::InputChanged => read.changed(),
         BuildError::InvalidKeys(keys) => read.invalid_keys(keys),
         BuildError::ColumnClash(name) => read.column_clash(name),
+        BuildError::TypeColumn(name) => read.type_column(e, name),
         BuildError::LongList { items, most } => {
             let rows = "leave out some of its rows";
             read.above(
@@ -407,6 +414,113 @@ impl<'a> Read<'a> {
         Some((lines, Way::new(&command, &asked.again(), &note)))
     }
 
+    /// The options that read a table by one of the answers to what its column without a name is. The
+    /// two ends are given by their positions. Where the first line, at `short`, has one name fewer
+    /// than each row has fields, no name says its column: then the rows are read without it, and
+    /// what it says of the direction is an option.
+    fn as_reading(&self, reading: &TableReading, short: Option<u64>) -> Option<Way> {
+        let place = |at: usize| Some((at + 1).to_string());
+        let ends = [place(reading.source), place(reading.target)];
+        let mut asked = self.asked.clone();
+        [asked.text.source, asked.text.target] = ends;
+        asked.text.node_types.clone_from(&reading.node_types);
+        if let Some(line) = short {
+            let text = &mut asked.text;
+            (text.skip_lines, text.header) = (line, Header::Absent);
+            text.weight = reading.weight.and_then(place);
+            text.time = reading.time.and_then(place);
+            asked.directed = asked.directed.or(reading.directed);
+        }
+        settled(&asked, self.budget).filter(Settled::may_be_table)?;
+        let Asked { text, directed, .. } = &asked;
+        let mut command = Vec::new();
+        if let Some(line) = short {
+            command.push(format!("--skip-lines {line}"));
+            command.push(header_option(false, Surface::Command).to_owned());
+        }
+        let ends = [("source", &text.source), ("target", &text.target)];
+        let others = [("weight", &text.weight), ("time", &text.time)];
+        let others = others.into_iter().filter(|_| short.is_some());
+        command.extend(
+            (ends.into_iter().chain(others))
+                .filter_map(|(name, at)| Some(column_option(name, at.as_ref()?).1)),
+        );
+        // The types are given again only where the pair has them in the other order.
+        if let Some(types) = &text.node_types
+            && self.asked.text.node_types.as_ref() != Some(types)
+        {
+            command.push(types_option(types).1);
+        }
+        if self.asked.directed.is_none() {
+            command
+                .extend(directed.map(|is| if is { "--directed" } else { "--undirected" }.into()));
+        }
+        let note = match &reading.nameless {
+            // A short first line has no cell for the column.
+            Nameless::Rows if short.is_some() => "if the first field of each row is its name",
+            Nameless::Rows => "if column 1 numbers or names the rows",
+            Nameless::Last => "if the last column has no name",
+            Nameless::Title => "if the first line is a title",
+            Nameless::LastOrTitle => "if it is a title, or the last column has no name",
+            Nameless::Ends { with, without } => {
+                let none = if with.is_empty() { "no nodes" } else { "none" };
+                let conditions = [have(with, "nodes"), have(without, none)];
+                let conditions: Vec<_> = conditions.into_iter().flatten().collect();
+                &format!("if {}", conditions.join(" and "))
+            }
+        };
+        Some(Way::new(&command.join(" "), &asked.again(), note))
+    }
+
+    /// The first line leaves a column without a name: the options of each of `readings`, and the
+    /// `cure` of the program that wrote it, where one is known.
+    fn nameless(
+        &self,
+        e: &dyn Display,
+        readings: &[TableReading],
+        short: Option<u64>,
+        cure: Option<Way>,
+    ) -> Message {
+        let name = Way::phrase(NAME_EACH, "");
+        let ways = readings
+            .iter()
+            .filter_map(|reading| self.as_reading(reading, short));
+        let ways = ways.chain(cure).chain([name]).collect();
+        self.cannot(e).key("reason", e.to_string()).ways(ways)
+    }
+
+    /// The ways past a first line that is a title of rows: one where what is under it says whether
+    /// it names the columns, else one for each answer (`from;to;2025;2026`).
+    fn below_first_line(&self) -> Vec<Way> {
+        let lines = self.asked.text.skip_lines + 1;
+        let under = self.table_of(|asked| asked.text.skip_lines = lines);
+        if let Some((asked, then)) = under
+            && then.layout.first_line == FirstLine::Sure
+            && then.invalid() == 0
+        {
+            let note = format!("its table starts on line {}", lines + 1);
+            let command = format!("--skip-lines {lines}");
+            return vec![Way::new(&command, &asked.again(), &note)];
+        }
+        let read = |header, note: &str| {
+            let (asked, then) = self.table_of(|asked| {
+                asked.text.skip_lines = lines;
+                asked.text.header = header;
+            })?;
+            let option = header_option(header == Header::Present, Surface::Command);
+            let command = format!("--skip-lines {lines} {option}");
+            let note = format!("if line {} {note}", lines + 1);
+            (then.invalid() == 0).then(|| Way::new(&command, &asked.again(), &note))
+        };
+        [
+            read(Header::Present, "names the columns"),
+            read(Header::Absent, "is an edge"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     /// The ways that make a table of a file whose first rows are of none: past the title above
     /// it ([`below_title`](Self::below_title)), else by a separator that is not looked for.
     fn other_table(&self, to_its_end: bool) -> Vec<Way> {
@@ -430,12 +544,25 @@ impl<'a> Read<'a> {
     /// The way that says whether the first line `is` a header; else it is a row that is valid.
     fn header(&self, is: bool, note: &str) -> Option<Way> {
         let header = if is { Header::Present } else { Header::Absent };
-        let (asked, then) = self.table_of(|asked| asked.text.header = header)?;
+        let of_types = |types: &Option<[String; 2]>| {
+            self.table_of(|asked| {
+                asked.text.header = header;
+                asked.text.node_types.clone_from(types);
+            })
+        };
+        let mut command = header_option(is, Surface::Command).to_owned();
+        let types = &self.asked.text.node_types;
+        // The names that it has then may be those of the types in the other order.
+        let (asked, then) = of_types(types).or_else(|| {
+            let mut types = types.clone()?;
+            types.reverse();
+            command = format!("{command} {}", types_option(&types).1);
+            of_types(&Some(types))
+        })?;
         if !is && then.invalid() > 0 {
             return None;
         }
-        let command = header_option(is, Surface::Command);
-        Some(Way::new(command, &asked.again(), note))
+        Some(Way::new(&command, &asked.again(), note))
     }
 
     /// The options that say which mark of `number` is of the decimals, and what it is then.
@@ -499,18 +626,21 @@ impl<'a> Read<'a> {
     /// by itself, or below a title that has no column by it. A mark that finds the table further
     /// down than another reads a header as a title too, and one that leaves rows that are not
     /// valid is of the title and not of the table.
-    fn separators(&self, marks: &[Delimiter]) -> Vec<Way> {
+    /// With the marks that these are of.
+    fn separators(&self, marks: &[Delimiter]) -> (Vec<Delimiter>, Vec<Way>) {
         let (mut ways, mut below) = (Vec::new(), Vec::new());
         for &mark in marks {
             match self.separated(mark) {
-                Some(way) => ways.push(way),
-                None => below.extend(self.below_title(false, Some(mark))),
+                Some((invalid, way)) => ways.push((invalid, (mark, way))),
+                None => below.extend(
+                    (self.below_title(false, Some(mark))).map(|(lines, way)| (lines, (mark, way))),
+                ),
             }
         }
         let first = below.iter().map(|&(lines, _)| lines).min();
         ways.retain(|&(invalid, _)| invalid == 0 || first.is_none());
         below.retain(|&(lines, _)| Some(lines) == first);
-        ways.into_iter().chain(below).map(|(_, way)| way).collect()
+        ways.into_iter().chain(below).map(|(_, way)| way).unzip()
     }
 
     /// The way that separates the columns by `mark`, with what these then are; and the first rows
@@ -557,7 +687,7 @@ impl<'a> Read<'a> {
         let of_layout = self
             .layout
             .as_ref()
-            .and_then(|layout| layout.decimal_id.clone());
+            .and_then(|layout| layout.ids.iter().find_map(|ids| ids.decimal.clone()));
         let mut written = of_layout
             .into_iter()
             .chain(summary.problems.iter().filter_map(shown));
@@ -704,17 +834,56 @@ impl<'a> Read<'a> {
                     "separator=\"MARK\"",
                     "the mark between its columns",
                 );
-                let ways = or(self.separators(marks), by_hand);
-                self.cannot(e).key("reason", e.to_string()).ways(ways)
+                let (read, ways) = self.separators(marks);
+                // One by which the table cannot be read is not named.
+                let e =
+                    TextError::UnclearSeparator(if read.is_empty() { marks.clone() } else { read });
+                (self.cannot(&e).key("reason", e.to_string())).ways(or(ways, by_hand))
             }
-            TextError::Title { .. } => {
-                let mut ways = self.other_table(false);
+            TextError::InBrackets { line, row } => {
+                let shown = format!("{}:{line} is {}.", self.file, cut(&printable(row), 60));
+                (self.cannot(e).key("reason", e.to_string()))
+                    .why(vec![shown])
+                    .ways(vec![
+                        Way::phrase("take the brackets off, one edge in each line: 1,2", ""),
+                        Way::phrase(
+                            "put a name that has a comma or a blank in quotes: \"Boston (MA, USA)\"",
+                            "",
+                        ),
+                    ])
+            }
+            TextError::Title { line, .. } => {
+                let above = line - 1;
+                let below = self.table_of(|asked| asked.text.skip_lines = above);
+                let below = below.map(|(asked, _)| {
+                    let note = format!("its table starts on line {line}");
+                    Way::new(&format!("--skip-lines {above}"), &asked.again(), &note)
+                });
+                let mut ways: Vec<_> = below.into_iter().collect();
                 ways.extend(self.header(true, "if the first line names the columns"));
                 ways.extend(self.header(false, "if the first line is an edge"));
                 if ways.is_empty() {
                     ways.push(Way::phrase("remove the lines above the table", ""));
                 }
                 self.cannot(e).key("reason", e.to_string()).ways(ways)
+            }
+            TextError::Nameless {
+                names,
+                line,
+                readings,
+                ..
+            } => {
+                // pandas writes the numbers of the rows in a first column without a name.
+                let passes_first = |reading: &TableReading| match &reading.nameless {
+                    Nameless::Rows => true,
+                    Nameless::Ends { without, .. } => without.contains(&0),
+                    _ => false,
+                };
+                let cure = (names.is_none() && readings.iter().any(passes_first)).then(|| {
+                    let note = "in pandas, when it writes the file";
+                    Way::phrase("df.to_csv(path, index=False)", note)
+                });
+                self.nameless(e, readings, names.map(|_| *line), cure)
             }
             TextError::UnitOfDates { column } => {
                 let unit = self.asked.text.time_unit.map(unit_option);
@@ -740,7 +909,13 @@ impl<'a> Read<'a> {
                     n => format!("give a position from 1 to {n}"),
                 };
                 let ways = match columns {
-                    1 => self.other_table(false),
+                    1 => {
+                        let table = self.other_table(false);
+                        match table.is_empty() {
+                            true => self.below_first_line(),
+                            false => table,
+                        }
+                    }
                     _ => Vec::new(),
                 };
                 self.cannot(e)
@@ -755,6 +930,17 @@ impl<'a> Read<'a> {
                         "",
                     )])
             }
+            TextError::CrossedType(crossed) => {
+                let mut asked = self.asked.clone();
+                let ways = asked.text.node_types.as_mut().map(|types| {
+                    types.reverse();
+                    types_option(types).1
+                });
+                let ways = ways.map(|command| Way::new(&command, &asked.again(), ""));
+                self.cannot(e)
+                    .key("column", crossed.column.as_str())
+                    .ways(ways.into_iter().collect())
+            }
             TextError::NoColumnLeft(columns) => {
                 // Of more than two columns none can be left out that is known to be an end.
                 let ends = Way::new(
@@ -766,7 +952,10 @@ impl<'a> Read<'a> {
                     2 => self.leave_out(&[Role::Weight, Role::Time]),
                     _ => None,
                 };
-                let ways = self.other_table(false);
+                let mut ways = self.other_table(false);
+                if ways.is_empty() && *columns > 2 {
+                    ways.extend(self.below_first_line());
+                }
                 self.cannot(e)
                     .key("reason", e.to_string())
                     .ways(or(ways, way.unwrap_or(ends)))
@@ -780,6 +969,10 @@ impl<'a> Read<'a> {
     /// No column is named `name`: those that there are, after what says it of them.
     fn unknown(&self, e: &dyn Display, name: &str, (are, names): (&str, &[String])) -> Message {
         const SHOWN: usize = 20;
+        let mut parts = name.split([',', '+']).map(str::trim);
+        if name.contains([',', '+']) && parts.all(|part| names.iter().any(|n| n == part)) {
+            return self.key_of_columns(name);
+        }
         let shown: Vec<String> = names.iter().take(SHOWN).map(|n| printable(n)).collect();
         let more = match names.len().saturating_sub(SHOWN) {
             0 => String::new(),
@@ -791,6 +984,17 @@ impl<'a> Read<'a> {
             .why(vec![format!("{are}: {}{more}.", shown.join(", "))])
             .key("column", name)
             .ways(or(ways, one))
+    }
+
+    /// The columns `names` that together name a node, as a chain and an address do: an end of an
+    /// edge is one column.
+    fn key_of_columns(&self, names: &str) -> Message {
+        self.cannot(format!(
+            "{} are more than one column, and an end of an edge is one",
+            printable(names)
+        ))
+        .key("column", names)
+        .ways(vec![one_text_column()])
     }
 
     /// Files in Parquet that are no table of edges, or of which rows are not valid.
@@ -814,8 +1018,10 @@ impl<'a> Read<'a> {
                 position: *position,
                 columns: *columns,
             },
+            ParquetError::Nameless(readings) => return self.nameless(e, readings, None, None),
             ParquetError::NoColumnLeft(columns) => TextError::NoColumnLeft(*columns),
             ParquetError::SameColumn(name) => TextError::SameColumn(name.clone()),
+            ParquetError::CrossedType(crossed) => TextError::CrossedType(crossed.clone()),
             ParquetError::UnitOfDates(column) => TextError::UnitOfDates {
                 column: column.clone(),
             },
@@ -1046,11 +1252,25 @@ impl<'a> Read<'a> {
                 format!("correct those {} lines", count(n)),
             ),
         };
+        // The column may be an end of the edges: no row is left out for it.
+        if summary
+            .problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::NoName)
+        {
+            let name = Way::phrase(NAME_EACH, "");
+            return self.rows(self.cannot(what).why(why).ways(vec![name]), summary);
+        }
         let mut ways = vec![Way {
             note: self.forms(summary),
             ..again(&fix)
         }];
-        let table = self.other_table(true);
+        // A first line with no row like it is a title, but where its words are those of a header.
+        let has_ends = (self.layout.as_ref()).is_some_and(Layout::names_direction);
+        let is_title = summary.rows == 0 && !has_ends;
+        let table = is_title.then(|| self.below_first_line());
+        let table = table.filter(|ways| !ways.is_empty());
+        let table = table.unwrap_or_else(|| self.other_table(true));
         if !table.is_empty() {
             ways.splice(0..0, table);
         } else if neighbours(summary) {
@@ -1235,11 +1455,6 @@ impl<'a> Read<'a> {
                 let lines = "remove the lines that start with % and the line of sizes after them";
                 vec![lines.to_owned()]
             }
-            Format::TwoKinds => {
-                let ones = "Both count from 1, so node 1 of one kind would be node 1 of the other.";
-                why = Some(ones);
-                vec!["put a prefix on the identifiers of one column".to_owned()]
-            }
             // An Excel workbook, an SQLite database, an Arrow file, and other bytes.
             _ => vec![AS_CSV.to_owned()],
         };
@@ -1335,6 +1550,24 @@ impl<'a> Read<'a> {
             .ways(ways)
     }
 
+    /// A column `name` of a table of two types of node that is named as the column of the types.
+    fn type_column(&self, e: &BuildError, name: &str) -> Message {
+        let leave = [Role::Weight, Role::Time].into_iter();
+        let leave = leave.filter_map(|role| self.leave_out(&[role]));
+        let of = name.strip_suffix("_type").unwrap_or(name);
+        self.cannot(e)
+            .why(vec![format!(
+                "In a graph with two types of node, every table has {name} before {of}."
+            )])
+            .key("column", name)
+            .ways(
+                [Way::phrase("rename the column in the header", "")]
+                    .into_iter()
+                    .chain(leave)
+                    .collect(),
+            )
+    }
+
     /// An input that changed while it was read.
     fn changed(&self) -> Message {
         let headline = format!("{} changed while it was read.", self.file);
@@ -1374,11 +1607,31 @@ impl Role {
 /// Why a column of integers has decimals.
 const MISSING: &str = "pandas writes a column of integers as decimals when one of them is missing.";
 
+/// What is true of the columns at the places `at`, from 0: `column 2 has nodes`, `columns 2 and 3
+/// have nodes`. `None` for no column.
+fn have(at: &[usize], what: &str) -> Option<String> {
+    let places: Vec<_> = at.iter().map(|at| (at + 1).to_string()).collect();
+    let (last, before) = places.split_last()?;
+    Some(match before {
+        [] => format!("column {last} has {what}"),
+        _ => format!("columns {} and {last} have {what}", before.join(", ")),
+    })
+}
+
 /// The way of a column of integers that a program wrote as decimals.
 fn as_integers(column: &str) -> Way {
     let column = python_string(column);
     let cure = format!("df[{column}] = df[{column}].astype(\"Int64\")");
     Way::phrase(&cure, "in pandas, before it writes the file")
+}
+
+/// The way of a node that more than one column names.
+#[must_use]
+pub fn one_text_column() -> Way {
+    Way::phrase(
+        "join them into one text column first",
+        "with DuckDB (chain || ':' || address) or Polars (pl.concat_str)",
+    )
 }
 
 /// The `ways`, or `else_one` where there are none.
@@ -1590,6 +1843,56 @@ pub fn unknown_node(node: &str, graph: &str, of: Option<(u64, u64)>) -> Message 
         )])
 }
 
+/// `film 1`, with its article.
+fn one_of(of_type: &str, node: &str) -> String {
+    let article = if of_type.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {of_type} {}", printable(node))
+}
+
+/// The identifier `node`, that names a node of each of `types` in `graph`: `ways` give the type.
+#[must_use]
+pub fn several_nodes(node: &str, types: &[String], graph: &str, ways: Vec<Way>) -> Message {
+    let each: Vec<String> = types.iter().map(|of_type| one_of(of_type, node)).collect();
+    let headline = format!("{graph} has {}.", listed(&each));
+    (Message::new("UsageError", headline))
+        .key("node", node)
+        .key("node_types", types)
+        .ways(ways)
+}
+
+/// The identifier `node`, on `line` of the file `file`, that names a node of each of `types` in
+/// `graph`.
+#[must_use]
+pub fn several_in_file(
+    node: &str,
+    (file, line): (&str, u64),
+    graph: &str,
+    types: &[String],
+) -> Message {
+    let each: Vec<String> = types.iter().map(|of_type| one_of(of_type, node)).collect();
+    let headline = format!(
+        "{graph} has {}, on line {} of {file}.",
+        listed(&each),
+        count(line)
+    );
+    let way = format!(
+        "write its type before it, as {}:{}",
+        types[0],
+        printable(node)
+    );
+    (Message::new("UsageError", headline))
+        .key("node", node)
+        .key("node_types", types)
+        .ways(vec![
+            Way::phrase(&way, ""),
+            Way::phrase("give a table with the columns node_type and node", ""),
+        ])
+}
+
 /// A column `by` that the result of `operation` does not have, or whose values have no order:
 /// its rows are ranked by one of `columns`.
 #[must_use]
@@ -1609,11 +1912,58 @@ pub fn no_order(operation: &str, by: &str, columns: &[&str]) -> Message {
     Message::new("UsageError", what).ways(ways.into_iter().collect())
 }
 
+/// What an identifier of a file with `\\`, `\t`, `\n` or `\r` in it is, where the file is read by
+/// the other rule.
+#[derive(Clone, Debug)]
+pub struct OtherName {
+    /// The name.
+    pub name: String,
+    /// Whether that is as it is written, since the file is read as a piped table, whose escapes are
+    /// turned back.
+    pub is_as_written: bool,
+}
+
+/// What the escapes of a piped table are.
+const ESCAPES: &str = "A table that a pipe gets has \\\\ for a backslash, and \\t, \\n and \\r for a tab \
+                       and the ends of a line.";
+
+/// The way that names each node as it is.
+fn a_table_as_csv() -> Way {
+    Way::phrase(
+        "give a CSV table, as --out FILE.csv writes it: a name is there as it is",
+        "",
+    )
+}
+
+/// An identifier on `line` of the file `file` that may be two nodes of `graph`, `node` and
+/// `other`: nothing says whether its backslashes are escapes.
+#[must_use]
+pub fn two_names_in_file(
+    node: &str,
+    other: &OtherName,
+    (file, line): (&str, u64),
+    graph: &str,
+) -> Message {
+    let (written, turned) = match other.is_as_written {
+        true => (&*other.name, node),
+        false => (node, &*other.name),
+    };
+    let [written, turned] = [written, turned].map(printable);
+    let headline = format!(
+        "{written}, on line {} of {file}, may be two nodes of {graph}: {written} and {turned}.",
+        count(line)
+    );
+    Message::new("InvalidInput", headline)
+        .key("node", node)
+        .why(vec![ESCAPES.to_owned()])
+        .ways(vec![a_table_as_csv()])
+}
+
 /// Identifiers of the file `file` that are not nodes of `graph`: `unknown` of the `given`
-/// there, the first of them `node`, on `line`.
+/// there, the first of them `node`, on `line`, with what it is by the other rule.
 #[must_use]
 pub fn unknown_in_file(
-    node: &str,
+    (node, other): (&str, Option<&OtherName>),
     (file, line): (&str, u64),
     graph: &str,
     (unknown, given): (u64, u64),
@@ -1631,10 +1981,26 @@ pub fn unknown_in_file(
         let first = format!("The first is {first}, on line {line}.");
         Message::new("UnknownNode", headline).why(vec![first])
     };
-    message.key("node", node).ways(vec![Way::phrase(
+    let check = Way::phrase(
         "check the identifiers: they are matched as the input wrote them",
         "",
-    )])
+    );
+    let message = message.key("node", node);
+    match other {
+        Some(OtherName {
+            name,
+            is_as_written,
+        }) => {
+            let read = if *is_as_written {
+                format!("The file has it as {}.", printable(name))
+            } else {
+                format!("With its escapes turned back it is {}.", printable(name))
+            };
+            let why = [message.why.clone(), vec![read, ESCAPES.to_owned()]].concat();
+            message.why(why).ways(vec![check, a_table_as_csv()])
+        }
+        None => message.ways(vec![check]),
+    }
 }
 
 /// The folder or the pattern `path` has no Parquet file.

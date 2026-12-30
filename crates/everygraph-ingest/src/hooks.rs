@@ -7,11 +7,11 @@
 
 use std::num::NonZeroUsize;
 
-use everygraph_core::{ByteSink, ByteSource, Memory};
+use everygraph_core::{ByteSink, ByteSource, Memory, MemoryAccountant};
 use everygraph_format::adjacency::AdjacencyIndex;
 
 use crate::build::{self, BuildError, BuildOptions, Progress, Unfinished};
-use crate::ids::{DictionaryError, Distinct, Scratch};
+use crate::ids::{Dictionary, DictionaryError, Distinct, Scratch, Set};
 use crate::parquet::{Files, ParquetError, ParquetOptions, ParquetTable};
 use crate::table::EdgeTable;
 use crate::text::{BlockBuffers, TextError, TextOptions, TextReader};
@@ -127,6 +127,21 @@ pub fn open_parquet_tuned<F: Files>(
     memory: &Memory,
 ) -> Result<ParquetTable<F>, ParquetError> {
     ParquetTable::open_tuned(files, options, tuning, memory)
+}
+
+/// The dictionary of a graph whose types of node are `names`, each with its set of `sets`: a build
+/// makes one of two types at most.
+///
+/// # Errors
+///
+/// The budget does not hold it, `scratch` cannot be written, or there are too many nodes.
+pub fn dictionary_of<'a, Sc: Scratch>(
+    names: &[String],
+    sets: Vec<Set<'a, Sc::Source>>,
+    accountant: &'a dyn MemoryAccountant,
+    scratch: &Sc,
+) -> Result<Dictionary<'a, Sc::Source>, DictionaryError> {
+    Dictionary::of_sets(names, sets, accountant, scratch)
 }
 
 /// The runs that the workers of the distinct-key pass spilled before `distinct`: one each

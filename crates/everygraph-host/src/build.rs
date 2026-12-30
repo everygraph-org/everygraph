@@ -29,7 +29,6 @@ use everygraph_ingest::build::{
     self, BuildError, BuildOptions, DirectedFrom, Duplicates, GraphOptions, Progress, Report,
     Sample, SelfLoops,
 };
-use everygraph_ingest::ids::KeyKind;
 use everygraph_ingest::native::{
     self, Copied, Held, Job, Leftover, ReadBack, Restart, ResumePoint, Spec, WriteError,
 };
@@ -185,6 +184,7 @@ impl Asked {
         ] {
             options.extend(column.as_ref().map(|column| column_option(name, column)));
         }
+        options.extend(text.node_types.as_ref().map(types_option));
         let mut say = |asked: bool, python: String, command: &str| {
             if asked {
                 options.push((python, command.to_owned()));
@@ -300,6 +300,16 @@ fn form_options(text: &TextOptions) -> Vec<(String, String)> {
     .collect()
 }
 
+/// The option that names the types of node of the sources and of the targets, as Python takes it
+/// and as the command does.
+pub(crate) fn types_option([source, target]: &[String; 2]) -> (String, String) {
+    let of = |name| python_string(name);
+    (
+        format!("node_types=({}, {})", of(source), of(target)),
+        option("node-types", &format!("{source},{target}")),
+    )
+}
+
 /// The option that asks for times in `unit`, as Python takes it and as the command does.
 pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
     let unit = unit.name();
@@ -323,6 +333,7 @@ impl Settled {
     pub(crate) fn of(e: &TextError) -> Option<Self> {
         let (TextError::FractionOfTime { layout, .. }
         | TextError::OtherDates { layout, .. }
+        | TextError::Nameless { layout, .. }
         | TextError::UnclearNumbers { layout, .. }) = e
         else {
             return None;
@@ -338,6 +349,12 @@ impl Settled {
     pub(crate) fn is_table(&self) -> bool {
         let [valid, invalid] = self.first_rows;
         valid > 0 && (valid >= invalid.saturating_mul(9) || invalid <= valid.min(2))
+    }
+
+    /// Whether nothing shows that it [is no table](Self::is_table): the rows of one in Parquet are
+    /// not read here.
+    pub(crate) fn may_be_table(&self) -> bool {
+        self.first_rows == [0; 2] || self.is_table()
     }
 
     /// Those of the first rows that are not valid.
@@ -528,6 +545,7 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
         time: text.time.clone(),
         time_unit: text.time_unit,
         ids: text.ids,
+        node_types: text.node_types.clone(),
         node_files: files.node_files(),
         node_id: asked.node_id.clone(),
         on_invalid: text.on_invalid,
@@ -656,15 +674,10 @@ impl Prepared {
         }
     }
 
-    /// The options of its build on `threads` threads: the graph, and the kind of the
-    /// identifiers its user gave.
+    /// The options of its build on `threads` threads.
     #[must_use]
     pub fn options(&self, threads: NonZeroUsize) -> BuildOptions {
-        let mut options = BuildOptions::new(self.graph, threads);
-        if self.parameters["ids"] == "string" {
-            options.ids = options.ids.with_kind(KeyKind::Bytes);
-        }
-        options
+        BuildOptions::new(self.graph, threads)
     }
 
     /// What the start of the input says about its rows: the build's sample, taken within

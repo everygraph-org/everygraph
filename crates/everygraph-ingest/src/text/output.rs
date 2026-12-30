@@ -8,9 +8,11 @@ use std::ops::Range;
 
 use everygraph_core::{InsufficientBudget, ReadError};
 
+use super::header::CrossedType;
 use super::parse::EXCERPT;
 use super::{
-    Comments, Compression, Delimiter, Format, Ids, Layout, Strings, TimeFormat, Unclear, digits,
+    Comments, Compression, Delimiter, Format, Ids, Layout, Reading, Strings, TimeFormat, Unclear,
+    digits,
 };
 #[cfg(doc)]
 use super::{IdType, OnInvalid, TextOptions, TextReader};
@@ -92,10 +94,9 @@ pub enum ProblemKind {
     /// The field is a decimal integer that starts with a zero (`00100`, `-01`, not `0` or
     /// `-0`), in a column of integers: `100` is another identifier.
     LeadingZero,
-    /// In a file of two kinds of node, the field has digits only and those of its column
-    /// in the first lines do not, or the other way round: it may name a node of the other
-    /// kind.
-    OtherKind,
+    /// The field has a value, in a column without a name that had none in the first lines
+    /// ([`Layout::empty`]): that column may be an end of an edge.
+    NoName,
     /// The field is not a hexadecimal integer.
     NotHex,
     /// The integer does not fit in 64 bits.
@@ -108,7 +109,7 @@ pub enum ProblemKind {
     /// its mark is of the decimals ([`Numbers`](super::Numbers)).
     Unclear,
     /// The identifier is an integer from 2^53 that a program wrote as a decimal: its last digits
-    /// are lost ([`Layout::decimal_id`]).
+    /// are lost ([`IdsRead::decimal`](super::IdsRead)).
     LostDigits,
     /// The field is no time of its column: no number, no ISO 8601 date or time, or none of the
     /// format that the caller gave.
@@ -181,10 +182,9 @@ impl fmt::Display for Problem {
                 let id = self.span.clone().and_then(|span| self.excerpt.get(span));
                 f.write_str(&leading_zero(id))
             }
-            ProblemKind::OtherKind => write!(
+            ProblemKind::NoName => write!(
                 f,
-                "{column} is not written as in the first lines, which tell the two kinds of node \
-                 apart"
+                "{column} has a value, and it has no name and is empty in the first lines"
             ),
             ProblemKind::NotHex => write!(f, "{column} is not a hexadecimal integer"),
             ProblemKind::TooLarge => write!(f, "{column} is larger than {}", u64::MAX),
@@ -234,6 +234,16 @@ pub(crate) fn lost_digits(column: &str) -> String {
 pub(crate) fn beyond_columns(position: usize, columns: usize) -> String {
     let s = if columns == 1 { "" } else { "s" };
     format!("it has {columns} column{s}, so there is no column {position}")
+}
+
+/// What is said of a table of `columns` whose first line has so many `names`, or a blank one.
+pub(crate) fn nameless(names: Option<usize>, columns: usize) -> String {
+    match names {
+        Some(names) => {
+            format!("its first line names {names} columns, and each row has {columns} fields")
+        }
+        None => "a column without a name may be an end of each edge, or not".to_owned(),
+    }
 }
 
 /// What is said of a table of `columns` that has fewer than two for its ends.
@@ -296,6 +306,9 @@ pub struct Remarks {
     /// Times with a digit beyond a microsecond, or beyond a nanosecond in the unit of
     /// these, given without it.
     pub truncated_times: u64,
+    /// Whether some identifier, a hexadecimal one or a UUID, had an uppercase letter: these are
+    /// kept in lowercase, so that one address in two cases is one node.
+    pub lowered: bool,
 }
 
 impl Remarks {
@@ -308,6 +321,7 @@ impl Remarks {
         self.not_utf8_line = self.not_utf8_line.or(first);
         self.rounded_weights += part.rounded_weights;
         self.truncated_times += part.truncated_times;
+        self.lowered |= part.lowered;
     }
 }
 
@@ -448,6 +462,13 @@ pub enum TextError {
     /// Each of these, two or more, can separate the columns of the text, and nothing in it proves
     /// which one does.
     UnclearSeparator(Vec<Delimiter>),
+    /// What may separate the columns is inside brackets, as Python prints a pair: `(1, 2)`.
+    InBrackets {
+        /// The first such line of the text, from 1.
+        line: u64,
+        /// The start of it.
+        row: String,
+    },
     /// The first line names few of its columns, and `line` every one: a title is above the table.
     Title {
         /// The columns that the first line names.
@@ -457,12 +478,27 @@ pub enum TextError {
         /// The line that names them all, from 1.
         line: u64,
     },
+    /// The first line leaves a column without a name, and the table is one of two or more by what
+    /// that column is.
+    Nameless {
+        /// The names of the first line, where it has one fewer than each row has fields; `None`
+        /// where it leaves the name of a column empty.
+        names: Option<usize>,
+        /// The first line, from 1.
+        line: u64,
+        /// The tables that it may be.
+        readings: Vec<Reading>,
+        /// How the text is read by the first of them.
+        layout: Box<Layout>,
+    },
     /// Fewer than two of so many columns are left for the source and the target: the others
     /// were asked for in another role.
     NoColumnLeft(usize),
     /// One column was asked for as the source and as the target: every row would be a
     /// self-loop.
     SameColumn(String),
+    /// A type of node has the name of the column of the other end.
+    CrossedType(CrossedType),
     /// Rows were invalid and [`OnInvalid::Refuse`] was in force.
     InvalidRows(Box<Summary>),
     /// The budget does not hold the sample the layout is settled from
@@ -519,7 +555,13 @@ impl fmt::Display for TextError {
             Self::UnclearSeparator(marks) => {
                 let marks: Vec<_> = marks.iter().filter_map(|mark| mark.name()).collect();
                 let (last, others) = marks.split_last().ok_or(fmt::Error)?;
-                write!(f, "{} or {last} may separate its columns", others.join(" "))
+                if !others.is_empty() {
+                    write!(f, "{} or ", others.join(" "))?;
+                }
+                write!(f, "{last} may separate its columns")
+            }
+            Self::InBrackets { .. } => {
+                f.write_str("what separates its columns is inside brackets or quotes")
             }
             Self::Title {
                 named,
@@ -529,8 +571,10 @@ impl fmt::Display for TextError {
                 f,
                 "its first line names {named} of {columns} columns, and line {line} all of them"
             ),
+            Self::Nameless { names, layout, .. } => f.write_str(&nameless(*names, layout.columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
+            Self::CrossedType(crossed) => crossed.fmt(f),
             Self::InvalidRows(summary) => match summary.invalid_rows {
                 1 => f.write_str("1 line is not a valid row"),
                 n => write!(f, "{n} lines are not valid rows"),

@@ -357,7 +357,7 @@ pub(super) fn report_json(r: &Report) -> Map<String, Value> {
         "rows": r.rows, "rejected": r.rejected, "dropped_self_loops": r.dropped_self_loops,
         "dropped_duplicates": r.dropped_duplicates, "merged": r.merged, "edges": r.edges,
         "self_loops": r.self_loops, "repeated": r.repeated, "pairs": r.pairs,
-        "nodes": r.nodes, "isolates": r.isolates, "entries": r.entries, "events": r.events,
+        "nodes": r.nodes, "sources": r.sources, "isolates": r.isolates, "entries": r.entries, "events": r.events,
         "events_bytes": r.events_bytes, "multiplicity_max": r.multiplicity_max,
         "in_adjacency": r.in_adjacency, "regime": regime, "buckets": r.buckets,
         "spilled_bytes": r.spilled_bytes, "remarks": remarks_json(&r.remarks),
@@ -369,7 +369,7 @@ pub(super) fn remarks_json(r: &Remarks) -> Value {
     json!({
         "comments": r.comments, "leading_zeros": r.leading_zeros, "not_utf8": r.not_utf8,
         "not_utf8_line": r.not_utf8_line, "rounded_weights": r.rounded_weights,
-        "truncated_times": r.truncated_times,
+        "truncated_times": r.truncated_times, "lowered": r.lowered,
     })
 }
 
@@ -384,6 +384,7 @@ pub(super) fn remarks_of(detail: &Map<String, Value>) -> Remarks {
         not_utf8_line: count("not_utf8_line"),
         rounded_weights: n("rounded_weights"),
         truncated_times: n("truncated_times"),
+        lowered: (detail.get("remarks")).is_some_and(|r| r["lowered"] == json!(true)),
     }
 }
 
@@ -400,6 +401,7 @@ pub(super) fn report_of(d: &Map<String, Value>) -> Report {
         repeated: n("repeated"),
         pairs: n("pairs"),
         nodes: n("nodes"),
+        sources: d.get("sources").and_then(Value::as_u64),
         isolates: n("isolates"),
         entries: n("entries"),
         events: n("events"),
@@ -431,6 +433,7 @@ mod tests {
             not_utf8_line: Some(4),
             rounded_weights: 5,
             truncated_times: 6,
+            lowered: true,
         };
         for remarks in [remarks, Remarks::default()] {
             let detail = json!({ "remarks": remarks_json(&remarks) });

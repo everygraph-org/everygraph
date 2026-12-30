@@ -1,7 +1,7 @@
 # ADR 0038: one graph model, and what stays outside it
 
 - **Status:** accepted
-- **Open:** #984, two types of node that number themselves apart
+- **Open:** #984, a table where a column gives the type of each row
 - **Open:** #459, the type of a node in the map file
 
 ## Context

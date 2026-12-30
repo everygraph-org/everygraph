@@ -24,9 +24,7 @@ use everygraph_ingest::build::{
     BuildError, BuildOptions, GraphOptions, OUT_DATA, Progress, Sample, Silent,
 };
 use everygraph_ingest::graph::{Graph, OpenError, Stats};
-use everygraph_ingest::ids::{
-    Batches, DictionaryError, IdColumnType, KeySource, Keys, build_dictionary,
-};
+use everygraph_ingest::ids::{Batches, DictionaryError, IdColumnType, KeySource, Keys, build_set};
 use everygraph_ingest::native::{Job, JobScratch, Output, Spec, WriteError, write};
 use everygraph_ingest::text::{Delimiter, Header, TextError, TextOptions, TextReader};
 use everygraph_io::{FileRange, FileSink, MmapSource};
@@ -41,11 +39,31 @@ use crate::ledger::Ledger;
 /// Threads of every operation, so that per-thread buffers are the same at every size.
 pub const THREADS: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 
-/// An ingest on `threads` threads, of a directed graph or not.
-const fn ingest(threads: usize, directed: bool) -> Op {
-    Op::Ingest {
+/// An `everygraph ingest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ingest {
+    /// The threads of the build and of its pool.
+    pub threads: NonZeroUsize,
+    /// Whether the graph is directed, with an in-adjacency.
+    pub directed: bool,
+    /// Whether the two columns are two types of node, each with its set of identifiers.
+    pub types: bool,
+}
+
+/// An ingest on `threads` threads, of a directed graph or not, of one type of node.
+const fn ingest(threads: usize, directed: bool) -> Ingest {
+    Ingest {
         threads: NonZeroUsize::new(threads).unwrap(),
         directed,
+        types: false,
+    }
+}
+
+/// `ingest`, of two types of node.
+const fn of_two_types(ingest: Ingest) -> Ingest {
+    Ingest {
+        types: true,
+        ..ingest
     }
 }
 
@@ -53,14 +71,16 @@ const fn ingest(threads: usize, directed: bool) -> Op {
 /// thread counts from 1 to 16, since what the threads free must go back whatever their
 /// number, and on 16 threads the blocks in flight, one per thread, are most of the
 /// smallest budget; and of a directed graph, whose in-adjacency reads blocks of
-/// out-lists, one per thread, after the out-adjacency is written.
-pub const INGESTS: [Op; 6] = [
-    ingest(1, false),
-    ingest(2, false),
-    ingest(8, false),
-    ingest(16, false),
-    ingest(THREADS.get(), true),
-    ingest(16, true),
+/// out-lists, one per thread, after the out-adjacency is written; and of two types of node.
+pub const INGESTS: [Op; 8] = [
+    Op::Ingest(ingest(1, false)),
+    Op::Ingest(ingest(2, false)),
+    Op::Ingest(ingest(8, false)),
+    Op::Ingest(ingest(16, false)),
+    Op::Ingest(ingest(THREADS.get(), true)),
+    Op::Ingest(ingest(16, true)),
+    Op::Ingest(of_two_types(ingest(THREADS.get(), false))),
+    Op::Ingest(of_two_types(ingest(16, true))),
 ];
 
 /// Rows per chunk of the dictionary's key source.
@@ -141,7 +161,7 @@ impl Input {
                 None,
                 &scratch,
                 &dir.join(name),
-                (THREADS, directed),
+                ingest(THREADS.get(), directed),
             )
             .expect("the build");
         }
@@ -289,9 +309,10 @@ fn line_starts(text: &[u8]) -> Vec<usize> {
     starts
 }
 
-/// The text options of every build here: tab-separated, no header.
-fn text_options() -> TextOptions {
+/// The text options of every build here: tab-separated, no header, of two types of node or not.
+fn text_options(types: bool) -> TextOptions {
     TextOptions {
+        node_types: types.then(|| ["from", "to"].map(str::to_owned)),
         delimiter: Delimiter::Byte(b'\t'),
         header: Header::Absent,
         ..TextOptions::default()
@@ -299,7 +320,7 @@ fn text_options() -> TextOptions {
 }
 
 /// Builds the graph of the edge list `text` into the file `out`, as `everygraph ingest`
-/// does: planned in the budget whose ledger is that of `ledger`, on `threads` threads or
+/// does: planned in the budget whose ledger is that of `ledger`, on the threads of `ingest` or
 /// the most it holds, and decided at its checkpoints. Without a ledger, in `memory` with no
 /// plan.
 fn ingest_into<S: ByteSource + Sync>(
@@ -308,16 +329,13 @@ fn ingest_into<S: ByteSource + Sync>(
     ledger: Option<&Budget>,
     scratch: &Path,
     out: &Path,
-    (threads, directed): (NonZeroUsize, bool),
+    ingest: Ingest,
 ) -> Result<(), Failure> {
-    let mut reader = match TextReader::open_within(text, &text_options(), memory) {
+    let options = text_options(ingest.types);
+    let mut reader = match TextReader::open_within(text, &options, memory) {
         Ok(reader) => reader,
         Err(TextError::Budget(e)) => return Err(Failure::Budget(format!("{e:?}"))),
         Err(e) => return Err(other(e)),
-    };
-    let graph = GraphOptions {
-        directed,
-        ..GraphOptions::default()
     };
     // The build reserves what the reader holds.
     reader.release();
@@ -326,9 +344,9 @@ fn ingest_into<S: ByteSource + Sync>(
     let ledger = ledger.filter(|ledger| ledger.limit() < u64::MAX);
     let planned = sample.zip(ledger).and_then(|(sample, ledger)| {
         let limit = ledger.limit();
-        let reserve = everygraph_core::reserve(threads.get(), FileBytes::NONE, limit);
+        let reserve = everygraph_core::reserve(ingest.threads.get(), FileBytes::NONE, limit);
         let budget = limit.saturating_add(reserve);
-        let plan = ingest_plan(sample, (threads, directed), Some(budget))?;
+        let plan = ingest_plan(sample, ingest, Some(budget))?;
         // On fewer threads the ledger has more of the budget.
         ledger.trim_claim(Claim {
             ledger: plan.ledger(),
@@ -339,10 +357,9 @@ fn ingest_into<S: ByteSource + Sync>(
     });
     let checkpoint =
         (planned.as_ref()).map(|(plan, ledger)| planner::Checkpoint::new(plan, ledger, &Silent));
-    let options = planned.as_ref().map_or_else(
-        || BuildOptions::new(graph, threads),
-        |(plan, _)| *plan.options(),
-    );
+    let options = planned
+        .as_ref()
+        .map_or_else(|| ingest.options(), |(plan, _)| *plan.options());
     let progress: &dyn Progress = checkpoint.as_ref().map_or(&Silent, |c| c);
     let spec = Spec {
         operation: "memtest",
@@ -371,21 +388,14 @@ fn ingest_into<S: ByteSource + Sync>(
     }
 }
 
-/// The plan of an ingest of the input `sample` gives, of a directed graph or not, as the
-/// command line makes it on a machine whose memory is not known: on `threads` threads at the
-/// most in a budget of `budget` bytes, or on all of them in the least that holds them.
-fn ingest_plan(
-    sample: Sample,
-    (threads, directed): (NonZeroUsize, bool),
-    budget: Option<u64>,
-) -> Option<planner::BuildPlan> {
-    let graph = GraphOptions {
-        directed,
-        ..GraphOptions::default()
-    };
+/// The plan of `ingest` of the input `sample` gives, as the command line makes it on a machine
+/// whose memory is not known: on its threads at the most in a budget of `budget` bytes, or on all
+/// of them in the least that holds them.
+fn ingest_plan(sample: Sample, ingest: Ingest, budget: Option<u64>) -> Option<planner::BuildPlan> {
+    let threads = ingest.threads;
     let input = planner::BuildInput {
         sample,
-        options: BuildOptions::new(graph, threads),
+        options: ingest.options(),
     };
     let request = planner::Request {
         threads: Some((threads, planner::Origin::Argument)),
@@ -592,14 +602,8 @@ fn changed(call: &Call) -> Vec<(&'static str, String)> {
 /// An operation under test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
-    /// `everygraph ingest`: the edge list to a graph file, checked, on `threads` threads,
-    /// directed or not.
-    Ingest {
-        /// The threads of the build and of its pool.
-        threads: NonZeroUsize,
-        /// Whether the graph is directed, with an in-adjacency.
-        directed: bool,
-    },
+    /// `everygraph ingest`: the edge list to a graph file, checked.
+    Ingest(Ingest),
     /// The identifier dictionary of the edge list's keys.
     Dictionary,
     /// A call of the registry on the graph file, planned and run as `everygraph run`
@@ -642,7 +646,7 @@ pub const KNOWN: [Known; 0] = [];
 /// ingest's.
 #[must_use]
 pub fn known(op: Op) -> Option<&'static Known> {
-    let ingest = |op| matches!(op, Op::Ingest { .. });
+    let ingest = |op| matches!(op, Op::Ingest(_));
     KNOWN
         .iter()
         .find(|k| k.op == op)
@@ -705,7 +709,7 @@ pub fn ops() -> Vec<Op> {
             }
             calls
         });
-    [ingest(THREADS.get(), false), Op::Dictionary]
+    [Op::Ingest(ingest(THREADS.get(), false)), Op::Dictionary]
         .into_iter()
         .chain(calls)
         .chain([Regime::Mapped, Regime::Streamed].map(Op::Sssp))
@@ -713,18 +717,32 @@ pub fn ops() -> Vec<Op> {
         .collect()
 }
 
+impl Ingest {
+    /// What it builds, on all its threads.
+    fn options(self) -> BuildOptions {
+        let graph = GraphOptions {
+            directed: self.directed,
+            ..GraphOptions::default()
+        };
+        BuildOptions::new(graph, self.threads)
+    }
+}
+
 impl Op {
     /// A name for reports and for the command line of a child process.
     #[must_use]
     pub fn name(self) -> String {
         match self {
-            Self::Ingest { threads, directed } => {
+            Self::Ingest(ingest) => {
                 let mut name = String::from("ingest");
-                if directed {
+                if ingest.types {
+                    name.push_str("/two-types");
+                }
+                if ingest.directed {
                     name.push_str("/directed");
                 }
-                if threads != THREADS {
-                    name.push_str(&format!("/{threads}-threads"));
+                if ingest.threads != THREADS {
+                    name.push_str(&format!("/{}-threads", ingest.threads));
                 }
                 name
             }
@@ -761,7 +779,7 @@ impl Op {
     #[must_use]
     pub const fn threads(self) -> NonZeroUsize {
         match self {
-            Self::Ingest { threads, .. } => threads,
+            Self::Ingest(ingest) => ingest.threads,
             _ => THREADS,
         }
     }
@@ -773,7 +791,7 @@ impl Op {
     #[must_use]
     pub fn pools(self) -> u64 {
         match self {
-            Self::Ingest { threads, .. } => widen(threads.get()) * (40 << 10),
+            Self::Ingest(ingest) => widen(ingest.threads.get()) * (40 << 10),
             _ => 0,
         }
     }
@@ -784,7 +802,7 @@ impl Op {
     pub fn given_back(self, limit: u64) -> u64 {
         let reserve = |threads| everygraph_core::reserve(threads, FileBytes::NONE, limit);
         match self {
-            Self::Ingest { threads, .. } => reserve(threads.get()) - reserve(1),
+            Self::Ingest(ingest) => reserve(ingest.threads.get()) - reserve(1),
             _ => 0,
         }
     }
@@ -800,17 +818,17 @@ impl Op {
     #[must_use]
     pub fn declared_minimum(self, input: &Input) -> Option<u64> {
         match self {
-            Self::Ingest { threads, directed } => {
-                let reader =
-                    TextReader::open_within(&input.text, &text_options(), &Memory::unlimited())
-                        .expect("the edge list");
+            Self::Ingest(ingest) => {
+                let options = text_options(ingest.types);
+                let reader = TextReader::open_within(&input.text, &options, &Memory::unlimited())
+                    .expect("the edge list");
                 let sample =
                     Sample::within(&reader, &Memory::unlimited(), &Silent).expect("a sample")?;
                 // The least of the plan, in the ledger: its budget less the reserve.
-                let least = ingest_plan(sample, (threads, directed), None)?.peak_bytes();
+                let least = ingest_plan(sample, ingest, None)?.peak_bytes();
                 Some(everygraph_core::ledger_within(
                     least,
-                    threads.get(),
+                    ingest.threads.get(),
                     FileBytes::NONE,
                 ))
             }
@@ -837,7 +855,7 @@ impl Op {
     /// If the graph file cannot be read.
     #[must_use]
     pub fn opened(self, input: &Input) -> u64 {
-        if matches!(self, Self::Ingest { .. }) {
+        if matches!(self, Self::Ingest(_)) {
             return (64 << 10) + 1;
         }
         let memory = Memory::unlimited();
@@ -882,19 +900,23 @@ impl Op {
     pub fn run(self, input: &Input, ledger: &Arc<Ledger>, scratch: &Path) -> Result<(), Failure> {
         let memory = &Memory::from(Arc::clone(ledger));
         match self {
-            Self::Ingest { threads, directed } => {
+            Self::Ingest(ingest) => {
                 let out = scratch.join(GRAPH);
                 let within = Some(ledger.budget());
-                let on = (threads, directed);
-                let built = ingest_into(&input.text, memory, within, scratch, &out, on);
+                let built = ingest_into(&input.text, memory, within, scratch, &out, ingest);
                 let _ = std::fs::remove_file(out);
                 built
             }
             Self::Dictionary => {
-                let options = everygraph_ingest::ids::BuildOptions::default();
+                // The reader of a text says that its identifiers are integers: a dictionary takes
+                // no text for them.
+                let text = input.text.as_slice().unwrap_or_default();
+                let are_integers = text.first().is_some_and(u8::is_ascii_digit);
+                let mut options = everygraph_ingest::ids::BuildOptions::default();
+                options.kind = are_integers.then_some(everygraph_ingest::ids::KeyKind::Integers);
                 let job = JobScratch::create(scratch, "dictionary").map_err(other)?;
-                match build_dictionary(&Ends { input }, &options, memory.accountant(), &job) {
-                    Ok(built) if !built.dictionary.is_empty() => Ok(()),
+                match build_set(&Ends { input }, &options, memory.accountant(), &job) {
+                    Ok(built) if !built.set.is_empty() => Ok(()),
                     Ok(built) => Err(other(format!("no keys, {} invalid", built.invalid.count))),
                     Err(e) => Err(Failure::of(matches!(e, DictionaryError::Budget(_)), e)),
                 }

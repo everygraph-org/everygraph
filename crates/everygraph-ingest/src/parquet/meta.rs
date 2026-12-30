@@ -107,8 +107,10 @@ pub(super) enum Logical {
     Unsigned,
     /// Text.
     String,
-    /// Values whose bytes are their identity: an enumeration, JSON, BSON, a UUID.
+    /// Values whose bytes are their identity: an enumeration, JSON, BSON.
     Bytes,
+    /// A UUID.
+    Uuid,
     /// A timestamp in a unit since the epoch.
     Timestamp(Unit),
     /// Days since the epoch.
@@ -137,6 +139,23 @@ pub(super) struct Leaf {
     pub(super) optional: bool,
     /// A `repeated` column: a list, which this reader does not read.
     pub(super) repeated: bool,
+}
+
+impl Leaf {
+    /// Whether its values are UUIDs, of 16 bytes each.
+    pub(super) fn is_uuid(self) -> bool {
+        self.logical == Logical::Uuid && self.physical == Physical::Fixed(16)
+    }
+
+    /// Whether it and `other`, both of identifiers in bytes, are of one type. A UUID is not beside
+    /// 16 bytes that nothing says to be one: these are read as they are, and it as its text, so
+    /// that one UUID in both would be two nodes.
+    pub(super) fn is_of_type(self, other: Self) -> bool {
+        self.is_uuid() == other.is_uuid()
+            || [self, other]
+                .iter()
+                .all(|leaf| leaf.physical != Physical::Fixed(16) || leaf.is_uuid())
+    }
 }
 
 /// Compression codecs (`CompressionCodec` in `parquet.thrift`) that pages may use.
@@ -474,7 +493,8 @@ fn logical_type(input: &mut Input<'_>, t: u8) -> Result<Logical, Malformed> {
     input.fields(|input, id, t| {
         out = match id {
             1 => Logical::String,
-            4 | 12..=14 => Logical::Bytes,
+            4 | 12 | 13 => Logical::Bytes,
+            14 => Logical::Uuid,
             6 => Logical::Date,
             8 => return timestamp(input, t).map(|unit| out = unit),
             10 => return integer(input, t).map(|signed| out = signed),

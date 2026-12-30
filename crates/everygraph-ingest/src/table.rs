@@ -33,10 +33,13 @@ pub struct Column {
 /// The columns of a table that a build reads, and how.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Columns {
-    /// The type of the identifiers, never [`IdType::Auto`].
-    pub ids: IdType,
-    /// The kind that the dictionary keeps them as, where the table says it.
-    pub kind: Option<KeyKind>,
+    /// The types of the identifiers of the source and of the target, never [`IdType::Auto`]:
+    /// one type, but where they are [nodes of two types](Self::node_types).
+    pub ids: [IdType; 2],
+    /// The kinds that the dictionary keeps them as, where the table says it: one, as their type.
+    pub kinds: [Option<KeyKind>; 2],
+    /// The types of node of the source and of the target, where they are two.
+    pub node_types: Option<[String; 2]>,
     /// The source.
     pub source: Column,
     /// The target.
@@ -68,8 +71,9 @@ impl From<&Layout> for Columns {
             name: layout.column_name(position),
         };
         Self {
-            ids: layout.ids,
-            kind: layout.ids_note().map(|_| KeyKind::Bytes),
+            ids: layout.ids.each_ref().map(|ids| ids.read),
+            kinds: [0, 1].map(|end| layout.keeps_text(end).then_some(KeyKind::Bytes)),
+            node_types: layout.node_types.as_ref().map(|types| types.names.clone()),
             source: column(layout.source),
             target: column(layout.target),
             weight: layout.weight.map(column),
@@ -93,7 +97,7 @@ impl From<&Layout> for Columns {
 pub struct Edges<'a> {
     /// The source identifiers.
     pub source: Keys<'a>,
-    /// The target identifiers, of the type of the sources.
+    /// The target identifiers.
     pub target: Keys<'a>,
     /// The weights, when the table has them.
     pub weight: Option<&'a [f64]>,
@@ -183,9 +187,9 @@ pub(crate) const SAMPLED_ROWS: usize = 1 << 20;
 /// What a read of a block says of its rows beside their number.
 #[derive(Clone, Copy, Debug)]
 pub enum Say {
-    /// Its problems, and its remarks: of the rows whose two identifiers fit the kind, of every
-    /// row without one.
-    All(Option<KeyKind>),
+    /// Its problems, and its remarks: of the rows whose source and target fit these kinds, of
+    /// every row without them.
+    All(Option<[KeyKind; 2]>),
     /// Nothing: a read before it said it. It holds no problem.
     Nothing,
 }
@@ -199,8 +203,8 @@ impl Say {
         }
     }
 
-    /// The kind whose rows alone are remarked on.
-    pub(crate) fn only(self) -> Option<KeyKind> {
+    /// The kinds whose rows alone are remarked on.
+    pub(crate) fn only(self) -> Option<[KeyKind; 2]> {
         match self {
             Self::All(only) => only,
             Self::Nothing => None,

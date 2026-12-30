@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A set of nodes in a file (`--personalize FILE`): one identifier on each line, or a CSV
-//! or TSV table with a column `node`, such as `--out` writes.
+//! or TSV table with a column `node`, such as `--out` writes. In a graph with types of node, an
+//! identifier has its type before it (`film:1`) or in the column `node_type`, where nodes of two
+//! types have it.
 
 use std::fs::File;
 use std::io::{self, BufReader, Read};
@@ -11,17 +13,21 @@ use std::path::Path;
 use everygraph_core::{ByteSource, Memory, MemoryError};
 use everygraph_host::message;
 use everygraph_host::table::Nodes;
-use everygraph_ingest::ids::Key;
+use everygraph_host::text::python_string;
+use everygraph_ingest::ids::{Dictionary, DictionaryError, Found, Key};
 use everygraph_ingest::text::{ProblemKind, fields, record_end};
 use everygraph_kernels::operation::{NodeList, NodeSetBuilder};
 
 use crate::failure::{self, Failure};
 use crate::graph;
 use crate::machine::Limits;
+use crate::operations::Names;
 use crate::render::counted;
 
 /// The column of a table that names its nodes.
 const COLUMN: &[u8] = b"node";
+/// The column of a table that has their types.
+const TYPES: &[u8] = b"node_type";
 
 /// The longest line, or row of a table, in bytes: a file with a longer one is no set of
 /// nodes, and is not read into memory to say so.
@@ -58,27 +64,61 @@ pub(crate) fn read<S: ByteSource>(
     let refused = |e: MemoryError| graph::past_opening(limits, e);
     let mut lines = Lines::open(path)?;
     let mut set = NodeSetBuilder::new(nodes.dictionary().len(), memory).map_err(refused)?;
-    // The first unknown identifier, its line, and how many there are.
-    let mut unknown: Option<(String, u64, u64)> = None;
+    let find = |of_type: Option<&[u8]>, name: &[u8]| {
+        let found = find(nodes.dictionary(), of_type, name);
+        found.map_err(|e| graph::unread(graph_at, limits, e))
+    };
+    let (file, graph) = (path.display().to_string(), graph_at.display().to_string());
+    // The first unknown identifier, what it is by the other rule, its line, and how many there are.
+    let mut unknown: Option<(String, Option<message::OtherName>, u64, u64)> = None;
+    // The first that is one node with its escapes turned back and another as it is written, and
+    // whether each backslash is of an escape.
+    let mut two: Option<(String, message::OtherName, u64)> = None;
+    let mut all_escapes = true;
     let mut given = 0;
-    while let Some((line, name)) = lines.next()? {
+    while let Some((line, node)) = lines.next()? {
         given += 1;
-        let found = nodes.dictionary().lookup(Key::from(name));
-        match (
-            found.map_err(|e| graph::unread(graph_at, limits, e))?,
-            &mut unknown,
-        ) {
-            (Some(id), _) => set.insert(id.get()),
-            (None, Some((_, _, more))) => *more += 1,
-            (None, unknown) => {
-                *unknown = Some((String::from_utf8_lossy(name).into_owned(), line, 1));
+        let (of_type, name) = (node.of_type.as_deref(), &*node.name);
+        all_escapes &= node.is_whole;
+        let text = |name: &[u8]| {
+            let name = String::from_utf8_lossy(name);
+            match of_type {
+                Some(of_type) => format!("{}:{name}", String::from_utf8_lossy(of_type)),
+                None => name.into_owned(),
+            }
+        };
+        let other = |other: &Escaped| message::OtherName {
+            name: text(&other.name),
+            is_as_written: other.is_as_written,
+        };
+        match (find(of_type, name)?, &mut unknown) {
+            (Found::Node(id), _) => {
+                if let Some(escaped) = node.escaped.as_ref().filter(|_| two.is_none())
+                    && !matches!(find(of_type, &escaped.name)?, Found::Unknown)
+                {
+                    two = Some((text(name), other(escaped), line));
+                }
+                set.insert(id.get());
+            }
+            (Found::Several(types), _) => {
+                let several = message::several_in_file(&text(name), (&file, line), &graph, &types);
+                return Err(Failure::of(several, failure::USAGE).on_existing_file());
+            }
+            (Found::Unknown, Some((_, _, _, more))) => *more += 1,
+            (Found::Unknown, unknown) => {
+                *unknown = Some((text(name), node.escaped.as_ref().map(other), line, 1));
             }
         }
     }
+    let is_clear = (lines.table).is_none_or(|table| all_escapes == table.turns_back());
     drop(lines);
-    if let Some((first, line, unknown)) = unknown {
-        let (file, graph) = (path.display().to_string(), graph_at.display().to_string());
-        let message = message::unknown_in_file(&first, (&file, line), &graph, (unknown, given));
+    if let Some((name, other, line)) = two.filter(|_| !is_clear) {
+        let message = message::two_names_in_file(&name, &other, (&file, line), &graph);
+        return Err((Failure::of_class(message).about(path)).on_existing_file());
+    }
+    if let Some((first, other, line, unknown)) = unknown {
+        let first = (&*first, other.as_ref());
+        let message = message::unknown_in_file(first, (&file, line), &graph, (unknown, given));
         return Err((Failure::of_class(message).about(path)).on_existing_file());
     }
     if given == 0 {
@@ -87,10 +127,34 @@ pub(crate) fn read<S: ByteSource>(
     set.finish().map_err(refused)
 }
 
-/// The Python expression for the identifiers in the file at `path`, numbers when `integers`,
-/// and the module that it needs.
-pub(crate) fn python(path: &Path, integers: bool) -> (String, Option<&'static str>) {
+/// The nodes of `name`, a line or the cell of a row whose type is `of_type`. A graph without
+/// types has nothing to compare the type with.
+fn find<S: ByteSource>(
+    dictionary: &Dictionary<'_, S>,
+    of_type: Option<&[u8]>,
+    name: &[u8],
+) -> Result<Found, DictionaryError> {
+    let Some(of_type) = of_type.filter(|_| dictionary.has_types()) else {
+        return dictionary.find_text(name);
+    };
+    match std::str::from_utf8(of_type) {
+        Ok(of_type) => dictionary.find_in(Some(of_type), Key::from(name)),
+        Err(_) => Ok(Found::Unknown),
+    }
+}
+
+/// The Python expression for the identifiers in the file at `path`, as `names` says of the
+/// graph, and the module that it needs.
+pub(crate) fn python(path: &Path, names: &Names) -> (String, Option<&'static str>) {
     let file = serde_json::json!(path.display().to_string());
+    // The types of a graph: Python finds an integer in its text too.
+    let types = names
+        .types()
+        .map(python_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let has_types = !types.is_empty();
+    let integers = names.are_integers() && !has_types;
     let of = |name: &str| {
         if integers {
             format!("int({name})")
@@ -103,6 +167,14 @@ pub(crate) fn python(path: &Path, integers: bool) -> (String, Option<&'static st
     let table = Lines::open(path).ok().and_then(|lines| lines.table);
     let Some(table) = table else {
         let lines = format!("{}.read().split(\"\\n\")", open(""));
+        if has_types {
+            let node = format!("(a, c) if b and a in ({types}) else line");
+            let parts = "for a, b, c in [line.partition(\":\")]";
+            return (
+                format!("[{node} for line in {lines} if line {parts}]"),
+                None,
+            );
+        }
         return (
             format!("[{} for line in {lines} if line]", of("line")),
             None,
@@ -115,12 +187,30 @@ pub(crate) fn python(path: &Path, integers: bool) -> (String, Option<&'static st
         ""
     };
     let rows = format!("csv.DictReader({}{tabs})", open(", newline=\"\""));
-    if table.is_piped() && !integers && has_escapes(path) {
-        let node = r#"re.sub(r"\\([\\tnr])", lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\"), row["node"])"#;
-        return (format!("[{node} for row in {rows}]"), Some("csv, re"));
-    }
-    let nodes = format!("[{} for row in {rows}]", of("row[\"node\"]"));
-    (nodes, Some("csv"))
+    let escaped = table.turns_back() && !integers && has_escapes(path);
+    let turned = |cell: &str| {
+        let back = r#"lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\")"#;
+        format!(r#"re.sub(r"\\([\\tnr])", {back}, {cell})"#)
+    };
+    let node = match escaped {
+        true => turned("row[\"node\"]"),
+        false => of("row[\"node\"]"),
+    };
+    let escaped_types = table.turns_back() && names.types().any(|name| name.contains('\\'));
+    let of_type = match escaped_types {
+        true => turned("row[\"node_type\"]"),
+        false => "row[\"node_type\"]".to_owned(),
+    };
+    let node = match has_types && table.types_at.is_some() {
+        true => format!("({of_type}, {node})"),
+        false => node,
+    };
+    let modules = if escaped || escaped_types {
+        "csv, re"
+    } else {
+        "csv"
+    };
+    (format!("[{node} for row in {rows}]"), Some(modules))
 }
 
 /// Whether the file at `path` has a backslash; not when it cannot be read.
@@ -156,6 +246,8 @@ struct Table {
     separator: u8,
     /// The place of the column `node`.
     at: usize,
+    /// That of the column `node_type`.
+    types_at: Option<usize>,
     /// The columns of the header.
     columns: usize,
 }
@@ -165,10 +257,12 @@ impl Table {
     /// text goes to the end of the file or not.
     fn of(text: (&[u8], bool), separator: u8) -> Option<Self> {
         let header = without_end(&text.0[..end(text, Some(separator))?]);
-        let (mut at, mut columns) = (None, 0);
+        let (mut at, mut types_at, mut columns) = (None, None, 0);
         let read = fields(header, separator, |name| {
             if *name == *COLUMN {
                 at.get_or_insert(columns);
+            } else if *name == *TYPES {
+                types_at.get_or_insert(columns);
             }
             columns += 1;
         });
@@ -176,39 +270,77 @@ impl Table {
         Some(Self {
             separator,
             at: at?,
+            types_at,
             columns,
         })
     }
 
-    /// The identifier of the row `line`, and how many fields the row has.
-    fn node(self, line: &[u8]) -> Result<(Vec<u8>, usize), ProblemKind> {
-        let (mut node, mut count) = (Vec::new(), 0);
+    /// The node of the row `line`, and how many fields the row has.
+    fn node(self, line: &[u8]) -> Result<(Given, usize), ProblemKind> {
+        let (mut of_type, mut name, mut count) = (None, Vec::new(), 0);
         let read = fields(line, self.separator, |field| {
             if count == self.at {
-                node = field.into_owned();
+                name = field.into_owned();
+            } else if self.types_at == Some(count) {
+                of_type = Some(field.into_owned()).filter(|name| !name.is_empty());
             }
             count += 1;
         });
         // The row of one column is its identifier, as it is unless it is a field in quotes.
-        if self.columns == 1 && (read.is_err() || count > 1 || !line.starts_with(b"\"")) {
-            return Ok((line.to_vec(), 1));
+        if self.columns == 1 {
+            if read.is_err() || count > 1 || !line.starts_with(b"\"") {
+                (name, count) = (line.to_vec(), 1);
+            }
+        } else {
+            read?;
         }
-        if self.is_piped() {
-            unescape(&mut node);
+        let mut node = Given {
+            of_type,
+            name,
+            escaped: None,
+            is_whole: true,
+        };
+        let is_as_written = self.turns_back();
+        if is_as_written || self.columns == 1 {
+            let (mut other, is_whole) = unescaped(&node.name);
+            node.is_whole = is_whole;
+            if is_as_written {
+                std::mem::swap(&mut node.name, &mut other);
+                if let Some(of_type) = &mut node.of_type {
+                    let (turned, is_whole) = unescaped(of_type);
+                    *of_type = turned;
+                    node.is_whole &= is_whole;
+                }
+            }
+            node.escaped = (other != node.name).then_some(Escaped {
+                name: other,
+                is_as_written,
+            });
         }
-        read.map(|()| (node, count))
+        Ok((node, count))
     }
 
-    /// Whether it has the form that a pipe gets, in which an identifier has escapes.
-    fn is_piped(self) -> bool {
-        self.separator == b'\t'
+    /// Whether the escapes of its identifiers are turned back: it has the form that a pipe gets.
+    /// That is not clear where a backslash is of no escape, for a pipe writes none. A single
+    /// column is as it is written, and that is clear only then: it may be the first column of
+    /// what a pipe got, which `cut` leaves.
+    fn turns_back(self) -> bool {
+        self.columns > 1 && self.separator == b'\t'
     }
 }
 
-/// Turns back what a piped table writes for a tab, a line end and a backslash (`table::escape`):
-/// `\t`, `\n`, `\r` and `\\`. Any other backslash is one.
-fn unescape(name: &mut Vec<u8>) {
-    let (mut from, mut to) = (0, 0);
+/// What an identifier with escapes is by the rule that its table is not read by.
+struct Escaped {
+    name: Vec<u8>,
+    /// Whether that is as it is written; else with its escapes turned back.
+    is_as_written: bool,
+}
+
+/// `name` with what a piped table writes for a tab, a line end and a backslash turned back
+/// (`table::escape`): `\t`, `\n`, `\r` and `\\`. Any other backslash is one, and then a piped
+/// table did not write the name: `false`.
+fn unescaped(name: &[u8]) -> (Vec<u8>, bool) {
+    let (mut turned, mut from, mut is_whole) = (Vec::with_capacity(name.len()), 0, true);
     while from < name.len() {
         let escaped = match name.get(from..from + 2) {
             Some(b"\\t") => Some(b'\t'),
@@ -217,11 +349,22 @@ fn unescape(name: &mut Vec<u8>) {
             Some(b"\\\\") => Some(b'\\'),
             _ => None,
         };
-        name[to] = escaped.unwrap_or(name[from]);
+        is_whole &= escaped.is_some() || name[from] != b'\\';
+        turned.push(escaped.unwrap_or(name[from]));
         from += if escaped.is_some() { 2 } else { 1 };
-        to += 1;
     }
-    name.truncate(to);
+    (turned, is_whole)
+}
+
+/// A node that a file gives.
+#[derive(Default)]
+struct Given {
+    /// Its type, where the row has one.
+    of_type: Option<Vec<u8>>,
+    name: Vec<u8>,
+    escaped: Option<Escaped>,
+    /// Whether each backslash of the row's node is of an escape.
+    is_whole: bool,
 }
 
 /// The identifiers of a file, in its order.
@@ -236,7 +379,7 @@ struct Lines<'p> {
     /// Lines read.
     line: u64,
     table: Option<Table>,
-    name: Vec<u8>,
+    given: Given,
 }
 
 impl<'p> Lines<'p> {
@@ -253,7 +396,7 @@ impl<'p> Lines<'p> {
             whole: false,
             line: 0,
             table: None,
-            name: Vec::new(),
+            given: Given::default(),
         };
         lines.fill()?;
         let start = lines.text.as_slice();
@@ -277,17 +420,20 @@ impl<'p> Lines<'p> {
         Ok(lines)
     }
 
-    /// The next identifier and the line where its row starts; `None` at the end.
-    fn next(&mut self) -> Result<Option<(u64, &[u8])>, Failure> {
+    /// The line where the next row starts, and its node; `None` at the end.
+    fn next(&mut self) -> Result<Option<(u64, &Given)>, Failure> {
         let Some((line, row)) = self.record(self.table.map(|table| table.separator))? else {
             return Ok(None);
         };
         let row = &self.text[row];
         let Some(table) = self.table else {
-            return Ok(Some((line, row)));
+            self.given.name.clear();
+            self.given.name.extend_from_slice(row);
+            self.given.is_whole = true;
+            return Ok(Some((line, &self.given)));
         };
         let refused = |why: String| Err(invalid(self.path, &format!("line {line} {why}")));
-        let (name, count) = match table.node(row) {
+        let (given, count) = match table.node(row) {
             Ok(read) => read,
             Err(ProblemKind::UnclosedQuote) => {
                 return refused("opens quotes that are not closed within 64 KiB".to_owned());
@@ -301,11 +447,11 @@ impl<'p> Lines<'p> {
                 table.columns
             ));
         }
-        if name.is_empty() {
+        if given.name.is_empty() {
             return refused("has no node".to_owned());
         }
-        self.name = name;
-        Ok(Some((line, &self.name)))
+        self.given = given;
+        Ok(Some((line, &self.given)))
     }
 
     /// The next record that is not empty, its fields separated by `separator`, or the next line
@@ -373,6 +519,7 @@ fn without_end(record: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::python;
+    use crate::operations::Names;
     use crate::table::tests::Scratch;
 
     /// The Python of a file reads what the command reads: a table by its column `node`, whose
@@ -381,13 +528,16 @@ mod tests {
     #[test]
     fn the_python_of_a_file_reads_it_as_the_command() {
         let dir = Scratch::new("node-set-python");
-        let of = |text: &str, integers| {
+        let read = |text: &str, names: &Names| {
             let path = dir.join("s.txt");
             std::fs::write(&path, text).unwrap();
             let file = serde_json::json!(path.display().to_string()).to_string();
-            let (python, module) = python(&path, integers);
+            let (python, module) = python(&path, names);
             (python.replace(&file, "FILE"), module)
         };
+        let of = |text: &str, integers| read(text, &Names(vec![(None, integers)]));
+        let types = ["user", "film"].map(|name| (Some(name.to_owned()), true));
+        let types = Names(types.into());
         for (text, integers, expected, module) in [
             (
                 "a\nb\n",
@@ -422,5 +572,28 @@ mod tests {
         ] {
             assert_eq!(of(text, integers), (expected.to_owned(), module), "{text}");
         }
+        for (text, expected, module) in [
+            (
+                "film:1\n2\n",
+                r#"[(a, c) if b and a in ("user", "film") else line for line in open(FILE, encoding="utf-8-sig").read().split("\n") if line for a, b, c in [line.partition(":")]]"#,
+                None,
+            ),
+            (
+                "node_type,node\nfilm,1\n",
+                r#"[(row["node_type"], row["node"]) for row in csv.DictReader(open(FILE, encoding="utf-8-sig", newline=""))]"#,
+                Some("csv"),
+            ),
+        ] {
+            assert_eq!(read(text, &types), (expected.to_owned(), module), "{text}");
+        }
+        // The name of a type is any text: here one with quotes, and one that a pipe escapes.
+        let types = [r#"the "best""#, r"a\b"].map(|name| (Some(name.to_owned()), false));
+        let types = Names(types.into());
+        let lines = r#"[(a, c) if b and a in ("the \"best\"", "a\\b") else line for line in"#;
+        assert!(read("a\\b:1\n", &types).0.starts_with(lines));
+        let table = r#"[(re.sub(r"\\([\\tnr])", lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\"), row["node_type"]), "#;
+        let (python, module) = read("node_type\tnode\na\\\\b\t1\n", &types);
+        assert!(python.starts_with(table), "{python}");
+        assert_eq!(module, Some("csv, re"));
     }
 }

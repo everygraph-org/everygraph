@@ -157,6 +157,16 @@ pub(super) struct Field {
 }
 
 impl Field {
+    /// The place after it in `line`, and after the quote that closes a cell.
+    pub(super) fn past(self, line: &[u8]) -> usize {
+        self.end + usize::from(self.is_cell(line))
+    }
+
+    /// Whether it is between quotes in `line`.
+    pub(super) fn is_cell(self, line: &[u8]) -> bool {
+        self.start > 0 && line[self.start - 1] == b'"'
+    }
+
     /// The bytes of the field; `""` stands for `"` in one that is [`escaped`](Self::escaped).
     pub(super) fn value(self, line: &[u8]) -> &[u8] {
         &line[self.start..self.end]
@@ -290,15 +300,59 @@ fn are_braced(rest: &[u8]) -> bool {
     let Some(inner) = rest.trim_ascii_end().strip_suffix(b"}") else {
         return false;
     };
-    let mut depth = 0_usize;
-    inner.iter().all(|b| {
-        match b {
-            b'{' => depth += 1,
-            b'}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        depth > 0
+    let mut within = Within::default();
+    inner.iter().all(|&b| {
+        within.pass(b);
+        within.brackets[Within::BRACES] > 0
     })
+}
+
+/// What a place of a line is within: brackets, and a text in quotes. A bracket in quotes is text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Within {
+    /// How many of each kind of [`KINDS`](Self::KINDS) are open.
+    pub(super) brackets: [usize; 3],
+    /// The quote that ends the text.
+    pub(super) quote: Option<u8>,
+    /// The byte before is a `\` in a text of a program.
+    is_escaped: bool,
+    before: Option<u8>,
+}
+
+impl Within {
+    const KINDS: [[u8; 2]; 3] = [*b"()", *b"[]", *b"{}"];
+    const BRACES: usize = 2;
+
+    /// Goes past the byte `b`. A quote opens a text where no word goes on (`5"` and `it's` have
+    /// none), `'` only in brackets, where a program writes its texts so.
+    pub(super) fn pass(&mut self, b: u8) {
+        let in_brackets = self.brackets.iter().any(|&open| open > 0);
+        let in_word = |b: u8| b.is_ascii_alphanumeric() || !b.is_ascii();
+        match self.quote {
+            Some(_) if take(&mut self.is_escaped) => {}
+            Some(_) if b == b'\\' && in_brackets => self.is_escaped = true,
+            Some(quote) => self.quote = Some(quote).filter(|&quote| b != quote),
+            None if b == b'"' || b == b'\'' && in_brackets => {
+                self.quote = (!self.before.is_some_and(in_word)).then_some(b);
+            }
+            None => {
+                for ([open, close], count) in Self::KINDS.into_iter().zip(&mut self.brackets) {
+                    if b == open {
+                        *count += 1;
+                    } else if b == close {
+                        *count = count.saturating_sub(1);
+                    }
+                }
+            }
+        }
+        self.before = Some(b);
+    }
+
+    /// Whether one that is open here was closed at `later`, a place after it.
+    pub(super) fn is_left_at(&self, later: &Self) -> bool {
+        self.quote.is_some() && later.quote.is_none()
+            || (self.brackets.iter().zip(&later.brackets)).any(|(here, later)| later < here)
+    }
 }
 
 /// A decimal integer below 2^64.
@@ -556,13 +610,12 @@ pub(super) struct CompiledLayout {
     /// The fields of every row, and whether the header has them, or the first row.
     fields: usize,
     header: bool,
-    ids: IdType,
+    /// How the identifiers of the source and of the target are read.
+    ids: [IdType; 2],
     /// [`Layout::reads_zeros`].
     zeros: bool,
     /// Whether there may be something to say of a valid row ([`remark`](Self::remark)).
     remarks: bool,
-    /// [`Layout::digits`].
-    digits: Option<usize>,
     /// [`Layout::times`]; without a time column it is not used.
     times: Times,
     source: usize,
@@ -570,11 +623,13 @@ pub(super) struct CompiledLayout {
     weight: Option<usize>,
     /// [`Layout::numbers`]; without a weight column it is not used.
     numbers: Numbers,
-    /// Whether [`Layout::decimal_id`] is one.
-    decimal_ids: bool,
+    /// Whether the identifiers of each end are decimals ([`IdsRead::decimal`](super::IdsRead)).
+    decimal_ids: [bool; 2],
     time: Option<usize>,
     kind: Option<usize>,
     extra: Vec<usize>,
+    /// [`Layout::empty`].
+    empty: Vec<usize>,
     /// The columns `0..=` the highest used: the fields of a line kept.
     kept: usize,
     /// Message names of the columns used, by position.
@@ -595,7 +650,8 @@ impl CompiledLayout {
             .chain(layout.weight)
             .chain(layout.time)
             .chain(layout.kind)
-            .chain(layout.extra.iter().copied());
+            .chain(layout.extra.iter().chain(&layout.empty).copied());
+        let ids = layout.ids.each_ref().map(|ids| ids.read);
         let highest = used.clone().max().unwrap_or(0);
         let delimiter = match layout.delimiter {
             Delimiter::Byte(d) => Some(d),
@@ -606,22 +662,22 @@ impl CompiledLayout {
             records: Records::new(delimiter, tuning),
             fields: layout.columns,
             header: layout.header.is_some(),
-            ids: layout.ids,
+            ids,
             zeros: layout.reads_zeros(),
             remarks: layout.weight.is_some()
                 || layout.times.is_some_and(|times| times != Times::Numbers)
-                || layout.ids == IdType::String
+                || ids.contains(&IdType::String)
                 || layout.reads_zeros(),
-            digits: layout.digits,
             times: layout.times.unwrap_or(Times::Numbers),
             source: layout.source,
             target: layout.target,
             weight: layout.weight,
             numbers: layout.numbers.clone().unwrap_or_default(),
-            decimal_ids: layout.decimal_id.is_some(),
+            decimal_ids: layout.ids.each_ref().map(|ids| ids.decimal.is_some()),
             time: layout.time,
             kind: layout.kind,
             extra: layout.extra.clone(),
+            empty: layout.empty.clone(),
             kept: highest + 1,
             names: used.map(|i| (i, layout.column_name(i))).collect(),
             max_problems: options.max_problems,
@@ -637,15 +693,15 @@ impl CompiledLayout {
 
     /// A batch with room for `rows` rows and, in each column of strings, `bytes` bytes.
     pub(super) fn empty_batch(&self, rows: usize, bytes: usize) -> Batch {
-        let ids = || match self.ids {
+        let ids = |end: usize| match self.ids[end] {
             IdType::String => Ids::String(Strings::with_capacity(rows, bytes)),
             IdType::Signed => Ids::Signed(Vec::with_capacity(rows)),
             _ => Ids::Integer(Vec::with_capacity(rows)),
         };
         let strings = || Strings::with_capacity(rows, bytes);
         Batch {
-            source: ids(),
-            target: ids(),
+            source: ids(0),
+            target: ids(1),
             weight: self.weight.map(|_| Vec::with_capacity(rows)),
             time: self.time.map(|_| Vec::with_capacity(rows)),
             kind: self.kind.map(|_| strings()),
@@ -675,16 +731,22 @@ impl CompiledLayout {
     /// The bytes [`partial`](Self::partial) allocates for `rows` and `bytes`.
     pub(super) fn partial_bytes(&self, rows: usize, bytes: usize) -> u64 {
         let strings = self.string_columns();
-        let ids = if self.ids == IdType::String { 0 } else { 2 };
-        let numbers = ids + self.weight.iter().count() + self.time.iter().count();
+        let numbers = 2 - self.text_ends() + self.weight.iter().count() + self.time.iter().count();
         let string = rows * size_of::<usize>() + bytes;
         widen(strings * string + numbers * rows * 8 + self.kept * size_of::<Field>())
     }
 
+    /// The ends of the edges whose identifiers are text.
+    fn text_ends(&self) -> usize {
+        self.ids
+            .iter()
+            .filter(|&&ids| ids == IdType::String)
+            .count()
+    }
+
     /// The columns of a batch that hold strings.
     pub(super) fn string_columns(&self) -> usize {
-        let ids = if self.ids == IdType::String { 2 } else { 0 };
-        ids + self.kind.iter().count() + self.extra.len()
+        self.text_ends() + self.kind.iter().count() + self.extra.len()
     }
 
     /// The valid rows of `text`, whole lines, and what its lines count, parsed a row at a
@@ -880,10 +942,13 @@ impl CompiledLayout {
             say,
             ..
         } = part;
-        if let Some(kind) = say.only() {
+        if let Some(kinds) = say.only() {
             let row = batch.len() - 1;
-            let fits = |ids: &Ids| kind.accepts(self.ids.column(), ids.keys().key(row));
-            if !fits(&batch.source) || !fits(&batch.target) {
+            let mut ends = [&batch.source, &batch.target].into_iter().enumerate();
+            let fits = |(end, ids): (usize, &Ids)| {
+                kinds[end].accepts(self.ids[end].column(), ids.keys().key(row))
+            };
+            if !ends.all(fits) {
                 return;
             }
         }
@@ -899,9 +964,10 @@ impl CompiledLayout {
         if self.zeros {
             remarks.leading_zeros += self.leading_zeros(line, fields);
         }
-        if self.ids == IdType::String && !line.is_ascii() {
-            let not_utf8 = |c: usize| std::str::from_utf8(fields[c].value(line)).is_err();
-            let found = self.identifiers(not_utf8);
+        if self.text_ends() > 0 && !line.is_ascii() {
+            let not_utf8 =
+                |ids, id: &[u8]| ids == IdType::String && std::str::from_utf8(id).is_err();
+            let found = self.identifiers(line, fields, not_utf8);
             remarks.not_utf8 += found;
             if found > 0 {
                 remarks.not_utf8_line.get_or_insert(counts.lines);
@@ -947,24 +1013,22 @@ impl CompiledLayout {
             let field = fields[column];
             (kind, Some(column), Some(field.start..field.end))
         };
-        if let Some(digits) = self.digits {
-            for c in [self.source, self.target] {
-                let id = fields[c].value(line);
-                if !id.is_empty() && is_digits(id) != (c == digits) {
-                    return Err(at(c, ProblemKind::OtherKind));
-                }
+        for &c in &self.empty {
+            if !fields[c].value(line).is_empty() {
+                return Err(at(c, ProblemKind::NoName));
             }
         }
         let ends = [
             (self.source, &mut batch.source),
             (self.target, &mut batch.target),
         ];
-        for (column, ids) in ends {
-            let field = match self.decimal_ids {
+        for (end, (column, ids)) in ends.into_iter().enumerate() {
+            let field = match self.decimal_ids[end] {
                 true => fields[column].integer(line),
                 false => Ok(fields[column]),
             };
-            (field.and_then(|field| self.id(line, field, ids))).map_err(|k| at(column, k))?;
+            (field.and_then(|field| self.id(line, field, self.ids[end], ids)))
+                .map_err(|k| at(column, k))?;
         }
         if let (Some(c), Some(out)) = (self.weight, batch.weight.as_mut()) {
             let number = self.numbers.plain(fields[c].value(line));
@@ -984,17 +1048,36 @@ impl CompiledLayout {
 
     /// The identifiers of `line` that start with a zero.
     fn leading_zeros(&self, line: &[u8], fields: &[Field]) -> u64 {
-        self.identifiers(|c| starts_with_zero(fields[c].value(line)))
+        self.identifiers(line, fields, |ids, id| {
+            ids != IdType::String && starts_with_zero(id)
+        })
     }
 
-    /// How many of the columns of the source and the target are `such`.
-    fn identifiers(&self, such: impl Fn(usize) -> bool) -> u64 {
-        u64::from(such(self.source)) + u64::from(such(self.target))
+    /// How many of the source and the target of `line` are `such`, given how each is read.
+    fn identifiers(
+        &self,
+        line: &[u8],
+        fields: &[Field],
+        such: impl Fn(IdType, &[u8]) -> bool,
+    ) -> u64 {
+        let ends = [self.source, self.target].into_iter().zip(self.ids);
+        widen(
+            ends.filter(|&(c, ids)| such(ids, fields[c].value(line)))
+                .count(),
+        )
     }
 
-    fn id(&self, line: &[u8], field: Field, out: &mut Ids) -> Result<(), ProblemKind> {
+    /// Appends the identifier in `field`, read as `read`, to `out`.
+    #[inline(always)]
+    fn id(
+        &self,
+        line: &[u8],
+        field: Field,
+        read: IdType,
+        out: &mut Ids,
+    ) -> Result<(), ProblemKind> {
         match out {
-            Ids::Integer(ids) => ids.push(match self.ids {
+            Ids::Integer(ids) => ids.push(match read {
                 IdType::Hex => hex(field.value(line))?,
                 _ => {
                     let id = field.value(line);

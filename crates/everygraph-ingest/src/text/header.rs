@@ -7,8 +7,9 @@
 //! is taken for a header; the table of its cases is there and in
 //! `docs/spec/graph-semantics.md` § 2.3.
 
-use std::iter::repeat;
+use std::fmt;
 
+use super::detect::Line;
 use super::head::count;
 use super::options::{FirstLine, has_no_name};
 use super::parse::each_field;
@@ -31,9 +32,9 @@ const DIRECTIONS: [(&str, &str); 11] = [
 const PREFIXES: usize = 3;
 
 /// How many columns of a longer name, `from_account`, the other of the pair is looked for: a
-/// table with more of them that have none has no pair, and the time stays that of one read of
-/// the names.
-const LONGER: usize = 16;
+/// table with more of them that have none has no pair, so that the time grows with the names and
+/// not with their square.
+const LONGER: usize = 128;
 
 /// What `name` has after `word`, both in any case: nothing, or a rest that starts with a mark
 /// between two words.
@@ -92,13 +93,13 @@ fn pair_of<'n>(names: impl Iterator<Item = &'n str> + Clone, at: usize) -> Optio
 
 /// Where the source and the target columns are, `asked` being those asked for: at a pair of
 /// columns whose `names` say a direction, the one that holds a column asked for before another,
-/// else the first two that have a name. A column that was not asked for is never the one that
-/// was: it is then the other of the pair. Nor is it one that `has_other_role`, or one that a
-/// header leaves without a name, as pandas does with the index that it writes first. An end for
+/// else the first two that are not `passed` over. A column that was not asked for is never the one
+/// that was: it is then the other of the pair. Nor is it one that `has_other_role`. An end for
 /// which no column is left is past the last column, and the opening is refused.
 pub(crate) fn source_and_target<'n>(
     asked: [Option<usize>; 2],
     has_other_role: impl Fn(usize) -> bool,
+    passed: &[usize],
     names: impl Iterator<Item = &'n str> + Clone,
 ) -> [usize; 2] {
     let is_asked = |at: &usize| asked.contains(&Some(*at));
@@ -108,11 +109,8 @@ pub(crate) fn source_and_target<'n>(
     let [source, target] = (of_asked.chain(pairs(names.clone())))
         .find(is_free)
         .unwrap_or_else(|| {
-            let nameless = names.clone().map(has_no_name).chain(repeat(false));
-            let mut columns = (0..)
-                .zip(nameless)
-                .filter(|(at, nameless)| is_asked(at) || !nameless && free(at));
-            std::array::from_fn(|_| columns.next().expect("the columns are without end").0)
+            let mut columns = (0..).filter(|at| is_asked(at) || !passed.contains(at) && free(at));
+            std::array::from_fn(|_| columns.next().expect("the columns are without end"))
         });
     let or = |asked: Option<usize>, own, other, taken| {
         asked.unwrap_or(if taken == Some(own) { other } else { own })
@@ -121,6 +119,84 @@ pub(crate) fn source_and_target<'n>(
         or(asked[0], source, target, asked[1]),
         or(asked[1], target, source, asked[0]),
     ]
+}
+
+/// The columns of these `names` that two `types` of node are called after, each the only one of its
+/// name: the source and the target in the order of the types, but where the names say the opposite
+/// direction. `None` where one of the two is not there, or is not free.
+pub(crate) fn ends_of_types<'n>(
+    types: &[String; 2],
+    has_other_role: impl Fn(usize) -> bool,
+    names: impl Iterator<Item = &'n str> + Clone,
+) -> Option<[usize; 2]> {
+    let named = |of_type: &String| {
+        let same = |(_, name): &(usize, &str)| name.eq_ignore_ascii_case(of_type);
+        let mut found = names.clone().enumerate().filter(same);
+        let one = found.next()?;
+        (found.next().is_none() && !has_other_role(one.0)).then_some(one)
+    };
+    let [(source, of_source), (target, of_target)] = [named(&types[0])?, named(&types[1])?];
+    (source != target).then(|| match say_direction(of_target, of_source) {
+        true => [target, source],
+        false => [source, target],
+    })
+}
+
+/// A type of node for one end of the edges that has the name of the column of the other end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CrossedType {
+    /// The name of that column.
+    pub column: String,
+    /// Whether it is the source.
+    pub is_source: bool,
+}
+
+impl fmt::Display for CrossedType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [own, other] = match self.is_source {
+            true => ["source", "target"],
+            false => ["target", "source"],
+        };
+        let name = &self.column;
+        write!(
+            f,
+            "its {own} is the column {name}, and the type of the {other} is named {name}"
+        )
+    }
+}
+
+/// The types of node of the source and of the target, which are columns of the names `ends`, `types`
+/// being those given: in that order, or in the other where no end was `asked` for and
+/// [`ends_of_types`] followed the direction of the names.
+pub(crate) fn types_of_ends(
+    types: &[String; 2],
+    ends: [&str; 2],
+    asked: bool,
+) -> Result<[String; 2], CrossedType> {
+    let is_of_other = [0, 1].map(|end| {
+        let is = |name: &str| types[end].eq_ignore_ascii_case(name);
+        is(ends[1 - end]) && !is(ends[end])
+    });
+    if is_of_other == [true; 2] && !asked {
+        let [source, target] = types.clone();
+        return Ok([target, source]);
+    }
+    match is_of_other.iter().position(|&is| is) {
+        None => Ok(types.clone()),
+        Some(end) => Err(CrossedType {
+            column: ends[1 - end].to_owned(),
+            is_source: end == 1,
+        }),
+    }
+}
+
+/// The types of node of the source and of the target as [`types_of_ends`] gives them; where it
+/// refuses them, those that its message offers.
+pub(crate) fn types_in_order(types: &[String; 2], ends: [&str; 2], asked: bool) -> [String; 2] {
+    types_of_ends(types, ends, asked).unwrap_or_else(|_| {
+        let [source, target] = types.clone();
+        [target, source]
+    })
 }
 
 /// What the first of the records `lines` is, whether a header and how that is known, the fields
@@ -149,7 +225,7 @@ pub(super) fn first_line<'a>(
 ) -> (bool, FirstLine) {
     let line = lines.next().unwrap_or_default();
     let first = fields_of(line, delimiter);
-    if has_known_name(&first) || is_named(&first, only, named) {
+    if is_of_names(line, delimiter, only, named) {
         return (true, FirstLine::Sure);
     }
     let has_figure = first.iter().any(|value| is_figure(value));
@@ -192,6 +268,12 @@ pub(super) fn first_line<'a>(
     }
 }
 
+/// The first case of [`first_line`]: whether a word of `line` is a name, whatever is under it.
+pub(super) fn is_of_names(line: &[u8], delimiter: Option<u8>, only: bool, named: &[&str]) -> bool {
+    let fields = fields_of(line, delimiter);
+    has_known_name(&fields) || is_named(&fields, only, named)
+}
+
 /// The columns that the first of `lines` names, and the place of the first that names every
 /// one, when the lines before it are a title: they leave out all names but one, or two or more
 /// beside that of the first column, which pandas leaves out for its index, and that line has a
@@ -221,8 +303,36 @@ pub(super) fn under_title<'a>(
     is_header.then_some((named, at))
 }
 
+/// Whether `line` may be the names of all the columns but one of the `rows` under it, each of which
+/// has a field more: it `is_header`, or one of its fields is no figure, or it numbers the columns
+/// from 0 over rows that are numbered from 0, as pandas writes a table without names.
+pub(super) fn is_short(
+    line: &[u8],
+    rows: &[Line<'_>],
+    delimiter: Option<u8>,
+    is_header: bool,
+) -> bool {
+    let Some(names) = count(line, delimiter).filter(|&names| names > 1) else {
+        return false;
+    };
+    let has_one_more = |row: &Line<'_>| count(row.text, delimiter) == Some(names + 1);
+    if rows.is_empty() || !rows.iter().all(has_one_more) {
+        return false;
+    }
+    let numbers = |fields: &mut dyn Iterator<Item = &[u8]>| {
+        (0..).zip(fields).all(|(at, field): (usize, _)| {
+            std::str::from_utf8(field).is_ok_and(|field| field == at.to_string())
+        })
+    };
+    let fields = fields_of(line, delimiter);
+    let mut firsts = rows.iter().map(|row| fields_of(row.text, delimiter)[0]);
+    is_header
+        || fields.iter().any(|value| !is_figure(value))
+        || rows.len() > 1 && numbers(&mut fields.iter().copied()) && numbers(&mut firsts)
+}
+
 /// The columns that are looked at, whose memory no ledger holds.
-const COLUMNS: usize = 128;
+pub(super) const COLUMNS: usize = 128;
 
 /// The first [`COLUMNS`] fields of `line`, those before the fault of a malformed one.
 fn fields_of(line: &[u8], delimiter: Option<u8>) -> Vec<&[u8]> {
@@ -257,9 +367,9 @@ fn says_pair(fields: &[&[u8]]) -> bool {
     pairs(names).next().is_some()
 }
 
-/// Whether a field of the line `first` is a name that no value is: `weight`, or a name of the
-/// three pairs that programs write. Another pair of [`DIRECTIONS`] is one when it is whole:
-/// `child` alone is a word.
+/// Whether a field of the line `first` is a name that no value is: `weight`, a name of the three
+/// pairs that programs write, or `Unnamed: 0`, which pandas gives a blank cell of a header. Another
+/// pair of [`DIRECTIONS`] is one when it is whole: `child` alone is a word.
 fn has_known_name(first: &[&[u8]]) -> bool {
     let alone = DIRECTIONS[..PREFIXES]
         .iter()
@@ -270,7 +380,10 @@ fn has_known_name(first: &[&[u8]]) -> bool {
             .iter()
             .any(|v| v.eq_ignore_ascii_case(name.as_bytes()))
     };
-    alone.any(has) || says_pair(first)
+    let of_pandas = |name: &&[u8]| {
+        std::str::from_utf8(name).is_ok_and(|name| !name.trim().is_empty() && has_no_name(name))
+    };
+    alone.any(has) || says_pair(first) || first.iter().any(of_pandas)
 }
 
 /// Whether the line `first` is made of the names `named`: it has one of them, when it is the
@@ -334,14 +447,14 @@ mod tests {
                 let looked_at = Cell::new(0);
                 let read = names.iter().map(String::as_str);
                 let read = read.inspect(|_| looked_at.set(looked_at.get() + 1));
-                let ends = source_and_target(asked, |_| false, read);
+                let ends = source_and_target(asked, |_| false, &[], read);
                 let expected = if asked[0].is_some() {
                     [columns / 2, 1]
                 } else {
                     [0, 1]
                 };
                 assert_eq!(ends, expected);
-                assert!(looked_at.get() <= 100 * columns, "{}", looked_at.get());
+                assert!(looked_at.get() <= 1_000 * columns, "{}", looked_at.get());
             }
         }
     }
