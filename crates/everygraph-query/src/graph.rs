@@ -99,9 +99,9 @@ impl<'a> ListValues<'a> {
     /// Reads the values from entry `i` on.
     fn read(&mut self, i: usize) -> Result<(), Error> {
         if i == self.read.end && i > 0 {
-            self.next *= 2;
+            self.next = (2 * self.next).min(VALUES);
         }
-        let len = self.next.min(VALUES).min(self.degree - i);
+        let len = self.next.min(self.degree - i);
         let first = self.first + widen(i);
         let values = &mut self.values[..len];
         column(self.pairs.edges, first, 1, values, |v, x| v.edges = x)?;

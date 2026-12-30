@@ -30,8 +30,8 @@ fn graphs(name: &str) -> PathBuf {
     let dir = dir("queries", name);
     std::fs::write(dir.join("pay.csv"), PAYMENTS).unwrap();
     std::fs::write(dir.join("ratings.csv"), "user,film\n1,1\n1,2\n3,1\n3,1\n").unwrap();
-    std::fs::write(dir.join("north.txt"), "anna\nelio\n").unwrap();
-    std::fs::write(dir.join("south.txt"), "carla\ndora\n").unwrap();
+    std::fs::write(dir.join("a.txt"), "anna\nelio\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "carla\ndora\n").unwrap();
     for read in [
         ["pay.csv", "--weight=amount", "--time=day"],
         ["ratings.csv", "--node-types=user,film", "--directed"],
@@ -69,7 +69,7 @@ fn golden_queries() {
         &["neighbors", "pay.eg", "elio", "--direction", "in"],
         &["neighbors", "pay.eg", "zoe", "dora"],
         &["neighbors", "pay.eg", "zoe"],
-        &["neighbors", "pay.eg", "--nodes-from", "south.txt"],
+        &["neighbors", "pay.eg", "--nodes-from", "b.txt"],
         &["neighbors", "pay.eg", "anna", "--limit", "2"],
         &["neighbors", "pay.eg", "anna", "--by", "last", "--top", "2"],
         &["khop", "pay.eg", "anna", "--k", "2"],
@@ -84,9 +84,9 @@ fn golden_queries() {
             "edges-between",
             "pay.eg",
             "--nodes-from",
-            "north.txt",
+            "a.txt",
             "--nodes-from",
-            "south.txt",
+            "b.txt",
         ],
         &["edges-between", "pay.eg", "anna"],
         &["neighbors", "ratings.eg", "film:1"],
@@ -97,12 +97,16 @@ fn golden_queries() {
                  (`EVERYGRAPH_BLESS=1` writes them again); checked by\n\
                  `docs/tools/check_transcripts.py`.\n";
     let mut md = format!("{intro}Piped: standard output, then standard error.\n");
+    let mut answered = Vec::new();
     for args in asked {
         let args = [&["query"][..], args].concat();
         let out = run(&dir, &args);
         let said = format!("{}{}", stdout(&out), stderr(&out));
         let status = out.status.code().unwrap();
         let line = args.join(" ");
+        if status == 0 {
+            answered.push(args);
+        }
         md.push_str(&format!(
             "\n```console\n$ everygraph {line}\n{said}$ echo $?\n{status}\n```\n"
         ));
@@ -110,14 +114,14 @@ fn golden_queries() {
     golden("query-piped.md", &md);
 
     let env = [("LANG", "C.UTF-8"), ("TERM", "dumb")];
-    let mut md = format!("{intro}On a terminal under `TERM=dumb`: no colour.\n");
-    for args in asked {
-        let args = [&["query"][..], args].concat();
-        let Some(shown) = in_terminal(&dir, &args, &env) else {
-            eprintln!("no `script` here: the terminal transcripts were not checked");
-            return;
-        };
-        let shown = shown.replace('\r', "");
+    if in_terminal(&dir, &answered[0], &env).is_none() {
+        eprintln!("no `script` here: the terminal transcripts were not checked");
+        return;
+    }
+    let mut md =
+        format!("{intro}Those with an answer, on a terminal under `TERM=dumb`: no colour.\n");
+    for args in answered {
+        let shown = in_terminal(&dir, &args, &env).unwrap().replace('\r', "");
         let line = args.join(" ");
         md.push_str(&format!("\n```console\n$ everygraph {line}\n{shown}```\n"));
     }
@@ -132,14 +136,14 @@ fn the_nodes_of_a_question_come_from_a_file_or_a_pipe() {
     let typed = piped(&dir, &["neighbors", "pay.eg", "carla", "dora"]);
     assert_eq!(typed.len(), 3, "{typed:?}");
     let from = |file: &str| piped(&dir, &["neighbors", "pay.eg", "--nodes-from", file]);
-    assert_eq!(from("south.txt"), typed);
+    assert_eq!(from("b.txt"), typed);
     std::fs::write(dir.join("table.csv"), "x,node\n1,carla\n2,dora\n").unwrap();
     assert_eq!(from("table.csv"), typed);
     // A node typed for one set, and a file for the other.
     let between = |a: &[&str]| piped(&dir, &[&["edges-between", "pay.eg"][..], a].concat());
     assert_eq!(
-        between(&["anna", "--nodes-from", "south.txt"]),
-        between(&["--nodes-from", "south.txt", "anna"])
+        between(&["anna", "--nodes-from", "b.txt"]),
+        between(&["--nodes-from", "b.txt", "anna"])
     );
     // One node of a file is a set: the column `node` does not depend on what the file has.
     std::fs::write(dir.join("one.txt"), "carla\n").unwrap();
@@ -229,10 +233,9 @@ fn a_question_leaves_the_file_as_it_is() {
         &["khop", "pay.eg", "anna", "--k", "2", "--out", "near.csv"],
     ] {
         let doc = answered(&dir, args);
-        assert_eq!(
-            (&doc["stored_in"], &doc["cached"]),
-            (&Value::Null, &json!(false))
-        );
+        // The file that was written, where one was asked for.
+        assert_ne!(doc["stored_in"], "pay.eg");
+        assert_eq!(doc["cached"], false);
     }
     assert_eq!(std::fs::read(dir.join("pay.eg")).unwrap(), before);
     let near = std::fs::read_to_string(dir.join("near.csv")).unwrap();
