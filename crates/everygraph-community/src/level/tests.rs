@@ -867,8 +867,26 @@ fn crowded() -> (Vec<u64>, Vec<u32>) {
 const CROWDS_REFINEMENT: u64 = 2_338_417;
 const CROWDS_MOVING: u64 = 14_029_869;
 
-/// Kills a sub-round that is not cut, one cut in the middle of a block, and one cut for the
-/// nodes of all sub-rounds before it.
+/// 300 separate pairs, each 1,000 nodes after the one before: the nodes between have no entry.
+fn apart() -> (Vec<u64>, Vec<u32>) {
+    let pairs = (0..300).map(|v| (1000 * v, 1000 * v + 1, 1));
+    let (offsets, targets, _) = weighted_lists(300_000, &pairs.collect::<Vec<_>>());
+    (offsets, targets)
+}
+
+/// Two hubs joined to each other and to both nodes of 36,000 pairs. At a resolution near 0 the
+/// fast mode moves all into one community and refines each node with the other of its pair: the
+/// rows of the hubs, still alone, have more communities than a table takes.
+fn hubs_of_pairs() -> (Vec<u64>, Vec<u32>) {
+    let pairs = (1..=36_000).map(|p| (2 * p, 2 * p + 1));
+    let edges = pairs.flat_map(|(a, b)| [(a, b), (0, a), (1, a), (0, b), (1, b)]);
+    let edges = edges.chain([(0, 1)]).map(|(a, b)| (a, b, 1));
+    let (offsets, targets, _) = weighted_lists(72_002, &edges.collect::<Vec<_>>());
+    (offsets, targets)
+}
+
+/// Kills a sub-round that is not cut, one cut in the middle of a block, one cut for the nodes of
+/// all sub-rounds before it, and one cut for the nodes without an entry between its own.
 #[test]
 fn a_sub_round_that_drew_too_many_nodes_is_cut() {
     let (offsets, targets) = crowded();
@@ -887,7 +905,13 @@ fn a_sub_round_that_drew_too_many_nodes_is_cut() {
         let whole = if refining { 1 << 14 } else { 0 };
         assert!((most - whole..=most).contains(&largest), "{cut:?}");
     }
-    let lists = (offsets, targets);
+    let (offsets, targets) = apart();
+    let ones: Vec<u64> = targets.iter().map(|_| 1).collect();
+    for refining in [false, true] {
+        let (rounds, _) = rounds_drawn(&offsets, &targets, &ones, 0, refining);
+        assert_eq!(rounds.chunk_by(|a, b| a.0 == b.0).count(), 4);
+    }
+    let lists = crowded();
     let met = refinement_against_a_reference(&lists, &refined_by(CROWDS_REFINEMENT, 1.0, false));
     assert!(met.joins >= 163_000, "{met:?}");
 }
@@ -918,12 +942,10 @@ fn the_schedule_of_refinement_holds_what_its_plan_says() {
 /// Local moving and refinement hold what the plan of a run has for a level: nearly all of it on
 /// the graph and the seed that ask for the most, and never more: of nodes without an entry between
 /// the others, of rows too wide for a table, and of a few nodes that all drew one sub-round.
-/// Kills a plan without the nodes of a sub-round or without the blocks, and one of an average
-/// sub-round.
+/// Kills a plan without the nodes of a sub-round or without the blocks, one of an average
+/// sub-round, and a fast mode that keeps its order while it refines.
 #[test]
 fn a_level_holds_what_its_plan_says_on_the_graph_that_asks_for_the_most() {
-    let apart = |v: u32| (1000 * v, 1000 * v + 1, 1);
-    let (offsets, targets, _) = weighted_lists(300_000, &(0..300).map(apart).collect::<Vec<_>>());
     let pairs = (0..4).map(|i| (2 * i, 2 * i + 1, 1));
     let (few_offsets, few_targets, _) = weighted_lists(8, &pairs.collect::<Vec<_>>());
     let few = (few_offsets, few_targets);
@@ -934,10 +956,10 @@ fn a_level_holds_what_its_plan_says_on_the_graph_that_asks_for_the_most() {
     let cases = [
         (crowded(), CROWDS_REFINEMENT),
         (crowded(), CROWDS_MOVING),
-        ((offsets, targets), 1),
+        (apart(), 1),
         (few, all_in_one),
         (random_lists(300, 1), 1),
-        (crate::recorded::hubs(3, 36_000), 1),
+        (hubs_of_pairs(), 1),
     ];
     for ((offsets, targets), seed) in cases {
         let csr = Raw::new(&offsets, &targets).unwrap();
@@ -956,6 +978,7 @@ fn a_level_holds_what_its_plan_says_on_the_graph_that_asks_for_the_most() {
             let options = Options {
                 mode,
                 seed,
+                resolution: 1e-5,
                 ..Options::default()
             };
             let budget = Arc::new(Budget::unlimited());
