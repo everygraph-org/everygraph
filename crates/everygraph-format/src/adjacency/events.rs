@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use everygraph_core::le::{u32_at, u64_at};
 use everygraph_core::{index as to_usize, widen};
 
-use super::ef::{EliasFano, InPlace, Places};
+use super::ef::{self, EliasFano, InPlace, Places};
 use super::{AdjacencyIndex, EncodeError, FormatError};
 
 const MAGIC: [u8; 8] = *b"EGADJEVT";
@@ -202,10 +202,9 @@ impl EventPlaces {
     ///
     /// [`FormatError::Invalid`] for a section without a place for each entry.
     pub fn of(events: &AdjacencyEvents<'_>) -> Result<Self, FormatError> {
-        let places = events.in_place().and_then(|sequence| sequence.places());
-        places
-            .map(Self)
-            .ok_or(FormatError::Invalid("event offsets that cannot be read"))
+        let sequence = events.in_place().ok_or(ef::LENGTH);
+        let places = sequence.and_then(|sequence| sequence.places());
+        places.map(Self).map_err(FormatError::Invalid)
     }
 }
 

@@ -10,6 +10,10 @@ use everygraph_core::{index, par, usize_of, widen};
 
 use super::encode::zeroed;
 
+/// The rules that a stored sequence breaks, as both of its readers say them.
+pub(super) const LENGTH: &str = "Elias–Fano part has the wrong length";
+const ONES: &str = "Elias–Fano high part has the wrong number of ones";
+
 /// Ones between two select samples.
 const SAMPLE: usize = 64;
 
@@ -120,7 +124,7 @@ impl EliasFano {
     pub(super) fn read(bytes: &[u8], len: u64, universe: u64) -> Result<Self, &'static str> {
         let (low_words, high_words) = stored_words(len, universe).ok_or("too large")?;
         if bytes.len() != (low_words + high_words) * 8 {
-            return Err("Elias–Fano part has the wrong length");
+            return Err(LENGTH);
         }
         let l = low_bits(len, universe);
         // With the room for the last word made first: a push past `collect`'s exact
@@ -144,7 +148,7 @@ impl EliasFano {
         }
         let ones: u64 = high.iter().map(|w| u64::from(w.count_ones())).sum();
         if ones != len {
-            return Err("Elias–Fano high part has the wrong number of ones");
+            return Err(ONES);
         }
         let samples = build_samples(&high, len_usize);
         Ok(Self {
@@ -267,12 +271,12 @@ impl<'a> InPlace<'a> {
         8 * len.div_ceil(STEP)
     }
 
-    /// The places, by one pass over the high part; `None` when it does not have a one for each
-    /// value, or they cannot be allocated.
-    pub(super) fn places(&self) -> Option<Places> {
+    /// The places, by one pass over the high part; the rule that it breaks when it does not have
+    /// a one for each value.
+    pub(super) fn places(&self) -> Result<Places, &'static str> {
         let mut places = Vec::new();
-        let most = usize::try_from(self.len.div_ceil(STEP)).ok()?;
-        places.try_reserve_exact(most).ok()?;
+        let most = usize::try_from(self.len.div_ceil(STEP)).map_err(|_| "too large")?;
+        places.try_reserve_exact(most).map_err(|_| "too large")?;
         let mut seen = 0_u64;
         for (word, bits) in (0..).zip(self.high.chunks_exact(8)) {
             let bits = u64_at(bits, 0);
@@ -283,7 +287,10 @@ impl<'a> InPlace<'a> {
             }
             seen += ones;
         }
-        (seen == self.len).then_some(Places(places))
+        if seen != self.len {
+            return Err(ONES);
+        }
+        Ok(Places(places))
     }
 
     /// Writes the values from `first` on to `out`; `None` where the ones end before.
@@ -509,7 +516,7 @@ mod tests {
             let last = bytes.len() - 8;
             bytes[last] ^= 1;
             let sequence = InPlace::new(&bytes, len, universe).unwrap();
-            assert!(sequence.places().is_none());
+            assert_eq!(sequence.places().err(), Some(ONES));
         }
     }
 
