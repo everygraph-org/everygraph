@@ -2561,7 +2561,7 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
 
     // How the rows and the identifiers are known: the text has more of these than two for each of
     // so few rows. A text that is its header has none, and no bytes of any.
-    let empty = input_of(b"source target\n", 1 << 16, input.options.clone());
+    let empty = input_of(b"source target\n", 1 << 16, input.options);
     for (rows, distinct, blocks, of_rows, of_ids, basis) in [
         (
             0,
