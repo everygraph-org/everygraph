@@ -90,6 +90,13 @@ already has several splits it first, in a commit of its own with no change of be
 a sign and not a rule: a list of cases, or a loop that is slower when it is cut, stays whole, with
 its reason beside it. No file or crate has a line limit.
 
+**The best form known today.** Who works on a module of the product leaves it as one would write
+it now, with all that it must do. To rewrite a part that has become hard to read or to change is
+part of the work, not an extra: it is a commit of its own, with the same results, memory and speed,
+and the tests that show it. The scope is the modules that the work touches, so that a review can
+still read it. A weakness of form that is seen elsewhere is a box with a milestone, not a line of
+polish: the next work on that file does it, and at the latest the close of that milestone.
+
 **Tests.** A test earns its place by the faults it would catch.
 
 - It names the property that it checks, and a source of truth that is not the code under test.
