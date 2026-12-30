@@ -755,6 +755,19 @@ fn an_end_that_only_its_place_says_may_be_none() {
             &auto,
             Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
         ),
+        // A mark ends each row, and a cell between the names is blank: that column is no end of an
+        // option.
+        (
+            "user,score,,item\n5,0.5,x,a,\n6,0.7,y,b,\n",
+            &auto,
+            Err(vec![(ends(&[], &[1]), [0, 3]), (ends(&[1], &[]), [0, 1])]),
+        ),
+        // The first column or the last has no name, and an end of an answer may be none.
+        (
+            "who,score,whom\nanna,0.5,bruno,3\ncarla,0.7,dario,4\n",
+            &auto,
+            Err(Vec::new()),
+        ),
         // The table has no other column, or a name or an option says the ends.
         ("user,score\n5,0.5\n6,0.7\n", &auto, Ok(Some([0, 1]))),
         ("from,to,x\n1.5,2.5,7\n", &auto, Ok(Some([0, 1]))),

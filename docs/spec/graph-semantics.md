@@ -259,6 +259,8 @@ cells or more is a title. Where a first line that has one name fewer has a blank
 column is an end by an answer though nobody asked for it, the table is refused with the one way `give
 each column a name`: no form of the list is looked for there, two names of § 2.2 decide before it
 (`source,,target` with a mark at the end of each row), and a blank cell after both ends changes nothing.
+So is a table whose first line has one name fewer and more than one answer, where an end of one may be
+none by its name or its values (the rule above): `who,score,whom` over `anna,0.5,bruno,3`.
 
 A program wrote the names where each is in quotes and so is each first field, as `write.table` of R has
 them, or where every line is as long as the first, which starts with blanks: `to_string()` of pandas and

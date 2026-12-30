@@ -1315,8 +1315,17 @@ impl Put {
             && self.form(at).is_none()
     }
 
-    /// Whether the note of an option is true of it; `None` for one that is no condition.
-    fn says(&self, note: &str) -> Option<bool> {
+    /// Whether the note of an option is true of it, where the columns `ends` have its nodes among
+    /// those with a name; `None` for one that is no condition.
+    fn says(&self, note: &str, ends: &[Name]) -> Option<bool> {
+        // The names of the rows are the first column of the text.
+        let shift = usize::from(matches!(self.short, Short::RowNames(_)));
+        let has_nodes = |place: usize| {
+            place.checked_sub(shift).is_some_and(|at| {
+                let is_end = |column: &Column| column.has_name() && ends.contains(&column.name);
+                self.has_nodes(at) || self.columns.get(at).is_some_and(is_end)
+            })
+        };
         Some(match note {
             FIRST => !self.columns[0].has_name() && !self.has_nodes(0),
             "if the first line names the columns" => true,
@@ -1329,7 +1338,7 @@ impl Put {
             // taken for a row that is not valid, the option that leaves it out reads a table
             // without names.
             _ if note.starts_with("leave it out") || note.starts_with("leave them out") => false,
-            _ => holds(note, |at| self.has_nodes(at))?,
+            _ => holds(note, has_nodes)?,
         })
     }
 }
@@ -1425,8 +1434,8 @@ fn of_names(rng: &mut Rng) -> Put {
 /// there: a column without a name that is an end by an answer makes a refusal.
 ///
 /// Left out, each for its reason:
-/// - Names of rows before a last column that has no value: a mark that ends each row has the same
-///   bytes.
+/// - Names of rows before a last column that has no value in the rows that are looked at: a mark
+///   that ends each row has the same bytes there.
 /// - Blanks between the columns: a blank cell is no field there, and `Unnamed: 0` is two.
 /// - The name of an end is taken away only in a table of 20 rows at most: a form is seen in the
 ///   first 100 rows, and may not hold after them.
@@ -1533,7 +1542,8 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
             .filter(|(at, _)| by_form.iter().all(|&end| table.from[end] != Some(*at)))
             .map(|(_, column)| column.clone())
             .collect();
-        let has_no_value = |column: &Column| column.cells.iter().all(|cell| *cell == Cell::Empty);
+        let has_no_value =
+            |column: &Column| (column.cells.iter().take(100)).all(|cell| *cell == Cell::Empty);
         let ends_empty = |columns: &[Column]| columns.last().is_some_and(has_no_value);
         if matches!(table.short, Short::RowNames(_))
             && (ends_empty(&table.columns) || ends_empty(&without))
@@ -1551,20 +1561,25 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
         let said = format!("{case}, {form}, {:?}:\n{start}", table.types);
         let is_meant = ends.len() > by_form.len();
         fs::write(&path, lines(&without, &table.short)).unwrap();
-        let found = match read_as_said(&asked, &|note| table.says(note)) {
+        let found = match read_as_said(&asked, &|note| table.says(note, &[])) {
             // What the first line is, is another question than what a column is.
             Outcome::Graph { is_row: true, .. } => continue,
             Outcome::Graph {
-                directed, edges, ..
+                directed,
+                edges,
+                ends,
+                ..
             } => {
                 graphs += 1;
+                let shift = usize::from(matches!(table.short, Short::RowNames(_)));
+                let ends = ends.map(|at| without[at - shift].name.clone());
                 // The name of one end alone says no direction.
                 let directed = directed && !is_meant;
                 let meant = Meant {
                     directed,
                     edges: sorted(edges.into_iter(), directed),
                     names: [String::new(), String::new()],
-                    says: Box::new(|note| table.says(note)),
+                    says: Box::new(|note| table.says(note, &ends)),
                     has_way: !is_meant,
                 };
                 fs::write(&path, &text).unwrap();
