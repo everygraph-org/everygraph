@@ -1654,7 +1654,7 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
     // each kind of first line, and each form of a column of nodes is met.
     let of_each = read_of.iter().flatten().min();
     assert!(
-        graphs > 8_000 && of_each > Some(&150),
+        graphs > 8_500 && of_each > Some(&150),
         "{graphs} {read_of:?}"
     );
     assert_eq!(forms_met.len(), 2, "{forms_met:?}");
