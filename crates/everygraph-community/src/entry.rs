@@ -293,8 +293,12 @@ fn work(args: &Args, c: &Counts) -> Work {
     let per = if c.entries == 0 { 0 } else { iterations };
     let again = u64::from(table::wide(c.nodes.into(), c.entries) > 0);
     let sweeps = u64::from(MAX_SWEEPS);
+    let step = match quality(args) {
+        Quality::Low | Quality::Normal => "find communities",
+        Quality::High => "find communities, about 3 × the time of normal",
+    };
     Work::one(
-        "find communities",
+        step,
         holders,
         // A worker reads its lists and, building a quotient graph, its members' lists.
         2,

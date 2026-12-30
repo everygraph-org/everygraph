@@ -627,8 +627,8 @@ statuses of § 5; the JSON documents, under their `schema` number; and the promi
 § 2.11, within one version.
 
 Not promised, after the freeze either: the words and the layout of printed text; the
-default values of `limit`, `timeout`, `max_edges`, `tol`, `max_iter` and `iterations`, and
-the 100 MB of § 2.8; the same results from two versions of Everygraph (the version of an
+default values of `limit`, `timeout`, `max_edges`, `tol` and `max_iter`, how many
+iterations of Leiden each `quality` has, and the 100 MB of § 2.8; the same results from two versions of Everygraph (the version of an
 algorithm is in the key, so an upgrade computes again); the Rust API of § 4, which follows
 Rust's rules for 0.x crates; the `.eg` and `.egmap` formats before their specifications
 say so.
@@ -905,7 +905,7 @@ class Graph:
     def communities(self, *, method: Literal["leiden"] = "leiden",
                     resolution: float = 1.0,
                     objective: Literal["modularity", "cpm"] = "modularity",
-                    iterations: int = 1,
+                    quality: Literal["low", "normal", "high"] = "normal",
                     weight: bool | str = True,
                     use_direction: bool = False,             # planned #1036
                     deterministic: bool = True, seed: int = 0,
@@ -960,7 +960,7 @@ file most results are kept in the file (§ 2.8).
 | `distances(source)` (planned #440) | `node`, `distance` | The smallest summed cost from `source`, by the graph's weight column or by `weight=`; `direction` as in `bfs`. A graph with no weight is refused, for a distance without costs is what `bfs` gives. The column `parent` is planned #91. |
 | `reach(sources)` (planned #440) | `node`, `reached_by`, `distance_sum` | How many of the `sources` reach each node, and the sum of its hops from them; `direction` and `max_hops` as in `bfs`. On the command line `--sources FILE`. |
 | `eigenvector()` (planned #440) | `node`, `eigenvector` | `tol` is compared with an estimate of the error, not with the last change, which can be much smaller. The summary prints `estimated error X`, or that the values are not settled. |
-| `communities()` | `node`, `community` | By Leiden, the only `method`. A larger `resolution` gives more and smaller communities. `objective`: `"modularity"`, or `"cpm"`, the Constant Potts Model. `meta` has `communities`, `modularity`, `iterations` and `levels`. Direction is ignored, and the result says so; `use_direction=True` uses it (planned #1036). It returns a `Communities` (planned #281, § 3.5). |
+| `communities()` | `node`, `community` | By Leiden, the only `method`. A larger `resolution` gives more and smaller communities. `objective`: `"modularity"`, or `"cpm"`, the Constant Potts Model. `quality`: `"low"` is sooner and a little less good, `"high"` takes about three times as long as the default and is a little better; the iterations behind each word may change with what is measured (ADR 0015). The result is never worse for the objective than each node alone. `meta` has `communities`, `modularity`, `iterations` and `levels`. Direction is ignored, and the result says so; `use_direction=True` uses it (planned #1036). It returns a `Communities` (planned #281, § 3.5). |
 | `top(by, n)` | the columns of the measure, `rank` | The `n` nodes with the highest `by`, as `g.pagerank().top(n)` gives them. It computes the measure with its defaults when it is not kept. |
 | `explain(operation, …)` | a `Plan` (§ 3.9) | `g.explain("communities", memory="4GB")` is `g.communities(memory="4GB", dry_run=True)`. It never raises a refusal: the plan says that it does not fit. |
 | `map()` (planned #1033) | a `Map` (§ 3.8) | Does what is missing (communities, hierarchy, layout, tiles) after printing the plan, and writes `NAME.egmap` beside the graph. `communities=`: draw these. `layers=`: the results or columns to colour by. `label=`: the column whose values name the groups. |
@@ -1733,7 +1733,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, a set of nodes (§ 2.2) |
 | `run components` | `--strong` |
 | `run bfs` | `--direction out\|in\|both`, `--max-hops N` |
-| `run communities` | `--method leiden`, `--resolution X`, `--objective modularity\|cpm`, `--iterations N`; `--use-direction` (planned #1036) |
+| `run communities` | `--method leiden`, `--resolution X`, `--objective modularity\|cpm`, `--quality low\|normal\|high`; `--use-direction` (planned #1036) |
 | `run triangles` | `--use-direction` |
 | `export` | `--topology-only` |
 | `compact` | `--drop-results`: the graph alone, for who gives it away |
@@ -2331,7 +2331,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `personalize=`; `--personalize` | yes | — |
 | `strong=`, `--strong` | yes | — |
 | `direction=`, `max_hops=` of `bfs`; `--direction`, `--max-hops` | yes | — |
-| `method=`, `resolution=`, `objective=`, `iterations=`; `--method`, `--resolution`, `--objective`, `--iterations` | yes | — |
+| `method=`, `resolution=`, `objective=`, `quality=`; `--method`, `--resolution`, `--objective`, `--quality` | yes | — |
 | `deterministic=`, `seed=`; `--deterministic`, `--fast`, `--seed` | yes | — |
 | `use_direction=`, `--use-direction` | on `triangles`, yes; on `communities`, planned #1036 | — |
 | `by=` of `Table.top()`; `--by` | yes | — |

@@ -255,6 +255,20 @@ each run. Papers and scripts have no browser. Its page in `preview/` comes first
 
 ---
 
+# How good the communities are
+
+**A person who wants better communities, or an answer sooner, types a word: `--quality high` or
+`--quality low`** (#455). The number of iterations of Leiden says nothing to who wants good groups,
+so it is no parameter: what stands behind a word can change with what we measure. The plan of
+`high` says how long it takes beside the default. `--fast` is another thing: sooner, and not
+repeatable. Not taken:
+
+- a flag `--thorough` beside `--iterations`: a call could give both, and one would have to lose;
+- `--effort`: it says what the machine does, not what the person gets;
+- `best`, for `high`: nobody can promise the best.
+
+---
+
 # How a table is read
 
 What the file decides is said, and what it does not decide is refused or said with the option for

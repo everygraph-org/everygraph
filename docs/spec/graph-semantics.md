@@ -729,6 +729,10 @@ and CPM has the binomial form of Traag, Van Dooren and Nesterov (2011),
 `CPMVertexPartition` reports twice this, less `2γn` on a graph with a loop; the best
 partition is the same. Weights as in § 4.1; `weight=False` gives every pair 1.
 
+**A run never ends below its start.** For its objective and at its resolution, the communities of
+a run are worth no less than each node alone, whatever the mode, the seed and the resolution. An
+iteration that starts with the communities of the one before is worth no less than those.
+
 Community detection reads real weights as fixed-point integers: each weight becomes
 `round(w·2^s)`, with one scale `s`, the largest with `T·2^s < 2^60`. So every sum above is
 exact in any order and on any quotient. Each weight is then a multiple of `2^-s` and is

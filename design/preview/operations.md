@@ -311,8 +311,19 @@ g.communities(quality="high")
 | Value | What you get | Today |
 |---|---|---|
 | `low` | sooner, a little less good | `--iterations 1` |
-| `normal` | the default: as good as the best other tools | `--iterations 3` |
-| `high` | the best that we know how to give, whatever the time | `--iterations 10` |
+| `normal` | the default | `--iterations 3` |
+| `high` | a little better, for about three times as long | `--iterations 10` |
+
+The price is said before the run, by `explain` and by `--dry-run`:
+
+```text
+$ everygraph explain communities friends.eg --quality high
+Plan for communities() on friends.eg
+…
+  1  keep per-node state                                memory  161 MB
+  2  find communities, about 3 × the time of normal     memory  402 MB
+     at most 250 passes
+```
 
 - `--precision full|low` has the same form. `--fast` stays what it is: sooner, and not repeatable.
 - The result says it: `quality high` stands in its line and in `meta["parameters"]`, and
