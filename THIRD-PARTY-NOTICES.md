@@ -4,10 +4,18 @@ Everything in this repository is the Everygraph contributors' work under the lic
 named in [README.md](README.md#licence), except the files below, which keep their own
 licence. Dependencies that Cargo downloads are not in the repository; their licences are
 checked by `cargo deny check` against `deny.toml`. A wheel and a program to download carry them
-(`LICENSES-CRATES.txt` and, for Rust's standard library, `LICENSES-RUST-LIBRARY.html`).
+(`LICENSES-CRATES.txt` and, for Rust's standard library, `LICENSES-RUST-LIBRARY.html`). A wheel for
+musl Linux also holds a copy of `libgcc_s` of GCC, with its licence (`LICENSES-LIBGCC.txt`).
 
 None of these files is part of a crate, so none of them ends up in a build of the
 engine.
+
+## The licence of libgcc
+
+`tools/libgcc/COPYING3` and `COPYING.RUNTIME`, from GCC 14.2: the GNU General Public License,
+version 3, and the GCC Runtime Library Exception, version 3.1. Copyright 2007 and 2009 Free Software
+Foundation, Inc.; anybody may copy them, and nobody may change them. No code of GCC is in this
+repository: `tools/wheel_inputs.py` puts the two texts in the wheels that hold `libgcc_s`.
 
 ## Fonts of the design system
 

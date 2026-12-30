@@ -16,15 +16,23 @@
 # PUBLISH_TO_GITHUB, is `true`. An attestation goes to a public log that forgets nothing,
 # so no other run makes one.
 #
+# The tests of the package run with these wheels too: on free-threaded CPython on Linux, and
+# on macOS and Windows, which no other workflow does. Once a week the wheels of these three
+# are built and tested, from dev.
+#
 # By hand: gh workflow run wheels.yml --ref <branch> [-f platforms=manylinux,win]
 # Also runs on a pull request that changes how the files are built or checked, once it is no
-# draft: a run takes many machines, and those of macOS are few.
+# draft: a run takes many machines, and those of macOS are few. For the same reason it leaves
+# out the package's tests on macOS and Windows.
 
 name: Wheels
 
 on:
   push:
     tags: ["v*"]
+  schedule:
+    # Saturday: the other weekly runs are on Sunday, and take the machines of macOS.
+    - cron: "17 5 * * 6"
   workflow_dispatch:
     inputs:
       platforms:
@@ -38,6 +46,7 @@ on:
       - "crates/everygraph-py/Cargo.toml"
       - "crates/everygraph-py/pyproject.toml"
       - "tools/check_wheel.py"
+      - "tools/libgcc/**"
       - "tools/programs.py"
       - "tools/try_program.ps1"
       - "tools/try_program.sh"
@@ -68,17 +77,25 @@ jobs:
     outputs:
       matrix: ${{ steps.platforms.outputs.matrix }}
       names: ${{ steps.platforms.outputs.names }}
+      tests: ${{ steps.platforms.outputs.tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: platforms
         env:
-          PLATFORMS: ${{ inputs.platforms }}
+          PLATFORMS: ${{ github.event_name == 'schedule' && 'manylinux_x86_64,win_amd64,macosx_arm64' || inputs.platforms }}
+          # The Python that tests the package on each platform.
+          PYTHONS: >-
+            ${{ github.event_name == 'pull_request' && '{"manylinux_x86_64": "3.15t"}'
+            || '{"manylinux_x86_64": "3.15t", "win_amd64": "3.14", "macosx_arm64": "3.14"}' }}
         run: |
           matrix=$(python3 tools/programs.py matrix "$PLATFORMS")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "names=$(jq -r '[.[].platform] | join(",")' <<< "$matrix")" >> "$GITHUB_OUTPUT"
+          tests=$(jq -c --argjson pythons "$PYTHONS" \
+            'map(select($pythons[.platform]) | {platform, runner, python: $pythons[.platform]})' <<< "$matrix")
+          echo "tests=$tests" | tee -a "$GITHUB_OUTPUT"
 
   build:
     name: ${{ matrix.platform }}
@@ -158,13 +175,17 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  free-threaded:
-    name: the package's tests on free-threaded CPython 3.15
-    needs: build
-    # Also when another platform failed or got no runner: it needs only the wheels of Linux.
-    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  tests:
+    name: the package's tests on ${{ matrix.platform }}, CPython ${{ matrix.python }}
+    needs: [plan, build]
+    # Also when another platform failed or got no runner: each needs only its own wheels.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' && needs.plan.outputs.tests != '[]' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.tests) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,22 +195,10 @@ jobs:
           version: "0.13.13"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist-manylinux_x86_64
+          name: dist-${{ matrix.platform }}
           path: dist
-      # The installer chooses among the two wheels, as it does for a user. Polars and
-      # DuckDB have no wheel for this Python: story 6 is skipped.
-      - name: Install the wheel and what the tests need
-        run: |
-          install() {
-            uv venv --clear --python 3.15t "$RUNNER_TEMP/venv" && uv pip install --python "$RUNNER_TEMP/venv" \
-              --find-links dist --only-binary :all: everygraph pytest==9.2.0 networkx==3.7 scipy==1.18.1 \
-              pyarrow==26.0.1 pandas==3.1.1 jsonschema==4.26.0 numpy==2.5.5
-          }
-          install || { sleep 10; install; }
-      - name: pytest
-        run: |
-          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
-          EVERYGRAPH_CLI="$(command -v everygraph)" python -m pytest -q crates/everygraph-py/tests
+      - name: Install the wheel, and pytest
+        run: tools/check_python_package.sh dist ${{ matrix.python }}
 
   programs:
     name: the programs to download
@@ -341,7 +350,7 @@ jobs:
 
   testpypi:
     name: upload to TestPyPI
-    needs: [check, free-threaded]
+    needs: [check, tests]
     if: github.event_name == 'push' && vars.PUBLISH_TO_TESTPYPI == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -381,7 +390,7 @@ jobs:
 
   github:
     name: a draft of the GitHub release
-    needs: [check, free-threaded]
+    needs: [check, tests]
     if: github.event_name == 'push' && vars.PUBLISH_TO_GITHUB == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

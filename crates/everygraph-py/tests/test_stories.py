@@ -25,7 +25,7 @@ def friends(tmp_path):
 def test_story_1_read_says_what_it_made(friends, capsys):
     g = eg.read(friends)  # columns found: user, friend
     err = capsys.readouterr().err
-    loops = sum(1 for line in friends.read_text().splitlines()[1:] if len(set(line.split(","))) == 1)
+    loops = sum(1 for line in friends.read_text(encoding="utf-8").splitlines()[1:] if len(set(line.split(","))) == 1)
     assert f"✓ friends.csv · in memory · {g.num_nodes:,} nodes · {g.num_edges:,} edges" in err
     assert f"dropped: {loops:,} self-loop" in err
     assert not g.directed  # nothing says a direction
@@ -80,7 +80,7 @@ def test_story_8_an_operation_that_does_not_fit(friends):
 
 def test_story_10_the_command_line_equivalent_of_a_tiny_graph(tmp_path):
     tiny = tmp_path / "tiny.csv"
-    tiny.write_text("a,b\n0,1\n0,2\n1,2\n2,3\n2,4\n3,4\n")
+    tiny.write_text("a,b\n0,1\n0,2\n1,2\n2,3\n2,4\n3,4\n", encoding="utf-8")
     g = eg.read(tiny, progress=False)
     assert repr(g) == ("Graph in memory · 5 nodes · 6 edges\n  header    a, b\n"
                        "  edges     undirected (nothing says a direction)\n"
