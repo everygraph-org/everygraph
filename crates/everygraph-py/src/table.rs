@@ -7,6 +7,7 @@
 //! `everygraph` of the schema.
 
 use std::io;
+use std::ops::Index;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -207,12 +208,13 @@ pub(crate) fn lend_bool(
 }
 
 /// Which nodes an identifier column names, by their dense ids.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum Ids {
     /// Every node, in graph order.
     All,
-    /// These nodes; [`NULL`] is null.
-    Some(Arc<Vec<u32>>),
+    /// These nodes, as many as the table has rows; [`NULL`] is null. Those of a result are its
+    /// own array, held in its budget.
+    Some(Arc<dyn Index<usize, Output = u32> + Send + Sync>),
 }
 
 /// A column of a table: values, or the nodes named by dense ids; and whether a row of it
@@ -257,7 +259,7 @@ impl Column {
                 Ok(Self::Values(vec![taken], may(nullable)))
             }
             Self::Ids(ids, nullable) | Self::Types(ids, nullable) => {
-                let taken = match ids {
+                let taken: Vec<u32> = match ids {
                     Ids::All => rows.to_vec(),
                     Ids::Some(ids) => rows
                         .iter()
@@ -382,11 +384,11 @@ impl Table {
             }
             Column::Ids(ids, _) => match ids {
                 Ids::All => self.graph.keys((start..end).map(row)),
-                Ids::Some(ids) => self.graph.keys(ids[start..end].iter().copied()),
+                Ids::Some(ids) => self.graph.keys((start..end).map(|i| ids[i])),
             },
             Column::Types(ids, _) => match ids {
                 Ids::All => self.graph.types((start..end).map(row)),
-                Ids::Some(ids) => self.graph.types(ids[start..end].iter().copied()),
+                Ids::Some(ids) => self.graph.types((start..end).map(|i| ids[i])),
             },
         }
     }
@@ -1039,6 +1041,7 @@ mod tests {
         else {
             panic!("identifiers stay identifiers");
         };
-        assert_eq!(*ids, picks);
+        let taken: Vec<u32> = (0..picks.len()).map(|i| ids[i]).collect();
+        assert_eq!(taken, picks);
     }
 }

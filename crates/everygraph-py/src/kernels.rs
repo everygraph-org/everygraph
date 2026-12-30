@@ -396,17 +396,11 @@ fn computed(
         let valid = valid.as_ref();
         let values = match column {
             // An absent node is NULL in either form.
-            Column::Node(values) => {
-                let ids = (0..values.len())
-                    .map(|v| {
-                        if is_valid(valid, v) {
-                            values[v]
-                        } else {
-                            table::NULL
-                        }
-                    })
-                    .collect();
-                table::Column::Ids(table::Ids::Some(Arc::new(ids)), spec.nullable)
+            Column::Node(mut values) => {
+                for v in (0..values.len()).filter(|&v| !is_valid(valid, v)) {
+                    values[v] = table::NULL;
+                }
+                table::Column::Ids(table::Ids::Some(Arc::new(values)), spec.nullable)
             }
             Column::U32(values) => table::Column::Values(
                 table::lend_valid::<UInt32Type>(values, valid, memory)?,
