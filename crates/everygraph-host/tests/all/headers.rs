@@ -34,6 +34,7 @@ use everygraph_oracle::rng::SplitMix64;
 
 /// What an option for a column without a name says of the table.
 const ROWS: &str = "if the first field of each row is its name";
+const FIRST: &str = "if column 1 numbers or names the rows";
 const LAST: &str = "if the last column has no name";
 const TITLE: &str = "if the first line is a title";
 const LAST_OR_TITLE: &str = "if it is a title, or the last column has no name";
@@ -353,15 +354,6 @@ impl Table {
         // for by it.
         self.directed &= !self.columns[at].is_end();
         self.is_asked &= self.columns[at].role != Role::Third;
-        // Whole numbers without a repeat, before all the names and two columns of text, are the
-        // index of a table that was sorted before `to_csv()` wrote it, also where its maker meant
-        // nodes. So one is there twice.
-        let is_text = |column: Option<&Column>| {
-            column.is_some_and(|column| matches!(column.cells[0], Cell::Text(_) | Cell::Empty))
-        };
-        if at == 0 && is_text(self.columns.get(1)) && is_text(self.columns.get(2)) {
-            self.repeat_first_row();
-        }
     }
 
     fn repeat_first_row(&mut self) {
@@ -376,7 +368,9 @@ impl Table {
         let lacks_last = last.name == Name::Missing && self.columns.len() > 1;
         let has_nodes = |at: usize| self.columns.get(at).is_some_and(Column::is_end);
         Some(match note {
-            ROWS => !self.columns[0].has_name() && !self.columns[0].is_end() && !self.is_title,
+            ROWS | FIRST => {
+                !self.columns[0].has_name() && !self.columns[0].is_end() && !self.is_title
+            }
             LAST => lacks_last,
             TITLE => self.is_title,
             LAST_OR_TITLE => lacks_last || self.is_title,
@@ -588,6 +582,8 @@ fn of_to_csv(rng: &mut Rng) -> (Table, String) {
             let mut index = table.columns[0].clone();
             index.name = Name::Unnamed("Unnamed: 0.1".to_owned());
             table.columns.insert(0, index);
+            // Only the first column is passed over for its count: the second is a question.
+            table.is_usual = false;
         }
     }
     let text = table.written(sep, false);
@@ -1084,8 +1080,7 @@ impl Nodes {
     }
 }
 
-/// What every value of a column is, but for the empty ones, as the rule of
-/// `docs/spec/graph-semantics.md` § 2.3 has it.
+/// What every value of a column is, but for the empty ones.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Empty,
@@ -1111,19 +1106,15 @@ impl Kind {
     }
 }
 
-/// A sign of the rule that a column without a name is no end of an edge: the only reasons why a
-/// column of nodes whose name was taken away is passed over.
+/// A form of the list in which a column without a name is passed over: the only reasons why a
+/// column of nodes whose name was taken away is no end of an edge. Both are of the first column.
+/// The third form of the list, a column with no value, is of no column of nodes.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Sign {
-    /// It has numbers with a fraction, or dates.
-    Measures,
-    /// Before all the names, it counts from 0 or 1.
+enum Form {
+    /// It counts by one from 0 or 1.
     Count,
-    /// Before all the names, it has whole numbers without a repeat, and the first two columns
-    /// that have a name are of text.
-    Chosen,
-    /// Before all the names, its name is empty and in quotes as every name, and each of its values
-    /// is in quotes, no two the same.
+    /// Its name is empty and in quotes as every name, and each of its values is in quotes, no two
+    /// the same.
     Quotes,
 }
 
@@ -1139,16 +1130,9 @@ struct Put {
 }
 
 impl Put {
-    /// The sign that the column `at`, which has no name, is no end of an edge.
-    fn sign(&self, at: usize) -> Option<Sign> {
+    /// The form of the list that the column `at`, which has no name, is passed over in.
+    fn form(&self, at: usize) -> Option<Form> {
         let column = &self.columns[at];
-        let kind = Kind::of(&column.cells);
-        if kind == Kind::Measures {
-            return Some(Sign::Measures);
-        }
-        if self.columns[..at].iter().any(Column::has_name) {
-            return None;
-        }
         let whole = |cell: &Cell| match cell {
             Cell::Integer(n) => Some(*n),
             _ => None,
@@ -1157,39 +1141,40 @@ impl Put {
         let counts = |numbers: &Vec<usize>| {
             numbers[0] < 2 && numbers.windows(2).all(|two| two[1] == two[0] + 1)
         };
-        let is_unique = (column.cells.iter().enumerate())
-            .all(|(at, cell)| *cell != Cell::Empty && !column.cells[..at].contains(cell));
-        let is_end = |column: &&Column| {
-            column.has_name() && Some(&column.name) != self.weight.map(Name::Word).as_ref()
-        };
-        let mut named = self.columns.iter().filter(is_end);
-        let mut is_text = || named.next().map(|end| Kind::of(&end.cells)) == Some(Kind::Texts);
-        if numbers.as_ref().is_some_and(counts) {
-            Some(Sign::Count)
-        } else if numbers.is_some() && is_unique && is_text() && is_text() {
-            Some(Sign::Chosen)
-        } else if self.quote && column.name == Name::Blank && kind == Kind::Texts && is_unique {
-            Some(Sign::Quotes)
+        // What [`written`] puts in quotes.
+        let in_quotes = |cell: &Cell| matches!(cell, Cell::Text(_) | Cell::Date(_));
+        let is_unique =
+            (column.cells.iter().enumerate()).all(|(at, cell)| !column.cells[..at].contains(cell));
+        if at > 0 {
+            None
+        } else if numbers.as_ref().is_some_and(counts) {
+            Some(Form::Count)
+        } else if self.quote
+            && column.name == Name::Blank
+            && column.cells.iter().all(in_quotes)
+            && is_unique
+        {
+            Some(Form::Quotes)
         } else {
             None
         }
     }
 
     /// Whether the column `at` has no name and has nodes: an end whose name was taken away, that
-    /// no sign of the rule says to be none.
+    /// is in no form of the list.
     fn has_nodes(&self, at: usize) -> bool {
         let column = self.columns.get(at);
         column.is_some_and(|column| !column.has_name() && column.is_end())
-            && self.sign(at).is_none()
+            && self.form(at).is_none()
     }
 
     /// Whether the note of an option is true of it; `None` for one that is no condition.
     fn says(&self, note: &str) -> Option<bool> {
         Some(match note {
-            ROWS => !self.columns[0].has_name() && !self.has_nodes(0),
+            FIRST => !self.columns[0].has_name() && !self.has_nodes(0),
             "if the first line names the columns" => true,
-            // The first line is no title, and it has every name but those that were taken away.
-            LAST | TITLE | LAST_OR_TITLE | "if the first line is an edge" => false,
+            // The first line is no title, and it has a cell for each column.
+            ROWS | LAST | TITLE | LAST_OR_TITLE | "if the first line is an edge" => false,
             _ if note.starts_with("if line ") || note.starts_with("its table starts on") => false,
             // What the first line is, is another question than what a column is: where it is
             // taken for a row that is not valid, the option that leaves it out reads a table
@@ -1268,14 +1253,16 @@ fn of_names(rng: &mut Rng) -> Put {
 /// In one table of three whose two ends are the first two columns, one of them or both lose their
 /// names, and stay the ends that their maker meant. The table then gives the pairs of that graph,
 /// or it is refused: more than three columns may be left, so the pair may be in no option. The
-/// only reason to pass such a column over is a [`Sign`] of the rule, and the graph is then that
-/// of the table without it.
+/// only reason to pass such a column over is a [`Form`] of the list, and the graph is then that
+/// of the table without it. Nothing that a column holds is another reason: codes with a point,
+/// dates, numbers with a fraction and whole numbers in any order are nodes without a name as they
+/// are under one.
 ///
 /// Left out, each for its reason:
 /// - A first line with one name fewer than each row has fields: its signs are those of the
 ///   programs that write it, which the test above has.
 /// - Blanks between the columns: a blank cell is no field there, and `Unnamed: 0` is two.
-/// - The name of an end is taken away only in a table of 20 rows at most: a sign is seen in the
+/// - The name of an end is taken away only in a table of 20 rows at most: a form is seen in the
 ///   first 100 rows, and may not hold after them.
 /// - The name of an end that is not one of the first two columns: `x,y,from,` has the ends `x`
 ///   and `y`, as it has where each column has a name.
@@ -1287,7 +1274,7 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
     let mut rng = Rng(SplitMix64::new(0x0984_0002));
     // The tables that are wrong, by their form: how many, and the first.
     let mut wrong: BTreeMap<String, (usize, String)> = BTreeMap::new();
-    let (mut read_of, mut graphs, mut signs) = ([0; 2], 0, BTreeMap::new());
+    let (mut read_of, mut graphs, mut forms_met) = ([0; 2], 0, BTreeMap::new());
     for case in 0..12_000 {
         let mut table = of_names(&mut rng);
         let sep = rng.one_of(&[",", ",", ";", "\t", "|"]);
@@ -1353,15 +1340,17 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
             .filter(ends)
             .map(|(at, _)| at)
             .collect();
-        let by_sign: Vec<usize> = (ends.iter().copied())
-            .filter(|&at| table.sign(at).is_some())
+        let by_form: Vec<usize> = (ends.iter().copied())
+            .filter(|&at| table.form(at).is_some())
             .collect();
-        for &at in &by_sign {
-            *signs.entry(format!("{:?}", table.sign(at))).or_insert(0) += 1;
+        for &at in &by_form {
+            *forms_met
+                .entry(format!("{:?}", table.form(at)))
+                .or_insert(0) += 1;
         }
         // The table without its columns that have no nodes.
         let without: Vec<Column> = (named.iter().enumerate())
-            .filter(|(at, _)| by_sign.iter().all(|&end| table.from[end] != Some(*at)))
+            .filter(|(at, _)| by_form.iter().all(|&end| table.from[end] != Some(*at)))
             .map(|(_, column)| column.clone())
             .collect();
         let text = written(&table.columns, sep, table.quote);
@@ -1373,7 +1362,7 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
         forms.sort();
         let form = forms.join(", ");
         let said = format!("{case}, {form}:\n{start}");
-        let is_meant = ends.len() > by_sign.len();
+        let is_meant = ends.len() > by_form.len();
         let found = match outcome(&without) {
             // What the first line is, is another question than what a column is.
             Outcome::Graph { is_row: true, .. } => continue,
@@ -1420,11 +1409,11 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
     }
     assert!(report.is_empty(), "{report}");
     // Most tables are a graph without those columns, many are read and many are refused, and
-    // each sign is met.
+    // each form of a column of nodes is met.
     let [refused, read] = read_of;
     assert!(
         graphs > 8_000 && read > 3_000 && refused > 3_000,
         "{graphs} {read_of:?}"
     );
-    assert_eq!(signs.len(), 4, "{signs:?}");
+    assert_eq!(forms_met.len(), 2, "{forms_met:?}");
 }

@@ -8,6 +8,7 @@ use everygraph_format::columns::MAX_NAME_BYTES;
 
 use super::header::say_direction;
 use super::integer_of;
+use super::nameless::RowNames;
 use super::number::{Decimal, Numbers};
 use super::time_format::TimeFormat;
 #[cfg(doc)]
@@ -438,6 +439,8 @@ pub struct Layout {
     /// Columns without a name that no first row has a value in, and that are passed over for that:
     /// a row with a value in one is invalid ([`ProblemKind::NoName`](super::ProblemKind::NoName)).
     pub empty: Vec<usize>,
+    /// How the first column names the rows, where it has no name and is passed over for that.
+    pub row_names: Option<RowNames>,
     /// [`IdType::Integer`], [`IdType::Signed`], [`IdType::Hex`] or [`IdType::String`].
     pub ids: IdType,
     /// Whether the caller asked for that type, and not [`IdType::Auto`].

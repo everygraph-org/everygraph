@@ -347,7 +347,9 @@ fn a_first_column_without_a_name_that_counts_is_an_end_only_when_asked_for() {
         ("a,,b", None, None, Err(blank)),
         ("a,,b", Some("a"), None, Err(blank)),
         ("a,,b", Some("a"), Some("2"), Ok([0, 1])),
-        (",,a,b", None, None, Ok([2, 3])),
+        // Only the first is passed over for its count.
+        (",,a,b", None, None, Err(blank)),
+        (",,a,b", Some("3"), Some("4"), Ok([2, 3])),
         (",from,to", None, None, Ok([1, 2])),
         (",a,b", Some("1"), None, Ok([0, 1])),
         (",a,b", None, Some("1"), Ok([1, 0])),

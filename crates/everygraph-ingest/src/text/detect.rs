@@ -8,7 +8,7 @@ use super::header::{
     COLUMNS, first_line, is_of_names, is_short, names_ends, say_direction, source_and_target,
     under_title,
 };
-use super::nameless::{self, Nameless, Reading};
+use super::nameless::{self, Nameless, Reading, RowNames};
 use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, has_no_name, position};
 use super::output::leading_zero;
@@ -215,6 +215,7 @@ pub(super) fn detect(
         others,
         nameless,
         empty,
+        row_names,
     } = if is_short {
         let is_header =
             options.header == Header::Present || is_of_names(line, delimiter, false, &named);
@@ -302,6 +303,7 @@ pub(super) fn detect(
         kind,
         extra,
         empty,
+        row_names,
         ids,
         ids_asked: options.ids != IdType::Auto,
         ids_note,
@@ -1079,6 +1081,8 @@ struct Answer {
     nameless: Option<Nameless>,
     /// [`Layout::empty`].
     empty: Vec<usize>,
+    /// [`Layout::row_names`].
+    row_names: Option<RowNames>,
 }
 
 /// Gives where the columns are when this name is the one that is left out, and these columns are
@@ -1108,6 +1112,7 @@ fn short_header(
     };
     Ok(Answer {
         others,
+        row_names: (is_read && !is_last).then(|| head.column(0).row_names()),
         nameless: Some(if is_last {
             Nameless::Last
         } else {
@@ -1132,10 +1137,8 @@ fn whole_header(
 ) -> Result<Answer, TextError> {
     let all = places(None, &[])?;
     let looked_at = names.len().min(COLUMNS);
-    let is_nameless = |at: &usize| has_no_name(&names[*at]);
-    let before_names = (0..looked_at).take_while(is_nameless).count();
     let nameless: Vec<usize> = (0..looked_at)
-        .filter(|at| is_nameless(at) && !all.asks_for(*at))
+        .filter(|&at| has_no_name(&names[at]) && !all.asks_for(at))
         .collect();
     if nameless.is_empty() {
         return Ok(Answer {
@@ -1143,29 +1146,19 @@ fn whole_header(
             others: None,
             nameless: None,
             empty: Vec::new(),
+            row_names: None,
         });
     }
     let columns = head.columns(looked_at);
-    let column = |at: usize| {
-        columns
-            .get(at)
-            .map_or_else(|| head.column(at), |column| *column)
-    };
     let mut empty = nameless.clone();
     empty.retain(|&at| columns[at].has_no_value());
-    let mut out = nameless.clone();
-    out.retain(|at| columns[*at].has_measures() || empty.contains(at));
-    let named = places(None, &nameless).ok();
-    let named = named.map(|named| named.ends.map(column));
-    let numbers_rows = |at: &usize| {
-        let is_called = !names[*at].trim().is_empty();
-        *at < before_names && !out.contains(at) && head.numbers_rows(columns[*at], is_called, named)
-    };
-    let mut numbers = nameless.clone();
-    numbers.retain(numbers_rows);
+    let is_called = !names[0].trim().is_empty();
+    let names_rows =
+        nameless[0] == 0 && !empty.contains(&0) && head.names_rows(columns[0], is_called);
+    let rows: &[usize] = if names_rows { &[0] } else { &[] };
     let passing = |passed: &[usize]| places(None, passed);
     let (mut tables, is_read) =
-        nameless::of_whole(&nameless, [&out, &numbers], passing, |places| places.ends)?;
+        nameless::of_whole(&nameless, [&empty, rows], passing, |places| places.ends)?;
     let reading =
         |(nameless, places): &(Nameless, Places)| places.reading(nameless.clone(), direction);
     let others = (!is_read).then(|| tables.iter().map(reading).collect());
@@ -1182,7 +1175,9 @@ fn whole_header(
     }
     let last = places.ends.into_iter().max().unwrap_or_default();
     empty.retain(|&at| at < last && !places.is_used(at));
+    let is_passed = names_rows && is_read && !places.is_used(0);
     Ok(Answer {
+        row_names: is_passed.then(|| columns[0].row_names()),
         places,
         others,
         nameless: None,
@@ -1308,9 +1303,9 @@ mod tests {
     use super::nameless::{Head, Nameless, of_short};
 
     /// Where the two ends are of two kinds of node, that they are alike is no sign, for an answer
-    /// or against one: whole numbers that count from 0 or 1 still number the rows, and whole numbers
-    /// without order, or names in quotes, do not. The source of truth is the rule as
-    /// `docs/spec/graph-semantics.md` § 2.3 says it.
+    /// or against one: whole numbers that count from 0 or 1 still number the rows, and names in
+    /// quotes under a short first line do not. Whole numbers without order never do. The source of
+    /// truth is the rule as `docs/spec/graph-semantics.md` § 2.3 says it.
     #[test]
     fn the_rows_are_numbered_by_a_count_alone_where_two_ends_alike_are_no_sign() {
         fn lines(text: &str) -> Vec<Line<'_>> {
@@ -1323,7 +1318,7 @@ mod tests {
             lines.map(line).collect()
         }
         for two_kinds in [false, true] {
-            let numbers_rows = |text: &str| {
+            let names_rows = |text: &str| {
                 let lines = lines(text);
                 let head = Head {
                     line: lines[0].text,
@@ -1331,12 +1326,10 @@ mod tests {
                     delimiter: Some(b','),
                     two_kinds,
                 };
-                let columns = head.columns(3);
-                head.numbers_rows(columns[0], false, Some([columns[1], columns[2]]))
+                head.names_rows(head.column(0), false)
             };
-            assert!(numbers_rows(",who,whom\n0,a,b\n1,b,c"));
-            assert_eq!(numbers_rows(",who,whom\n12,a,b\n7,b,c"), !two_kinds);
-            assert!(!numbers_rows(",who,whom\n12,a,5\n7,b,6"));
+            assert!(names_rows(",who,whom\n0,a,b\n1,b,c"));
+            assert!(!names_rows(",who,whom\n12,a,b\n7,b,c"));
 
             let short = |text: &str| {
                 let lines = lines(text);

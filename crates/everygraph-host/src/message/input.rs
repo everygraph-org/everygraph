@@ -446,7 +446,9 @@ impl<'a> Read<'a> {
                 .extend(directed.map(|is| if is { "--directed" } else { "--undirected" }.into()));
         }
         let note = match &reading.nameless {
-            Nameless::Rows => "if the first field of each row is its name",
+            // A short first line has no cell for the column.
+            Nameless::Rows if short.is_some() => "if the first field of each row is its name",
+            Nameless::Rows => "if column 1 numbers or names the rows",
             Nameless::Last => "if the last column has no name",
             Nameless::Title => "if the first line is a title",
             Nameless::LastOrTitle => "if it is a title, or the last column has no name",
@@ -460,13 +462,21 @@ impl<'a> Read<'a> {
         Some(Way::new(&command.join(" "), &asked.again(), note))
     }
 
-    /// The first line leaves a column without a name: the options of each of `readings`.
-    fn nameless(&self, e: &dyn Display, readings: &[TableReading], short: Option<u64>) -> Message {
+    /// The first line leaves a column without a name: the options of each of `readings`, and the
+    /// `cure` of the program that wrote it, where one is known.
+    fn nameless(
+        &self,
+        e: &dyn Display,
+        readings: &[TableReading],
+        short: Option<u64>,
+        cure: Option<Way>,
+    ) -> Message {
         let name = Way::phrase(NAME_EACH, "");
         let ways = readings
             .iter()
             .filter_map(|reading| self.as_reading(reading, short));
-        (self.cannot(e).key("reason", e.to_string())).ways(ways.chain([name]).collect())
+        let ways = ways.chain(cure).chain([name]).collect();
+        self.cannot(e).key("reason", e.to_string()).ways(ways)
     }
 
     /// The ways past a first line that is a title of rows: one where what is under it says whether
@@ -839,7 +849,19 @@ impl<'a> Read<'a> {
                 line,
                 readings,
                 ..
-            } => self.nameless(e, readings, names.map(|_| *line)),
+            } => {
+                // pandas writes the numbers of the rows in a first column without a name.
+                let passes_first = |reading: &TableReading| match &reading.nameless {
+                    Nameless::Rows => true,
+                    Nameless::Ends { without, .. } => without.contains(&0),
+                    _ => false,
+                };
+                let cure = (names.is_none() && readings.iter().any(passes_first)).then(|| {
+                    let note = "in pandas, when it writes the file";
+                    Way::phrase("df.to_csv(path, index=False)", note)
+                });
+                self.nameless(e, readings, names.map(|_| *line), cure)
+            }
             TextError::UnitOfDates { column } => {
                 let unit = self.asked.text.time_unit.map(unit_option);
                 let left = unit.map(|(python, command)| leave_out(&command, &python));
@@ -947,7 +969,7 @@ impl<'a> Read<'a> {
                 position: *position,
                 columns: *columns,
             },
-            ParquetError::Nameless(readings) => return self.nameless(e, readings, None),
+            ParquetError::Nameless(readings) => return self.nameless(e, readings, None, None),
             ParquetError::NoColumnLeft(columns) => TextError::NoColumnLeft(*columns),
             ParquetError::SameColumn(name) => TextError::SameColumn(name.clone()),
             ParquetError::UnitOfDates(column) => TextError::UnitOfDates {

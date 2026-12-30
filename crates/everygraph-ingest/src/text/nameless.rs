@@ -5,17 +5,17 @@
 //! Programs write the names of the columns, and leave out that of the first when it names the rows;
 //! a mark may end each row and not the names; a person leaves a cell of the header blank, or writes
 //! a title. The same bytes may be of two of these, which are then two graphs. So such a column is
-//! never made an end of the edges, nor passed over, by a guess: the table is read where a sign
-//! leaves one answer, and else it is refused with an option for each. [`of_short`] has the answers of
-//! a first line with one name fewer than each row has fields. [`of_whole`] has those of a header
-//! that has a name or a blank for each column, where a column that has a name is never passed over
-//! for what it holds, and [`Head::numbers_rows`] has its signs. The table of the signs is in
+//! never made an end of the edges, nor passed over, by a guess. [`of_short`] has the answers of a
+//! first line with one name fewer than each row has fields: the table is read where a sign leaves
+//! one answer, and else it is refused with an option for each. [`of_whole`] has those of a header
+//! that has a name or a blank for each column: a column without a name is passed over only in the
+//! forms of a closed list, which [`Head::names_rows`] and [`Column::has_no_value`] are, and every
+//! other table that has one before an end is refused with an option for each pair. The list is in
 //! `docs/spec/graph-semantics.md` § 2.3.
 //!
-//! That the two ends of an edge are alike, both of integers or both of text, is a sign only where it
-//! is asked ([`Head::two_kinds`]). Where it is not, it says nothing, for an answer or against one:
-//! whole numbers that count from 0 or 1 still number the rows, and whole numbers without order do
-//! not, so that their table is refused with both options.
+//! That the two ends of an edge are alike, both of integers or both of text, is a sign of a short
+//! first line only, and only where it is asked ([`Head::two_kinds`]). Where it is not, it says
+//! nothing, for an answer or against one.
 
 use super::detect::Line;
 use super::number::Numbers;
@@ -34,15 +34,24 @@ pub enum Nameless {
     /// The last, or none: the graph is the same.
     LastOrTitle,
     /// Of the columns whose cell of the header is blank, those `with` nodes are ends of an edge,
-    /// and those `without` are none: all that are before the last end, and that no sign says to
-    /// have none. An answer that is not the only one has a column in one of the two, so that it
-    /// is the table where what it says of them is true.
+    /// and those `without` are none: all that are before the last end and have a value. An answer
+    /// that is not the only one has a column in one of the two, so that it is the table where what
+    /// it says of them is true.
     Ends {
         /// The ends of an edge that have no name.
         with: Vec<usize>,
         /// The columns that are passed over.
         without: Vec<usize>,
     },
+}
+
+/// How a first column without a name names the rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowNames {
+    /// By whole numbers that count by one from 0 or 1.
+    Numbers,
+    /// By words, or by other numbers.
+    Words,
 }
 
 /// A table by one of the answers.
@@ -111,9 +120,13 @@ impl Column {
         self.kind == Kind::Empty
     }
 
-    /// Whether it cannot be an end of an edge: it has numbers with a fraction, or dates.
-    pub(super) fn has_measures(self) -> bool {
-        self.kind == Kind::Measures
+    /// How it names the rows, where it does.
+    pub(super) fn row_names(self) -> RowNames {
+        if self.counts {
+            RowNames::Numbers
+        } else {
+            RowNames::Words
+        }
     }
 }
 
@@ -210,27 +223,15 @@ impl Head<'_> {
         }
     }
 
-    /// Whether `column`, which has no name and is before all the names of a header, numbers the
-    /// rows, and is no end of an edge: one that pandas gave a name where it `is_called`, else one of
-    /// an empty name. `named` are the first two columns that have a name and can be the ends, where
-    /// there are two. One of these signs says it:
+    /// Whether `column`, the first of a header, which leaves it without a name, names the rows,
+    /// and is no end of an edge: one that pandas gave a name where it `is_called`, else one of an
+    /// empty name. It does in two forms, which are the defaults of the programs:
     ///
     /// - its whole numbers count by one from 0 or 1, as `to_csv()` of pandas writes its index;
-    /// - they are whole numbers without a repeat, in any order, and both ends that have a name are
-    ///   of text: the index of a table that was sorted, or whose rows were chosen;
     /// - R wrote it: its name is empty and in quotes, as every name, each of its values is in
     ///   quotes, and no two are the same.
-    pub(super) fn numbers_rows(
-        self,
-        column: Column,
-        is_called: bool,
-        named: Option<[Column; 2]>,
-    ) -> bool {
-        let are_texts = named.is_some_and(|ends| {
-            ends[0].kind == Kind::Texts && self.are_alike(ends.map(|end| end.kind)) == Some(true)
-        });
+    pub(super) fn names_rows(self, column: Column, is_called: bool) -> bool {
         column.counts
-            || column.kind == Kind::Integers && column.is_unique && are_texts
             || !is_called && column.is_quoted && column.is_unique && self.has_quoted_names()
     }
 }
@@ -272,29 +273,27 @@ impl Kind {
 
 /// The tables that a header with a name or a blank for each column may be, each with what it
 /// counts on, and whether the first of them is the only one, to be read. `nameless` are the columns
-/// without a name that the caller asked for nothing. Of them, those `out` cannot be an end, since
-/// they have numbers with a fraction, dates or no value, and the `numbers`
-/// [number the rows](Head::numbers_rows). `passing` gives the table whose ends are none of some
-/// columns, and fails where fewer than two columns are left; `ends` gives its two ends.
+/// without a name that the caller asked for nothing. Of them, those `empty` have no value, and
+/// `rows` is the first column where it [names the rows](Head::names_rows): no other is passed
+/// over. `passing` gives the table whose ends are none of some columns, and fails where fewer than
+/// two columns are left; `ends` gives its two ends.
 ///
-/// The ends are the first two columns that are left when those `out` and the `numbers` are passed
-/// over. One of them that has no name may have no nodes, and the table is then the one that passes
-/// it over too. The first two columns that have a name may be the ends. Where these are all one
-/// table, it is read. Else each is an answer, the ones with more names first: the pairs of the
-/// first three columns that are left, but a pair that passes over a column with a name, and the
-/// first two columns that have a name. No column that has a name is ever passed over.
+/// The ends are the first two columns that are left when those two forms are passed over. Where
+/// neither is without a name, or no other column is left, the table is read. Else it may be each of
+/// these, the ones with more names first: the pairs of the first three columns that are left, but
+/// a pair that passes over a column with a name, and the first two columns that have a name. No
+/// column that has a name is ever passed over. Where the column that names the rows leaves fewer
+/// than two others, it may be an end, and nothing says that it is: the table is not read.
 pub(crate) fn of_whole<T, E>(
     nameless: &[usize],
-    [out, numbers]: [&[usize]; 2],
+    [empty, rows]: [&[usize]; 2],
     passing: impl Fn(&[usize]) -> Result<T, E>,
     ends: impl Fn(&T) -> [usize; 2],
 ) -> Result<(Vec<(Nameless, T)>, bool), E> {
-    let by_sign = [out, numbers].concat();
-    let (first, passed, are_numbered) = match passing(&by_sign) {
-        Ok(first) => (first, by_sign, true),
-        // The numbers of the rows leave fewer than two columns: they may be ends, and nothing
-        // says that they are.
-        Err(_) => (passing(out)?, out.to_vec(), false),
+    let listed = [empty, rows].concat();
+    let (first, passed, are_named) = match passing(&listed) {
+        Ok(first) => (first, listed, true),
+        Err(_) => (passing(empty)?, empty.to_vec(), false),
     };
     let with = |table: &T| -> Vec<usize> {
         let ends = ends(table).into_iter();
@@ -310,14 +309,15 @@ pub(crate) fn of_whole<T, E>(
             tables.push(table);
         }
     }
-    let is_read = tables.len() == 1 && (are_numbered || with(&tables[0]).is_empty());
+    let is_read = tables.len() == 1 && (are_named || with(&tables[0]).is_empty());
     tables.sort_by_key(|table| with(table).len());
     // What a table counts on: its ends that have no name, and the columns without a name before
-    // its last end that it passes over with no sign.
+    // its last end that it passes over, also the one that names the rows. One without a value is
+    // none of them: a later value in it is not valid.
     let answer = |table: T| {
         let ends = ends(&table);
         let last = ends[0].max(ends[1]);
-        let is_left = |at: &usize| *at < last && !ends.contains(at) && !passed.contains(at);
+        let is_left = |at: &usize| *at < last && !ends.contains(at) && !empty.contains(at);
         let without: Vec<usize> = nameless.iter().copied().filter(is_left).collect();
         let nameless = match (&with(&table)[..], &without[..]) {
             ([], [0]) => Nameless::Rows,
