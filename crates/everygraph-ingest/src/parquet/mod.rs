@@ -78,6 +78,7 @@ use crate::build::{BuildError, Progress, Sample};
 use crate::table::{self, BlockSizes, Counts, EdgeTable, Edges, Passed, Say, Tallies};
 use crate::text::{
     IdType, Layout, OnInvalid, ReaderBytes, Remarks, TimeUnit, Times, grow_within, problems_bytes,
+    type_of_node,
 };
 use cells::{time, weight};
 use column::Column;
@@ -214,12 +215,15 @@ impl<T, F> Value<T, F> {
 /// how.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Plan {
-    role: Role,
+    /// How the identifiers of the source and of the target are read.
+    roles: [Role; 2],
     source: usize,
     /// That of the source in a table of nodes.
     target: usize,
     weight: Option<Value<(), ()>>,
     time: Option<Value<Time, Times>>,
+    /// The types of node of the source and of the target.
+    types: Option<[usize; 2]>,
 }
 
 /// Whether `path`, whose bytes are `source`, is a Parquet file: its name ends in
@@ -314,7 +318,7 @@ pub struct ParquetTable<F> {
     /// The most rows of a block.
     most_rows: u64,
     /// What the row group that names the most identifiers does.
-    named: Named,
+    named: [Named; 2],
     /// The ledger's count of what is kept, until [`release`](Self::release).
     held: Reservation,
     /// The most that opening it takes beside what is kept.
@@ -360,16 +364,15 @@ impl<F: Files> ParquetTable<F> {
     ) -> Result<Sample, BuildError> {
         let first = self.blocks.get(self.node_blocks);
         if first.is_some_and(|first| Sample::bytes_within(self, first.rows, memory) > most) {
-            // Of integers the plan counts 8 bytes, whatever their column takes.
-            let bytes = match self.layout.ids {
-                IdType::String => self.named.bytes,
-                _ => self.named.values.saturating_mul(8),
-            };
-            return Ok(Sample::declared(
-                self,
-                self.rows,
-                (self.named.values, bytes),
-            ));
+            let named = [0, 1].map(|end| {
+                let Named { values, bytes, .. } = self.named[end];
+                // Of integers the plan counts 8 bytes, whatever their column takes.
+                match self.layout.ids[end].read {
+                    IdType::String => (values, bytes),
+                    _ => (values, values.saturating_mul(8)),
+                }
+            });
+            return Ok(Sample::declared(self, self.rows, named));
         }
         let sample = Sample::within(self, memory, progress)?;
         let mut sample = sample.expect("no Parquet file has to be decompressed first");
@@ -508,13 +511,18 @@ impl<F: Files> ParquetTable<F> {
             let first = first_row + rows - left - kept.first_row;
             let kept_rows = self.rows(part, buffers, (n, file, first), say, &mut tally);
             tally.rows += widen(kept_rows);
-            let [source, target] = [part.plan.source, part.plan.target].map(|slot| {
+            let read = |slot: usize| {
                 let column = &buffers.columns[slot];
                 (column, column.dictionary())
-            });
+            };
+            let [source, target] = [part.plan.source, part.plan.target].map(read);
+            let types = part.plan.types.map(|types| types.map(read));
             each(Edges {
                 source: source.0.keys(kept_rows, source.1.as_ref()),
                 target: target.0.keys(kept_rows, target.1.as_ref()),
+                types: types.as_ref().map(|types| {
+                    [&types[0], &types[1]].map(|names| names.0.keys(kept_rows, names.1.as_ref()))
+                }),
                 weight: part.plan.weight.map(|_| &buffers.weight[..]),
                 time: part.plan.time.map(|_| &buffers.time[..]),
                 passed: Passed { rows: n, text },
@@ -552,6 +560,11 @@ impl<F: Files> ParquetTable<F> {
                 let ids = valid.iter_mut().enumerate();
                 ids.for_each(|(row, valid)| *valid &= id_problem(column.cell(row)).is_none());
             }
+        }
+        for slot in plan.types.into_iter().flatten() {
+            let types = valid.iter_mut().enumerate();
+            types
+                .for_each(|(row, valid)| *valid &= type_problem(columns[slot].cell(row)).is_none());
         }
         // The columns of identifiers, of which nodes have one.
         let ids = &[plan.source, plan.target][usize::from(plan.source == plan.target)..];
@@ -595,14 +608,15 @@ impl<F: Files> ParquetTable<F> {
         if remarks.contains(&true)
             && let Say::All(only) = say
         {
-            let of = self.layout.ids.column();
             let fits = |row: usize| {
-                only.is_none_or(|kind| {
-                    let fits = |slot: usize| match columns[slot].cell(row) {
-                        Some(cell) => kind.accepts(of, cell.key()),
+                only.is_none_or(|kinds| {
+                    let mut ends = [plan.source, plan.target].into_iter().enumerate();
+                    ends.all(|(end, slot)| match columns[slot].cell(row) {
+                        Some(cell) => {
+                            kinds[end].accepts(self.layout.ids[end].read.column(), cell.key())
+                        }
                         None => false,
-                    };
-                    fits(plan.source) && fits(plan.target)
+                    })
                 })
             };
             for row in (0..n).filter(|&row| valid[row] && fits(row)) {
@@ -643,6 +657,11 @@ impl<F: Files> ParquetTable<F> {
             };
             let problem = of(plan.source, id_problem(cell(plan.source)))
                 .or_else(|| of(plan.target, id_problem(cell(plan.target))))
+                .or_else(|| {
+                    let types = plan.types.into_iter().flatten();
+                    let mut problems = types.map(|slot| of(slot, type_problem(cell(slot))));
+                    problems.find_map(|problem| problem)
+                })
                 .or_else(weight)
                 .or_else(time);
             if let Some((slot, kind)) = problem {
@@ -655,9 +674,12 @@ impl<F: Files> ParquetTable<F> {
                 });
             }
         }
-        columns[plan.source].keep(valid);
-        if plan.target != plan.source {
-            columns[plan.target].keep(valid);
+        let mut kept: Vec<usize> = ids.to_vec();
+        kept.extend(plan.types.into_iter().flatten());
+        kept.sort_unstable();
+        kept.dedup();
+        for slot in kept {
+            columns[slot].keep(valid);
         }
         let kept = n - invalid;
         if plan.weight.is_some() {
@@ -679,6 +701,15 @@ fn id_problem(cell: Option<column::Cell<'_>>) -> Option<ProblemKind> {
         Some(column::Cell::Bytes([])) => Some(ProblemKind::Empty),
         Some(_) => None,
     }
+}
+
+/// Why the value of a column of types names none.
+fn type_problem(cell: Option<column::Cell<'_>>) -> Option<ProblemKind> {
+    let named = |name: &[u8]| type_of_node(name).is_ok();
+    id_problem(cell).or_else(|| match cell {
+        Some(column::Cell::Bytes(name)) if named(name) => None,
+        _ => Some(ProblemKind::NotAType),
+    })
 }
 
 /// What a block is read in, kept from block to block.

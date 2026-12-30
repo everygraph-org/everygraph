@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{Budget, FileBytes, InsufficientBudget, MemoryAccountant};
 use everygraph_ingest::build::{
-    BuildPhase, Cut, Identifiers, MappedRows, Progress, Resources, Transposition,
+    BuildPhase, Cut, Identifiers, MAX_TYPES, MappedRows, Progress, Resources, Transposition,
 };
 
 use super::{BuildPlan, INGEST, claim};
@@ -27,11 +27,12 @@ pub struct Checkpoint<'a> {
     /// The build's own budget.
     budget: &'a Budget,
     progress: &'a dyn Progress,
-    /// The plans made of the identifiers, in order. The first is of what the read found.
-    /// One follows a refusal when a single thread then counted them exactly; one follows a
-    /// plan that fits when the build then failed on its budget, with figures that hold
+    /// The plans made of the identifiers, in order, for each set of the dictionary: there is one
+    /// for each type of node, made one after the other. The first of a set is of what the
+    /// read found. One follows a refusal when a single thread then counted them exactly; one
+    /// follows a plan that fits when the build then failed on its budget, with figures that hold
     /// whatever the identifiers are, for the first rests on their hashes.
-    identified: [OnceLock<BuildPlan>; 3],
+    identified: [[OnceLock<Box<BuildPlan>>; 3]; MAX_TYPES],
     counted: OnceLock<BuildPlan>,
     transposed: OnceLock<BuildPlan>,
     /// The peak of `budget` when the build reached its last cut.
@@ -47,7 +48,7 @@ impl<'a> Checkpoint<'a> {
             plan,
             budget,
             progress,
-            identified: Default::default(),
+            identified: std::array::from_fn(|_| Default::default()),
             counted: OnceLock::new(),
             transposed: OnceLock::new(),
             at_cut: AtomicU64::new(0),
@@ -75,7 +76,12 @@ impl<'a> Checkpoint<'a> {
     /// The last plan of the build with what its read found, once it has read its input.
     #[must_use]
     pub fn identified(&self) -> Option<&BuildPlan> {
-        self.identified.iter().rev().find_map(OnceLock::get)
+        self.identified
+            .iter()
+            .flatten()
+            .rev()
+            .find_map(OnceLock::get)
+            .map(Box::as_ref)
     }
 
     /// Whether the build was planned again with what holds whatever its identifiers,
@@ -84,8 +90,10 @@ impl<'a> Checkpoint<'a> {
     /// bounds, each four standard deviations above.
     #[must_use]
     pub fn replanned(&self) -> bool {
-        let plans = self.identified.each_ref().map(OnceLock::get);
-        (plans.windows(2)).any(|p| matches!(p, [Some(before), Some(_)] if before.fits()))
+        self.identified.iter().any(|of_set| {
+            let plans = of_set.each_ref().map(OnceLock::get);
+            (plans.windows(2)).any(|p| matches!(p, [Some(before), Some(_)] if before.fits()))
+        })
     }
 
     /// The plan of the build with what it counted, once it has reached its cut.
@@ -166,12 +174,14 @@ impl Progress for Checkpoint<'_> {
         true
     }
 
-    fn identifiers(&self, read: &Identifiers) -> Result<NonZeroUsize, InsufficientBudget> {
-        let [first, .., last] = &self.identified;
+    fn identifiers(&self, read: &Identifiers<'_>) -> Result<NonZeroUsize, InsufficientBudget> {
+        // A dictionary kept by another run is there whole: its last set is the last read.
+        let of_set = &self.identified[read.set()];
+        let [first, .., last] = of_set;
         let made = first.get().is_some();
-        let next = (self.identified.iter()).find(|plan| plan.get().is_none());
+        let next = of_set.iter().find(|plan| plan.get().is_none());
         let identified = next.unwrap_or(last);
-        let identified = identified.get_or_init(|| self.last().identified(read));
+        let identified = identified.get_or_init(|| Box::new(self.last().identified(read)));
         debug_assert!(
             made || identified.threads != read.threads()
                 || self.budget.limit().saturating_sub(read.available())

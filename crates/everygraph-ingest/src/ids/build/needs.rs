@@ -22,9 +22,9 @@ use crate::ids::scratch::{WRITE_BUFFER, placing};
 use crate::ids::table::KeyTable;
 use crate::ids::{DictionaryError, IdOrder};
 
-/// What [`build_dictionary`] needs at the least, beside the blocks it reads
+/// What [`build_set`] needs at the least, beside the blocks it reads
 /// ([`bitmap_least`], [`hashed_least`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Working {
     /// While the blocks are read: one worker's base, or the bitmap.
     pub(crate) collecting: u64,
@@ -34,6 +34,22 @@ pub(crate) struct Working {
 }
 
 impl Working {
+    /// These needs and those of `other`, one after the other.
+    pub(crate) fn or(self, other: Self) -> Self {
+        Self {
+            collecting: self.collecting.max(other.collecting),
+            building: self.building.max(other.building),
+        }
+    }
+
+    /// These needs with `held` bytes held beside them.
+    pub(crate) fn beside(self, held: u64) -> Self {
+        Self {
+            collecting: self.collecting.saturating_add(held),
+            building: self.building.saturating_add(held),
+        }
+    }
+
     /// These needs of a hashed form whose keys come from the set `held`, which took
     /// `collecting` while the blocks were read and is held, settled, while the form is
     /// built.
@@ -46,7 +62,7 @@ impl Working {
 }
 
 /// The most that the files of a dictionary's scratch hold at once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Stored {
     /// While it is built, the runs of the keys read among them; or while its sections are
     /// copied ([`COPYING`]).
@@ -63,6 +79,17 @@ impl Stored {
         Self {
             building: building.max(2 * built + COPYING),
             built,
+        }
+    }
+
+    /// Of these files, and then of those of `next`, made beside the sections of the first.
+    pub(crate) fn then(self, next: Self) -> Self {
+        let built = self.built.saturating_add(next.built);
+        let building = self.building.max(self.built.saturating_add(next.building));
+        if self.built == 0 {
+            next
+        } else {
+            Self::of(building, built)
         }
     }
 
@@ -212,7 +239,7 @@ pub(crate) fn hash_function_lists(parts: u64) -> u64 {
     parts * widen(size_of::<Part>() + size_of::<u32>())
 }
 
-/// What [`build_dictionary`] needs at the least for integer keys from 0 kept in a bitmap,
+/// What [`build_set`] needs at the least for integer keys from 0 kept in a bitmap,
 /// the largest `largest`, collected in the set `held`: the rank bitmap is a copy of the
 /// set once it is settled.
 pub(crate) fn bitmap_least(held: SetBytes, largest: u32) -> Working {
@@ -222,7 +249,7 @@ pub(crate) fn bitmap_least(held: SetBytes, largest: u32) -> Working {
     }
 }
 
-/// What [`build_dictionary`] needs at the least for the hashed form of keys of `lengths`,
+/// What [`build_set`] needs at the least for the hashed form of keys of `lengths`,
 /// its passes sized as `sample` says, by the sizes they take; counts that
 /// follow the keys' hashes are taken four standard deviations above their mean, or, with
 /// `anywhere`, as high as any keys can make them; its blocks rounded as `rounding` says.
@@ -764,9 +791,9 @@ mod tests {
 
     use super::super::{Collector, lock};
     use super::*;
-    use crate::ids::dict::SectionWriters;
     use crate::ids::kind::{IdColumnType, Key, KeyKind, Keys};
     use crate::ids::scratch::Scatter;
+    use crate::ids::set::SectionWriters;
     use crate::ids::{Batches, BuildOptions, MemoryScratch};
 
     impl Passes<'_> {
@@ -1033,8 +1060,8 @@ mod tests {
             kind: Some(KeyKind::Bytes),
             ..BuildOptions::default()
         };
-        let built = super::super::build_dictionary(&Many, &options, &ranges, &MemoryScratch);
-        assert_eq!(built.unwrap().dictionary.len(), 50_000);
+        let built = super::super::build_set(&Many, &options, &ranges, &MemoryScratch);
+        assert_eq!(built.unwrap().set.len(), 50_000);
         let (keys, records) = (50_000, 50_000 * 8);
         let measured = ranges.largest.into_inner();
         assert_eq!(

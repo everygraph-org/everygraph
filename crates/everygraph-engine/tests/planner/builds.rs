@@ -82,6 +82,11 @@ pub(super) enum Names {
     /// Text, `n<i>`; with `long` above 0, the first `long` rows name their ends
     /// `l<pad><i>`, `pad` bytes longer, which come first in the identifiers' order.
     Text { long: u64, pad: usize },
+    /// Two types of node, which a header names: integers from 0, and text, `n<i>`.
+    Types,
+    /// Integers from 0, each row with the types of its ends, of this many: a node of each type may
+    /// have one number.
+    TypesOfRows(u64),
 }
 
 impl Names {
@@ -119,11 +124,12 @@ enum Hubs {
 }
 
 /// How the text of an input is read: a header, when it starts with one, names the
-/// weight and time columns read.
+/// weight and time columns read, or two types of node.
 fn text_options(text: &[u8]) -> everygraph_ingest::text::TextOptions {
     use everygraph_ingest::text::{Header, TextOptions};
     let header = text.split(|&b| b == b'\n').next().unwrap_or_default();
-    if !header.starts_with(b"source ") {
+    let has_types = header.starts_with(b"user film");
+    if !has_types && !header.starts_with(b"source") {
         return TextOptions::default();
     }
     let named = |name: &str| {
@@ -134,6 +140,7 @@ fn text_options(text: &[u8]) -> everygraph_ingest::text::TextOptions {
         header: Header::Present,
         weight: named("weight"),
         time: named("time"),
+        node_types: has_types.then(|| ["user", "film"].map(str::to_owned)),
         ..TextOptions::default()
     }
 }
@@ -177,8 +184,14 @@ impl Case {
             line + "\n"
         };
         let mut text = Vec::new();
-        if shape.weight || shape.time {
-            text.extend_from_slice(b"source target");
+        let has_types = matches!(self.names, Names::Types);
+        let types_of_rows = matches!(self.names, Names::TypesOfRows(_));
+        if shape.weight || shape.time || has_types || types_of_rows {
+            text.extend_from_slice(match self.names {
+                Names::Types => b"user film",
+                Names::TypesOfRows(_) => b"source_type source target_type target",
+                _ => b"source target",
+            });
             if shape.weight {
                 text.extend_from_slice(b" weight");
             }
@@ -202,6 +215,11 @@ impl Case {
                     format!("l{pad}{s} l{pad}{t}")
                 }
                 Names::Text { .. } => format!("n{s} n{t}"),
+                Names::Types => format!("{s} n{t}"),
+                Names::TypesOfRows(types) => {
+                    let type_of = |node: u64| node * 7 % types;
+                    format!("type{} {s} type{} {t}", type_of(s), type_of(t + row))
+                }
             };
             text.extend_from_slice((line + &columns(row)).as_bytes());
         }
@@ -244,7 +262,7 @@ fn input_of(
 
 /// How the identifiers of a random input are named: integers from 0, from far above it
 /// or from at or above 2^32, with a last one at 5,000,000,000, or spread 2 to 5,000
-/// apart; text, with long names first.
+/// apart; text, with long names first; two types of node, or those that the rows give.
 fn names() -> impl Strategy<Value = Names> {
     prop_oneof![
         3 => Just(Names::INTEGERS),
@@ -253,6 +271,8 @@ fn names() -> impl Strategy<Value = Names> {
         2 => prop_oneof![2_u64..64, 64_u64..5_000].prop_map(|step| Names::Spread { step }),
         3 => Just(Names::TEXT),
         1 => (1_u64..5_000, 50_usize..600).prop_map(|(long, pad)| Names::Text { long, pad }),
+        2 => Just(Names::Types),
+        2 => (1_u64..65).prop_map(Names::TypesOfRows),
     ]
 }
 
@@ -371,12 +391,15 @@ struct Named {
     replanned: bool,
     /// Whether the build was refused at the cut of its transposition.
     transposed: bool,
+    /// The last set of its dictionary whose identifiers it read: each type of node has one.
+    set: usize,
 }
 
 /// The checkpoint that refused a build, in the order that a build comes to them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum At {
-    /// Once its identifiers are read: it names a budget that reaches its cut.
+    /// Once its identifiers are read, those of each type of node in turn: it names a budget that
+    /// reaches its cut, or those of a later type.
     Identifiers,
     /// Once its dictionary failed on its budget, the identifiers read: planned again with
     /// what holds whatever they are. Identifiers chosen against the hash end here, and
@@ -420,6 +443,8 @@ struct Rival<'a> {
     root: &'a Arc<Budget>,
     at_cut: &'a (dyn Fn(&everygraph_ingest::build::Cut<'_>) + Sync),
     others: [OnceLock<Budget>; 2],
+    /// The last set of the dictionary whose identifiers were read.
+    set: AtomicUsize,
 }
 
 impl Rival<'_> {
@@ -443,8 +468,9 @@ impl Rival<'_> {
 impl everygraph_ingest::build::Progress for Rival<'_> {
     fn identifiers(
         &self,
-        read: &everygraph_ingest::build::Identifiers,
+        read: &everygraph_ingest::build::Identifiers<'_>,
     ) -> Result<NonZeroUsize, InsufficientBudget> {
+        self.set.store(read.set(), Ordering::Relaxed);
         self.checkpoint.identifiers(read)
     }
 
@@ -551,6 +577,7 @@ fn measured(text: &[u8], block: usize, input: &BuildInput, how: &How<'_>) -> Ran
         root: &root,
         at_cut: how.at_cut,
         others: [OnceLock::new(), OnceLock::new()],
+        set: AtomicUsize::new(0),
     };
     let built = par::with_threads(threads(1), || {
         let sink = MemorySource::new(Vec::new());
@@ -603,6 +630,7 @@ fn measured(text: &[u8], block: usize, input: &BuildInput, how: &How<'_>) -> Ran
                 all: all.map(|w| w.needs_bytes.unwrap()),
                 replanned: checkpoint.replanned(),
                 transposed: checkpoint.transposed().is_some(),
+                set: rival.set.into_inner(),
             })
         }
         (Err(e), None) if rival.others[0].get().is_some() => Built::Past(e.to_string()),
@@ -987,6 +1015,7 @@ fn from_its_least(
     let mut budget = admitted_least(input, host);
     prop_assert_eq!(ran(Some(budget - 1)).built, Built::Before);
     let (mut refused, mut all, mut named_for_all) = (Vec::new(), None, 0);
+    let mut last = None;
     let (bytes, on, (keeps, counted)) = loop {
         let counted = Mutex::default();
         let at_cut = |cut: &everygraph_ingest::build::Cut<'_>| {
@@ -1023,16 +1052,13 @@ fn from_its_least(
             Built::AtCut(named) if named.needs > budget => named,
             other => return Err(TestCaseError::fail(format!("at {budget}: {other:?}"))),
         };
-        prop_assert!(
-            refused.last() < Some(&named.at()),
-            "{:?}, {:?}",
-            refused,
-            named
-        );
+        let at = Some((named.set, named.at()));
+        prop_assert!(last < at, "{:?}, {:?}", refused, named);
+        last = at;
         if named.needs - 1 > budget {
             let below = ran(Some(named.needs - 1)).built;
-            let again =
-                matches!(&below, Built::AtCut(n) if (n.needs, n.at()) == (named.needs, named.at()));
+            let place = |n: &Named| (n.needs, n.set, n.at());
+            let again = matches!(&below, Built::AtCut(n) if place(n) == place(&named));
             // Integers counted without their bitmap may name more than holds it.
             let bitmap = named.identifiers && input.options.ids.kind != Some(KeyKind::Bytes);
             prop_assert!(
@@ -1489,6 +1515,11 @@ fn limit_cases() -> Vec<Row> {
             &[1, 3],
         ),
         (case(3_000, 50_000, MIB, (false, false), Names::Tail), &[1]),
+        (case(3_000, 50_000, MIB, (true, true), Names::Types), &[1]),
+        (
+            case(3_000, 50_000, MIB, (true, true), Names::TypesOfRows(5)),
+            &[1, 3],
+        ),
         (case(6_776, 93_819, 4_096, (false, false), text), &[5]),
         (case(7_125, 8_099, 4_096, (false, false), text), &[1]),
         (case(150_708, 293_102, 323_569, (true, false), text), &[6]),
@@ -1496,6 +1527,25 @@ fn limit_cases() -> Vec<Row> {
     ] {
         all.push(Row::case(case, cores, &[]));
     }
+    // Each of the sets of 64 types is made beside those before it; and 9 types of which the sample
+    // has two, for the rows are sorted by them, each with one number at both ends, which is no loop.
+    let of_types = case(
+        40_000,
+        2_000,
+        1 << 18,
+        (false, false),
+        Names::TypesOfRows(64),
+    );
+    all.push(Row::case(of_types, &[1], &[Identifiers, Counted]));
+    let sorted = || {
+        let mut text = String::from("source_type source target_type target\n");
+        for row in 0..80_000 {
+            let of_type = row / 10_000;
+            text += &format!("type{of_type} {row} type9 {row}\n");
+        }
+        text.into_bytes()
+    };
+    all.push(Row::new("sorted by type", (1 << 18, &[4]), &[], sorted));
 
     // Inputs whose lists take the memory apart in every way: a path, whose rounds are many
     // and whose buckets are full; rows sorted by their source; text identifiers; a hub at the
@@ -2287,7 +2337,7 @@ fn a_build_refused_before_any_work_names_one_thread_and_all() {
     let mut large = input.clone();
     large.sample.rows *= 40_000;
     large.sample.blocks *= 40_000;
-    large.sample.nodes *= 40_000;
+    large.sample.sets[0].nodes *= 40_000;
     assert_eq!(budgets(&refused(&large, 2, 1, None)).len(), 1);
 }
 
@@ -2380,7 +2430,7 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
         let mut sampled = input.clone();
         (
             sampled.sample.rows,
-            sampled.sample.distinct,
+            sampled.sample.sets[0].distinct,
             sampled.sample.blocks,
         ) = (rows, distinct, blocks);
         let doc = document(&planned(&sampled, 1 << 30), &[]);

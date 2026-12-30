@@ -230,7 +230,10 @@ None is built. Each one gets a page in `preview/` first.
 - **The matrix of a region's parts, and an icicle of the region tree** (#504). The icicle is the
   tree that a screen reader walks (#197).
 - **Two partitions side by side**: a table first, and a picture if a trial says yes (#64).
-- **Places that the user gives,** such as a geographic map, are research (#985).
+- **Each node where the data says:** airports, roads, an embedding (#985). A road network without its
+  geography looks wrong to everybody. A trial decides the form: what a region is, what a tile leaves
+  out, which keys say the axes. To move groups by hand stays out: a place on the map says who is near
+  whom.
 - No raster of the density of edges: no evidence of its value.
 
 ## Figures
@@ -310,6 +313,13 @@ the opposite. The page is D11 of `preview/own-data.md`.
 - **The condition of an option names every column without a name that it counts on** (`if column
   2 has nodes and column 1 has none`), also a first column that the list passes over: a condition
   that is true must never give a wrong graph.
+- **An end that only its place says is refused where one value of it is a number with a fraction or a
+  date, or where its name is one such as `id` or `rating`, or `user_type` beside `user`.**
+  `user,score,item` was read from the user to the score, with nothing said. The readers of the
+  weights and of the times say what is a number or a date: a second list of forms would not be
+  theirs. Codes with a point are nodes in some tables, so the column is not passed over either: the
+  refusal has both options. Integers under any other name are read, for nothing tells them from nodes,
+  and the summary says how to choose.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and
   the decision of one column alone made two nodes of one.
 - **A title is refused, and not passed over.** Whether the lines above a table matter is for its
@@ -322,6 +332,42 @@ the opposite. The page is D11 of `preview/own-data.md`.
 - **Names that say a direction are in English.** In another language two words are as often the
   two sides of one tie; the line of the direction has the option.
 - **`--header yes|no`, one option with a value,** and not `--no-header`: the opposite has a name.
+
+---
+
+# Two types of node in one table
+
+- **One option names both, `--node-types user,film`.** The names are needed anyway, to name a node
+  and to show it. Not `--bipartite`: it says what the graph is, not what the identifiers mean, and
+  has no place for the names. Not `--source-ids` and `--target-ids`: two options where one is
+  enough. Not `--kinds`: `kind` is already what a region of a map is.
+- **A name is any text but `:` and `,`,** `Film noir` and `Città` too: these two part it from an
+  identifier and from the other name. A shell needs quotes for a blank, and a command that is printed
+  has them.
+- **One set is the default, and the summary says so,** with the option in its words. Two types are
+  never guessed, but where the file declares them (`% bip`).
+- **`film:1` where the type is needed, `1` where it is not.** `user:alice` where only `alice` exists
+  adds a word for nothing. An identifier that two types have is refused with both. Not an option
+  `--node-type` for the node of a call: a file of nodes needs the form anyway.
+- **A result has a column of the type before each column of identifiers.** Not one text column,
+  `film:1`: it joins with nothing. Not a column for each type: the columns of a result would change
+  with the graph.
+- **What goes out can come back.** The column `node_type` of a table is read with its column `node`.
+- **`--top 10 --node-type film` shows the rows of one type.** The calculation is of the whole graph, and
+  `--out` writes all of it. Not `--top film:10`: it looks like the name of a node.
+
+---
+
+# A column that gives the type of each row
+
+- **Two options that name columns, `--source-type` and `--target-type`,** as `--source` and `--weight`
+  do. Not one option for both columns: every other column of a table has an option of its own.
+- **The table that `export` writes needs no option.** `source_type` right before `source` is its type,
+  and so is `from_type` before `from`; both ends have one, or the columns are not types.
+- **The plan names the columns, and the summary the types:** the names are known once the rows are
+  read.
+- **More than 64 types are refused:** a column with so many values names nodes and not types, and each
+  type costs one read of the table.
 
 ---
 

@@ -184,6 +184,13 @@ impl Asked {
         ] {
             options.extend(column.as_ref().map(|column| column_option(name, column)));
         }
+        let types = text
+            .types
+            .iter()
+            .flatten()
+            .zip(["source_type", "target_type"]);
+        options.extend(types.map(|(column, name)| column_option(name, column)));
+        options.extend(text.node_types.as_ref().map(types_option));
         let mut say = |asked: bool, python: String, command: &str| {
             if asked {
                 options.push((python, command.to_owned()));
@@ -299,6 +306,16 @@ fn form_options(text: &TextOptions) -> Vec<(String, String)> {
     .collect()
 }
 
+/// The option that names the types of node of the sources and of the targets, as Python takes it
+/// and as the command does.
+pub(crate) fn types_option([source, target]: &[String; 2]) -> (String, String) {
+    let of = |name| python_string(name);
+    (
+        format!("node_types=({}, {})", of(source), of(target)),
+        option("node-types", &format!("{source},{target}")),
+    )
+}
+
 /// The option that asks for times in `unit`, as Python takes it and as the command does.
 pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
     let unit = unit.name();
@@ -315,6 +332,9 @@ pub(crate) struct Settled {
     /// Of the first rows of a text, those that are valid and those that are not; none of a table
     /// in Parquet.
     first_rows: [u64; 2],
+    /// Whether the ends are those of `layout`: not of a table that is refused for what one of them
+    /// may be.
+    pub(crate) has_ends: bool,
 }
 
 impl Settled {
@@ -323,6 +343,7 @@ impl Settled {
         let (TextError::FractionOfTime { layout, .. }
         | TextError::OtherDates { layout, .. }
         | TextError::Nameless { layout, .. }
+        | TextError::Doubtful { layout, .. }
         | TextError::UnclearNumbers { layout, .. }) = e
         else {
             return None;
@@ -330,6 +351,7 @@ impl Settled {
         Some(Self {
             layout: Layout::clone(layout),
             first_rows: [1, 0],
+            has_ends: !matches!(e, TextError::Doubtful { .. }),
         })
     }
 
@@ -362,6 +384,7 @@ pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
         Some(Settled {
             layout,
             first_rows: [0; 2],
+            has_ends: true,
         })
     };
     if Place::of(&asked.path).is_some() {
@@ -375,6 +398,7 @@ pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
         Ok(reader) => Some(Settled {
             layout: reader.layout().clone(),
             first_rows: reader.first_rows(),
+            has_ends: true,
         }),
         Err(e) => Settled::of(&e),
     }
@@ -534,6 +558,8 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
         time: text.time.clone(),
         time_unit: text.time_unit,
         ids: text.ids,
+        node_types: text.node_types.clone(),
+        types: text.types.clone(),
         node_files: files.node_files(),
         node_id: asked.node_id.clone(),
         on_invalid: text.on_invalid,

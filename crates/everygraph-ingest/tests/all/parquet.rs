@@ -43,6 +43,7 @@ pub(crate) struct Row {
     pub(crate) target: Key,
     pub(crate) weight: Option<u64>,
     pub(crate) time: Option<i64>,
+    pub(crate) types: Option<[Vec<u8>; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +65,8 @@ fn rows_of(batch: &Batch) -> Vec<Row> {
             target: key(&batch.target, i),
             weight: batch.weight.as_ref().map(|w| w[i].to_bits()),
             time: batch.time.as_ref().map(|t| t[i]),
+            types: (batch.types.as_ref())
+                .map(|types| types.each_ref().map(|names| names.get(i).unwrap().to_vec())),
         })
         .collect()
 }
@@ -81,6 +84,12 @@ fn rows_of_edges(edges: &Edges<'_>) -> Vec<Row> {
             target: key(edges.target, i),
             weight: edges.weight.map(|w| w[i].to_bits()),
             time: edges.time.map(|t| t[i]),
+            types: (edges.types).map(|types| {
+                types.map(|names| match key(names, i) {
+                    Key::Bytes(name) => name,
+                    other => panic!("no type of node is {other:?}"),
+                })
+            }),
         })
         .collect()
 }
@@ -90,6 +99,7 @@ pub(crate) fn options_for(table: &Table) -> ParquetOptions {
         weight: table.weight.as_ref().map(|_| "w".to_owned()),
         time: table.time.as_ref().map(|_| "t".to_owned()),
         time_unit: matches!(table.time, Some((TimeType::Seconds, _))).then_some(TimeUnit::Seconds),
+        types: table.types.as_ref().map(|_| ["k", "l"].map(str::to_owned)),
         on_invalid: OnInvalid::Skip,
         ..ParquetOptions::default()
     }
@@ -129,6 +139,9 @@ fn read(
     rows_of_blocks(&table)
 }
 
+/// The names of the types in the tables.
+const TYPES: [&[u8]; 5] = [b"user", b"film", b"actor", "\u{e9}cole".as_bytes(), b"x y"];
+
 /// Microseconds in a day.
 const DAY: i64 = 86_400_000_000;
 
@@ -162,12 +175,18 @@ pub(crate) fn expected(table: &Table) -> (Vec<Row>, u64) {
                 TimeType::Seconds => v.checked_mul(1_000_000),
             })
         });
+        let types = table.types.as_ref().map(|types| {
+            let names = types.each_ref().map(|names| names[i].clone());
+            let [source, target] = names.map(|name| name.filter(|name| TYPES.contains(&&name[..])));
+            Some([source?, target?])
+        });
         let row = ids.and_then(|(source, target)| {
             Some(Row {
                 source,
                 target,
                 weight: weight.map_or(Some(None), |w| w.map(Some))?,
                 time: time.map_or(Some(None), |t| t.map(Some))?,
+                types: types.map_or(Some(None), |types| types.map(Some))?,
             })
         });
         match row {
@@ -185,7 +204,7 @@ pub(crate) fn csv(table: &Table) -> Vec<u8> {
     for (name, present) in [
         ("w", table.weight.is_some()),
         ("t", table.time.is_some()),
-        ("k", table.kind.is_some()),
+        ("k,l", table.types.is_some()),
     ] {
         if present {
             out.extend_from_slice(b",");
@@ -230,8 +249,8 @@ pub(crate) fn csv(table: &Table) -> Vec<u8> {
             });
             fields.push(opt(micros));
         }
-        if let Some(k) = &table.kind {
-            fields.push(k[i].clone().unwrap_or_default());
+        for names in table.types.iter().flatten() {
+            fields.push(names[i].clone().unwrap_or_default());
         }
         out.extend_from_slice(&fields.join(&b','));
         out.push(b'\n');
@@ -246,6 +265,7 @@ pub(crate) fn text_options(table: &Table) -> TextOptions {
         header: Header::Present,
         weight: table.weight.as_ref().map(|_| "w".to_owned()),
         time: table.time.as_ref().map(|_| "t".to_owned()),
+        types: table.types.as_ref().map(|_| ["k", "l"].map(str::to_owned)),
         ids: match table.ids {
             TableIds::Strings(..) => IdType::String,
             // The type of a text without a row is not that of its column.
@@ -308,7 +328,7 @@ pub(crate) fn table() -> impl Strategy<Value = Table> {
         0..6_u8,
         any::<bool>(),
     )
-        .prop_flat_map(|(n, nullable, ids, weight, time, kind)| {
+        .prop_flat_map(|(n, nullable, ids, weight, time, types_given)| {
             let o = nullable;
             let text = || proptest::collection::vec(b'a'..=b'z', 0..6);
             let ids = match ids {
@@ -351,12 +371,20 @@ pub(crate) fn table() -> impl Strategy<Value = Table> {
                 i64::MIN / 2..i64::MAX / 2
             };
             let times = proptest::collection::vec(optional(range, o), n);
-            let kinds = proptest::collection::vec(optional(text(), o), n);
-            (ids, weights, times, kinds).prop_map(move |(ids, w, t, k)| Table {
+            // One name in 16 is that of no type.
+            let name = (0..16_usize).prop_map(|at| {
+                let name = TYPES.get(at % 5).copied().filter(|_| at < 15);
+                name.unwrap_or(b"a:b").to_vec()
+            });
+            let types = proptest::collection::vec(optional(name, o), 2 * n);
+            (ids, weights, times, types).prop_map(move |(ids, w, t, mut k)| Table {
                 ids,
                 weight: weight.then_some(w),
                 time: (time < 5).then_some((ty, t)),
-                kind: kind.then_some(k),
+                types: types_given.then(|| {
+                    let l = k.split_off(n);
+                    [k, l]
+                }),
                 optional: nullable,
             })
         })
@@ -459,6 +487,7 @@ fn fixture_rows(strings: bool) -> (Vec<Row>, u64) {
             target: key(d),
             weight: Some((i as f64 / 2.0).to_bits()),
             time: Some(1_600_000_000_000_000 + i64::try_from(i).unwrap() * 1000),
+            types: None,
         });
     }
     (rows, invalid)
@@ -812,7 +841,7 @@ fn a_file_opens_in_the_budget_that_its_second_refusal_names() {
             },
             weight: more.then(|| vec![Some(0.5); names(1).len()]),
             time: more.then(|| (TimeType::Seconds, ids(1))),
-            kind: more.then(|| names(1)),
+            types: more.then(|| [names(1), names(7)]),
             optional: false,
         }
     };
@@ -927,11 +956,10 @@ fn every_failed_read_is_an_error() {
         ),
         weight: None,
         time: None,
-        kind: Some(
-            (0..300)
-                .map(|i| Some(vec![b'a' + u8::try_from(i % 26).unwrap()]))
-                .collect(),
-        ),
+        types: Some([1, 7].map(|end| {
+            let name = |i: usize| Some(TYPES[i * end % TYPES.len()].to_vec());
+            (0..300).map(name).collect()
+        })),
         optional: true,
     };
     let bytes = table.write(&Writing {
@@ -1215,7 +1243,7 @@ fn each_role_takes_the_columns_named_for_it() {
             .unwrap_or_else(|e| panic!("{options:?}: {e}"));
         let layout = reader.layout();
         let found = (layout.source, layout.target, layout.weight, layout.time);
-        assert_eq!((found, layout.ids), (roles, ids), "{options:?}");
+        assert_eq!((found, layout.all_ids()), (roles, ids), "{options:?}");
     }
 }
 
@@ -1253,7 +1281,7 @@ fn refused_rows_are_counted_and_each_problem_names_its_column() {
         ids: TableIds::Int64(vec![Some(1); 2], vec![Some(2); 2]),
         weight: Some(weight),
         time: Some((TimeType::Date, days)),
-        kind: None,
+        types: None,
         optional: true,
     };
     let far = i64::from(i32::MAX);
@@ -1587,7 +1615,7 @@ fn an_empty_identifier_makes_its_row_invalid() {
         ),
         weight: None,
         time: None,
-        kind: text(&["", "", ""]),
+        types: None,
         optional: false,
     };
     let (rows, summary) = read(
@@ -1613,7 +1641,7 @@ fn identifiers_that_are_not_utf8_are_counted() {
         ),
         weight: None,
         time: None,
-        kind: None,
+        types: None,
         optional: false,
     };
     for dictionary in [true, false] {
@@ -1763,6 +1791,107 @@ fn each_number_type_reads_as_a_weight_or_a_time() {
     }
 }
 
+/// An end that no name and no option says is refused where its name is seldom that of nodes, or where
+/// no identifier has its type, with each answer whose types make a graph beside it. The source of
+/// truth is `docs/spec/graph-semantics.md` § 2.3.
+#[test]
+fn an_end_that_only_its_place_says_may_be_none_in_parquet() {
+    use everygraph_ingest::text::NoEnd;
+    let of_type = |of: Of| {
+        let (physical, logical) = of.types();
+        move |name| (name, physical, logical.clone())
+    };
+    let [integers, fractions, dates] = [Of::Integers, Of::Fractions, Of::Dates].map(of_type);
+    let texts = of_type(Of::Texts);
+    let asked = |source: Option<&str>, weight: Option<&str>| ParquetOptions {
+        source: source.map(str::to_owned),
+        weight: weight.map(str::to_owned),
+        ..ParquetOptions::default()
+    };
+    let auto = asked(None, None);
+    let user = || integers("user");
+    let score = || vec![user(), fractions("score"), integers("item")];
+    let by_score = asked(None, Some("score"));
+    let by_rating = asked(Some("rating"), None);
+    let double = NoEnd::Type("DOUBLE".into());
+    let date = NoEnd::Type("INT32 (date)".into());
+    for (columns, options, expected) in [
+        (score(), &auto, Err(("score", double, vec![[0, 2], [0, 1]]))),
+        (score(), &by_score, Ok([0, 2])),
+        (
+            vec![dates("day"), texts("who"), texts("whom")],
+            &auto,
+            Err(("day", date, vec![[1, 2], [0, 1]])),
+        ),
+        (
+            vec![user(), integers("rating"), integers("item")],
+            &auto,
+            Err(("rating", NoEnd::Name, vec![[0, 2], [0, 1]])),
+        ),
+        (
+            vec![integers("rating"), user(), integers("item")],
+            &by_rating,
+            Ok([0, 1]),
+        ),
+        // No other column, or a pair of names.
+        (vec![user(), integers("rating")], &auto, Ok([0, 1])),
+        (
+            vec![integers("id"), integers("from"), integers("to")],
+            &auto,
+            Ok([1, 2]),
+        ),
+    ] {
+        match (
+            support::parquet::open(empty_of(&columns), options),
+            expected,
+        ) {
+            (Ok(table), Ok(ends)) => {
+                assert_eq!([table.layout().source, table.layout().target], ends);
+            }
+            (Err(ParquetError::Doubtful(doubt)), Err((column, sign, ends))) => {
+                let found = doubt.readings.iter();
+                let found: Vec<_> = found.map(|read| [read.source, read.target]).collect();
+                assert_eq!((&*doubt.column, doubt.sign, found), (column, sign, ends));
+            }
+            (Ok(_), expected) => panic!("{columns:?}: read, and not {expected:?}"),
+            (Err(e), expected) => panic!("{columns:?}: {e}, and not {expected:?}"),
+        }
+    }
+    // Beside a column without a name each option says what both are.
+    let ends = |with: &[usize], without: &[usize]| Nameless::Ends {
+        with: with.to_vec(),
+        without: without.to_vec(),
+    };
+    for doubtful in [integers("rating"), fractions("score")] {
+        let columns = [integers(""), user(), doubtful, integers("item")];
+        match support::parquet::open(empty_of(&columns), &auto) {
+            Err(ParquetError::Nameless(readings)) => {
+                let found = readings.into_iter();
+                let found: Vec<_> = found
+                    .map(|read| (read.nameless, [read.source, read.target]))
+                    .collect();
+                let expected = [
+                    (ends(&[], &[0, 2]), [1, 3]),
+                    (ends(&[0], &[]), [0, 1]),
+                    (ends(&[2], &[0]), [1, 2]),
+                ];
+                assert_eq!(found, expected, "{columns:?}");
+            }
+            other => panic!(
+                "{columns:?}: {:?}",
+                other.map(|table| table.layout().clone())
+            ),
+        }
+    }
+    // Where no answer is a graph by its types, the refusal is of the type of the first ends.
+    let columns = [user(), fractions("score"), texts("item")];
+    let refused = support::parquet::open(empty_of(&columns), &auto).unwrap_err();
+    assert!(
+        matches!(refused, ParquetError::WrongType { .. }),
+        "{refused}"
+    );
+}
+
 /// The type of a column, for the files of
 /// [`columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1812,9 +1941,22 @@ struct Put {
     end: Option<usize>,
 }
 
-/// The two ends of a file with these columns, by their places, or the refusal. A weight is asked
-/// for by its name, where there is one.
-fn ends_of(columns: &[Put], weight: Option<&str>) -> Result<[usize; 2], ParquetError> {
+/// The two ends of a file, by their places, and their types of node; the types are empty where the
+/// call gives none.
+type Ends = [(usize, String); 2];
+
+fn with_types([source, target]: [usize; 2], types: Option<&[String; 2]>) -> Ends {
+    let [of_source, of_target] = types.cloned().unwrap_or_default();
+    [(source, of_source), (target, of_target)]
+}
+
+/// The two ends of a file with these columns, or the refusal. A weight is asked for by its name,
+/// where there is one, and the `types` of node are given.
+fn ends_of(
+    columns: &[Put],
+    weight: Option<&str>,
+    types: Option<[&str; 2]>,
+) -> Result<Ends, ParquetError> {
     let name = |(at, column): (usize, &Put)| match column.name {
         Some(name) => name.to_owned(),
         None if column.is_called => format!("Unnamed: {at}"),
@@ -1828,10 +1970,13 @@ fn ends_of(columns: &[Put], weight: Option<&str>) -> Result<[usize; 2], ParquetE
     }
     let options = ParquetOptions {
         weight: weight.map(str::to_owned),
+        node_types: types.map(|types| types.map(str::to_owned)),
         ..ParquetOptions::default()
     };
     let table = support::parquet::open(empty_of(&typed), &options)?;
-    Ok([table.layout().source, table.layout().target])
+    let layout = table.layout();
+    let types = layout.node_types.as_ref().map(|types| &types.names);
+    Ok(with_types([layout.source, layout.target], types))
 }
 
 /// Any file whose columns have a name each, with one, two or three columns without a name put in
@@ -1844,6 +1989,10 @@ fn ends_of(columns: &[Put], weight: Option<&str>) -> Result<[usize; 2], ParquetE
 /// then has those ends, or it is refused. No type is a reason to pass such a column over, nor one
 /// that was put in: decimals, which pandas writes for integers when one is missing, and dates are
 /// of nodes without a name as they are under one, where the file is refused for them.
+///
+/// One file of three has two types of node, by the names of its columns or by others: the ends may
+/// then be of integers and of text, that both are of text is no sign, and each pair of an answer has
+/// its types, in the order of its columns.
 ///
 /// No value is read to settle the ends, so the files have no rows.
 #[test]
@@ -1875,8 +2024,21 @@ fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() 
         }
         let is_weight = |column: &Put| column.name == Some("amount") && column.of == Of::Fractions;
         let weight = (named.iter().any(is_weight) && below(2) == 0).then_some("amount");
+        let types = [
+            None,
+            None,
+            None,
+            None,
+            Some(["reader", "book"]),
+            Some([["who", "whom"], ["whom", "who"], ["book", "whom"]][below(3)]),
+        ][below(6)];
         let mut columns = named.clone();
-        if below(3) == 0 {
+        // Where the names have the types in another order than the columns are, the file without
+        // them has other nodes.
+        let in_order = with_types([0, 1], types.map(|types| types.map(str::to_owned)).as_ref());
+        let are_in_order =
+            types.is_none() || ends_of(&named, weight, types).is_ok_and(|ends| ends == in_order);
+        if are_in_order && below(3) == 0 {
             let lose = [[true, false], [false, true], [true, true]][below(3)];
             for at in (0..2).filter(|&at| lose[at]) {
                 (columns[at].name, columns[at].end) = (None, Some(at));
@@ -1905,17 +2067,18 @@ fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() 
             end.unwrap_or(&columns[at]).clone()
         };
         let without: Vec<Put> = kept.iter().map(before).collect();
-        let expected = ends_of(&without, weight).map(|ends| ends.map(|at| kept[at]));
-        let sorted = |mut ends: [usize; 2]| {
+        let expected = ends_of(&without, weight, types)
+            .map(|ends| ends.map(|(at, of_type)| (kept[at], of_type)));
+        let sorted = |mut ends: Ends| {
             ends.sort_unstable();
             ends
         };
-        let said = format!("{case}: {columns:?}, weight {weight:?}");
-        match (ends_of(&columns, weight), expected) {
+        let said = format!("{case}: {columns:?}, weight {weight:?}, types {types:?}");
+        match (ends_of(&columns, weight, types), expected) {
             (Ok(ends), Ok(expected)) => {
                 read += 1;
+                assert!(meant > 0 || ends == expected, "{said}: {ends:?}");
                 assert_eq!(sorted(ends), sorted(expected), "{said}");
-                assert!(meant > 0 || ends == expected, "{said}");
             }
             (Err(ParquetError::Nameless(readings)), Ok(expected)) => {
                 refused += 1;
@@ -1928,15 +2091,22 @@ fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() 
                     _ => false,
                 };
                 let mut answers = readings.iter().filter(|reading| is_true(&reading.nameless));
-                let mut answers = answers
-                    .by_ref()
-                    .map(|reading| [reading.source, reading.target]);
+                let mut answers = answers.by_ref().map(|reading| {
+                    with_types(
+                        [reading.source, reading.target],
+                        reading.node_types.as_ref(),
+                    )
+                });
                 let first = answers.next();
                 assert!(first.is_some() || meant > 0, "{said}: {readings:?}");
+                let expected = sorted(expected);
                 for ends in first.into_iter().chain(answers) {
-                    assert_eq!(sorted(ends), sorted(expected), "{said}: {readings:?}");
+                    assert_eq!(sorted(ends), expected, "{said}: {readings:?}");
                 }
             }
+            // A type has the name of the other end of the file without them, where an end of that name
+            // is passed over by a sign.
+            (_, Err(ParquetError::CrossedType(_))) => {}
             // The pair of an end without a name may be in no answer, and then the types of the
             // answers may be the refusal.
             (Err(_), Err(_)) => {}
@@ -1975,8 +2145,8 @@ fn the_names_of_a_direction_decide_before_a_column_without_a_name() {
                 columns.insert(at, column(None, of));
                 let ends = [0, 1 + at].map(|end| end + usize::from(at == 0));
                 assert_eq!(
-                    ends_of(&columns, None).unwrap(),
-                    ends,
+                    ends_of(&columns, None, None).unwrap(),
+                    with_types(ends, None),
                     "{of:?} {source} {at}"
                 );
             }

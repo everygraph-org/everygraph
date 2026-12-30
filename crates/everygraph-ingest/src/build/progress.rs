@@ -128,7 +128,7 @@ pub trait Progress: Sync {
     ///
     /// [`InsufficientBudget`] when the build does not reach its cut in its budget with
     /// what it found: it ends with [`BuildError::Budget`], having reserved nothing more.
-    fn identifiers(&self, read: &Identifiers) -> Result<NonZeroUsize, InsufficientBudget> {
+    fn identifiers(&self, read: &Identifiers<'_>) -> Result<NonZeroUsize, InsufficientBudget> {
         Ok(read.threads())
     }
 

@@ -135,6 +135,8 @@ impl Deadline for Never {
 pub enum QueryError {
     /// A node id that is not below the number of nodes.
     UnknownNode(u32),
+    /// An identifier that a node of each of these types has.
+    Several(Vec<String>),
     /// A parameter the query cannot take: a `limit` of 0, batch columns of different
     /// lengths, columns that do not fit the lists.
     Invalid(&'static str),
@@ -152,6 +154,13 @@ impl fmt::Display for QueryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownNode(v) => write!(f, "node {v} is not in the graph"),
+            Self::Several(types) => {
+                write!(
+                    f,
+                    "nodes of several types have the identifier: {}",
+                    types.join(", ")
+                )
+            }
             Self::Invalid(what) | Self::Unsupported(what) => f.write_str(what),
             Self::Budget(e) => e.fmt(f),
             Self::Lists(e) => e.fmt(f),
@@ -166,7 +175,9 @@ impl StdError for QueryError {
             Self::Budget(e) => Some(e),
             Self::Lists(e) => Some(e),
             Self::Ids(e) => Some(e),
-            Self::UnknownNode(_) | Self::Invalid(_) | Self::Unsupported(_) => None,
+            Self::UnknownNode(_) | Self::Several(_) | Self::Invalid(_) | Self::Unsupported(_) => {
+                None
+            }
         }
     }
 }
