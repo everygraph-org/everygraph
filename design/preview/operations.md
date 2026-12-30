@@ -2,9 +2,9 @@
 
 `distances`, `reach` and `eigenvector` are not built (#440). This page sketches their names,
 their parameters and what they print at the edges, which rows `--top N` shows for every operation,
-a result that is not kept, four small cases of a plan, and what `degrees` counts in each
-direction. A direction, not an obligation; most figures are invented. The numbers O1 to O10
-are those that the issues cite.
+a result that is not kept, four small cases of a plan, what `degrees` counts in each direction,
+and a word for the quality of `communities`. A direction, not an obligation; most figures are
+invented. The numbers O1 to O11 are those that the issues cite.
 
 ## O1. `distances`
 
@@ -294,3 +294,37 @@ Dry run: nothing was written.
 ```
 
 `--json` says it as today: the `basis` of the figures is `model`.
+
+## O11. `--quality`: better communities, or sooner
+
+A person who wants good groups does not know how many iterations of Leiden that takes. So the
+number goes, and a word says what you get (#455):
+
+```text
+$ everygraph run communities friends.eg --quality high
+```
+
+```python
+g.communities(quality="high")
+```
+
+| Value | What you get | Today |
+|---|---|---|
+| `low` | sooner, a little less good | `--iterations 1` |
+| `normal` | the default: as good as the best other tools | `--iterations 3` |
+| `high` | the best that we know how to give, whatever the time | `--iterations 10` |
+
+- `--precision full|low` has the same form. `--fast` stays what it is: sooner, and not repeatable.
+- The result says it: `quality high` stands in its line and in `meta["parameters"]`, and
+  `meta["iterations"]` still says how many iterations ran.
+- A result of another quality has its own key, so none is given in place of another.
+- `--iterations` leaves. The number behind a word can then change with what we measure, and no
+  call has two answers to one question.
+
+**Not taken:**
+
+- `--thorough`, a flag, beside `--iterations`: a call can give both, and one of them must lose. It has
+  no word for sooner either.
+- `--effort high`: it says what the machine does, not what the person gets.
+- `--quality best`: nobody can promise the best.
+- `--iterations` alone with a word as its value: the number is still the name.
