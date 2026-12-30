@@ -1286,7 +1286,8 @@ fn whole_header(
     let others = (!is_read).then(|| tables.iter().map(reading).collect());
     let (_, places) = tables.swap_remove(0);
     // No answer has looked at a column without a name after the first of them.
-    let is_unseen = |at: usize| at >= looked_at && has_no_name(&names[at]) && places.finds(at);
+    let has_no_name = |at: usize| names.get(at).is_some_and(|name| has_no_name(name));
+    let is_unseen = |at: usize| at >= looked_at && has_no_name(at) && places.finds(at);
     let others = match places.ends.into_iter().any(is_unseen) {
         true => Some(Vec::new()),
         false => others,
