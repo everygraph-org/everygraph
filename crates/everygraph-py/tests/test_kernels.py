@@ -701,7 +701,7 @@ def test_a_budget_above_the_limit_by_less_than_a_page_is_the_limit(monkeypatch):
     above it. One page above is refused."""
     from everygraph import _graph
 
-    page = os.sysconf("SC_PAGE_SIZE") if sys.platform == "linux" else 1
+    page = 1 if sys.platform == "win32" else os.sysconf("SC_PAGE_SIZE")
     limit = 400_000_000 // page * page
     monkeypatch.setattr(_graph, "_machine", lambda: (limit, limit, limit // 2))
     monkeypatch.setattr(_graph, "_process", lambda: None)
@@ -720,12 +720,14 @@ def test_threads_and_memory_say_where_they_came_from(small, tmp_path, monkeypatc
     assert (budget["memory_from"], budget["threads_from"]) == ("default", "default")
     cores = g.explain("kcore").to_dict()["machine"]["cores"]
     assert cores == eg._native.default_threads() and budget["threads"] <= cores
-    asked = g.explain("kcore", threads=3, memory="2GB").to_dict()["budget"]
-    assert (asked["memory_from"], asked["threads_from"], asked["memory_bytes"]) == ("argument", "argument", 2 * 10**9)
+    # Both below the budget of the process on a small machine: at that, a plan leaves out what
+    # the other graphs hold.
+    asked = g.explain("kcore", threads=3, memory="1GB").to_dict()["budget"]
+    assert (asked["memory_from"], asked["threads_from"], asked["memory_bytes"]) == ("argument", "argument", 10**9)
     assert asked["threads"] <= 3
-    opened = eg.open(tmp_path / "g.eg", memory="3GB", threads=2).explain("kcore").to_dict()["budget"]
-    assert (opened["memory_from"], opened["threads_from"], opened["memory_bytes"]) == ("graph", "graph", 3 * 10**9)
-    monkeypatch.setenv("EVERYGRAPH_MEMORY", "4GB")
+    opened = eg.open(tmp_path / "g.eg", memory="500MB", threads=2).explain("kcore").to_dict()["budget"]
+    assert (opened["memory_from"], opened["threads_from"], opened["memory_bytes"]) == ("graph", "graph", 5 * 10**8)
+    monkeypatch.setenv("EVERYGRAPH_MEMORY", "1GB")
     assert g.explain("kcore").to_dict()["budget"]["memory_from"] == "environment"
     events = []
     with pytest.raises(ValueError, match="more than this machine has"):
