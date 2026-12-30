@@ -8,7 +8,7 @@ import type { Label, Look } from "../../src/scene/scene.ts";
 
 const STYLE: LabelStyle = { canvas: "#000", ink: "#fff", soft: "#ccc", name: "a", node: "b", figure: "c" };
 const labelOf = (look: Partial<Look>, r = 0.2): Label =>
-  ({ kind: "region", id: 1, x: 0.5, y: 0.5, r, looks: [{ from: 0, stand: "middle", name: "WWWW", count: null, ...look }], off: 99 });
+  ({ kind: "region", id: 1, x: 0.5, y: 0.5, r, looks: [{ from: 0, stand: "middle", name: "WWWW", count: null, ...look }], off: 99, hasName: true });
 
 /** Each text of a label, with the most that it may take and where its middle is, and the place of the whole. */
 function drawn(look: Partial<Look>, advance: number): { edge: number[]; ink: number[]; at: number[][]; place: number[] } {

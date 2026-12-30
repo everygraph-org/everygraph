@@ -84,6 +84,20 @@ am I, and what do I look at. The page answers them before any click.
   the largest groups. Each row flies there. A list is the way in for who cannot read circles.
 - **After a key the keyboard is at the heading of what came,** not on nothing and not on a button
   that it did not choose.
+- **Three buttons in the bar: nearer, further, the whole graph.** On the map they would hide a name
+  or a marker of the border.
+- **A view at rest with no node and no centre of a group says "Nothing here"** and offers one way: the
+  innermost group around it, or the whole map. It goes when something comes into view.
+- **The panel says once how to read a line,** at the end of its first content: the width is the
+  amount, on one scale for the whole map, and the ink the strength inside its group.
+- **A group has no glyph on the map.** A meter of the links kept inside and a tick toward the
+  strongest partner were designed: the room of a name in the file has no place for them, and nobody
+  reads a share from a mark of 12 px. The panel says the share with a bar, and the partner is the
+  first row of "Joined most to".
+- **What the map does not draw is in the panel of the group around it,** with its count and "not
+  drawn": a group that fills the one around it, or a circle of small groups inside another. To
+  select it draws its rings. The way has it while it, or something in it, is selected: always, a
+  chain of groups of almost one size would hide where one is.
 - **How much is inside and how much is between** are amounts that add up to the whole, and each
   share is that of the amount beside it. The links in the circle of the small groups are apart:
   some of them join two groups, so they are not inside one.
@@ -109,7 +123,8 @@ am I, and what do I look at. The page answers them before any click.
   and how much. Which way is said of what one looks at. On a real map the ends of a hundred bands
   were the first thing that one saw, and nobody could follow them.
 - **The reader finds one word, "group".** "Region" is the word of the format and of the code: on a
-  road network it would be a place on the ground. No key of a path and no multiple of chance is on
+  road network it would be a place on the ground. In the same way it finds "links", and never edges.
+  A test looks for the other words in what the page can say. No key of a path and no multiple of chance is on
   the page.
 - **A circle of many small groups is counted by what it holds,** and says so: `2,731 small groups`
   over its nodes, or `2,731` over `groups` where there is less room. On one line the short form was
@@ -133,16 +148,25 @@ viewer:
 - **What is selected and lies outside the view has a marker on the border.**
 - **What opens beside the map does not move what was in view:** the view is scaled into the free
   area. The view never jumps by itself: the hand keeps the control.
-
-Not built (#72):
-
-- Shift+click adds or removes one clause; on empty space it does nothing. Shift+Enter in the
-  search adds the result. The view fits every clause.
-- The panel says the selection in words and counts the union exactly. Each clause is a button
-  that flies there, and has its own button to remove it, at least 24 px wide.
-- Each change of the selection is one entry of the browser's history, so Back undoes it. A pan or
-  a zoom replaces the current entry.
-- **A touch screen has all that a pointer has.** Nothing is only under the pointer.
+- **Shift+click adds a group or a node, or takes it away;** on empty space it does nothing. On the map
+  Shift+Enter does the same with what has the focus.
+- **The panel says the selection in words and counts it as one set of nodes:** what is in two clauses
+  counts once. Each clause is a button that flies there, and has its own button to remove it, 24 px
+  wide. What it is joined to is said of one thing alone, and the panel says so.
+- An amount that the file cannot give exactly is not said, with the reason. It is never estimated.
+- **Each change of the selection and each flight is one entry of the browser's history,** so Back
+  undoes it. A pan, a zoom and a double click replace the current entry.
+- **"Select the group around it" takes the next larger group,** and the sentence says where it began:
+  "The group of X, 2 levels above node Y". Beside it "Show what is around it" and "Show what is
+  beside it" move the view alone: a button says what it does. "More like this" was not taken: it
+  promises likeness, and a larger group is not like a node.
+- **Several are "2 groups" or "1 group and 3 nodes", and the sentence joins them by "and":** "The group
+  of X and the group of Y". A person picked one and the other, while "or" is a word of a filter,
+  which the address and Python keep. What keeps the common nodes alone says so in other words: "The
+  group of X; of these, only those in the group of Y". What takes nodes away is "without".
+- **A touch screen has all that a pointer has.** One finger moves, two zoom, a tap selects. What is
+  selected has the tag that is under a pointer, and the panel has its links. Nothing is only under
+  the pointer.
 
 ## The connections
 
@@ -162,6 +186,8 @@ Which lines the map draws is ADR 0040. In the panel, for what is selected:
 **One line under the map, always of the same height.** A caption that grows moves the map.
 
 - Its order: "Distance is not a measurement"; what is selected and how much joins it to the rest;
+  what the two parts of a name are, while one is in view (`bold: the main node of the group · light:
+  how many nodes it has`, or `the name of the group, or of its main node` where a user named them);
   what is too small to draw, or merged in a summary map; the lines, and how much they leave out;
   `loading`, or what could not be loaded; the nodes and the links. These two are the first that are
   cut, since the bar has them too.
@@ -177,12 +203,17 @@ Which lines the map draws is ADR 0040. In the panel, for what is selected:
 
 ## The keyboard and the screen reader
 
-Not built (#72, #197). `preview/map-states.html` draws it.
+The full description and the table of the siblings are not built (#197), nor the search (#1129).
+`preview/map-states.html` draws them.
 
-- **The arrows move through the structure:** down into a region, up to its parent, sideways
-  between siblings, the largest first. Enter goes nearer to the selection. Home and End go to
+- **The arrows move the focus through the structure:** down into a region, up to its parent, sideways
+  between siblings, the largest first, and after the regions the nodes. Home and End go to
   the first and the last sibling, as in every tree of the WAI-ARIA practices. Esc goes up, to the
-  root.
+  root. The view follows only when the focus would be outside it, or too small to see.
+- **A mouse that moves leaves the focus where the keyboard brought it:** a hand on the desk took it
+  away. A click takes over.
+- **Enter selects what has the focus, and goes nearer when that is selected already.** Shift+Enter
+  adds it or takes it away.
 - **Shift+arrows pan; `+`, `-` and `0` zoom; `/` searches.** The single keys act only while the
   map has the focus, as WCAG 2.1.4 asks. Arrows that pan were not taken: nobody could then reach a
   region without seeing it.
@@ -191,7 +222,8 @@ Not built (#72, #197). `preview/map-states.html` draws it.
 - A person who sees and uses the keyboard has the focus ring, and in the panel the siblings of the
   focused region as a table that can be sorted.
 - **A tag beside the focus** says the name, the exact count and the position among the siblings.
-  It follows the ring and never covers it. On a magnified screen the caption is out of view.
+  It follows the ring and never covers it. On a magnified screen the caption is out of view. The
+  tag is also under the pointer and beside what is selected, where the map does not draw the name.
 - Each move says what changed, in few words; `?` says the whole description.
 
 ## When there is no map to draw
@@ -205,7 +237,10 @@ where there is one.** Not a banner over an empty map: that reads as a map of not
   a fault of the page. "Cut short" for all of them would be false of most.
 - After a file that was refused, the button that chooses one is there again.
 - While a map opens, the page says "Loading the map…".
-- **A link made on another map** keeps the map: a notice, and the whole map (#72).
+- **A link made on another map** keeps the map: a notice, and the whole map. So does a link to
+  something that the map does not have.
+- **A map that lost its graphics** keeps its place, its selection and its panel, says so, and is
+  drawn again when the browser gives them back.
 
 ## Without a graphics card
 

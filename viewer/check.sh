@@ -32,7 +32,7 @@ install() {  # install BROWSER...
   node_modules/.bin/playwright install --only-shell "$@"
 }
 
-maps() {
+maps() {  # the maps, and what tools/egmap.py says of them, which the tests in each browser read too
   local target
   rm -rf out/maps
   mkdir -p out/maps
@@ -40,6 +40,8 @@ maps() {
   target=$(cargo metadata --no-deps --format-version 1 --locked |
     node -p 'JSON.parse(fs.readFileSync(0, "utf8")).target_directory')
   "$target/debug/examples/egmap_sample" fixtures "$PWD/out/maps"
+  python3 -I tests/unit/expected.py ../tools/egmap.py out/maps >out/expected.jsonl
+  python3 -I tests/unit/sums.py ../tools/egmap.py tests/shared/lines.py out/maps >out/sums.jsonl
 }
 
 case ${1:-} in
@@ -48,8 +50,6 @@ case ${1:-} in
     node_modules/.bin/tsc -p .
     node scripts/check_borders.ts
     maps
-    python3 -I tests/unit/expected.py ../tools/egmap.py out/maps >out/expected.jsonl
-    python3 -I tests/unit/sums.py ../tools/egmap.py tests/shared/lines.py out/maps >out/sums.jsonl
     node --test "tests/unit/*.test.ts"
     node scripts/build.ts
     node_modules/.bin/playwright test --project=chromium

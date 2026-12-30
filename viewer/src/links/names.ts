@@ -6,6 +6,7 @@ import { need } from "../format/bytes.ts";
 import type { Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
 import type { Called } from "../words.ts";
+import { inGraph, positionOf } from "./ids.ts";
 import { AGGREGATE, type Tree } from "./tree.ts";
 
 /** The other kind of region that stands for many, and that of the nodes without a group (docs/spec/egmap.md § 3.2). */
@@ -35,13 +36,13 @@ export async function calledRegion(source: Source, tree: Tree, id: number, signa
   const at = nodes === 1 && kind === "group" && source.about.arrays.has("order.map") ? from : main;
   const node = at === undefined || given !== null ? null : await nodeAt(source, at, signal);
   return nodes === 1 && node !== null
-    ? { kind: "node", id: node.id, name: node.name, isGiven: true, groups: 0, nodes }
+    ? { kind: "node", id: await inGraph(source, node.id, signal), name: node.name, isGiven: true, groups: 0, nodes }
     : { kind, id, name: given ?? node?.name ?? null, isGiven: given !== null, groups, nodes };
 }
 
 export async function calledNode(source: Source, id: number, signal: AbortSignal): Promise<Called> {
-  const at = Number((await source.values("order.inverse", id, id + 1, signal))[0]);
-  return { kind: "node", id, name: (await nodeAt(source, at, signal)).name, isGiven: true, groups: 0, nodes: 1 };
+  const [node, called] = await Promise.all([positionOf(source, id, signal).then((at) => nodeAt(source, at, signal)), inGraph(source, id, signal)]);
+  return { kind: "node", id: called, name: node.name, isGiven: true, groups: 0, nodes: 1 };
 }
 
 /** A main node of a region. */

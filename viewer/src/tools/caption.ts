@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // The one line under the map.
 
-import type { Selected, Shown, Tool } from "../core/map.ts";
-import { CAPTION, linkCount, LINKS, percent, unitOf, writtenAmount } from "../words.ts";
+import type { MapHandle, Selected, Shown, Tool } from "../core/map.ts";
+import { calledAll } from "./parts.ts";
+import { CAPTION, linkCount, LINKS, percent, severalOf, unitOf, writtenAmount } from "../words.ts";
 
 type Amount = number | bigint;
 const isOne = (amount: Amount, { kind }: { readonly kind: string }): boolean => kind !== "sum" && amount === 1n;
@@ -41,16 +42,23 @@ export function saidOfSelected({ called, entity, isHere, total, unlisted, dashes
   return said;
 }
 
+/** What several things are, and their nodes: each once. */
+function saidOfSeveral(map: MapHandle): string[] {
+  const [clauses, together] = [calledAll(map), map.together];
+  return clauses === undefined || together === undefined ? [] : [CAPTION.several(severalOf(clauses), together.nodes)];
+}
+
 /** Less than this long the line stays as it was while something loads: else it flickers under a pointer that moves. */
 const LATE_MS = 200;
 
 export const caption: Tool = (map, place) => {
   place.className = "caption";
   const hasLinks = map.source.about.arrays.has("adjacency.targets");
-  const { nodes, edges, summary, metadata: { undrawn_nodes } } = map.source.about;
+  const { nodes, edges, summary, arrays, metadata: { undrawn_nodes } } = map.source.about;
+  const isGiven = (arrays.get("regions.name.bytes")?.count ?? 0) > 0;
   let [waiting, isLate] = [0, false];
   const say = (): void => {
-    const { isSettled, failure, degree, sums, selected, regions } = map.shown;
+    const { isSettled, failure, degree, sums, selected, regions, labels } = map.shown;
     if (isSettled || failure !== undefined || place.textContent === "") {
       clearTimeout(waiting);
       [waiting, isLate] = [0, false];
@@ -68,12 +76,13 @@ export const caption: Tool = (map, place) => {
     const parts = [
       CAPTION.first,
       // A narrow map has room for the first parts alone, and the selection is what one looks at.
-      ...(selection === null || selected === null ? [] : saidOfSelected(selected, links !== "none")),
+      ...(selection.length > 1 ? saidOfSeveral(map) : selected === null ? [] : saidOfSelected(selected, links !== "none")),
+      ...(labels.some(({ label, says }) => label.hasName && says.length > 1) ? [CAPTION.label(isGiven)] : []),
       // A summary map has no node to draw, and says why.
       ...(summary > 0 ? [CAPTION.merged(summary)] : undrawn_nodes > 0 ? [CAPTION.tooSmall(undrawn_nodes)] : []),
       ...(weak === 0 ? [] : [CAPTION.weak(weak)]),
-      ...(!hasLinks ? [] : links === "none" ? [CAPTION.hidden] : links === "selection" && selection === null ? [CAPTION.untilSelected] : []),
-      ...(selection !== null || sums === null ? [] : saidOf(sums)),
+      ...(!hasLinks ? [] : links === "none" ? [CAPTION.hidden] : links === "selection" && selection.length === 0 ? [CAPTION.untilSelected] : []),
+      ...(selection.length > 0 || sums === null ? [] : saidOf(sums)),
       ...(degree === null ? [] : [CAPTION.tooMany(degree)]),
       ...(failure !== undefined ? [CAPTION.failed] : isSettled ? [] : [CAPTION.loading]),
       // The bar has these too, so they are the first that are cut.

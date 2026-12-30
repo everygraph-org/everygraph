@@ -6,11 +6,11 @@ import { expect } from "@playwright/test";
 import { counted } from "../unit/expected.ts";
 import { graphFile } from "../graph-file.ts";
 import { answerRange } from "../server.ts";
-import { captionIs, colours, drawn, moved, strips } from "./map.ts";
+import { LABELS, captionIs, colours, drawn, moved, strips } from "./map.ts";
 import { test } from "./page.ts";
 
 test("the caption says how much the lines show, how much they do not, and how much is in what is closed", async ({ viewer, server }) => {
-  const first = "Distance is not a measurement · ";
+  const first = `Distance is not a measurement · ${LABELS.given} · `;
   for (const [name, said] of [
     // The main measure of the first is a sum with amounts below 0, so no part of it is a share.
     ["full", "5 groups on the screen have a weak split · 14 of 16 connected pairs drawn: 46,788,071,981,706,464,933,243,385,227,157.306520422823493632 value · " +
@@ -30,7 +30,7 @@ test("a map that is too small for any line says how many pairs there are, and to
     place: (node) => [0.05 + 0.1 * (Math.floor(node / 4) % 10) + 0.01 * (node % 2), 0.05 + 0.18 * Math.floor(node / 40) + 0.01 * ((node >> 1) % 2)],
   });
   server.answer = (request, response) => answerRange(request, response, map);
-  const first = "Distance is not a measurement · ";
+  const first = `Distance is not a measurement · ${LABELS.main} · `;
   // As a phone on its side has it.
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 740, height: 360 });
   expect(await viewer.evaluate(() => window.map.shown.lines.length)).toBe(0);

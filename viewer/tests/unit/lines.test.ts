@@ -139,7 +139,8 @@ async function assertEnds(what: string, source: Source, tiles: readonly Tile[], 
     const pointers = [...scene.regions.id.slice(0, 6)].map((id) => ({ kind: "region", id }) as const);
     for (const pointer of at === zoom ? pointers : []) {
       const { lit } = await litAt(source, tiles, zoom, pointer);
-      const { place, form } = ringsFor(scene, pointer, lit?.lines ?? [], null);
+      const [x, y, r] = scene.regions.place.subarray(3 * regions.get(pointer.id)!) as unknown as [number, number, number];
+      const { place, form } = ringsFor(scene, { ...pointer, x, y, r, isNode: false, isDashed: false }, lit?.lines ?? [], []);
       const rings = new Map(Array.from({ length: form.length / 4 }, (_, i) => [`${place.subarray(3 * i, 3 * i + 3)}`, fade(at, form[4 * i + 2]!)]));
       for (const line of lit?.lines ?? []) {
         check(line, (id) => rings.get(`${scene.regions.place.subarray(3 * regions.get(id)!, 3 * regions.get(id)! + 3)}`) ?? 0);

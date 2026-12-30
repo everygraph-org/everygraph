@@ -9,7 +9,7 @@ import { scaleOf, toScreen, type Size } from "../../src/view/view.ts";
 import { withMadeTiles, type MadeTile } from "../made.ts";
 import { answerRange, mapBytes, type Server } from "../server.ts";
 import { OUT } from "../unit/expected.ts";
-import { atRest, colours, drawn, isEmpty, moved, strips, type Drawing } from "./map.ts";
+import { atRest, colours, drawn, isEmpty, moved, select, strips, type Drawing } from "./map.ts";
 import { test } from "./page.ts";
 import { said } from "./said.ts";
 
@@ -21,7 +21,7 @@ const line = (a: End, b: End, more: Partial<Line> = {}): Line =>
   ({ ends: [a, b], bow: 0, width: 6, ink: 0.8, depth: 0, first: 0, last: 255, marks: ["none", "none"], isDash: false, amount: 1n, ...more });
 /** What is lit, with nothing in it. */
 const LIT: Lit = {
-  degree: null, me: null, isHere: true, lines: [], dashes: 0, amounts: [], ends: [], total: null, unlisted: { links: 0n as LinkCount, amount: 0n }, isShared: true,
+  degree: null, me: null, isHere: true, lines: [], dashes: 0, amounts: [], ends: [], total: null, inside: null, unlisted: { links: 0n as LinkCount, amount: 0n }, isShared: true,
   measure: { name: "pairs", kind: "pairs", type: "uint64", between_regions: null, between_nodes: null },
 };
 
@@ -320,7 +320,7 @@ test("at rest a line that ends at a circle has no mark, and one between two node
     await drawn(viewer, server, "empty", { lines: [both], lit: { ...LIT, lines: [both] } });
     const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
     const camera = await moved(viewer, BESIDE);
-    if (isLit) await viewer.evaluate(() => window.map.set({ selection: { kind: "region", id: 1 } }, "step"));
+    if (isLit) await select(viewer, { kind: "region", id: 1 });
     await atRest(viewer);
     const [x, y] = toScreen(camera, size, BESIDE.x, BESIDE.y);
     const edge = other === "region" ? 80 : 100;
