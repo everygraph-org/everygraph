@@ -17,9 +17,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from conftest import ROOT
+from test_operations import listing
 
 import everygraph as eg
-from everygraph._operations import LISTING, keeps
+from everygraph._operations import keeps
 
 NODES = 20_000
 
@@ -93,28 +94,29 @@ def followed(call, what: str) -> int:
 
 
 def calls(directed: bool):
-    """Each call of each operation with a graph of `directed` edges: its name and its keywords. A set of
+    """Each call of each operation with a graph of `directed` edges: the operation and its keywords. A set of
     nodes and the rows of a result are given where they can be."""
-    for op in LISTING.values():
+    for op in listing():
         flags = [{}, *({flag: True} for flag, _ in op["flags"])]
         needed = {p["name"]: 0 for p in op["params"] if p["type"] == "node" and p["required"]}
         for flag in flags:
-            yield op["name"], needed | flag
+            yield op, needed | flag
         for p in op["params"]:
             if p["type"] == "nodes":
-                yield op["name"], needed | {p["name"]: list(range(0, NODES, 3))}
+                yield op, needed | {p["name"]: list(range(0, NODES, 3))}
             if p["column"]:
-                yield op["name"], needed | {p["name"]: "w"}
+                yield op, needed | {p["name"]: "w"}
 
 
 def test_every_operation_completes_at_the_budget_that_its_refusal_names(graph):
     """Of its plan, and for one that counts what it needs, of what it counts."""
     g = eg.open(graph)
     cannot = set()
-    for name, keywords in calls(g.directed):
+    for op, keywords in calls(g.directed):
+        name = op["name"]
         what = f"{name} {sorted(keywords)}"
         # A result that the file kept would be read, and not computed.
-        apart = {"keep": False} if keeps(LISTING[name]) else {}
+        apart = {"keep": False} if keeps(op) else {}
         method = functools.partial(getattr(g, name), **keywords, **apart, threads=2, progress=False)
         plan = method(memory="1GB", dry_run=True)
         if plan.refusal is not None:
@@ -302,7 +304,7 @@ def test_a_plan_with_nodes_is_returned_whatever_its_budget(graph):
     node that is not in the graph is told in both."""
     g = eg.open(graph)
     nodes = list(range(0, NODES, 3))
-    for op in LISTING.values():
+    for op in listing():
         for param in (p["name"] for p in op["params"] if p["type"] == "nodes"):
             apart = {"keep": False} if keeps(op) else {}
             method = functools.partial(getattr(g, op["name"]), threads=2, progress=False, **apart)

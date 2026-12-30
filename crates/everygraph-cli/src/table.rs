@@ -15,12 +15,14 @@ use std::path::Path;
 use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, NodeArray, Reservation};
 use everygraph_engine::run::{Column, Table, Validity};
 use everygraph_host::message;
-use everygraph_host::table::{BATCH, IdForm, Ids, Nodes, WriteError, write_rows};
+use everygraph_host::table::{BATCH, IdForm, Ids, Nodes, WriteError, time_form, write_rows};
 use everygraph_host::text::separated;
 use everygraph_ingest::ids::DictionaryError;
-use everygraph_io::table::{Format, TableError, Type};
+use everygraph_io::table::{Format, TableError, TimeForm, Type};
 use everygraph_kernels::operation::{Call, Shape};
-use everygraph_kernels::result::{ColumnSpec, Domain, First, Ranked, ResultColumnType, is_valid};
+use everygraph_kernels::result::{
+    ColumnSpec, Domain, EdgeNames, First, Ranked, ResultColumnType, is_valid,
+};
 use serde_json::Value;
 
 use crate::failure::{self, Failure};
@@ -103,8 +105,23 @@ pub(crate) struct Shown<'r> {
     pub(crate) rows: Rows,
     /// What ranks them; `None` in the order of the table, with no rank.
     pub(crate) order: Option<First>,
+    /// What the graph calls the weight of its edges, and the type of their times.
+    pub(crate) names: &'r EdgeNames,
+    /// How the times of each column are written, where it has any.
+    pub(crate) times: Vec<Option<TimeForm>>,
     /// The limits of the call, for the refusal of a batch that does not fit.
     pub(crate) limits: Limits,
+}
+
+/// How the times that `rows` of `table` show are written, for each column that `names` says to have
+/// some.
+pub(crate) fn times(table: &Table, rows: &Rows, names: &EdgeNames) -> Vec<Option<TimeForm>> {
+    let of = table.columns().map(|(spec, column, valid)| {
+        let rows = (0..rows.len()).map(|i| rows.row(i) as usize);
+        let value = |i| integer(valid, column, i).and_then(|v| i64::try_from(v).ok());
+        Some(time_form(names.unit(spec)?, rows.map(value)))
+    });
+    of.collect()
 }
 
 /// One batch of rows with their identifiers: of the rows, where each is a node, and of
@@ -137,7 +154,7 @@ impl Shown<'_> {
         for (spec, column, _) in self.table.columns() {
             match column {
                 Column::Node(_) => names.extend(names_of(nodes, spec.name)),
-                _ => names.push(spec.name.to_owned()),
+                _ => names.push(self.names.name(self.table.schema(), spec).to_owned()),
             }
         }
         if self.order.is_some() {
@@ -220,14 +237,51 @@ impl Shown<'_> {
         Ok(())
     }
 
+    /// Value `i` of the column `k` that is `true` or `false`, or a time as text: neither is a
+    /// number.
+    fn word(
+        &self,
+        k: usize,
+        (valid, column): (Option<&Validity>, &Column),
+        i: usize,
+    ) -> Option<Word> {
+        if let Column::Bool(values) = column {
+            return is_valid(valid, i).then(|| Word::Bool(slice(values)[i]));
+        }
+        let form = self.times[k]?;
+        let time = i64::try_from(integer(valid, column, i)?).ok()?;
+        Some(Word::Time(form.text(time).to_string()))
+    }
+
+    /// The text of value `i` of the column `k`, which is not of nodes; `None` for a null.
+    fn cell(&self, k: usize, i: usize, human: Option<&[usize]>) -> Option<String> {
+        let (_, column, valid) = self.table.columns().nth(k)?;
+        if let Some(word) = self.word(k, (valid, column), i) {
+            return Some(word.to_string());
+        }
+        match (human, column) {
+            (Some(decimals), Column::F32(_) | Column::F64(_)) => {
+                number(valid, column, i).map(|x| separated(&format!("{x:.d$}", d = decimals[k])))
+            }
+            (Some(_), _) => match integer(valid, column, i) {
+                Some(v) => Some(u64::try_from(v).map_or_else(|_| v.to_string(), count)),
+                None => number(valid, column, i).map(|x| x.to_string()),
+            },
+            (None, Column::F64(v)) if is_valid(valid, i) => Some(slice(v)[i].to_string()),
+            (None, Column::F32(v)) if is_valid(valid, i) => Some(slice(v)[i].to_string()),
+            (None, _) => integer(valid, column, i)
+                .map(|v| v.to_string())
+                .or_else(|| number(valid, column, i).map(|x| x.to_string())),
+        }
+    }
+
     /// The text of row `j` of `batch`: identifiers, values (`human` for a terminal,
     /// plain otherwise, N-2), and the rank.
     fn cells(&self, batch: &Batch, j: usize, human: Option<&[usize]>) -> Vec<String> {
         let id = batch.ids[j] as usize;
         let mut row: Vec<String> = batch.nodes.iter().flat_map(|ids| ids.text(j)).collect();
-        for (k, (_, c, s)) in self.table.columns().enumerate() {
-            let none = if human.is_some() { "-" } else { "" };
-            let floating = matches!(c, Column::F32(_) | Column::F64(_));
+        let none = if human.is_some() { "-" } else { "" };
+        for k in 0..batch.columns.len() {
             if let Some(ids) = &batch.columns[k] {
                 let shown = |text: String| {
                     if text.is_empty() {
@@ -239,25 +293,7 @@ impl Shown<'_> {
                 row.extend(ids.text(j).map(shown));
                 continue;
             }
-            row.push(
-                match human {
-                    Some(decimals) if floating => {
-                        number(s, c, id).map(|x| separated(&format!("{x:.d$}", d = decimals[k])))
-                    }
-                    Some(_) => match integer(s, c, id) {
-                        Some(v) => Some(u64::try_from(v).map_or_else(|_| v.to_string(), count)),
-                        None => number(s, c, id).map(|x| x.to_string()),
-                    },
-                    None => match c {
-                        Column::F64(v) if is_valid(s, id) => Some(slice(v)[id].to_string()),
-                        Column::F32(v) if is_valid(s, id) => Some(slice(v)[id].to_string()),
-                        _ => integer(s, c, id)
-                            .map(|v| v.to_string())
-                            .or_else(|| number(s, c, id).map(|x| x.to_string())),
-                    },
-                }
-                .unwrap_or_else(|| none.to_owned()),
-            );
+            row.push(self.cell(k, id, human).unwrap_or_else(|| none.to_owned()));
         }
         if self.order.is_some() {
             let rank = batch.first + j as u64;
@@ -268,6 +304,12 @@ impl Shown<'_> {
             });
         }
         row
+    }
+
+    /// The value of an answer that is one value, on a line of `out`.
+    pub(crate) fn value(&self, out: &mut impl Write) -> Result<(), Failure> {
+        let value = self.cell(0, 0, None).unwrap_or_default();
+        Pipe::new(out).send(|out| writeln!(out, "{value}"))
     }
 
     /// `head`, then the rows as the result document holds them, a JSON array written to
@@ -294,6 +336,13 @@ impl Shown<'_> {
                     for (k, (_, c, s)) in self.table.columns().enumerate() {
                         if let Some(ids) = &batch.columns[k] {
                             row.extend(ids.json(j));
+                            continue;
+                        }
+                        if let Some(word) = self.word(k, (s, c), id) {
+                            row.push(match word {
+                                Word::Bool(value) => value.into(),
+                                Word::Time(text) => text.into(),
+                            });
                             continue;
                         }
                         row.push(match integer(s, c, id) {
@@ -385,7 +434,7 @@ impl Shown<'_> {
             .collect();
         let names = self.names(nodes);
         // What names the row: the type of its node, where the graph has types, and its identifier.
-        let of_row = 1 + usize::from(self.by_node() && nodes.dictionary().has_types());
+        let (of_row, ids) = self.leading(nodes);
         let mut widths: Vec<usize> = names.iter().map(String::len).collect();
         self.each_batch(
             nodes,
@@ -400,7 +449,7 @@ impl Shown<'_> {
             },
             corrupt,
         )?;
-        let (picked, hidden) = self.fitting(&names, &mut widths, of_row);
+        let (picked, hidden) = self.fitting(&names, &mut widths, (of_row, &ids));
         let line = |cells: &[String]| Line(cells, &picked, &widths, of_row).to_string();
         let mut out = Pipe::new(out);
         let header = style.dim(&line(&names));
@@ -410,9 +459,8 @@ impl Shown<'_> {
             |batch| {
                 for j in 0..batch.ids.len() {
                     let mut row = self.cells(batch, j, Some(&decimals));
-                    if self.by_node() {
-                        let node = of_row - 1;
-                        row[node] = shorten(&row[node], widths[node], style);
+                    for &k in &ids {
+                        row[k] = shorten(&row[k], widths[k], style);
                     }
                     out.send(|out| writeln!(out, "{}", line(&row)))?;
                 }
@@ -424,8 +472,22 @@ impl Shown<'_> {
         Ok(hidden)
     }
 
+    /// The first columns, that say what a row is of: how many there are, and which of them have the
+    /// identifiers of nodes. A row of another table than one of the nodes is of those that its
+    /// first columns name, or of the group that the first one numbers.
+    fn leading<S: ByteSource>(&self, nodes: &Nodes<'_, S>) -> (usize, Vec<usize>) {
+        let is_node = |(_, column, _): &(_, &Column, _)| matches!(column, Column::Node(_));
+        let named = match self.by_node() {
+            true => 1,
+            false => self.table.columns().take_while(is_node).count(),
+        };
+        let each = 1 + usize::from(nodes.dictionary().has_types());
+        let ids = (1..=named).map(|k| k * each - 1).collect();
+        ((named * each).max(1), ids)
+    }
+
     /// Which of the columns `names`, `widths` wide, the terminal form shows, and in which
-    /// order, with the names of the others: what a row is of, the first `of_row`, the column that
+    /// order, with the names of the others: what a row is of ([`leading`](Self::leading)), the column that
     /// ranks the rows, the others up to the first that does not fit 80 columns, and the rank. The
     /// identifiers of nodes are shortened as far as the columns shown need, to no fewer than
     /// [`SHORTEST`] characters (W-4).
@@ -433,19 +495,21 @@ impl Shown<'_> {
         &self,
         names: &[String],
         widths: &mut [usize],
-        of_row: usize,
+        (of_row, ids): (usize, &[usize]),
     ) -> (Vec<usize>, Vec<String>) {
-        let node = of_row - 1;
         let first = self.order.map(First::column);
+        let schema = self.table.schema();
+        let first = first.and_then(|first| schema.columns.iter().find(|c| c.name == first));
+        let first = first.map(|spec| self.names.name(schema, spec));
         let ranks = (of_row..names.len()).find(|&k| Some(names[k].as_str()) == first);
         let rank = self.order.map(|_| names.len() - 1);
-        let least = match self.by_node() {
-            true => widths[node].min(SHORTEST),
-            false => widths[node],
-        };
+        let whole = widths.to_vec();
+        for &k in ids {
+            widths[k] = widths[k].min(SHORTEST);
+        }
         let mut picked: Vec<usize> = (0..of_row).chain(ranks).collect();
-        let fixed = picked.iter().copied().filter(|&k| k != node).chain(rank);
-        let mut total: usize = least + fixed.map(|k| 3 + widths[k]).sum::<usize>();
+        let fixed = picked.iter().copied().chain(rank);
+        let mut total = fixed.map(|k| 3 + widths[k]).sum::<usize>() - 3;
         let mut others = (of_row..names.len()).filter(|&k| Some(k) != ranks && Some(k) != rank);
         let mut hidden = Vec::new();
         for k in others.by_ref() {
@@ -459,8 +523,29 @@ impl Shown<'_> {
         }
         hidden.extend(others.map(|k| names[k].clone()));
         picked.extend(rank);
-        widths[node] = widths[node].min(least + WIDTH.saturating_sub(total));
+        // The identifiers share what is left.
+        let mut left = WIDTH.saturating_sub(total);
+        for (i, &k) in ids.iter().enumerate() {
+            let more = (whole[k] - widths[k]).min(left / (ids.len() - i));
+            widths[k] += more;
+            left -= more;
+        }
         (picked, hidden)
+    }
+}
+
+/// A value that is no number.
+enum Word {
+    Bool(bool),
+    Time(String),
+}
+
+impl fmt::Display for Word {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bool(value) => value.fmt(f),
+            Self::Time(text) => text.fmt(f),
+        }
     }
 }
 
@@ -635,8 +720,9 @@ fn past_rows(limits: Limits, e: &InsufficientBudget) -> Failure {
     failure::overrun("Printing the rows", limits, e, false).on_existing_file()
 }
 
-/// Writes the whole result `table`, a row for each node, to `path`, held in `memory`, within
-/// `limits`; `lines` hears of the rows as they are written. Returns the bytes written.
+/// Writes the whole result `table`, whose edges have these `names`, to `path`, held in `memory`,
+/// within `limits`, with `meta`, what it says of itself; `lines` hears of the rows as they are
+/// written. Returns the bytes written.
 ///
 /// # Errors
 ///
@@ -646,13 +732,13 @@ pub(crate) fn write_result<S: ByteSource>(
     path: &Path,
     nodes: &Nodes<'_, S>,
     (memory, limits): (&Memory, Limits),
-    table: &Table,
+    (table, names, meta): (&Table, &EdgeNames, &str),
     lines: &Lines,
     corrupt: &dyn Fn(DictionaryError) -> Failure,
 ) -> Result<u64, Failure> {
     let refused = |e: &InsufficientBudget| past_rows(limits, e);
-    let columns = everygraph_host::table::of_result(table);
-    let file = (path, format_of(path)?);
+    let columns = everygraph_host::table::of_result(table, names);
+    let file = (path, format_of(path)?, meta);
     let written = write_rows(file, nodes, memory, (&columns, table.rows()), |rows| {
         lines.advance(rows);
         true
@@ -917,6 +1003,8 @@ pub(crate) mod tests {
                             table: &table,
                             rows,
                             order,
+                            names: &EdgeNames::default(),
+                            times: vec![None; table.columns().len()],
                             limits: (counted, None),
                         };
                         let measure = untracked::Measure::start();

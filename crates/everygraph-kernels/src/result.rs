@@ -25,13 +25,14 @@ use std::fmt;
 
 use everygraph_core::{
     InsufficientBudget, Memory, MemoryError, MemoryKind, MemoryReport, NodeArray, ReadMode,
-    Reservation, untracked,
+    Reservation, SegVec, untracked,
 };
+use everygraph_format::columns::{ColumnType, TimeUnit};
 use everygraph_format::container::ColumnDigest;
 pub use everygraph_format::container::{Domain, Role};
 
 use crate::edge_map::{Error, one_segment_mut};
-use crate::operation::{REGIMES, Regime};
+use crate::operation::{REGIMES, Regime, Truncated};
 
 /// The type of a result column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +65,51 @@ impl ResultColumnType {
     }
 }
 
+/// A column of the edges that a column of a result sums up. Its name or its type are those of
+/// the graph file, so an interface shows them, not the entry's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeColumn {
+    /// The weight: the column has its name.
+    Weight,
+    /// The time: the column has its type.
+    Time,
+}
+
+/// What a graph file calls the weight of its edges and in which unit it has their times.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EdgeNames {
+    /// The name of the weight column.
+    pub weight: Option<String>,
+    /// The type of the times: timestamps, or whole numbers of their own.
+    pub time: Option<ColumnType>,
+}
+
+impl EdgeNames {
+    /// The name of the column `spec` of `schema` where a person sees it: that of the weight,
+    /// unless another column of the table has it.
+    #[must_use]
+    pub fn name<'a>(&'a self, schema: &Schema, spec: &ColumnSpec) -> &'a str {
+        let own = self.weight.as_deref();
+        let own = own.filter(|_| spec.edge == Some(EdgeColumn::Weight));
+        let taken = |own: &str| {
+            // A column of nodes has beside it one of their types.
+            let nodes = own.strip_suffix("_type").unwrap_or(own);
+            let mut names = schema.columns.iter().map(|c| c.name);
+            names.any(|name| [own, nodes].contains(&name)) || own == "rank"
+        };
+        own.filter(|own| !taken(own)).unwrap_or(spec.name)
+    }
+
+    /// The unit of the times of the column `spec`; `None` for a column of numbers.
+    #[must_use]
+    pub fn unit(&self, spec: &ColumnSpec) -> Option<TimeUnit> {
+        match self.time {
+            Some(ColumnType::Timestamp(unit)) if spec.edge == Some(EdgeColumn::Time) => Some(unit),
+            _ => None,
+        }
+    }
+}
+
 /// A column of a result, before the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColumnSpec {
@@ -75,6 +121,8 @@ pub struct ColumnSpec {
     pub nullable: bool,
     /// Whether it is the group key of the rows of the domain `rows`.
     pub group: bool,
+    /// The column of the edges of the graph that it sums up, if it does.
+    pub edge: Option<EdgeColumn>,
     /// One line for help, docstrings and the reference.
     pub doc: &'static str,
 }
@@ -88,6 +136,7 @@ impl ColumnSpec {
             ty,
             nullable: false,
             group: false,
+            edge: None,
             doc,
         }
     }
@@ -106,6 +155,15 @@ impl ColumnSpec {
     pub const fn group(self) -> Self {
         Self {
             group: true,
+            ..self
+        }
+    }
+
+    /// The same, which sums up `column` of the edges.
+    #[must_use]
+    pub const fn of(self, column: EdgeColumn) -> Self {
+        Self {
+            edge: Some(column),
             ..self
         }
     }
@@ -141,6 +199,8 @@ pub enum First {
     /// The groups with the most nodes, a row for each group ([`Table::groups`]), of these
     /// columns ([`ColumnSpec::groups`]).
     Groups(&'static [ColumnSpec; 2]),
+    /// The rows as they are, in the order of this column, which says it all: no rank is shown.
+    Order(&'static str),
 }
 
 impl First {
@@ -148,18 +208,19 @@ impl First {
     #[must_use]
     pub const fn column(self) -> &'static str {
         match self {
-            Self::Highest(column) | Self::Lowest(column) => column,
+            Self::Highest(column) | Self::Lowest(column) | Self::Order(column) => column,
             Self::Groups(columns) => columns[0].name,
         }
     }
 
-    /// Its name in the listing of the operations: `highest`, `lowest` or `groups`.
+    /// Its name in the listing of the operations: `highest`, `lowest`, `groups` or `order`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Highest(_) => "highest",
             Self::Lowest(_) => "lowest",
             Self::Groups(_) => "groups",
+            Self::Order(_) => "order",
         }
     }
 }
@@ -436,6 +497,22 @@ impl Validity {
         Ok(Self { words, rows })
     }
 
+    /// The validity of `rows` rows, all but the rows `nulls`, written on this thread.
+    ///
+    /// # Errors
+    ///
+    /// The bitmap does not fit the budget.
+    pub fn without(memory: &Memory, rows: usize, nulls: &[u64]) -> Result<Self, MemoryError> {
+        let mut words = SegVec::new(memory, "validity");
+        words.try_resize(rows.div_ceil(64), u64::MAX)?;
+        let words = words.into();
+        let mut all = Self { words, rows };
+        for i in (rows..rows.next_multiple_of(64)).chain(nulls.iter().map(|&null| row(null))) {
+            all.set(i, false);
+        }
+        Ok(all)
+    }
+
     /// Whether row `i` holds a value.
     #[must_use]
     pub fn get(&self, i: usize) -> bool {
@@ -552,6 +629,11 @@ pub struct Output {
     pub valid: Vec<(&'static str, Validity)>,
     /// The facts its run measured.
     pub facts: Vec<(&'static str, Fact)>,
+    /// How it was cut short, when it was.
+    pub truncated: Option<Truncated>,
+    /// The rows there were, when it has the first of them alone
+    /// ([`Shown`](crate::operation::Shown)), in the order asked for.
+    pub ranked: Option<u64>,
 }
 
 impl Output {
@@ -566,8 +648,7 @@ impl Output {
     pub fn columns(columns: Vec<(&'static str, Column)>) -> Self {
         Self {
             columns,
-            valid: Vec::new(),
-            facts: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -832,6 +913,10 @@ pub struct Table {
     columns: Vec<Column>,
     valid: Vec<Option<Validity>>,
     facts: Vec<(&'static str, Fact)>,
+    /// How it was cut short, when it was.
+    pub truncated: Option<Truncated>,
+    /// The rows there were, when it has the first of them alone, in the order asked for.
+    pub ranked: Option<u64>,
     /// What the executor measured.
     pub run: RunFacts,
     /// The column sections of the graph file that the result depends on, beside its lists,
@@ -895,6 +980,8 @@ impl Table {
             columns: output.columns.into_iter().map(|(_, c)| c).collect(),
             valid,
             facts: output.facts,
+            truncated: output.truncated,
+            ranked: output.ranked,
             run: RunFacts::default(),
             inputs: Vec::new(),
         })

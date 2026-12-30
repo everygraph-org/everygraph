@@ -5,6 +5,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+use super::Shown;
 use super::nodes::NodeList;
 
 /// The value of a parameter.
@@ -204,6 +205,18 @@ impl Param {
         Self::new(name, Type::Node, None, doc)
     }
 
+    /// One node or many, which every call gives: [`Value::Node`] or [`Value::Nodes`].
+    #[must_use]
+    pub const fn asked(name: &'static str, doc: &'static str) -> Self {
+        Self::new(name, Type::Nodes, None, doc)
+    }
+
+    /// A count that every call gives.
+    #[must_use]
+    pub const fn required_count(name: &'static str, doc: &'static str) -> Self {
+        Self::new(name, Type::Count, None, doc)
+    }
+
     /// Nodes that a call may leave unset.
     #[must_use]
     pub const fn nodes(name: &'static str, doc: &'static str) -> Self {
@@ -346,6 +359,7 @@ impl Param {
     pub(super) fn takes(&self, value: &Value) -> bool {
         match (self.ty, value) {
             (_, Value::Unset) => self.default == Some(Literal::Unset),
+            (Type::Nodes, Value::Node(_)) => self.default.is_none(),
             (Type::Bool, Value::Bool(_))
             | (Type::Count, Value::Count(_))
             | (Type::Int, Value::Int(_))
@@ -432,6 +446,30 @@ pub enum Weight<'a> {
     Edges,
     /// The sum of this column over its edges.
     Column(&'a str),
+}
+
+/// The nodes that a call asks about, as a [`Param::asked`] says them. An answer about many has
+/// a column for them, also when they are one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked<'a> {
+    /// One.
+    One(u32),
+    /// Many, in this order; [`Asked::UNKNOWN`] stands for one that the graph does not have.
+    Many(&'a [u32]),
+}
+
+impl Asked<'_> {
+    /// The id that no node has: a graph has at most `u32::MAX` nodes.
+    pub const UNKNOWN: u32 = u32::MAX;
+
+    /// The nodes that the graph has or does not have, in their order.
+    #[must_use]
+    pub fn nodes(&self) -> &[u32] {
+        match self {
+            Self::One(node) => std::slice::from_ref(node),
+            Self::Many(nodes) => nodes,
+        }
+    }
 }
 
 /// The kinds of [`Arg`].
@@ -556,6 +594,18 @@ pub mod kind {
         |v| match v {
             Value::Nodes(x) => Some(Some(&**x)),
             Value::Unset => Some(None),
+            _ => None,
+        }
+    );
+    kind!(
+        /// One node or many ([`Param::asked`](super::Param::asked)).
+        Asked,
+        Type::Nodes,
+        false,
+        super::Asked<'a>,
+        |v| match v {
+            Value::Node(x) => Some(super::Asked::One(*x)),
+            Value::Nodes(x) => Some(super::Asked::Many(x)),
             _ => None,
         }
     );
@@ -692,6 +742,8 @@ fn digest(nodes: &[u32]) -> String {
 pub struct Args {
     pub(super) params: &'static [Param],
     pub(super) values: Vec<Value>,
+    /// The rows that the caller of a query shows.
+    pub(super) shown: Option<Shown>,
 }
 
 impl Args {
@@ -699,7 +751,14 @@ impl Args {
     pub const NONE: Self = Self {
         params: &[],
         values: Vec::new(),
+        shown: None,
     };
+
+    /// The rows that the caller of a query shows, when it does not take them all.
+    #[must_use]
+    pub const fn shown(&self) -> Option<Shown> {
+        self.shown
+    }
 
     /// The value of `arg`.
     ///
@@ -738,6 +797,18 @@ impl Args {
             _ => 0,
         };
         self.values.iter().map(bytes).sum()
+    }
+
+    /// The nodes that it names, alone or in a list, in their order.
+    pub fn given(&self) -> impl Iterator<Item = u32> + '_ {
+        self.values
+            .iter()
+            .flat_map(|v| match v {
+                Value::Node(node) => std::slice::from_ref(node),
+                Value::Nodes(nodes) => nodes,
+                _ => &[],
+            })
+            .copied()
     }
 
     /// Each parameter with its value.

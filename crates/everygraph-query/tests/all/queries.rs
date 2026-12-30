@@ -21,10 +21,9 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::num::NonZeroUsize;
 
 use everygraph_core::{Memory, par};
-use everygraph_kernels::edge_map::Source;
-use everygraph_query::{
-    Common, Cut, Direction, EdgeRows, Hops, Never, QueryError, QueryGraph, Truncated,
-};
+use everygraph_kernels::edge_map::{Error, Source};
+use everygraph_kernels::operation::{Asked, Cut, First, PairValues, Reached, Shown, Truncated};
+use everygraph_query::{Common, Direction, EdgeRows, Hops, QueryGraph};
 use proptest::prelude::*;
 use support::{Agg, Fixture, Model, Query, on_every_source};
 
@@ -68,6 +67,9 @@ fn directions() -> impl Strategy<Value = Direction> {
     ]
 }
 
+/// A deadline that never passes.
+const NEVER: fn() -> bool = || false;
+
 type Row = (u32, u32, u64, f64, i64, i64);
 
 fn rows(e: &EdgeRows) -> Vec<Row> {
@@ -100,12 +102,12 @@ fn near(m: &Model, v: u32, d: Direction) -> Vec<(u32, Agg)> {
     }
 }
 
-fn limit_cut(limit: u64, rows: usize, total: Option<u64>, hop: Option<u32>) -> Truncated {
+fn limit_cut(limit: u64, rows: usize, total: Option<u64>, reached: Option<Reached>) -> Truncated {
     Truncated {
         by: Cut::Limit,
         limit,
         rows: rows as u64,
-        hop,
+        reached,
         total,
     }
 }
@@ -121,33 +123,29 @@ impl Query for Neighbors {
     fn run<S: Source>(&self, g: &QueryGraph<'_, S>) -> Self::Out {
         let mut r = g.reader(&Memory::unlimited()).unwrap();
         let e = r
-            .neighbors(&self.nodes, self.direction, self.limit)
+            .neighbors(Asked::Many(&self.nodes), self.direction, self.limit, &NEVER)
             .unwrap();
         (rows(&e), e.truncated)
     }
 }
 
 fn neighbors_of(m: &Model, q: &Neighbors) -> (Vec<Row>, Option<Truncated>) {
-    let (mut out, mut cut, mut done) = (Vec::new(), false, BTreeSet::new());
+    let (mut out, mut cut, mut done) = (Vec::new(), 0, BTreeSet::new());
     for &v in &q.nodes {
         if !done.insert(v) {
             continue;
         }
         let list = near(m, v, q.direction);
-        cut |= list.len() as u64 > q.limit;
+        cut += u64::from(list.len() as u64 > q.limit);
         out.extend(
             list.into_iter()
                 .take(q.limit as usize)
                 .map(|(u, a)| row(v, u, a)),
         );
     }
-    let total = match q.nodes[..] {
-        [v] if q.direction != Direction::Both || !m.directed => {
-            Some(near(m, v, q.direction).len() as u64)
-        }
-        _ => None,
-    };
-    let truncated = cut.then(|| limit_cut(q.limit, out.len(), total, None));
+    let of = q.nodes.len() as u64;
+    let nodes = Some(Reached::Nodes { cut, of });
+    let truncated = (cut > 0).then(|| limit_cut(q.limit, out.len(), None, nodes));
     (out, truncated)
 }
 
@@ -163,7 +161,7 @@ impl Query for Khop {
     fn run<S: Source>(&self, g: &QueryGraph<'_, S>) -> Self::Out {
         let mut r = g.reader(&Memory::unlimited()).unwrap();
         let h = r
-            .khop(self.node, self.k, self.direction, self.limit, &Never)
+            .khop(self.node, self.k, self.direction, self.limit, &NEVER)
             .unwrap();
         (hops(&h), h.truncated)
     }
@@ -230,7 +228,7 @@ fn khop_of(m: &Model, q: &Khop) -> (Vec<(u32, u32)>, Option<Truncated>) {
     let mut all = khop_order(m, q);
     let truncated = (all.len() as u64 > q.limit).then(|| {
         let hop = all[q.limit as usize].1;
-        limit_cut(q.limit, q.limit as usize, None, Some(hop))
+        limit_cut(q.limit, q.limit as usize, None, Some(Reached::Hop(hop)))
     });
     all.truncate(q.limit as usize);
     (all, truncated)
@@ -252,22 +250,18 @@ impl Query for Pairs {
     );
     fn run<S: Source>(&self, g: &QueryGraph<'_, S>) -> Self::Out {
         let mut r = g.reader(&Memory::unlimited()).unwrap();
-        let e = r.edges_between(&self.a, &self.b, self.limit).unwrap();
+        let e = r
+            .edges_between(&self.a, &self.b, self.limit, &NEVER)
+            .unwrap();
         let (x, y) = (self.a[0], self.b[0]);
         let common: Common = r.common_neighbors(x, y, self.limit).unwrap();
         let n = self.a.len().min(self.b.len());
-        let has = r.has_edges(&self.a[..n], &self.b[..n]).unwrap();
-        assert_eq!(r.has_edge(x, y).unwrap(), has[0]);
+        let ends = self.a[..n].iter().zip(&self.b);
+        let has = ends.map(|(&a, &b)| r.has_edge(a, b).unwrap()).collect();
         let c = (0..common.neighbor.len())
             .map(|i| (common.neighbor[i], common.edges_a[i], common.edges_b[i]))
             .collect();
-        (
-            rows(&e),
-            e.truncated,
-            has.iter().copied().collect(),
-            c,
-            common.truncated,
-        )
+        (rows(&e), e.truncated, has, c, common.truncated)
     }
 }
 
@@ -306,50 +300,6 @@ fn pairs_of(m: &Model, q: &Pairs) -> <Pairs as Query>::Out {
     (all, between, has, common, cut)
 }
 
-/// `degrees`: the columns that the graph has, row by row.
-struct Degrees(Vec<u32>);
-
-impl Query for Degrees {
-    type Out = Vec<(u32, Option<u32>, Option<u32>, u32, f64)>;
-    fn run<S: Source>(&self, g: &QueryGraph<'_, S>) -> Self::Out {
-        let mut r = g.reader(&Memory::unlimited()).unwrap();
-        let d = r.degrees(&self.0).unwrap();
-        (0..d.node.len())
-            .map(|i| {
-                (
-                    d.node[i],
-                    d.in_degree.as_ref().map(|c| c[i]),
-                    d.out_degree.as_ref().map(|c| c[i]),
-                    d.degree[i],
-                    d.weighted.as_ref().unwrap()[i],
-                )
-            })
-            .collect()
-    }
-}
-
-fn degrees_of(m: &Model, nodes: &[u32]) -> <Degrees as Query>::Out {
-    let sum = |l: &[(u32, Agg)], v: u32, own: f64| {
-        l.iter()
-            .map(|&(u, a)| if u == v { own * a.weight } else { a.weight })
-            .sum::<f64>()
-    };
-    nodes
-        .iter()
-        .map(|&v| {
-            let (out, inn) = (m.list(v, false), m.list(v, true));
-            let looped = u32::from(out.iter().any(|&(u, _)| u == v));
-            if m.directed {
-                let degree = m.both(v).len() as u32 + looped;
-                let w = sum(&out, v, 1.0) + sum(&inn, v, 1.0);
-                (v, Some(inn.len() as u32), Some(out.len() as u32), degree, w)
-            } else {
-                (v, None, None, out.len() as u32 + looped, sum(&out, v, 2.0))
-            }
-        })
-        .collect()
-}
-
 proptest! {
     #![proptest_config(everygraph_oracle::strategies::config(48))]
 
@@ -369,11 +319,11 @@ proptest! {
         for (pick, k, direction, limit) in asks {
             let node = pick % f.model.n;
             let fresh = Khop { node, k, direction, limit }.run(&g);
-            r.khop_into(node, k, direction, limit, &Never, &mut ball).unwrap();
+            r.khop_into(node, k, direction, limit, &NEVER, &mut ball).unwrap();
             prop_assert_eq!((hops(&ball), ball.truncated), fresh);
             let nodes = [node, 0, 1, node];
             let fresh = Neighbors { nodes: nodes.to_vec(), direction, limit }.run(&g);
-            r.neighbors_into(&nodes, direction, limit, &mut edges).unwrap();
+            r.neighbors_into(Asked::Many(&nodes), direction, limit, &NEVER, &mut edges).unwrap();
             prop_assert_eq!((rows(&edges), edges.truncated), fresh);
         }
     }
@@ -389,8 +339,6 @@ proptest! {
         let f = Fixture::new(m);
         let q = Neighbors { nodes, direction, limit };
         prop_assert_eq!(on_every_source(&f, &q), neighbors_of(&f.model, &q));
-        let degrees = Degrees(q.nodes.clone());
-        prop_assert_eq!(on_every_source(&f, &degrees), degrees_of(&f.model, &q.nodes));
     }
 
     #[test]
@@ -493,8 +441,10 @@ fn many_threads_query_one_graph() {
     let (out, inn) = (f.out.heap(), f.inn.as_ref().unwrap().heap());
     let g = f.graph(&out, Some(&inn));
     let ask = |r: &mut everygraph_query::Reader<'_, '_, _>, v: u32| {
-        let h = r.khop(v, 2, Direction::Both, 50, &Never).unwrap();
-        let e = r.neighbors(&[v], Direction::In, 9).unwrap();
+        let h = r.khop(v, 2, Direction::Both, 50, &NEVER).unwrap();
+        let e = r
+            .neighbors(Asked::One(v), Direction::In, 9, &NEVER)
+            .unwrap();
         (hops(&h), rows(&e))
     };
     let memory = Memory::unlimited();
@@ -515,43 +465,99 @@ fn queries_refuse_what_they_cannot_do() {
     let m = Model::new(3, true, &[(0, 1, 1.0, 0), (1, 1, 1.0, 0)]);
     let f = Fixture::new(m);
     let out = f.out.heap();
-    let g = QueryGraph::directed(&out, None).unwrap();
+    let lists = (&out, PairValues::default());
+    let g = QueryGraph::new(lists, None, true).unwrap();
     let mut r = g.reader(&Memory::unlimited()).unwrap();
-    assert!(matches!(
-        r.neighbors(&[0], Direction::In, 5),
-        Err(QueryError::Unsupported(_))
-    ));
-    assert!(matches!(
-        r.common_neighbors(0, 1, 5),
-        Err(QueryError::Unsupported(_))
-    ));
-    assert!(matches!(
-        r.neighbors(&[3], Direction::Out, 5),
-        Err(QueryError::UnknownNode(3))
-    ));
-    assert!(matches!(
-        r.neighbors(&[0], Direction::Out, 0),
-        Err(QueryError::Invalid(_))
-    ));
-    assert!(matches!(
-        r.khop(7, 1, Direction::Out, 5, &Never),
-        Err(QueryError::UnknownNode(7))
-    ));
-    assert!(matches!(
-        r.has_edges(&[0], &[]),
-        Err(QueryError::Invalid(_))
-    ));
+    let refused = [
+        r.neighbors(Asked::One(0), Direction::In, 5, &NEVER).err(),
+        r.neighbors(Asked::One(3), Direction::Out, 5, &NEVER).err(),
+        r.neighbors(Asked::One(0), Direction::Out, 0, &NEVER).err(),
+        r.edges_between(&[0], &[3], 5, &NEVER).err(),
+        r.common_neighbors(0, 1, 5).err(),
+        r.khop(7, 1, Direction::Out, 5, &NEVER).err(),
+        r.has_edge(0, 3).err(),
+        // Every list and what it says of its pairs is that of the same graph.
+        QueryGraph::new((&out, f.out.pairs()), Some(lists), true).err(),
+    ];
+    for (i, error) in refused.into_iter().enumerate() {
+        assert!(matches!(error, Some(Error::Invalid(_))), "{i}: {error:?}");
+    }
     // A loop: `has_edge(a, a)`, and `v` its own neighbour once.
     assert!(r.has_edge(1, 1).unwrap() && !r.has_edge(0, 0).unwrap());
-    let e = r.neighbors(&[1], Direction::Out, 5).unwrap();
+    let e = r.neighbors(Asked::One(1), Direction::Out, 5, &NEVER);
+    let e = e.unwrap();
     assert_eq!(e.target.iter().copied().collect::<Vec<_>>(), [1]);
-    let short = vec![1_u64; 1];
-    let bad = everygraph_query::Columns {
-        edges: Some(&short),
-        ..Default::default()
+}
+
+/// One node says how many neighbours it has in all; the rows of several say how many of them
+/// have more, and a node that the graph does not have is a row without a value.
+#[test]
+fn a_cut_says_what_was_left_out_and_an_unknown_node_is_a_null_row() {
+    let hub = (1..9).map(|v| (0, v, 1.0, 0)).chain([(3, 0, 1.0, 0)]);
+    let f = Fixture::new(Model::new(9, true, &hub.collect::<Vec<_>>()));
+    let (out, inn) = (f.out.heap(), f.inn.as_ref().unwrap().heap());
+    let g = f.graph(&out, Some(&inn));
+    let mut r = g.reader(&Memory::unlimited()).unwrap();
+    let mut ask = |nodes, direction, limit| {
+        let e = r.neighbors(nodes, direction, limit, &NEVER).unwrap();
+        (
+            rows(&e),
+            e.nulls.iter().copied().collect::<Vec<_>>(),
+            e.truncated,
+        )
     };
-    assert!(matches!(
-        QueryGraph::undirected(&out).with_columns(bad, bad),
-        Err(QueryError::Invalid(_))
-    ));
+    let one = ask(Asked::One(0), Direction::Out, 3).2;
+    assert_eq!(one, Some(limit_cut(3, 3, Some(8), None)));
+    // The two directions share a neighbour: their sum is not its number of neighbours.
+    let both = ask(Asked::One(0), Direction::Both, 3).2;
+    assert_eq!(both, Some(limit_cut(3, 3, None, None)));
+    let given = [Asked::UNKNOWN, 0, 3, Asked::UNKNOWN];
+    let (all, nulls, cut) = ask(Asked::Many(&given), Direction::Out, 3);
+    assert_eq!((all.len(), nulls), (6, vec![0, 5]));
+    assert_eq!((all[4].0, all[4].1), (3, 0));
+    let nodes = Some(Reached::Nodes { cut: 1, of: 4 });
+    assert_eq!(cut, Some(limit_cut(3, 6, None, nodes)));
+    let none = r.edges_between(&[Asked::UNKNOWN, 3], &[0, Asked::UNKNOWN], 9, &NEVER);
+    assert_eq!(rows(&none.unwrap()).len(), 2);
+}
+
+proptest! {
+    #![proptest_config(everygraph_oracle::strategies::config(96))]
+
+    /// Rows that are ranked as they are read are the first ones of all the rows sorted, by any
+    /// column and from either end, a tie in the order of the rows; more of them than the buffer
+    /// holds are dropped many times.
+    #[test]
+    fn ranked_rows_are_the_first_of_all_the_rows(
+        m in hub_graphs(),
+        keep in 1_usize..600,
+        by in 0_usize..4,
+        lowest in any::<bool>(),
+        limit in prop_oneof![Just(u64::MAX), 1_u64..300],
+    ) {
+        let f = Fixture::new(m);
+        let (out, inn) = (f.out.heap(), f.inn.as_ref().map(support::Stored::heap));
+        let g = f.graph(&out, inn.as_ref());
+        let mut r = g.reader(&Memory::unlimited()).unwrap();
+        let column = ["edges", "weight", "first", "last"][by];
+        let by_column = if lowest { First::Lowest(column) } else { First::Highest(column) };
+        let shown = Shown { by: by_column, rows: keep };
+        let all: Vec<u32> = std::iter::once(Asked::UNKNOWN).chain(0..f.model.n).collect();
+        let whole = r.neighbors(Asked::Many(&all), Direction::Both, limit, &NEVER).unwrap();
+        let mut want = rows(&whole)[1..].to_vec();
+        let key = |r: &Row| [r.2 as f64, r.3, r.4 as f64, r.5 as f64][by];
+        want.sort_by(|a, b| {
+            let order = key(b).total_cmp(&key(a));
+            if lowest { order.reverse() } else { order }
+        });
+        want.truncate(keep);
+        let mut few = r.rows().showing(shown).unwrap();
+        // Rows that are reused rank anew.
+        for _ in 0..2 {
+            r.neighbors_into(Asked::Many(&all), Direction::Both, limit, &NEVER, &mut few).unwrap();
+            prop_assert_eq!(&rows(&few), &want);
+            let cut = few.truncated.map(|t| (t.rows, t.reached));
+            prop_assert_eq!(cut, whole.truncated.map(|t| (t.rows, t.reached)));
+        }
+    }
 }

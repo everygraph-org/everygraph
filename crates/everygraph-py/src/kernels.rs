@@ -20,17 +20,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use arrow_array::types::{Float32Type, Float64Type, Int64Type, UInt32Type, UInt64Type};
+use everygraph_core::par::Watch;
 use everygraph_core::{AccessHint, Budget, Memory, ReadMode, untracked};
 use everygraph_engine::planner::{self, Force, Keep, Origin, Request, Tier};
 use everygraph_engine::run::{self, Call, Column, Follow, RunError, Session, Table};
 use everygraph_format::container::Container;
-use everygraph_host::message;
+use everygraph_host::message::{self, Kept};
 use everygraph_host::render::Surface;
 use everygraph_host::{DataParts, PlanError};
 use everygraph_ingest::graph::OpenError;
 use everygraph_io::CallClock;
 use everygraph_kernels::operation::REGIMES;
-use everygraph_kernels::result::{Domain, Fact, First, is_valid, regime_name};
+use everygraph_kernels::result::{Domain, EdgeNames, Fact, is_valid, regime_name};
 
 use crate::error::{self, Failure};
 use crate::graph::{self, Shared};
@@ -42,13 +43,15 @@ use crate::{table, text};
 /// the facts its kernel measured with the detail of its phase line, and what the
 /// executor measured of its run, as JSON.
 pub(crate) struct Computed {
-    pub(crate) columns: Vec<(&'static str, table::Column)>,
+    pub(crate) columns: Vec<(String, table::Column)>,
     pub(crate) rows: Option<usize>,
-    pub(crate) first: First,
+    pub(crate) first: (&'static str, String),
     pub(crate) facts: Vec<(&'static str, Fact)>,
     pub(crate) detail: String,
     /// The text of the warning of a run that did not converge.
     pub(crate) unconverged: Option<String>,
+    /// How it was cut short, as a document, as its footer says it, and the text of its warning.
+    pub(crate) cut: Option<[String; 3]>,
     pub(crate) run: String,
     /// What the plan counted for the call's own budget, and the most that budget held
     /// (`docs/ux-contract.md` P-9): of this call, also when the file served its result.
@@ -215,6 +218,7 @@ pub(crate) fn execute(
     let op = plan.call();
     let at_counts = message::AtCounts::of(plan);
     let follow = Follow {
+        stop: None,
         begin: &|p, pass| {
             events.send(Event::Calculate(Calculating {
                 phase: p.name,
@@ -251,11 +255,56 @@ pub(crate) fn execute(
             .flatten();
         let computed = Computed {
             estimate,
-            ..computed(op, output, memory)?
+            ..computed(op, output, &g.opened().edge_names(), memory)?
         };
         Ok((computed, unkept))
     };
     run::execute_then(plan, &lists, memory, session, &follow, finish).map_err(fail)
+}
+
+/// The answer of the query `op` on `g` in the budget `memory`, and the most bytes that it held:
+/// planned, admitted and run as every call, in `session`. `watch` stops it, and so does `stop`,
+/// which it asks on the thread that computes.
+pub(crate) fn answer(
+    g: &Shared,
+    op: &Call,
+    memory: Option<(u64, Origin)>,
+    session: &mut Session,
+    (watch, stop): (&Arc<Watch>, Option<&(dyn Fn() -> bool + Sync)>),
+) -> Result<(Computed, u64), Failure> {
+    let clock = CallClock::start();
+    let mut parts = DataParts::of(g.opened(), None, op).map_err(|e| unopened(g, e))?;
+    let asked = CallOptions {
+        memory,
+        threads: None,
+        keep: Keep::Apart,
+        force: Force::default(),
+        dry_run: false,
+    };
+    let plan = plan(g, op, &parts, session, asked)?;
+    if plan.refusal().is_none() {
+        open_parts(g, &mut parts, asked)?;
+    }
+    let grant = plan.admit(graph::root(), session).map_err(|p| {
+        let refusal = p.refusal().expect("a plan that was not admitted");
+        refused(refusal, message::PythonCall::Call(op))
+    })?;
+    let untracked = untracked::Measure::start();
+    let follow = Follow {
+        begin: &|_, _| {},
+        counted: &|_, _| {},
+        clock: Some(&clock),
+        watch,
+        stop,
+    };
+    let (lists, held) = (parts.lists(), grant.memory());
+    let finish = |mut output: Table| {
+        output.run.measured(&grant.budget().report(), &untracked);
+        computed(op, output, &g.opened().edge_names(), &held)
+    };
+    let computed = run::execute_then(grant.plan(), &lists, &held, session, &follow, finish)
+        .map_err(|e| failure(op, e, grant.plan().budget(), g.path()))?;
+    Ok((computed, grant.peak()))
 }
 
 /// The refusal of a call asked as `asked`: its error document, and for a budget the
@@ -302,9 +351,36 @@ fn failure(op: &Call, e: RunError, budget: u64, path: Option<&Path>) -> Failure 
     }
 }
 
-/// The columns of `output`, their bitmaps held under `memory`, its facts and its run's.
-fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunError> {
-    let first = output.schema().first;
+/// The columns of `output` with their names in a graph whose edges have these `names`, their
+/// bitmaps held under `memory`, its facts and its run's.
+fn computed(
+    op: &Call,
+    output: Table,
+    names: &EdgeNames,
+    memory: &Memory,
+) -> Result<Computed, RunError> {
+    let schema = *output.schema();
+    let by = schema.first.column();
+    let ranked = schema.columns.iter().find(|spec| spec.name == by);
+    let by = ranked.map_or(by, |spec| names.name(&schema, spec));
+    let first = (schema.first.name(), by.to_owned());
+    let cut = output.truncated.map(|cut| {
+        let warning = message::cut_short(Surface::Python, op, &cut, Kept::First);
+        // On one line, as Python shows a warning.
+        let ways: Vec<_> = warning.ways.iter().map(|way| way.python.as_str()).collect();
+        let text = format!(
+            "{} {} {}: {}.",
+            warning.message,
+            warning.why,
+            warning.heading,
+            ways.join(", ")
+        );
+        [
+            message::truncated(op, &cut).to_string(),
+            message::cut_at(op, &cut),
+            text,
+        ]
+    });
     let rows = (output.schema().domain != Domain::Nodes).then(|| output.rows());
     let facts = output.facts().map(|(f, v)| (f.name, v)).collect();
     let detail = everygraph_host::text::phase_detail(output.facts(), message::tolerance(op), " · ");
@@ -335,10 +411,14 @@ fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunEr
                 table::lend_valid::<UInt64Type>(values, valid, memory)?,
                 spec.nullable,
             ),
-            Column::I64(values) => table::Column::Values(
-                table::lend_valid::<Int64Type>(values, valid, memory)?,
-                spec.nullable,
-            ),
+            Column::I64(values) => {
+                let chunks = table::lend_valid::<Int64Type>(values, valid, memory)?;
+                let chunks = match names.unit(&spec) {
+                    Some(unit) => table::times(chunks, unit),
+                    None => chunks,
+                };
+                table::Column::Values(chunks, spec.nullable)
+            }
             Column::F64(values) => table::Column::Values(
                 table::lend_valid::<Float64Type>(values, valid, memory)?,
                 spec.nullable,
@@ -351,7 +431,7 @@ fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunEr
                 table::Column::Values(table::lend_bool(&values, valid, memory)?, spec.nullable)
             }
         };
-        columns.push((spec.name, values));
+        columns.push((names.name(&schema, &spec).to_owned(), values));
     }
     Ok(Computed {
         columns,
@@ -360,6 +440,7 @@ fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunEr
         facts,
         detail,
         unconverged: unconverged.map(|warning| warning.headline),
+        cut,
         run,
         estimate: None,
     })

@@ -6,11 +6,12 @@ use std::fmt;
 
 use everygraph_core::Memory;
 
+use super::capabilities::IN_PLACE;
 use super::param::same;
 use super::{
     ArgError, Args, Capabilities, Category, Counting, Counts, DETERMINISTIC, KernelInput,
-    KernelRunner, KernelSource, Needs, Output, Own, Param, Representation, Schema, Type,
-    Unsupported, Value, Work,
+    KernelRunner, KernelSource, Needs, Output, Own, Param, Query, Representation, Schema, Shown,
+    Type, Unsupported, Value, Work,
 };
 use crate::edge_map::Error;
 
@@ -23,6 +24,10 @@ pub struct Shape {
     pub in_lists: bool,
     /// Whether some pair has more than one edge, and the file says how many.
     pub repeats: bool,
+    /// Whether its edges have a weight.
+    pub weight: bool,
+    /// Whether its edges have a time.
+    pub time: bool,
 }
 
 /// The result of an entry's calls.
@@ -33,6 +38,20 @@ pub enum Returns {
     /// By the call and the graph.
     Of(fn(&Args, Shape) -> Schema),
 }
+
+/// What runs a call.
+#[derive(Clone, Copy)]
+#[expect(
+    missing_debug_implementations,
+    reason = "a function and a trait object"
+)]
+pub enum Runs {
+    /// A kernel, on the lists of the whole graph.
+    Kernel(&'static dyn KernelRunner),
+    /// A query, on the lists of the nodes it is given.
+    Query(Query),
+}
+
 /// An operation, declared once beside its kernel (ADR 0032). [`Entry::new`] gives the
 /// defaults: version 1, no parameter, experimental, the out-lists alone.
 #[derive(Clone, Copy)]
@@ -71,8 +90,8 @@ pub struct Entry {
     /// those nodes, in that order. It does not change what the kernel computes, so it
     /// is not in the key of a stored result.
     pub rows: Option<&'static str>,
-    /// Its kernel.
-    pub kernel: &'static dyn KernelRunner,
+    /// What runs it.
+    pub runs: Runs,
 }
 
 impl fmt::Debug for Entry {
@@ -110,8 +129,46 @@ impl Entry {
             work,
             checkpoint: None,
             rows: None,
-            kernel,
+            runs: Runs::Kernel(kernel),
         }
+    }
+
+    /// The query `name`, described by `doc`, whose calls return what `returns` says, counted
+    /// by `work` and answered by `query`. Its counts are of the lists that it reads alone:
+    /// `entries` and `max_degree` are those of the lists of the nodes given, unless its
+    /// [`Needs`] say that it follows them further.
+    #[must_use]
+    pub const fn query(
+        name: &'static str,
+        doc: &'static str,
+        returns: Returns,
+        work: fn(&Args, &Counts) -> Work,
+        query: Query,
+    ) -> Self {
+        Self {
+            name,
+            flag: None,
+            version: 1,
+            doc,
+            category: Category::Nodes,
+            params: &[],
+            sheet: Capabilities {
+                regimes: IN_PLACE,
+                ..Capabilities::EXPERIMENTAL
+            },
+            returns,
+            needs: |_, _| Ok(Needs::OUT),
+            work,
+            checkpoint: None,
+            rows: None,
+            runs: Runs::Query(query),
+        }
+    }
+
+    /// Whether it is a query.
+    #[must_use]
+    pub const fn is_query(&self) -> bool {
+        matches!(self.runs, Runs::Query(_))
     }
 
     /// The same, with `params`.
@@ -220,13 +277,14 @@ impl Entry {
             args: Args {
                 params: self.params,
                 values,
+                shown: None,
             },
         })
     }
 
     /// Its calls with every choice of every choice parameter and both values of every
     /// flag, the other parameters at their defaults, and a parameter without a default at
-    /// the node `node`: what the determinism grid and the bound checks run.
+    /// the node `node`, or 2 for a count: what the determinism grid and the bound checks run.
     #[must_use]
     pub fn variants(&'static self, node: u32) -> Vec<Call> {
         let mut calls: Vec<Vec<(&str, Value)>> = vec![Vec::new()];
@@ -234,7 +292,8 @@ impl Entry {
             let values: Vec<Value> = match p.ty {
                 Type::Choice(choices) => choices.iter().map(|c| Value::Choice(c)).collect(),
                 Type::Bool => vec![Value::Bool(false), Value::Bool(true)],
-                Type::Node if p.default.is_none() => vec![Value::Node(node)],
+                Type::Node | Type::Nodes if p.default.is_none() => vec![Value::Node(node)],
+                Type::Count if p.default.is_none() => vec![Value::Count(2)],
                 _ => continue,
             };
             calls = calls
@@ -292,7 +351,18 @@ impl Call {
             .iter()
             .filter(|(p, _)| p.name != name)
             .map(|(p, v)| (p.name, v.clone()));
-        self.entry.call(given.chain([(name, value)]))
+        let call = self.entry.call(given.chain([(name, value)]))?;
+        Ok(match self.args.shown {
+            Some(shown) => call.showing(shown),
+            None => call,
+        })
+    }
+
+    /// The same call, of whose rows its caller shows the `shown` ones alone.
+    #[must_use]
+    pub fn showing(mut self, shown: Shown) -> Self {
+        self.args.shown = Some(shown);
+        self
     }
 
     /// Every parameter that enters the key of a stored result, with its value as the key
@@ -367,7 +437,7 @@ impl Call {
     ///
     /// # Errors
     ///
-    /// The kernel's and the builds'.
+    /// The kernel's and the builds'; [`Error::Invalid`] for a query, which has no kernel.
     ///
     /// [`Kernel::run`]: super::Kernel::run
     pub fn run<S: KernelSource>(
@@ -375,6 +445,9 @@ impl Call {
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<Output, Error> {
+        let Runs::Kernel(kernel) = self.entry.runs else {
+            return Err(Error::Invalid("a query runs on the lists of its nodes"));
+        };
         let needs = self.needs(lanes.directed).unwrap_or(Needs::OUT);
         let mut own = Vec::new();
         for &d in needs.declared() {
@@ -385,6 +458,6 @@ impl Call {
             own: &own,
             ..*lanes
         };
-        S::run(self.entry.kernel, &self.args, &lanes, memory)
+        S::run(kernel, &self.args, &lanes, memory)
     }
 }

@@ -5,12 +5,12 @@
 
 use std::cell::Cell;
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use everygraph_core::le::{u32_at, u64_at};
 use everygraph_core::{index as to_usize, widen};
 
-use super::ef::EliasFano;
+use super::ef::{EliasFano, InPlace, Places};
 use super::{AdjacencyIndex, EncodeError, FormatError};
 
 const MAGIC: [u8; 8] = *b"EGADJEVT";
@@ -29,6 +29,7 @@ pub struct AdjacencyEvents<'a> {
     entries: u64,
     events: u64,
     sequence: OnceLock<Result<EliasFano, FormatError>>,
+    places: Option<Arc<EventPlaces>>,
 }
 
 impl<'a> AdjacencyEvents<'a> {
@@ -81,6 +82,7 @@ impl<'a> AdjacencyEvents<'a> {
             entries,
             events,
             sequence: OnceLock::new(),
+            places: None,
         })
     }
 
@@ -178,6 +180,93 @@ impl<'a> AdjacencyEvents<'a> {
             previous = x;
             m
         }))
+    }
+}
+
+/// Where the events of each entry are, for a reader of a few of them, which decodes no more
+/// than those: a place for each few thousand entries, found by one pass over the section and
+/// kept for as long as the graph is open.
+#[derive(Debug)]
+pub struct EventPlaces(Places);
+
+impl EventPlaces {
+    /// Bytes of those of an adjacency of `entries` entries.
+    #[must_use]
+    pub const fn bytes(entries: u64) -> u64 {
+        InPlace::places_bytes(entries.saturating_add(1))
+    }
+
+    /// Those of `events`.
+    ///
+    /// # Errors
+    ///
+    /// [`FormatError::Invalid`] for a section without a place for each entry.
+    pub fn of(events: &AdjacencyEvents<'_>) -> Result<Self, FormatError> {
+        let places = events.in_place().and_then(|sequence| sequence.places());
+        places
+            .map(Self)
+            .ok_or(FormatError::Invalid("event offsets that cannot be read"))
+    }
+}
+
+impl AdjacencyEvents<'_> {
+    /// The same, for a reader of a few entries: [`offsets`](Self::offsets) reads them where
+    /// they lie by `places`, which are those of this section, and nothing else is read.
+    #[must_use]
+    pub fn with_places(self, places: Arc<EventPlaces>) -> Self {
+        Self {
+            places: Some(places),
+            ..self
+        }
+    }
+
+    /// Whether it reads a few entries where they lie.
+    #[must_use]
+    pub const fn has_places(&self) -> bool {
+        self.places.is_some()
+    }
+
+    fn in_place(&self) -> Option<InPlace<'_>> {
+        InPlace::new(&self.bytes[HEADER..], self.entries + 1, self.events)
+    }
+
+    /// Writes to `out` where the events of the entries from `entry` on start, and at its end
+    /// where those of the last of them end: one more offset than entries. With
+    /// [`places`](Self::with_places) it reads and checks those alone.
+    ///
+    /// # Errors
+    ///
+    /// [`FormatError::Invalid`] for offsets that do not rise from 0 to
+    /// [`events`](Self::events); as [`check`](Self::check) without places.
+    ///
+    /// # Panics
+    ///
+    /// If `out` is empty or reaches past the entries.
+    pub fn offsets(&self, entry: u64, out: &mut [u64]) -> Result<(), FormatError> {
+        let last = entry + widen(out.len()) - 1;
+        assert!(last <= self.entries, "entry {last} of {}", self.entries);
+        let Some(places) = &self.places else {
+            let offsets = self.sequence()?.iter_from(to_usize(entry));
+            for (out, offset) in out.iter_mut().zip(offsets) {
+                *out = offset;
+            }
+            return Ok(());
+        };
+        let read = self
+            .in_place()
+            .and_then(|sequence| sequence.read(&places.0, entry, out));
+        let rises = out.windows(2).all(|w| w[0] < w[1]);
+        let end = out[out.len() - 1];
+        let ends = (entry > 0 || out[0] == 0)
+            && end <= self.events
+            && (last < self.entries || end == self.events);
+        if read.is_some() && rises && ends {
+            Ok(())
+        } else {
+            Err(FormatError::Invalid(
+                "event offsets do not rise from 0 to the number of events",
+            ))
+        }
     }
 }
 

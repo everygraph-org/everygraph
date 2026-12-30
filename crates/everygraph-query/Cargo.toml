@@ -14,13 +14,11 @@ publish.workspace = true
 # A library does not decide whether threads exist (CONTRIBUTING.md, "Crates").
 everygraph-core = { path = "../everygraph-core", default-features = false }
 everygraph-format = { path = "../everygraph-format" }
-# The identifier dictionary, for the resolution of external ids.
-everygraph-ingest = { path = "../everygraph-ingest" }
 everygraph-kernels = { path = "../everygraph-kernels" }
 
 [dev-dependencies]
-# `build::build`, which only tests see.
-everygraph-ingest = { path = "../everygraph-ingest", features = ["test-hooks"] }
+# The graph files that the example `query_bench` measures.
+everygraph-ingest = { path = "../everygraph-ingest" }
 # Tests run queries on threads (`par::with_threads`).
 everygraph-core = { path = "../everygraph-core" }
 # Files for the mapped and streamed sources.

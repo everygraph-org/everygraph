@@ -5,11 +5,17 @@
 use std::ops::ControlFlow;
 
 use everygraph_core::{Memory, SegVec, usize_of, widen};
-use everygraph_kernels::edge_map::{Source, one_segment, one_segment_mut};
+use everygraph_kernels::edge_map::{Error, Source, one_segment, one_segment_mut};
+use everygraph_kernels::operation::{
+    Arg, Args, Asked, Bytes, Column, ColumnSpec, Counts, Cut, Deadline, Entry, First, Holder,
+    Needs, Output, Param, QueryInput, Representation, ResultColumnType, Returns, Schema, Shape,
+    Truncated, Usage, Work, kind,
+};
 
-use crate::graph::{Shape, column};
-use crate::neighbors::EdgeRows;
-use crate::{Cut, Direction, QueryError, Reader, Truncated, rows_of};
+use crate::entries::{self, LIMIT};
+use crate::graph::Has;
+use crate::rows::{EdgeRows, ROWS};
+use crate::{Direction, QueryGraph, Reader, rows_of};
 
 /// `common_neighbors(a, b)`: `neighbor`, `edges_a`, `edges_b`.
 #[derive(Debug)]
@@ -29,7 +35,7 @@ fn cut_at(limit: u64, rows: usize) -> Option<Truncated> {
         by: Cut::Limit,
         limit,
         rows: widen(rows),
-        hop: None,
+        reached: None,
         total: None,
     })
 }
@@ -42,10 +48,9 @@ impl<S: Source> Reader<'_, '_, S> {
     ///
     /// # Errors
     ///
-    /// [`QueryError::UnknownNode`], [`QueryError::Invalid`] for a `limit` of 0,
-    /// [`QueryError::Unsupported`] on a directed graph without in-lists,
-    /// [`QueryError::Budget`] before any read, [`QueryError::Lists`].
-    pub fn common_neighbors(&mut self, a: u32, b: u32, limit: u64) -> Result<Common, QueryError> {
+    /// [`Error::Invalid`] for a node that is not below the number of nodes, a `limit` of 0,
+    /// and a directed graph without in-lists; those of the lists and of the memory.
+    pub fn common_neighbors(&mut self, a: u32, b: u32, limit: u64) -> Result<Common, Error> {
         let k = rows_of(limit)?;
         let g = self.graph;
         let (a, b) = (g.node(a)?, g.node(b)?);
@@ -58,40 +63,29 @@ impl<S: Source> Reader<'_, '_, S> {
         };
         let few = g.degree(short, direction);
         let rows = u64::from(few).min(limit);
-        // A neighbour of `short` (4 bytes), its events there and with `long` (8 + 8); a row has
-        // the same.
-        let state = 20 * (u64::from(few) + rows);
-        let longest = u64::from(g.degree(long, direction));
-        self.admit(state, direction, longest, u64::MAX)?;
         let memory = self.memory.clone();
-        let mut near = column(&memory, usize_of(few))?;
-        let mut events: SegVec<u64> = column(&memory, usize_of(few))?;
-        self.gather(
-            short,
-            direction,
-            usize::MAX,
-            Shape::default(),
-            |u, value| {
-                // Neither of the two is a neighbour that they share.
-                if u != a && u != b {
-                    near.try_push(u)?;
-                    events.try_push(value.edges)?;
-                }
-                Ok(())
-            },
-        )?;
+        let mut near = column_of(&memory, usize_of(few))?;
+        let mut events: SegVec<u64> = column_of(&memory, usize_of(few))?;
+        self.gather(short, direction, usize::MAX, Has::default(), |u, value| {
+            // Neither of the two is a neighbour that they share.
+            if u != a && u != b {
+                near.try_push(u)?;
+                events.try_push(value.edges)?;
+            }
+            Ok(())
+        })?;
         let near = one_segment(&near)?;
-        let mut shared: SegVec<u64> = SegVec::new(&memory, "point query rows");
+        let mut shared: SegVec<u64> = SegVec::new(&memory, ROWS);
         shared.try_resize(near.len(), 0)?;
-        self.search(long, direction, near, Shape::default(), |i, value| {
+        self.search(long, direction, near, Has::default(), |i, value| {
             shared[i] += value.edges;
             Ok(ControlFlow::Continue(()))
         })?;
         let rows = usize::try_from(rows).unwrap_or(usize::MAX);
         let mut out = Common {
-            neighbor: column(&memory, rows)?,
-            edges_a: column(&memory, rows)?,
-            edges_b: column(&memory, rows)?,
+            neighbor: column_of(&memory, rows)?,
+            edges_a: column_of(&memory, rows)?,
+            edges_b: column_of(&memory, rows)?,
             truncated: None,
         };
         for (i, &u) in near.iter().enumerate().filter(|&(i, _)| shared[i] > 0) {
@@ -114,47 +108,51 @@ impl<S: Source> Reader<'_, '_, S> {
     /// The pairs with one end in `a` and the other in `b`: one row per pair, as stored
     /// on a directed graph (`source → target`), once with `source ≤ target` on an
     /// undirected one; a kept loop at `v` when `v` is in both sets. By `source`, then
-    /// `target`, at most `limit`.
+    /// `target`, at most `limit`. A node that the graph does not have ([`Asked::UNKNOWN`]) is in
+    /// no pair. `deadline` is asked between nodes.
     ///
     /// # Errors
     ///
-    /// [`QueryError::UnknownNode`], [`QueryError::Invalid`] for a `limit` of 0,
-    /// [`QueryError::Budget`] before any read, [`QueryError::Lists`].
+    /// [`Error::Invalid`] for a node that is not below the number of nodes and a `limit` of 0;
+    /// those of the lists and of the memory.
     pub fn edges_between(
         &mut self,
         a: &[u32],
         b: &[u32],
         limit: u64,
-    ) -> Result<EdgeRows, QueryError> {
+        deadline: &dyn Deadline,
+    ) -> Result<EdgeRows, Error> {
+        let mut out = self.rows();
+        self.edges_between_into([a, b], limit, deadline, &mut out)?;
+        Ok(out)
+    }
+
+    /// [`edges_between`](Self::edges_between) into `out`, whose rows it replaces.
+    pub(crate) fn edges_between_into(
+        &mut self,
+        [a, b]: [&[u32]; 2],
+        limit: u64,
+        deadline: &dyn Deadline,
+        out: &mut EdgeRows,
+    ) -> Result<(), Error> {
         let k = rows_of(limit)?;
         let g = self.graph;
-        for &v in a.iter().chain(b) {
-            g.node(v)?;
-        }
-        // The two sets, and the nodes of either.
-        let given = widen(a.len() + b.len());
-        let sets = 8 * given;
-        let (mut rows, mut longest) = (0_u64, 0);
-        for &v in a.iter().chain(b) {
-            let d = g.degree(v, Direction::Out);
-            rows = rows.saturating_add(u64::from(d).min(given));
-            longest = longest.max(d);
-        }
-        let rows = rows.min(limit);
-        let shape = g.shape();
-        self.admit(
-            sets + rows * shape.row_bytes(),
-            Direction::Out,
-            u64::from(longest),
-            u64::MAX,
-        )?;
         let memory = self.memory.clone();
         let either = sorted(&memory, a, b)?;
         let (a, b) = (sorted(&memory, a, &[])?, sorted(&memory, b, &[])?);
         let (a, b, either) = (one_segment(&a)?, one_segment(&b)?, one_segment(&either)?);
+        let mut rows = 0_u64;
+        for &v in either {
+            let degree = u64::from(g.degree(g.node(v)?, Direction::Out));
+            rows = rows.saturating_add(degree.min(widen(either.len())));
+        }
+        out.begin(rows.min(limit))?;
         let has = |set: &[u32], v: u32| set.binary_search(&v).is_ok();
-        let mut out = EdgeRows::new(&memory, shape, usize::try_from(rows).unwrap_or(0))?;
+        let (mut found, mut cut) = (0, false);
         for &u in either {
+            if cut || deadline.passed() {
+                break;
+            }
             let others = match (has(a, u), has(b, u)) {
                 (true, true) => either,
                 (true, false) => b,
@@ -166,25 +164,25 @@ impl<S: Source> Reader<'_, '_, S> {
                 false => others.partition_point(|&t| t < u),
             };
             let others = &others[from..];
-            self.search(u, Direction::Out, others, shape, |i, value| {
-                if out.len() == k {
-                    out.truncated = cut_at(limit, k);
+            self.search(u, Direction::Out, others, g.has(), |i, value| {
+                if found == k {
+                    cut = true;
                     return Ok(ControlFlow::Break(()));
                 }
+                found += 1;
                 out.push(u, others[i], value)?;
                 Ok(ControlFlow::Continue(()))
             })?;
-            if out.truncated.is_some() {
-                break;
-            }
         }
-        Ok(out)
+        out.finish()?;
+        out.truncated = cut_at(limit, k).filter(|_| cut);
+        Ok(())
     }
 }
 
-/// The nodes of `one` and of `other`, sorted, each once.
-fn sorted(memory: &Memory, one: &[u32], other: &[u32]) -> Result<SegVec<u32>, QueryError> {
-    let mut set = SegVec::new(memory, "point query sets");
+/// The nodes of `one` and of `other` that the graph can have, sorted, each once.
+fn sorted(memory: &Memory, one: &[u32], other: &[u32]) -> Result<SegVec<u32>, Error> {
+    let mut set = SegVec::new(memory, "query sets");
     set.try_reserve(one.len() + other.len())?;
     set.try_extend_from_slice(one)?;
     set.try_extend_from_slice(other)?;
@@ -192,11 +190,145 @@ fn sorted(memory: &Memory, one: &[u32], other: &[u32]) -> Result<SegVec<u32>, Qu
     s.sort_unstable();
     let mut len = 0;
     for i in 0..s.len() {
-        if i == 0 || s[i] != s[len - 1] {
+        if s[i] != Asked::UNKNOWN && (len == 0 || s[i] != s[len - 1]) {
             s[len] = s[i];
             len += 1;
         }
     }
     set.truncate(len);
     Ok(set)
+}
+
+/// An empty column with room for `rows` rows.
+fn column_of<T: Copy>(memory: &Memory, rows: usize) -> Result<SegVec<T>, Error> {
+    let mut column = SegVec::new(memory, ROWS);
+    column.try_reserve(rows)?;
+    Ok(column)
+}
+
+static TWO_NODES: [Param; 3] = [
+    Param::node("a", "a node"),
+    Param::node("b", "the other node"),
+    LIMIT,
+];
+const ONE: Arg<kind::Node> = Arg::new(&TWO_NODES, "a");
+const OTHER: Arg<kind::Node> = Arg::new(&TWO_NODES, "b");
+const COMMON_MOST: Arg<kind::Int> = Arg::new(&TWO_NODES, "limit");
+
+static COMMON_COLUMNS: [ColumnSpec; 3] = [
+    ColumnSpec::new(
+        "neighbor",
+        ResultColumnType::Node,
+        "a neighbour of both nodes",
+    ),
+    ColumnSpec::new(
+        "edges_a",
+        ResultColumnType::U64,
+        "the edges between it and the first, in either direction",
+    ),
+    ColumnSpec::new(
+        "edges_b",
+        ResultColumnType::U64,
+        "the edges between it and the second, in either direction",
+    ),
+];
+
+pub(crate) static COMMON_NEIGHBORS: Entry = Entry::query(
+    "common_neighbors",
+    "The neighbours that two nodes share, in either direction",
+    Returns::Fixed(entries::rows(&COMMON_COLUMNS, First::Order("neighbor"))),
+    common_work,
+    common_run,
+)
+.params(&TWO_NODES)
+.needs(|_, directed| {
+    let counted = (Needs::OUT.of_nodes()).with(Representation::EdgeCounts, Usage::Reads);
+    Ok(if directed {
+        counted.with(Representation::InLists, Usage::Needs)
+    } else {
+        counted
+    })
+});
+
+fn common_work(args: &Args, counts: &Counts) -> Work {
+    // The shorter of the lists has half of their entries at the most.
+    let few = counts.entries / 2;
+    let rows = few.min(args.get(COMMON_MOST).unsigned_abs());
+    // A neighbour, its edges with the one node and with the other; a row has the same.
+    let bytes = (few.saturating_add(rows)).saturating_mul(4 + 8 + 8);
+    let holders = vec![Holder::upper("rows", Bytes::fixed(bytes))];
+    entries::work("look up the shorter list in the longer", holders)
+}
+
+fn common_run(args: &Args, input: &QueryInput<'_>, memory: &Memory) -> Result<Output, Error> {
+    let graph = QueryGraph::of(input)?;
+    let limit = args.get(COMMON_MOST).unsigned_abs();
+    let common = (graph.reader(memory)?).common_neighbors(args.get(ONE), args.get(OTHER), limit)?;
+    Ok(Output {
+        truncated: common.truncated,
+        ..Output::columns(vec![
+            ("neighbor", Column::Node(common.neighbor.into())),
+            ("edges_a", Column::U64(common.edges_a.into())),
+            ("edges_b", Column::U64(common.edges_b.into())),
+        ])
+    })
+}
+
+static TWO_SETS: [Param; 3] = [
+    Param::asked("a", "a node, or a set of nodes"),
+    Param::asked("b", "the other node, or the other set"),
+    LIMIT,
+];
+const SET: Arg<kind::Asked> = Arg::new(&TWO_SETS, "a");
+const OTHER_SET: Arg<kind::Asked> = Arg::new(&TWO_SETS, "b");
+const BETWEEN_MOST: Arg<kind::Int> = Arg::new(&TWO_SETS, "limit");
+
+const FROM: ColumnSpec = ColumnSpec::new("source", ResultColumnType::Node, "the pair's first node");
+const TO: ColumnSpec = ColumnSpec::new("target", ResultColumnType::Node, "its second node");
+static BETWEEN: [ColumnSpec; 5] = entries::with_edges([FROM, TO], false);
+static BETWEEN_WEIGHTED: [ColumnSpec; 6] = entries::with_weight([FROM, TO], false);
+
+pub(crate) static EDGES_BETWEEN: Entry = Entry::query(
+    "edges_between",
+    "The edges that join two nodes, or two sets of nodes",
+    Returns::Of(between_result),
+    between_work,
+    between_run,
+)
+.params(&TWO_SETS)
+.needs(|_, _| Ok(entries::needs(Direction::Out, false)));
+
+fn between_result(_: &Args, shape: Shape) -> Schema {
+    let all: &'static [ColumnSpec] = if shape.weight {
+        &BETWEEN_WEIGHTED
+    } else {
+        &BETWEEN
+    };
+    entries::pairs(entries::columns(all, shape), shape)
+}
+
+fn between_work(args: &Args, counts: &Counts) -> Work {
+    let given = [SET, OTHER_SET].map(|set| widen(args.get(set).nodes().len()));
+    let given = given[0] + given[1];
+    let rows = (counts.entries.min(given.saturating_mul(given)))
+        .min(args.get(BETWEEN_MOST).unsigned_abs());
+    let holders = vec![
+        EdgeRows::holder(rows, args.shown()),
+        // The two sets, and the nodes of either.
+        Holder::upper("sets of nodes", Bytes::fixed(8 * given)),
+    ];
+    entries::work("search the lists of the nodes", holders)
+}
+
+fn between_run(args: &Args, input: &QueryInput<'_>, memory: &Memory) -> Result<Output, Error> {
+    let graph = QueryGraph::of(input)?;
+    let mut reader = graph.reader(memory)?;
+    let mut rows = match args.shown() {
+        Some(shown) => reader.rows().showing(shown)?,
+        None => reader.rows(),
+    };
+    let (a, b) = (args.get(SET), args.get(OTHER_SET));
+    let limit = args.get(BETWEEN_MOST).unsigned_abs();
+    reader.edges_between_into([a.nodes(), b.nodes()], limit, input.deadline, &mut rows)?;
+    rows.output(Some("source"), "target")
 }

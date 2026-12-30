@@ -333,8 +333,8 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
     graphs(&dir);
     let mut seen = BTreeSet::new();
     for (words, variable) in commands_of(&dir) {
-        // The operations, with their plans, and the ingests have tables of their own.
-        if ["run", "explain", "ingest"].contains(&words[0].as_str()) {
+        // The operations and the queries, with their plans, and the ingests have tables of their own.
+        if ["run", "explain", "query", "ingest"].contains(&words[0].as_str()) {
             continue;
         }
         let outputs = match words.iter().any(|word| word == "--out") {
@@ -392,12 +392,15 @@ fn every_operation(name: &str, graph: &str, node: &str) {
         let sets = sets.filter_map(|p| Some(vec![p["option"].as_str()?, &nodes]));
         let flags = flags.filter_map(|f| Some(vec![f[1]["option"].as_str()?]));
         for options in std::iter::once(Vec::new()).chain(flags).chain(sets) {
-            let mut args = vec!["run", op["name"].as_str().unwrap(), "g.eg"];
-            args.extend(
-                params()
-                    .filter(|p| p.get("argument").is_some())
-                    .map(|_| node),
-            );
+            let mut args: Vec<_> = op["command"].as_str().unwrap().split(' ').collect();
+            args.push("g.eg");
+            // A file of nodes stands in the place of a node.
+            let from_file = options.first() == Some(&"--nodes-from");
+            let nodes = params().filter(|p| p.get("argument").is_some());
+            args.extend(nodes.skip(usize::from(from_file)).map(|_| node));
+            let needed = params().filter(|p| p["required"] == true && p["argument"].is_null());
+            let needed: Vec<_> = needed.map(|p| p["option"].as_str().unwrap()).collect();
+            args.extend(needed.iter().flat_map(|option| [*option, "2"]));
             args.extend(&options);
             let what = format!("{}{}", args[1], options.first().unwrap_or(&""));
             let of = |more: &[&str]| {

@@ -7,6 +7,7 @@
 
 pub mod schema;
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -24,6 +25,19 @@ pub fn run(dir: &Path, args: &[&str]) -> Output {
 /// The same, with the variables `env` set.
 pub fn run_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     command(dir, args, env).output().unwrap()
+}
+
+/// [`run`] of a call that reads `input` from its standard input.
+pub fn run_reading(dir: &Path, args: &[&str], input: &[u8]) -> Output {
+    let mut child = (command(dir, args, &[]).stdin(Stdio::piped()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input).unwrap();
+    drop(stdin);
+    child.wait_with_output().unwrap()
 }
 
 /// [`run`] of a call that says little and could wait for ever: one that has not ended after

@@ -83,10 +83,15 @@ def net(plan: dict) -> dict:
     return plan
 
 
+def of_the_whole_graph(usage: dict) -> list[dict]:
+    """The operations that `run` takes; the others are questions about nodes."""
+    return [op for op in usage["operations"] if not op["query"]]
+
+
 def calls(usage: dict):
     """Each call of each operation, and for one that takes a weight each way to give it: its
     name, the words of the command after the graph, and the keywords of the Python method."""
-    for op in usage["operations"]:
+    for op in of_the_whole_graph(usage):
         flags = [(None, None)] + [(flag, form["option"]) for flag, form in op["flags"]]
         for flag, option in flags:
             words, keywords = [], {}
@@ -195,7 +200,49 @@ def test_every_operation_gives_the_same_plan_and_bits_on_both_surfaces(tmp_path,
     plans = both_surfaces(tmp_path, edges, directed, BUDGET)
     usage = json.loads(command(tmp_path, "--json-usage").stdout)
     admitted = [p for p in plans if p["refusal"] is None]
-    assert len(admitted) >= len(usage["operations"]), admitted
+    assert len(admitted) >= len(of_the_whole_graph(usage)), admitted
+
+
+# A question, as each surface takes it: the words of the command after the graph, and the call.
+QUESTIONS = [
+    ("neighbors", ["a"], lambda g: g.neighbors("a")),
+    ("neighbors", ["a", "nobody", "c", "--direction", "both"], lambda g: g.neighbors(["a", "nobody", "c"], direction="both")),
+    ("neighbors", ["--nodes-from", "nodes.txt", "--limit", "1"], lambda g: g.neighbors(["c", "a"], limit=1)),
+    ("khop", ["a", "--k", "2"], lambda g: g.khop("a", k=2)),
+    ("khop", ["a", "--k", "2", "--limit", "2"], lambda g: g.khop("a", k=2, limit=2)),
+    ("has-edge", ["a", "b"], lambda g: g.has_edge("a", "b")),
+    ("common-neighbors", ["a", "b"], lambda g: g.common_neighbors("a", "b")),
+    ("edges-between", ["a", "b"], lambda g: g.edges_between("a", "b")),
+    ("edges-between", ["a", "--nodes-from", "nodes.txt"], lambda g: g.edges_between("a", ["c", "a"])),
+]
+
+
+@pytest.mark.parametrize("edges", [EDGES, REPEATED, WEIGHTED], ids=["pairs", "repeated", "weighted"])
+@pytest.mark.parametrize("directed", [False, True], ids=["undirected", "directed"])
+@pytest.mark.filterwarnings("ignore::everygraph.TruncatedWarning")
+def test_a_question_has_the_same_answer_on_both_surfaces(tmp_path, directed, edges):
+    given = "g.csv" if edges is WEIGHTED else "g.txt"
+    (tmp_path / given).write_text(edges)
+    (tmp_path / "nodes.txt").write_text("c\na\n")
+    built = command(tmp_path, "ingest", given, "--directed" if directed else "--undirected",
+                    *(["--weight", "w"] if edges is WEIGHTED else []))
+    assert built.returncode == 0, built.stderr.decode()
+    g = eg.open(tmp_path / "g.eg")
+    for i, (name, words, ask) in enumerate(QUESTIONS):
+        ran = command(tmp_path, "query", name, "g.eg", *words, "--json")
+        assert ran.returncode == 0, (name, ran.stderr.decode())
+        document, by_python = json.loads(ran.stdout), ask(g)
+        if isinstance(by_python, bool):
+            assert document["rows"] == [[by_python]], (name, words)
+            continue
+        assert document["truncated"] == by_python.meta["truncated"], (name, words)
+        assert document["meta"].get("unknown") == by_python.meta.get("unknown"), (name, words)
+        for ending in ("csv", "arrow", "parquet"):
+            out = tmp_path / f"{i}.{ending}"
+            ran = command(tmp_path, "query", name, "g.eg", *words, "--out", out.name)
+            assert ran.returncode == 0, (name, ran.stderr.decode())
+            path = by_python.write(tmp_path / f"py.{ending}", overwrite=True)
+            assert path.read_bytes() == out.read_bytes(), (name, words, ending)
 
 
 @pytest.mark.parametrize("directed", [False, True], ids=["undirected", "directed"])

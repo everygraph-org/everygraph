@@ -168,8 +168,8 @@ pub use refusal::{
     Way, WayNote,
 };
 pub use request::{
-    Force, GraphFacts, Held, IndexFacts, Keep, Machine, Origin, Request, RunCounts, Stored, Tier,
-    raise_to_given,
+    AskedLists, Force, GraphFacts, Held, IndexFacts, Keep, Machine, Origin, Request, RunCounts,
+    Stored, Tier, raise_to_given,
 };
 pub use stage::{Estimate, Phase, PlanHolder, Stage};
 use stage::{OPENING, RESULT, total};
@@ -249,7 +249,7 @@ pub fn plan(
 ) -> Result<Plan, Box<Refusal>> {
     let memory = machine.memory;
     let threads_from = request.threads.map_or(Origin::Default, |(_, from)| from);
-    let first = first_threads(graph, machine, request);
+    let first = first_threads(call, graph, machine, request);
     let budget = match request.memory {
         Some((bytes, _)) => {
             if let Some(m) = memory.filter(|m| bytes > m.total()) {
@@ -409,17 +409,36 @@ fn cannot_run(call: &Call, graph: &GraphFacts, plan: &Plan) -> Option<CannotRun>
         Some(CannotRun::NoRegime)
     } else if builds_in && !represent::transposable(graph) {
         Some(CannotRun::NoTranspose)
-    } else if builds_in && weighs != Weighs::One {
+    } else if builds_in && (weighs != Weighs::One || reads_pairs(needs, graph)) {
         Some(CannotRun::NoBuiltWeights)
     } else {
         None
     }
 }
 
+/// Whether a reader of these `needs` reads of `graph` what the file has for the entries of its
+/// lists alone: more than one edge of some pair, a weight or a time.
+fn reads_pairs(needs: &Needs, graph: &GraphFacts) -> bool {
+    let shape = graph.shape();
+    (needs.counts_edges() && shape.repeats) || (needs.reads_pairs() && (shape.weight || shape.time))
+}
+
 /// The threads `call` takes when its plan fits: those forced, else as many as the graph
-/// gives work to, up to the cap the request or the machine sets.
-fn first_threads(graph: &GraphFacts, machine: &Machine, request: &Request) -> NonZeroUsize {
-    let cap = request.threads.map_or(machine.cores, |(cap, _)| cap);
+/// gives work to, up to the cap the request or the machine sets. A query runs on one, unless
+/// it builds the in-lists first.
+fn first_threads(
+    call: &Call,
+    graph: &GraphFacts,
+    machine: &Machine,
+    request: &Request,
+) -> NonZeroUsize {
+    let needs = call.needs(graph.directed);
+    let builds = !graph.has_in() && graph.directed && needs.is_ok_and(|n| n.requires_in());
+    let cap = match request.threads {
+        _ if call.entry().is_query() && !builds => NonZeroUsize::MIN,
+        Some((cap, _)) => cap,
+        None => machine.cores,
+    };
     request
         .force
         .threads

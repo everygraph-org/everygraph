@@ -41,7 +41,7 @@ class Table:
         self._meta = types.MappingProxyType(dict(meta))
         self._order = order
         self._of = of
-        # A line under the footer: that no file keeps the result.
+        # A line under the footer: that no file keeps the result, or how it was cut short.
         self._last = last
 
     @property
@@ -80,7 +80,8 @@ class Table:
         """The first `n` rows, with a `rank` column from 1. Without `by`, they are the
         rows that the operation is about: the nodes with the highest score or the most
         triangles, the nodes nearest to the source of a search, and of components and
-        communities a row for each group, the largest first, as `sizes()` gives them.
+        communities a row for each group, the largest first, as `sizes()` gives them. Rows whose
+        order says it all, as the nearest first of `khop`, stay in it and have no rank.
         `by` takes any numeric column, the largest value first. Ties keep the table's
         order; rows whose value is null are left out, and those of every type of node are
         together::
@@ -95,6 +96,8 @@ class Table:
             end, by = self._native.first
         if end == "groups":
             return self.sizes().top(n)
+        if end == "order":
+            return self.head(n)
         rows, lowest = _count(n, "n"), end == "lowest"
         with self._calling("top"):
             native = self._native.top(rows, by, lowest)
@@ -119,9 +122,10 @@ class Table:
         """
         if not isinstance(overwrite, bool):
             raise TypeError("overwrite must be True or False")
-        file = pathlib.Path(path)
+        file, cut = pathlib.Path(path), self._meta["truncated"]
         with self._calling("write"):
-            self._native.write(str(file), overwrite, f"table.write(path={str(file)!r})")
+            self._native.write(str(file), overwrite, f"table.write(path={str(file)!r})", self._meta["operation"],
+                               None if cut is None else json.dumps(cut))
         return file
 
     def _calling(self, method: str) -> contextlib.AbstractContextManager[None]:

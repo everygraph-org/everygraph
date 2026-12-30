@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `everygraph query`: the questions about nodes, their golden transcripts, the nodes that come
+//! from a file or a pipe, and what an answer that is cut short says.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use super::commands::golden;
+use super::support::{dir, document, in_terminal, run, run_reading, schema, stderr, stdout};
+
+/// The payments between five people, with an amount and a day: directed, 10 edges.
+const PAYMENTS: &str = "from,to,amount,day
+anna,bruno,50,2024-03-01
+anna,bruno,30,2024-03-04
+anna,bruno,40,2024-03-09
+anna,carla,40,2024-03-02
+anna,dora,10,2024-03-05
+anna,dora,5,2024-03-07
+carla,anna,10,2024-03-06
+bruno,carla,60,2024-03-03
+dora,carla,5,2024-03-08
+elio,dora,25,2024-03-10
+";
+
+/// A directory with `pay.eg`, the graph of [`PAYMENTS`]; `ratings.eg`, of two types of node; and
+/// files of nodes.
+fn graphs(name: &str) -> PathBuf {
+    let dir = dir("queries", name);
+    std::fs::write(dir.join("pay.csv"), PAYMENTS).unwrap();
+    std::fs::write(dir.join("ratings.csv"), "user,film\n1,1\n1,2\n3,1\n3,1\n").unwrap();
+    std::fs::write(dir.join("north.txt"), "anna\nelio\n").unwrap();
+    std::fs::write(dir.join("south.txt"), "carla\ndora\n").unwrap();
+    for read in [
+        ["pay.csv", "--weight=amount", "--time=day"],
+        ["ratings.csv", "--node-types=user,film", "--directed"],
+    ] {
+        let read = [&["ingest"][..], &read].concat();
+        let out = run(&dir, &read);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    }
+    dir
+}
+
+/// The rows that a call of `query` pipes, its header first, with the cells of each.
+fn piped(dir: &Path, args: &[&str]) -> Vec<Vec<String>> {
+    let out = run(dir, &[&["query"][..], args].concat());
+    assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+    let cells = |line: &str| line.split('\t').map(str::to_owned).collect();
+    stdout(&out).lines().map(cells).collect()
+}
+
+/// The document of a call of `query`, of its schema.
+fn answered(dir: &Path, args: &[&str]) -> Value {
+    let out = run(dir, &[&["query"][..], args, &["--json"]].concat());
+    assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+    let doc = document(&out);
+    schema::check("result", &doc).unwrap_or_else(|e| panic!("{e}: {doc}"));
+    doc
+}
+
+#[test]
+fn golden_queries() {
+    let dir = graphs("golden");
+    let asked: &[&[&str]] = &[
+        &["neighbors", "pay.eg", "anna"],
+        &["neighbors", "pay.eg", "anna", "--direction", "both"],
+        &["neighbors", "pay.eg", "elio", "--direction", "in"],
+        &["neighbors", "pay.eg", "zoe", "dora"],
+        &["neighbors", "pay.eg", "zoe"],
+        &["neighbors", "pay.eg", "--nodes-from", "south.txt"],
+        &["neighbors", "pay.eg", "anna", "--limit", "2"],
+        &["neighbors", "pay.eg", "anna", "--by", "last", "--top", "2"],
+        &["khop", "pay.eg", "anna", "--k", "2"],
+        &["khop", "pay.eg", "anna", "--k", "2", "--limit", "3"],
+        &["khop", "pay.eg", "anna"],
+        &["has-edge", "pay.eg", "anna", "bruno"],
+        &["has-edge", "pay.eg", "bruno", "anna"],
+        &["has_edge", "pay.eg", "bruno", "anna"],
+        &["common-neighbors", "pay.eg", "anna", "bruno"],
+        &["edges-between", "pay.eg", "anna", "carla"],
+        &[
+            "edges-between",
+            "pay.eg",
+            "--nodes-from",
+            "north.txt",
+            "--nodes-from",
+            "south.txt",
+        ],
+        &["edges-between", "pay.eg", "anna"],
+        &["neighbors", "ratings.eg", "film:1"],
+        &["edges-between", "ratings.eg", "user:1", "film:2"],
+        &["has-edge", "ratings.eg", "1", "2"],
+    ];
+    let intro = "# Golden transcripts of `everygraph query`\n\nWritten by `tests/all/queries.rs` \
+                 (`EVERYGRAPH_BLESS=1` writes them again); checked by\n\
+                 `docs/tools/check_transcripts.py`.\n";
+    let mut md = format!("{intro}Piped: standard output, then standard error.\n");
+    for args in asked {
+        let args = [&["query"][..], args].concat();
+        let out = run(&dir, &args);
+        let said = format!("{}{}", stdout(&out), stderr(&out));
+        let status = out.status.code().unwrap();
+        let line = args.join(" ");
+        md.push_str(&format!(
+            "\n```console\n$ everygraph {line}\n{said}$ echo $?\n{status}\n```\n"
+        ));
+    }
+    golden("query-piped.md", &md);
+
+    let env = [("LANG", "C.UTF-8"), ("TERM", "dumb")];
+    let mut md = format!("{intro}On a terminal under `TERM=dumb`: no colour.\n");
+    for args in asked {
+        let args = [&["query"][..], args].concat();
+        let Some(shown) = in_terminal(&dir, &args, &env) else {
+            eprintln!("no `script` here: the terminal transcripts were not checked");
+            return;
+        };
+        let shown = shown.replace('\r', "");
+        let line = args.join(" ");
+        md.push_str(&format!("\n```console\n$ everygraph {line}\n{shown}```\n"));
+    }
+    golden("query-terminal.md", &md);
+}
+
+/// A node of a file is asked as the one that is typed, and what `run` or `query` pipes names the
+/// nodes of the next question.
+#[test]
+fn the_nodes_of_a_question_come_from_a_file_or_a_pipe() {
+    let dir = graphs("nodes-from");
+    let typed = piped(&dir, &["neighbors", "pay.eg", "carla", "dora"]);
+    assert_eq!(typed.len(), 3, "{typed:?}");
+    let from = |file: &str| piped(&dir, &["neighbors", "pay.eg", "--nodes-from", file]);
+    assert_eq!(from("south.txt"), typed);
+    std::fs::write(dir.join("table.csv"), "x,node\n1,carla\n2,dora\n").unwrap();
+    assert_eq!(from("table.csv"), typed);
+    // A node typed for one set, and a file for the other.
+    let between = |a: &[&str]| piped(&dir, &[&["edges-between", "pay.eg"][..], a].concat());
+    assert_eq!(
+        between(&["anna", "--nodes-from", "south.txt"]),
+        between(&["--nodes-from", "south.txt", "anna"])
+    );
+    // One node of a file is a set: the column `node` does not depend on what the file has.
+    std::fs::write(dir.join("one.txt"), "carla\n").unwrap();
+    assert_eq!(from("one.txt")[0][0], "node");
+    let near = run(&dir, &["query", "khop", "pay.eg", "carla", "--k", "1"]);
+    let ask = ["query", "neighbors", "pay.eg", "--nodes-from", "-"];
+    let out = run_reading(&dir, &ask, stdout(&near).as_bytes());
+    let asked = run(&dir, &["query", "neighbors", "pay.eg", "carla", "anna"]);
+    assert_eq!(stdout(&out), stdout(&asked), "{}", stderr(&out));
+    // The nodes of one typed set and of a file do not go together, and a question needs one.
+    for wrong in [
+        &["neighbors", "pay.eg", "anna", "--nodes-from", "one.txt"][..],
+        &["neighbors", "pay.eg"],
+        &[
+            "edges-between",
+            "pay.eg",
+            "anna",
+            "dora",
+            "--nodes-from",
+            "one.txt",
+        ],
+        &["khop", "pay.eg", "--k", "1", "--nodes-from", "one.txt"],
+    ] {
+        let out = run(&dir, &[&["query"][..], wrong].concat());
+        assert_eq!(out.status.code(), Some(2), "{wrong:?}: {}", stderr(&out));
+    }
+}
+
+/// What is ranked on a terminal is the highest of all the neighbours of a hub; a limit that is
+/// given comes first; and what is written whole has the first ones of the graph.
+#[test]
+fn a_hub_shows_its_highest_rows_whatever_the_default_limit() {
+    let dir = dir("queries", "hub");
+    let most = 100_000;
+    let mut rows = "from,to,amount\n".to_owned();
+    for i in 1..=most + 1 {
+        rows.push_str(&format!("0,{i},{i}\n"));
+    }
+    std::fs::write(dir.join("hub.csv"), rows).unwrap();
+    let read = ["ingest", "hub.csv", "--weight", "amount", "--directed"];
+    assert_eq!(run(&dir, &read).status.code(), Some(0));
+    let top = answered(&dir, &["neighbors", "hub.eg", "0", "--top", "1"]);
+    assert_eq!(top["rows"], json!([[most + 1, 1, f64::from(most + 1), 1]]));
+    assert_eq!(
+        (&top["rows_total"], &top["truncated"]),
+        (&json!(most + 1), &Value::Null)
+    );
+    // A limit stops before the ranking, and the document says so.
+    let args = ["neighbors", "hub.eg", "0", "--top", "1", "--limit", "10"];
+    let limited = answered(&dir, &args);
+    assert_eq!(limited["rows"][0][0], 10);
+    let cut = json!({"by": "limit", "limit": 10, "rows": 10, "where": null, "total": most + 1});
+    assert_eq!(limited["truncated"], cut);
+    // A pipe has as many rows as the default limit, the first of the graph or the highest.
+    for (by, first, says) in [
+        (&[][..], 1, "the first in the order of the graph"),
+        (&["--by", "amount"], most + 1, "the highest by amount"),
+    ] {
+        let args = [&["query", "neighbors", "hub.eg", "0"][..], by].concat();
+        let out = run(&dir, &args);
+        let text = stdout(&out);
+        assert_eq!(text.lines().count(), 1 + most as usize);
+        let row = text.lines().nth(1).unwrap();
+        assert!(row.starts_with(&format!("{first}\t")), "{row}");
+        let said = stderr(&out)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            said.contains("cut short: neighbors stopped at its limit of 100,000 rows"),
+            "{said}"
+        );
+        assert!(
+            said.contains(says) && said.contains("--limit 100001"),
+            "{said}"
+        );
+    }
+}
+
+/// A question keeps nothing in the file, and takes none of the options of a whole-graph call.
+#[test]
+fn a_question_leaves_the_file_as_it_is() {
+    let dir = graphs("no-trace");
+    let before = std::fs::read(dir.join("pay.eg")).unwrap();
+    for args in [
+        &["neighbors", "pay.eg", "anna"][..],
+        &["khop", "pay.eg", "anna", "--k", "2", "--out", "near.csv"],
+    ] {
+        let doc = answered(&dir, args);
+        assert_eq!(
+            (&doc["stored_in"], &doc["cached"]),
+            (&Value::Null, &json!(false))
+        );
+    }
+    assert_eq!(std::fs::read(dir.join("pay.eg")).unwrap(), before);
+    let near = std::fs::read_to_string(dir.join("near.csv")).unwrap();
+    assert_eq!(near, "node,distance\nanna,0\nbruno,1\ncarla,1\ndora,1\n");
+    for option in [
+        "--dry-run",
+        "--threads=2",
+        "--no-keep",
+        "--recompute",
+        "--progress=plain",
+    ] {
+        let out = run(&dir, &["query", "neighbors", "pay.eg", "anna", option]);
+        assert_eq!(out.status.code(), Some(2), "{option}: {}", stderr(&out));
+    }
+    let out = run(&dir, &["explain", "khop", "pay.eg", "anna"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    // The command of a question that `run` is asked by mistake.
+    let out = run(&dir, &["run", "khop", "pay.eg", "anna"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("everygraph query khop"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// A budget with no room for the answer refuses it before any work.
+#[test]
+fn a_question_is_admitted_by_its_plan() {
+    let dir = graphs("budget");
+    let out = run(
+        &dir,
+        &[
+            "query", "khop", "pay.eg", "anna", "--k", "2", "--memory", "1MB", "--json",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    assert_eq!(document(&out)["error"], "InsufficientBudget");
+}

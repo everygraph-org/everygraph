@@ -180,7 +180,7 @@ What the design does not reach yet. Each has the issue that changes it.
   they build reads the file tens to hundreds of times (#60).
 - **BFS, shortest paths and k-core from the disk** read more than the part that they need (#448).
 - **The ingest is the slowest part** next to the best loaders (#439).
-- **Questions on nodes and on parts of a graph** are written and not reachable yet (#840, #1037).
+- **Questions on parts of a graph** are written and not reachable yet (#1037).
 - **More than 2^32 nodes, and graphs of 10^11 edges,** do not fit the ids and the disk that a build
   takes today (#114, #500).
 - **A graph does not change:** new data means a new build (#111).

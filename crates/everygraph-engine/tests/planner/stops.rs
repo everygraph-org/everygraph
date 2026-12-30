@@ -173,6 +173,7 @@ fn run_stopping(
         });
     };
     let follow = Follow {
+        stop: None,
         begin: &begin,
         counted: &|_, _| {},
         clock: None,

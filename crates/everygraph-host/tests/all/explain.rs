@@ -93,6 +93,8 @@ pub(crate) fn file(
 ) -> GraphFacts {
     let n = u64::from(nodes);
     GraphFacts {
+        asked: None,
+        times: false,
         path: Some(format!("graphs/{name}")),
         bytes: data + 13 * n,
         nodes,
@@ -1186,6 +1188,8 @@ fn the_why_lines_say_what_holds_the_edges_and_why_the_budget() {
 #[test]
 fn the_text_of_a_plan_and_of_a_refusal_whole() {
     let graph = GraphFacts {
+        asked: None,
+        times: false,
         path: Some("graphs/test.eg".into()),
         bytes: 20,
         nodes: 7,
@@ -1286,6 +1290,8 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
     let (nodes, entries) = (1_u64 << 20, 1_u64 << 24);
     let data_bytes = 2 * entries + nodes;
     let g = GraphFacts {
+        asked: None,
+        times: false,
         path: Some("graphs/counts.eg".into()),
         bytes: 2 * data_bytes + nodes,
         nodes: 1 << 20,

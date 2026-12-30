@@ -3,8 +3,11 @@
 //! The `.events` section round-trips, and is refused when damaged
 //! (`docs/spec/eg-adjacency.md` § 3.1, § 5).
 
+use std::sync::Arc;
+
 use everygraph_format::adjacency::{
-    AdjacencyEvents, AdjacencyIndex, EncodeError, FormatError, encode_events, events_section_bytes,
+    AdjacencyEvents, AdjacencyIndex, EncodeError, EventPlaces, FormatError, encode_events,
+    events_section_bytes,
 };
 use proptest::prelude::*;
 
@@ -35,6 +38,18 @@ proptest! {
             prop_assert_eq!(parsed.event_range(e as u64).unwrap(), start..start + m);
             start += m;
         }
+        // The same offsets where they lie, from any entry on.
+        let from = extra.index(multiplicities.len());
+        let mut whole = vec![0; multiplicities.len() - from + 1];
+        parsed.offsets(from as u64, &mut whole).unwrap();
+        let before: u64 = multiplicities[..from].iter().sum();
+        prop_assert_eq!(whole[0], before);
+        let counts: Vec<u64> = whole.windows(2).map(|w| w[1] - w[0]).collect();
+        prop_assert_eq!(&counts, &multiplicities[from..]);
+        let places = Arc::new(EventPlaces::of(&parsed).unwrap());
+        let mut lie = vec![0; whole.len()];
+        parsed.with_places(places).offsets(from as u64, &mut lie).unwrap();
+        prop_assert_eq!(lie, whole);
     }
 }
 
@@ -172,6 +187,19 @@ fn a_damaged_sequence_is_refused_at_first_use() {
             let mut damaged = section.clone();
             damaged[bit / 8] ^= 1 << (bit % 8);
             let parsed = AdjacencyEvents::parse(&damaged, &index).unwrap();
+            // A reader of a few entries sees what it reads alone, and gives no offsets that
+            // are not of three entries.
+            let mut offsets = [0; 4];
+            let few = EventPlaces::of(&parsed).and_then(|places| {
+                let few = AdjacencyEvents::parse(&damaged, &index).unwrap();
+                few.with_places(Arc::new(places)).offsets(0, &mut offsets)
+            });
+            if few.is_ok() {
+                assert!(offsets.is_sorted_by(|a, b| a < b), "bit {bit}");
+                assert_eq!((offsets[0], offsets[3]), (0, events), "bit {bit}");
+            } else {
+                assert!(parsed.check().is_err(), "bit {bit}");
+            }
             match parsed.check() {
                 Err(_) => {
                     refused += 1;

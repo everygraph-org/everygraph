@@ -1,44 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The lists a query reads, their per-entry columns, and the per-thread [`Reader`].
+//! The lists a query reads, the values of their pairs, and the per-thread [`Reader`].
 
 use std::fmt;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
-use everygraph_core::{InsufficientBudget, Memory, SegVec, index, usize_of, widen};
-use everygraph_format::adjacency::AdjacencyEvents;
-use everygraph_kernels::edge_map::{Error as ListError, Source};
+use everygraph_core::{Memory, usize_of, widen};
+use everygraph_kernels::edge_map::{Error, Source};
+use everygraph_kernels::operation::{EntryValues, PairValues};
 
+use crate::Direction;
 use crate::seen::Seen;
-use crate::{Direction, QueryError};
 
-/// The per-entry columns of one adjacency (`docs/spec/eg-columns.md` § 6), as slices
-/// indexed by entry or event offset. Every one is optional; what a row reports follows
-/// from what is given:
-///
-/// - `edges` of a pair: the per-pair `edges` column (`duplicates="sum"`), else the
-///   length of its event range in `events` (`duplicates="events"`), else 1;
-/// - the weight: the per-pair sum `weight`;
-/// - `first` and `last`: the per-pair columns of that name, else the smallest and the
-///   largest per-event `time` over the pair's events (one event per entry without
-///   `events`).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Columns<'a> {
-    /// The `.events` section: where each entry's events are.
-    pub events: Option<&'a AdjacencyEvents<'a>>,
-    /// The multiplicity of each pair.
-    pub edges: Option<&'a [u64]>,
-    /// The weight of each pair.
-    pub weight: Option<&'a [f64]>,
-    /// The first time of each pair.
-    pub first: Option<&'a [i64]>,
-    /// The last time of each pair.
-    pub last: Option<&'a [i64]>,
-    /// The time of each event.
-    pub time: Option<&'a [i64]>,
-}
-
-/// What a row reports about the events of one pair.
+/// What a row reports about the edges of one pair.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Value {
     pub edges: u64,
@@ -59,121 +33,113 @@ impl Value {
     }
 }
 
-/// Which columns rows carry.
+/// Which columns rows carry beside the number of edges.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Shape {
+pub(crate) struct Has {
     pub weight: bool,
     pub time: bool,
 }
 
-impl Shape {
-    /// Bytes of a row of `edges_between` or `neighbors`: two nodes, the multiplicity,
-    /// and the columns.
-    pub(crate) fn row_bytes(self) -> u64 {
-        16 + 8 * u64::from(self.weight) + 16 * u64::from(self.time)
+impl Has {
+    fn of(pairs: &PairValues<'_>) -> Self {
+        Self {
+            weight: pairs.weight.is_some(),
+            time: pairs.times.is_some(),
+        }
     }
 }
 
-const NOT_ENTRIES: QueryError =
-    QueryError::Invalid("a per-entry column whose length is not the number of entries");
+/// Values that are read at once, of the entries of a run.
+const VALUES: usize = 128;
 
-impl Columns<'_> {
-    fn check(&self, entries: u64) -> Result<(), QueryError> {
-        let pairs = [
-            self.edges.map(<[u64]>::len),
-            self.weight.map(<[f64]>::len),
-            self.first.map(<[i64]>::len),
-            self.last.map(<[i64]>::len),
-        ];
-        if pairs.into_iter().flatten().any(|l| widen(l) != entries) {
-            return Err(NOT_ENTRIES);
+/// Room for the values of a run.
+type Values = [Value; VALUES];
+
+/// The values of the entries of one list, asked for in rising order. They are read by runs: the
+/// first has `next` entries, and one that follows the last twice as many.
+struct ListValues<'a> {
+    pairs: PairValues<'a>,
+    has: Has,
+    /// The first entry of the list, and its length.
+    first: u64,
+    degree: usize,
+    /// The places in the list of the values read.
+    read: Range<usize>,
+    next: usize,
+    values: &'a mut Values,
+}
+
+impl<'a> ListValues<'a> {
+    fn new<S: Source>(
+        side: &Side<'a, S>,
+        values: &'a mut Values,
+        v: u32,
+        has: Has,
+        next: usize,
+    ) -> Self {
+        Self {
+            pairs: side.pairs,
+            has,
+            first: side.lists.entry_offset(v),
+            degree: usize_of(side.lists.degree(v)),
+            read: 0..0,
+            next,
+            values,
         }
-        if self.first.is_some() != self.last.is_some() {
-            return Err(QueryError::Invalid("`first` and `last` go together"));
+    }
+
+    /// The value of entry `i` of the list.
+    fn at(&mut self, i: usize) -> Result<Value, Error> {
+        if !self.read.contains(&i) {
+            self.read(i)?;
         }
-        let events = match self.events {
-            Some(e) if e.entries() != entries => return Err(NOT_ENTRIES),
-            Some(e) => {
-                e.check().map_err(ListError::Format)?;
-                e.events()
-            }
-            None => entries,
-        };
-        if self.time.is_some_and(|t| widen(t.len()) != events) {
-            return Err(QueryError::Invalid(
-                "a per-event column whose length is not the number of events",
-            ));
+        Ok(self.values[i - self.read.start])
+    }
+
+    /// Reads the values from entry `i` on.
+    fn read(&mut self, i: usize) -> Result<(), Error> {
+        if i == self.read.end && i > 0 {
+            self.next *= 2;
         }
+        let len = self.next.min(VALUES).min(self.degree - i);
+        let first = self.first + widen(i);
+        let values = &mut self.values[..len];
+        column(self.pairs.edges, first, 1, values, |v, x| v.edges = x)?;
+        let weight = self.pairs.weight.filter(|_| self.has.weight);
+        column(weight, first, 0.0, values, |v, x| v.weight = x)?;
+        let times = self.pairs.times.filter(|_| self.has.time);
+        column(times, first, [0; 2], values, |v, [first, last]| {
+            (v.first, v.last) = (first, last);
+        })?;
+        self.read = i..i + len;
         Ok(())
     }
-
-    fn shape(&self) -> Shape {
-        Shape {
-            weight: self.weight.is_some(),
-            time: self.first.is_some() || self.time.is_some(),
-        }
-    }
-
-    /// The value of entry `e`, with the columns of `want`.
-    fn value(&self, e: u64, want: Shape) -> Result<Value, QueryError> {
-        let events = match self.events {
-            Some(ev) => Some(ev.event_range(e).map_err(ListError::Format)?),
-            None => None,
-        };
-        let edges = match (self.edges, &events) {
-            (Some(c), _) => c[index(e)],
-            (None, Some(r)) => r.end - r.start,
-            (None, None) => 1,
-        };
-        let weight = match self.weight {
-            Some(w) if want.weight => w[index(e)],
-            _ => 0.0,
-        };
-        let (first, last) = match (self.first, self.last, self.time) {
-            _ if !want.time => (0, 0),
-            (Some(f), Some(l), _) => (f[index(e)], l[index(e)]),
-            (_, _, Some(t)) => {
-                let r = events.unwrap_or(e..e + 1);
-                let times = &t[index(r.start)..index(r.end)];
-                let first = times.iter().copied().min().unwrap_or(i64::MAX);
-                (first, times.iter().copied().max().unwrap_or(i64::MIN))
-            }
-            _ => (0, 0),
-        };
-        Ok(Value {
-            edges,
-            weight,
-            first,
-            last,
-        })
-    }
 }
 
-/// An empty column of the rows of a query, with room for `rows`.
-pub(crate) fn column<T: Copy>(memory: &Memory, rows: usize) -> Result<SegVec<T>, QueryError> {
-    let mut c = SegVec::new(memory, "point query rows");
-    c.try_reserve(rows)?;
-    Ok(c)
+/// Has `set` take what `from` says of the entries from `first` on to each of `values`, or
+/// `other` where it says nothing.
+fn column<T: Copy>(
+    from: Option<&dyn EntryValues<T>>,
+    first: u64,
+    other: T,
+    values: &mut [Value],
+    set: impl Fn(&mut Value, T),
+) -> Result<(), Error> {
+    let mut read = [other; VALUES];
+    let read = &mut read[..values.len()];
+    if let Some(from) = from {
+        from.read(first, read)?;
+    }
+    for (value, &x) in values.iter_mut().zip(&*read) {
+        set(value, x);
+    }
+    Ok(())
 }
 
 /// One adjacency.
 struct Side<'a, S> {
     lists: &'a S,
-    columns: Columns<'a>,
-    /// The longest list.
-    longest: u32,
-}
-
-impl<'a, S: Source> Side<'a, S> {
-    fn new(lists: &'a S) -> Self {
-        let mut longest = 0;
-        lists.degrees(0..lists.nodes(), |_, d| longest = longest.max(d));
-        Self {
-            lists,
-            columns: Columns::default(),
-            longest,
-        }
-    }
+    pairs: PairValues<'a>,
 }
 
 /// The lists of a graph for point queries: the out-adjacency (the lists of an
@@ -183,7 +149,6 @@ pub struct QueryGraph<'a, S: Source> {
     out: Side<'a, S>,
     inn: Option<Side<'a, S>>,
     directed: bool,
-    shape: Shape,
 }
 
 impl<S: Source> fmt::Debug for QueryGraph<'_, S> {
@@ -197,59 +162,35 @@ impl<S: Source> fmt::Debug for QueryGraph<'_, S> {
 }
 
 impl<'a, S: Source> QueryGraph<'a, S> {
-    /// An undirected graph whose lists are `lists`. Reads every degree once.
-    #[must_use]
-    pub fn undirected(lists: &'a S) -> Self {
-        Self {
-            out: Side::new(lists),
-            inn: None,
-            directed: false,
-            shape: Shape::default(),
-        }
-    }
-
-    /// A directed graph: its out-lists, and its in-lists if the file holds them. Reads
-    /// every degree once.
+    /// A graph that is `directed` or not: its out-lists `out`, and its in-lists `inn` if the
+    /// file of a directed one holds them, with the values of the pairs of each.
     ///
     /// # Errors
     ///
-    /// [`QueryError::Invalid`] if the in-lists have other nodes or entries.
-    pub fn directed(out: &'a S, inn: Option<&'a S>) -> Result<Self, QueryError> {
-        if inn.is_some_and(|i| (i.nodes(), i.entries()) != (out.nodes(), out.entries())) {
-            return Err(QueryError::Invalid(
-                "the in-lists do not have the nodes and entries of the out-lists",
-            ));
-        }
-        Ok(Self {
-            out: Side::new(out),
-            inn: inn.map(Side::new),
-            directed: true,
-            shape: Shape::default(),
-        })
-    }
-
-    /// The graph with the per-entry columns of its out-lists, and of its in-lists, which
-    /// must have the same columns.
-    ///
-    /// # Errors
-    ///
-    /// [`QueryError::Invalid`] for a column whose length does not fit, `first` without
-    /// `last`, or in-lists whose columns are not those of the out-lists.
-    /// [`QueryError::Lists`] for an `events` section that fails its check.
-    pub fn with_columns(mut self, out: Columns<'a>, inn: Columns<'a>) -> Result<Self, QueryError> {
-        out.check(self.out.lists.entries())?;
-        if let Some(side) = &mut self.inn {
-            inn.check(side.lists.entries())?;
-            if inn.shape() != out.shape() || inn.edges.is_some() != out.edges.is_some() {
-                return Err(QueryError::Invalid(
+    /// [`Error::Invalid`] if the in-lists have other nodes, entries or columns.
+    pub fn new(
+        (out, pairs): (&'a S, PairValues<'a>),
+        inn: Option<(&'a S, PairValues<'a>)>,
+        directed: bool,
+    ) -> Result<Self, Error> {
+        if let Some((inn, of_inn)) = &inn {
+            if (inn.nodes(), inn.entries()) != (out.nodes(), out.entries()) {
+                return Err(Error::Invalid(
+                    "the in-lists do not have the nodes and entries of the out-lists",
+                ));
+            }
+            if Has::of(of_inn) != Has::of(&pairs) || of_inn.edges.is_some() != pairs.edges.is_some()
+            {
+                return Err(Error::Invalid(
                     "the in-lists do not have the columns of the out-lists",
                 ));
             }
-            side.columns = inn;
         }
-        self.out.columns = out;
-        self.shape = out.shape();
-        Ok(self)
+        Ok(Self {
+            out: Side { lists: out, pairs },
+            inn: inn.map(|(lists, pairs)| Side { lists, pairs }),
+            directed,
+        })
     }
 
     /// Nodes.
@@ -264,62 +205,49 @@ impl<'a, S: Source> QueryGraph<'a, S> {
         self.directed
     }
 
-    /// Whether rows carry a weight.
-    #[must_use]
-    pub(crate) fn has_weight(&self) -> bool {
-        self.shape.weight
-    }
-
     /// A reader for one thread, whose buffers are held under `memory`, as the rows of
     /// its queries are.
     ///
     /// # Errors
     ///
-    /// [`QueryError::Lists`] if its first buffers do not fit.
-    pub fn reader(&self, memory: &Memory) -> Result<Reader<'_, 'a, S>, QueryError> {
+    /// Its first buffers do not fit.
+    pub fn reader(&self, memory: &Memory) -> Result<Reader<'_, 'a, S>, Error> {
         let make = |side: &Side<'a, S>| side.lists.reader(memory, BATCH, 1);
         Ok(Reader {
             graph: self,
             memory: memory.clone(),
             out: make(&self.out)?,
             inn: self.inn.as_ref().map(make).transpose()?,
+            values: [[Value::default(); VALUES]; 2],
             seen: Some(Seen::new(memory)),
         })
     }
 
-    pub(crate) fn shape(&self) -> Shape {
-        self.shape
+    /// The columns of its rows.
+    pub(crate) fn has(&self) -> Has {
+        Has::of(&self.out.pairs)
     }
 
     /// `direction` as this graph reads it: `Out` on an undirected graph.
     ///
     /// # Errors
     ///
-    /// [`QueryError::Unsupported`] for `In` and `Both` on a directed graph without
-    /// in-lists.
-    pub(crate) fn lists(&self, direction: Direction) -> Result<Direction, QueryError> {
+    /// [`Error::Invalid`] for `In` and `Both` on a directed graph without in-lists.
+    pub(crate) fn lists(&self, direction: Direction) -> Result<Direction, Error> {
         match direction {
             _ if !self.directed => Ok(Direction::Out),
             Direction::Out => Ok(Direction::Out),
-            _ if self.inn.is_none() => Err(QueryError::Unsupported(NO_IN_LISTS)),
+            _ if self.inn.is_none() => Err(Error::Invalid(NO_IN_LISTS)),
             d => Ok(d),
         }
     }
 
-    /// The weight of entry `e` of the out-lists (`inn` false) or the in-lists; 0
-    /// without a weight.
-    pub(crate) fn weight(&self, inn: bool, e: u64) -> f64 {
-        let side = if inn { self.inn.as_ref() } else { None };
-        let columns = side.map_or(&self.out.columns, |s| &s.columns);
-        columns.weight.map_or(0.0, |w| w[index(e)])
-    }
-
     /// The checked node `v`.
-    pub(crate) fn node(&self, v: u32) -> Result<u32, QueryError> {
+    pub(crate) fn node(&self, v: u32) -> Result<u32, Error> {
         if v < self.nodes() {
             Ok(v)
         } else {
-            Err(QueryError::UnknownNode(v))
+            Err(Error::Invalid("a node that the graph does not have"))
         }
     }
 
@@ -331,16 +259,6 @@ impl<'a, S: Source> QueryGraph<'a, S> {
             Direction::Out => self.out.lists.degree(v),
             Direction::In => inn(),
             Direction::Both => self.out.lists.degree(v).saturating_add(inn()),
-        }
-    }
-
-    /// The longest list in `direction`, per side.
-    pub(crate) fn longest(&self, direction: Direction) -> u32 {
-        let inn = self.inn.as_ref().map_or(0, |s| s.longest);
-        match direction {
-            Direction::Out => self.out.longest,
-            Direction::In => inn,
-            Direction::Both => self.out.longest.max(inn),
         }
     }
 }
@@ -359,6 +277,8 @@ pub struct Reader<'g, 'a, S: Source> {
     pub(crate) memory: Memory,
     out: S::Reader,
     inn: Option<S::Reader>,
+    /// The values of the entries of a list of each.
+    values: [Values; 2],
     /// The nodes a query met, kept for the next; taken while a query runs.
     seen: Option<Seen>,
 }
@@ -376,46 +296,14 @@ impl<S: Source> Reader<'_, '_, S> {
     pub(crate) fn with_seen<T>(
         &mut self,
         most: usize,
-        f: impl FnOnce(&mut Self, &mut Seen) -> Result<T, QueryError>,
-    ) -> Result<T, QueryError> {
+        f: impl FnOnce(&mut Self, &mut Seen) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let mut seen = self.seen.take().unwrap_or_else(|| Seen::new(&self.memory));
         let out = seen
             .begin(self.graph.nodes(), most)
             .and_then(|()| f(self, &mut seen));
         self.seen = Some(seen);
         out
-    }
-
-    /// Refuses a query that may hold `state` bytes besides what its readers take to read
-    /// parts of up to `part` entries of lists of up to `entries` entries in `direction`,
-    /// before it reads anything. The readers' part is each source's own bound
-    /// (`Source::list_bytes`).
-    pub(crate) fn admit(
-        &self,
-        state: u64,
-        direction: Direction,
-        entries: u64,
-        part: u64,
-    ) -> Result<(), QueryError> {
-        let g = self.graph;
-        let part = part.min(entries);
-        let side = |s: &Side<'_, S>| s.lists.list_bytes(entries, part, BATCH);
-        let inn = g.inn.as_ref().map_or(0, side);
-        let lists = match direction {
-            Direction::Out => side(&g.out),
-            Direction::In => inn,
-            Direction::Both => side(&g.out).saturating_add(inn),
-        };
-        let need = state.saturating_add(lists);
-        let available = self.memory.available();
-        if need > available {
-            return Err(QueryError::Budget(InsufficientBudget::new(
-                "point query",
-                need,
-                available,
-            )));
-        }
-        Ok(())
     }
 
     /// Calls `f(u, value)` for the first `k` distinct neighbours `u` of `v` in
@@ -427,30 +315,29 @@ impl<S: Source> Reader<'_, '_, S> {
         v: u32,
         direction: Direction,
         k: usize,
-        want: Shape,
-        mut f: impl FnMut(u32, Value) -> Result<(), QueryError>,
-    ) -> Result<bool, QueryError> {
+        want: Has,
+        mut f: impl FnMut(u32, Value) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
         let g = self.graph;
         let out = &g.out;
+        let [values, of_inn] = &mut self.values;
         let Some((inn, reader)) = g.inn.as_ref().zip(self.inn.as_mut()) else {
-            return one(out, &mut self.out, v, k, want, f);
+            return one(out, (&mut self.out, values), v, k, want, f);
         };
         match direction {
-            Direction::Out => one(out, &mut self.out, v, k, want, f),
-            Direction::In => one(inn, reader, v, k, want, f),
+            Direction::Out => one(out, (&mut self.out, values), v, k, want, f),
+            Direction::In => one(inn, (reader, values), v, k, want, f),
             Direction::Both => {
-                let (fo, fi) = (out.lists.entry_offset(v), inn.lists.entry_offset(v));
+                let mut of_out = ListValues::new(out, values, v, want, VALUES);
+                let mut of_inn = ListValues::new(inn, of_inn, v, want, VALUES);
                 let (lo, more_out) = head(out.lists, &mut self.out, v, k)?;
                 let (li, more_in) = head(inn.lists, reader, v, k)?;
                 let mut union = Union::new(lo, li, v);
                 for (u, i, j) in union.by_ref().take(k) {
-                    let at = |side: &Side<'_, S>, first: u64, i: usize| {
-                        side.columns.value(first + widen(i), want)
-                    };
                     let value = match (i, j) {
-                        (Some(i), Some(j)) => at(out, fo, i)?.and(at(inn, fi, j)?),
-                        (Some(i), None) => at(out, fo, i)?,
-                        (None, Some(j)) => at(inn, fi, j)?,
+                        (Some(i), Some(j)) => of_out.at(i)?.and(of_inn.at(j)?),
+                        (Some(i), None) => of_out.at(i)?,
+                        (None, Some(j)) => of_inn.at(j)?,
                         (None, None) => unreachable!("a node of the union is in a list"),
                     };
                     f(u, value)?;
@@ -469,8 +356,8 @@ impl<S: Source> Reader<'_, '_, S> {
         v: u32,
         direction: Direction,
         first: usize,
-        mut f: impl FnMut(u32) -> Result<ControlFlow<B>, QueryError>,
-    ) -> Result<Option<B>, QueryError> {
+        mut f: impl FnMut(u32) -> Result<ControlFlow<B>, Error>,
+    ) -> Result<Option<B>, Error> {
         let g = self.graph;
         let Some((inn, reader)) = g.inn.as_ref().zip(self.inn.as_mut()) else {
             return walk_one(g.out.lists, &mut self.out, v, first, f);
@@ -513,61 +400,36 @@ impl<S: Source> Reader<'_, '_, S> {
         v: u32,
         direction: Direction,
         targets: &[u32],
-        want: Shape,
-        mut f: impl FnMut(usize, Value) -> Result<ControlFlow<()>, QueryError>,
-    ) -> Result<(), QueryError> {
+        want: Has,
+        mut f: impl FnMut(usize, Value) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<(), Error> {
         let g = self.graph;
+        let [values, _] = &mut self.values;
         if direction != Direction::In {
-            search_one(&g.out, &mut self.out, v, targets, want, &mut f)?;
+            search_one(&g.out, (&mut self.out, values), v, targets, want, &mut f)?;
         }
         if direction != Direction::Out {
             let inn = g.inn.as_ref().zip(self.inn.as_mut());
-            let (inn, reader) = inn.ok_or(QueryError::Unsupported(NO_IN_LISTS))?;
-            search_one(inn, reader, v, targets, want, &mut f)?;
+            let (inn, reader) = inn.ok_or(Error::Invalid(NO_IN_LISTS))?;
+            search_one(inn, (reader, values), v, targets, want, &mut f)?;
         }
         Ok(())
-    }
-
-    /// The first entry and the whole list of `v` in `direction`, `Out` or `In`.
-    pub(crate) fn list(
-        &mut self,
-        v: u32,
-        direction: Direction,
-    ) -> Result<(u64, &[u32]), QueryError> {
-        let g = self.graph;
-        Ok(match (direction, g.inn.as_ref().zip(self.inn.as_mut())) {
-            (Direction::In, Some((inn, reader))) => inn.lists.list(reader, v)?,
-            (Direction::In, None) => return Err(QueryError::Unsupported(NO_IN_LISTS)),
-            _ => g.out.lists.list(&mut self.out, v)?,
-        })
-    }
-
-    /// The out- and in-lists of `v` with their first entries, read at once.
-    pub(crate) fn both(&mut self, v: u32) -> Result<[(u64, &[u32]); 2], QueryError> {
-        let g = self.graph;
-        let (inn, reader) = g
-            .inn
-            .as_ref()
-            .zip(self.inn.as_mut())
-            .ok_or(QueryError::Unsupported(NO_IN_LISTS))?;
-        let out = g.out.lists.list(&mut self.out, v)?;
-        Ok([out, inn.lists.list(reader, v)?])
     }
 }
 
 /// [`Reader::gather`] on one adjacency.
 fn one<S: Source>(
     side: &Side<'_, S>,
-    reader: &mut S::Reader,
+    (reader, values): (&mut S::Reader, &mut Values),
     v: u32,
     k: usize,
-    want: Shape,
-    mut f: impl FnMut(u32, Value) -> Result<(), QueryError>,
-) -> Result<bool, QueryError> {
-    let first = side.lists.entry_offset(v);
+    want: Has,
+    mut f: impl FnMut(u32, Value) -> Result<(), Error>,
+) -> Result<bool, Error> {
+    let mut values = ListValues::new(side, values, v, want, VALUES);
     let (list, more) = head(side.lists, reader, v, k)?;
-    for (e, &u) in (first..).zip(list) {
-        f(u, side.columns.value(e, want)?)?;
+    for (i, &u) in list.iter().enumerate() {
+        f(u, values.at(i)?)?;
     }
     Ok(more)
 }
@@ -579,7 +441,7 @@ fn head<'r, S: Source>(
     reader: &'r mut S::Reader,
     v: u32,
     k: usize,
-) -> Result<(&'r [u32], bool), QueryError> {
+) -> Result<(&'r [u32], bool), Error> {
     let degree = usize_of(lists.degree(v));
     let to = k.min(degree);
     let list = if to == 0 {
@@ -596,8 +458,8 @@ fn walk_one<S: Source, B>(
     reader: &mut S::Reader,
     v: u32,
     first: usize,
-    mut f: impl FnMut(u32) -> Result<ControlFlow<B>, QueryError>,
-) -> Result<Option<B>, QueryError> {
+    mut f: impl FnMut(u32) -> Result<ControlFlow<B>, Error>,
+) -> Result<Option<B>, Error> {
     let mut parts = Parts::new(lists, v, first);
     loop {
         let part = parts.next(lists, reader)?;
@@ -619,14 +481,15 @@ const FIRST_PART: usize = 128;
 /// [`Reader::search`] on one adjacency.
 fn search_one<S: Source>(
     side: &Side<'_, S>,
-    reader: &mut S::Reader,
+    (reader, values): (&mut S::Reader, &mut Values),
     v: u32,
     mut targets: &[u32],
-    want: Shape,
-    f: &mut impl FnMut(usize, Value) -> Result<ControlFlow<()>, QueryError>,
-) -> Result<(), QueryError> {
+    want: Has,
+    f: &mut impl FnMut(usize, Value) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
     let mut parts = Parts::new(side.lists, v, FIRST_PART);
-    let (mut entry, mut before) = (side.lists.entry_offset(v), 0);
+    let mut values = ListValues::new(side, values, v, want, 1);
+    let (mut entry, mut before) = (0, 0);
     while !targets.is_empty() {
         let part = parts.next(side.lists, reader)?;
         if part.is_empty() {
@@ -634,17 +497,16 @@ fn search_one<S: Source>(
         }
         let mut done = false;
         let passed = common(part, targets, |i, j| {
-            let value = side.columns.value(entry + widen(i), want)?;
-            let flow = f(before + j, value)?;
+            let flow = f(before + j, values.at(entry + i)?)?;
             done = flow.is_break();
-            Ok::<_, QueryError>(flow)
+            Ok::<_, Error>(flow)
         })?;
         if done {
             break;
         }
         targets = &targets[passed..];
         before += passed;
-        entry += widen(part.len());
+        entry += part.len();
     }
     Ok(())
 }
@@ -727,7 +589,7 @@ impl Parts {
         &mut self,
         lists: &'r S,
         reader: &'r mut S::Reader,
-    ) -> Result<&'r [u32], QueryError> {
+    ) -> Result<&'r [u32], Error> {
         if self.at == self.degree {
             return Ok(&[]);
         }

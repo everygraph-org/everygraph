@@ -10,8 +10,12 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use arrow_array::cast::AsArray;
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
-use arrow_array::types::{Float64Type, UInt32Type};
+use arrow_array::types::{
+    ArrowTimestampType, Float64Type, Int64Type, TimestampMicrosecondType, TimestampMillisecondType,
+    TimestampNanosecondType, TimestampSecondType, UInt32Type,
+};
 use arrow_array::{
     Array, ArrayRef, ArrowPrimitiveType, BooleanArray, PrimitiveArray, RecordBatch,
     RecordBatchReader, UInt32Array,
@@ -20,11 +24,12 @@ use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, ScalarBuffer, ToByteSlice}
 use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, Reservation};
+use everygraph_format::columns::TimeUnit;
 use everygraph_host::message;
 use everygraph_host::table::{Cells, Nodes, Read, WriteError, of_type, write_rows, written_from};
 use everygraph_ingest::ids::DictionaryError;
-use everygraph_io::table::{Format, TableError};
-use everygraph_kernels::result::{First, Validity};
+use everygraph_io::table::{Format, TableError, TimeForm};
+use everygraph_kernels::result::Validity;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyList, PyTuple};
@@ -160,6 +165,23 @@ where
         .collect())
 }
 
+/// The chunks of a column of times in `unit`, as [`lend_valid`] gives their counts.
+pub(crate) fn times(counts: Vec<ArrayRef>, unit: TimeUnit) -> Vec<ArrayRef> {
+    fn of<T: ArrowTimestampType>(counts: &PrimitiveArray<Int64Type>) -> ArrayRef {
+        Arc::new(counts.reinterpret_cast::<T>().with_timezone("UTC"))
+    }
+    let time = |chunk: ArrayRef| {
+        let counts = chunk.as_primitive::<Int64Type>();
+        match unit {
+            TimeUnit::Second => of::<TimestampSecondType>(counts),
+            TimeUnit::Millisecond => of::<TimestampMillisecondType>(counts),
+            TimeUnit::Microsecond => of::<TimestampMicrosecondType>(counts),
+            TimeUnit::Nanosecond => of::<TimestampNanosecondType>(counts),
+        }
+    };
+    counts.into_iter().map(time).collect()
+}
+
 /// The chunks of a column of `values`, one per segment, with the nulls of `valid`: Arrow
 /// packs a `bool` in a bit, so the values are copied, into bitmaps held under `memory`.
 ///
@@ -260,8 +282,9 @@ pub(crate) struct Table {
     names: Vec<String>,
     columns: Vec<Column>,
     rows: usize,
-    /// What a person sees first of it; `None`: it has no column to say.
-    first: Option<First>,
+    /// What a person sees first of it, as [`First::name`] calls it, and the column that says it;
+    /// `None`: it has no column to say.
+    first: Option<(&'static str, String)>,
 }
 
 /// The null of an identifier column.
@@ -273,17 +296,17 @@ impl Table {
     pub(crate) fn new(
         graph: Arc<Shared>,
         rows: usize,
-        columns: Vec<(&str, Column)>,
-        first: Option<First>,
+        columns: Vec<(String, Column)>,
+        first: Option<(&'static str, String)>,
     ) -> Self {
         let with_types = columns.into_iter().flat_map(|(name, column)| {
             let types = match &column {
                 Column::Ids(ids, nullable) if graph.has_types() => {
-                    Some((of_type(name), Column::Types(ids.clone(), *nullable)))
+                    Some((of_type(&name), Column::Types(ids.clone(), *nullable)))
                 }
                 _ => None,
             };
-            types.into_iter().chain([(name.to_owned(), column)])
+            types.into_iter().chain([(name, column)])
         });
         let (names, columns) = with_types.unzip();
         Self {
@@ -298,11 +321,11 @@ impl Table {
     /// One row per node: `node`, then `columns`.
     pub(crate) fn per_node(
         graph: Arc<Shared>,
-        mut columns: Vec<(&str, Column)>,
-        first: Option<First>,
+        mut columns: Vec<(String, Column)>,
+        first: Option<(&'static str, String)>,
     ) -> Self {
         let rows = graph.nodes();
-        columns.insert(0, ("node", Column::Ids(Ids::All, false)));
+        columns.insert(0, ("node".to_owned(), Column::Ids(Ids::All, false)));
         Self::new(graph, rows, columns, first)
     }
 
@@ -406,7 +429,7 @@ impl Table {
             names: self.names.clone(),
             columns,
             rows: rows.len(),
-            first: self.first,
+            first: self.first.clone(),
         })
     }
 
@@ -442,8 +465,7 @@ impl Table {
 
 /// The values of `chunks` by row, each read where it is.
 fn cells(chunks: &[ArrayRef]) -> PyResult<Cells<'_>> {
-    use arrow_array::cast::AsArray;
-    use arrow_array::types::{Float32Type, Int64Type, UInt64Type};
+    use arrow_array::types::{Float32Type, UInt64Type};
     fn numbers<A: ArrowPrimitiveType>(chunks: &[ArrayRef]) -> Read<'_, A::Native> {
         rows_of(chunks, |chunk| {
             let array = chunk.as_primitive::<A>();
@@ -455,6 +477,14 @@ fn cells(chunks: &[ArrayRef]) -> PyResult<Cells<'_>> {
         DataType::UInt32 => Cells::U32(numbers::<UInt32Type>(chunks)),
         DataType::UInt64 => Cells::U64(numbers::<UInt64Type>(chunks)),
         DataType::Int64 => Cells::I64(numbers::<Int64Type>(chunks)),
+        &DataType::Timestamp(unit, _) => {
+            let read = rows_of(chunks, |chunk| {
+                let array = counts(chunk);
+                move |i| array.is_valid(i).then(|| array.value(i))
+            });
+            let rows = chunks.iter().map(|chunk| chunk.len()).sum();
+            Cells::Time(TimeForm::of(unit, (0..rows).filter_map(&read)), read)
+        }
         DataType::Float32 => Cells::F32(numbers::<Float32Type>(chunks)),
         DataType::Float64 => Cells::F64(numbers::<Float64Type>(chunks)),
         DataType::Boolean => Cells::Bool(rows_of(chunks, |chunk| {
@@ -467,6 +497,12 @@ fn cells(chunks: &[ArrayRef]) -> PyResult<Cells<'_>> {
             )));
         }
     })
+}
+
+/// The times of `array`, a column of timestamps, as the counts of their unit.
+fn counts(array: &ArrayRef) -> PrimitiveArray<Int64Type> {
+    let data = array.to_data().into_builder().data_type(DataType::Int64);
+    PrimitiveArray::from(data.build().expect("a timestamp is a 64-bit integer"))
 }
 
 /// The value of row `i` of `chunks`, as `value` gives it of a row of one of them.
@@ -499,7 +535,7 @@ fn values(chunks: &[ArrayRef]) -> PyResult<Read<'_, f64>> {
         Cells::F32(read) => Box::new(move |i| read(i).map(f64::from)),
         Cells::U32(read) => Box::new(move |i| read(i).map(f64::from)),
         Cells::U64(read) => Box::new(move |i| read(i).map(|v| v as f64)),
-        Cells::I64(read) => Box::new(move |i| read(i).map(|v| v as f64)),
+        Cells::I64(read) | Cells::Time(_, read) => Box::new(move |i| read(i).map(|v| v as f64)),
         Cells::Node(_) | Cells::Bool(_) => {
             return Err(PyValueError::new_err("cannot order a column of this type"));
         }
@@ -520,11 +556,11 @@ impl Table {
         self.names.clone()
     }
 
-    /// What a person sees first of it, `(end, column)`: an end `highest`, `lowest` or
-    /// `groups`.
+    /// What a person sees first of it, `(end, column)`: an end `highest`, `lowest`, `groups` or
+    /// `order`.
     #[getter]
-    fn first(&self) -> Option<(&'static str, &'static str)> {
-        self.first.map(|first| (first.name(), first.column()))
+    fn first(&self) -> Option<(&'static str, String)> {
+        self.first.clone()
     }
 
     /// The first `n` rows.
@@ -579,21 +615,38 @@ impl Table {
             })?;
         let rows = numbers.len();
         let columns = vec![
-            (column, Column::Values(lend::<UInt32Type>(numbers), false)),
-            ("nodes", Column::Values(lend::<UInt32Type>(nodes), false)),
+            (
+                column.to_owned(),
+                Column::Values(lend::<UInt32Type>(numbers), false),
+            ),
+            (
+                "nodes".to_owned(),
+                Column::Values(lend::<UInt32Type>(nodes), false),
+            ),
         ];
         Ok(Self::new(
             Arc::clone(&self.graph),
             rows,
             columns,
-            Some(First::Highest("nodes")),
+            Some(("highest", "nodes".to_owned())),
         ))
     }
 
     /// Writes every row to `path`, in the format of its ending, as `--out` writes a result;
-    /// with `overwrite` in place of a file there. `call` is the call as Python wrote it.
-    #[pyo3(signature = (path, overwrite, call))]
-    fn write(&self, py: Python<'_>, path: PathBuf, overwrite: bool, call: String) -> PyResult<()> {
+    /// with `overwrite` in place of a file there. `call` is the call as Python wrote it. The file
+    /// says how the result of its `operation` was cut short, if it was (JSON).
+    #[pyo3(signature = (path, overwrite, call, operation, truncated))]
+    fn write(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        overwrite: bool,
+        call: String,
+        operation: &str,
+        truncated: Option<&str>,
+    ) -> PyResult<()> {
+        let truncated = truncated.and_then(|cut| serde_json::from_str(cut).ok());
+        let meta = everygraph_host::table::meta(operation, truncated);
         let call = message::Call(call);
         let refused = |message| error::document(&message).into_err(py);
         let format = Format::of(&path).ok_or_else(|| refused(message::no_format(&path)))?;
@@ -649,7 +702,7 @@ impl Table {
             let holds = written_from(format, &nodes, rows).map_err(ids)?;
             let written = self.graph.with_table(&holds, |budget| {
                 let memory = Memory::from(Arc::clone(budget));
-                write_rows((&path, format), &nodes, &memory, rows, signal)
+                write_rows((&path, format, &meta), &nodes, &memory, rows, signal)
             })?;
             written.map_err(|e| match e {
                 WriteError::Table(TableError::Io(e)) => failed(e),
@@ -678,10 +731,18 @@ impl Table {
         let batch = self
             .batch(&schema, start, stop)
             .map_err(|e| self.unread(py, e))?;
-        let columns: Vec<Vec<Py<PyAny>>> = batch
-            .columns()
-            .iter()
-            .map(|c| (0..c.len()).map(|i| scalar(py, c.as_ref(), i)).collect())
+        let values = |c: &ArrayRef| match cells(std::slice::from_ref(c)) {
+            // A time as text, alike in every row.
+            Ok(Cells::Time(form, read)) => (0..c.len())
+                .map(|i| {
+                    let text = read(i).map(|time| form.text(time).to_string());
+                    Ok(text.into_pyobject(py)?.unbind())
+                })
+                .collect(),
+            _ => (0..c.len()).map(|i| scalar(py, c.as_ref(), i)).collect(),
+        };
+        let columns: Vec<Vec<Py<PyAny>>> = (batch.columns().iter())
+            .map(values)
             .collect::<PyResult<_>>()?;
         let rows = (0..stop - start).map(|i| {
             PyTuple::new(py, columns.iter().map(|c| c[i].clone_ref(py))).map(Bound::unbind)
@@ -735,8 +796,7 @@ fn arrow_err(e: ArrowError) -> PyErr {
 
 /// One value of `array`, as a Python object.
 fn scalar(py: Python<'_>, array: &dyn Array, i: usize) -> PyResult<Py<PyAny>> {
-    use arrow_array::cast::AsArray;
-    use arrow_array::types::{Float32Type, Int64Type, UInt64Type};
+    use arrow_array::types::{Float32Type, UInt64Type};
     if array.is_null(i) {
         return Ok(py.None());
     }
@@ -825,8 +885,7 @@ impl RecordBatchReader for Batches {
 
 #[cfg(test)]
 mod tests {
-    use arrow_array::cast::AsArray;
-    use arrow_array::types::{Float32Type, Int64Type, UInt64Type};
+    use arrow_array::types::{Float32Type, UInt64Type};
     use everygraph_core::Budget;
 
     use super::*;

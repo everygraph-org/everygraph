@@ -21,6 +21,7 @@ use everygraph_engine::run::{
     Call, Column, FileAdjacency, Follow, RunError, Session, Table, execute_then, store, stored,
 };
 use everygraph_engine::weights::{BadWeights, PairColumn, PairColumns};
+use everygraph_format::adjacency::EventPlaces;
 use everygraph_format::container::{Container, ContainerError, Provenance, Writer};
 use everygraph_ingest::build::{self, BuildOptions, Duplicates, GraphOptions, SelfLoops, Silent};
 use everygraph_ingest::graph::Graph as Opened;
@@ -149,8 +150,6 @@ fn file_of(g: &Graph, in_adjacency: bool, column: &str) -> File {
         weight: g.weight.is_some().then(|| column.into()),
         ..TextOptions::default()
     };
-    let text = MemorySource::new(text.as_bytes());
-    let reader = TextReader::open_within(text, &read, &Memory::unlimited()).unwrap();
     let options = GraphOptions {
         directed: g.directed,
         self_loops: match g.semantics.self_loops {
@@ -163,20 +162,37 @@ fn file_of(g: &Graph, in_adjacency: bool, column: &str) -> File {
             oracle::Duplicates::Sum => Duplicates::Sum,
         },
     };
-    let mut options = BuildOptions::new(options, NonZeroUsize::MIN);
-    options.in_adjacency = in_adjacency;
     let memory = Memory::unlimited();
-    let sink = MemorySource::new(Vec::new());
-    let (sink, _) = build::build(&reader, &options, &memory, &MemoryScratch, sink, &Silent)
-        .unwrap()
-        .commit(Provenance::default())
-        .unwrap();
-    let file = open(sink);
+    let file = read_text(&text, &read, options, in_adjacency);
     let graph = &file.graph;
     assert_eq!(graph.nodes(), g.n, "{}", g.name);
     let last = graph.dictionary(&memory).unwrap().key(NodeId::new(g.n - 1));
     assert_eq!(last.unwrap().to_string(), (g.n - 1).to_string());
     file
+}
+
+/// The graph file of `text`, read as the options say, with its in-lists or not, open.
+pub(crate) fn read_text(
+    text: &str,
+    read: &TextOptions,
+    options: GraphOptions,
+    in_adjacency: bool,
+) -> File {
+    let memory = Memory::unlimited();
+    let reader = TextReader::open_within(MemorySource::new(text.as_bytes()), read, &memory);
+    let mut options = BuildOptions::new(options, NonZeroUsize::MIN);
+    options.in_adjacency = in_adjacency;
+    let sink = MemorySource::new(Vec::new());
+    let built = build::build(
+        &reader.unwrap(),
+        &options,
+        &memory,
+        &MemoryScratch,
+        sink,
+        &Silent,
+    );
+    let (sink, _) = built.unwrap().commit(Provenance::default()).unwrap();
+    open(sink)
 }
 
 /// The graph file that `source` holds, open.
@@ -218,13 +234,15 @@ const MACHINE: Machine = Machine {
 };
 
 impl<S: ByteSource + Sync> File<S> {
-    fn plan(&self, call: &Call, budget: u64, force: Force) -> Plan {
+    pub(crate) fn plan(&self, call: &Call, budget: u64, force: Force) -> Plan {
         let request = Request {
             memory: Some((budget, Origin::Argument)),
             force,
             ..Request::default()
         };
-        planner::plan(call, &self.facts, &MACHINE, &request).unwrap()
+        let graph = &self.graph;
+        let facts = (self.facts.clone()).with_asked(call, graph.index(), graph.in_index());
+        planner::plan(call, &facts, &MACHINE, &request).unwrap()
     }
 
     /// The run of `call` as `force` says, in no more than its plan counts for it.
@@ -243,6 +261,25 @@ impl<S: ByteSource + Sync> File<S> {
 
     /// The run of `plan`, and the entries it read.
     fn followed(&self, plan: &Plan, memory: &Memory) -> Result<(Table, u64), RunError> {
+        let watch = Arc::default();
+        let follow = Follow {
+            stop: None,
+            begin: &|_, _| {},
+            counted: &|_, _| {},
+            clock: None,
+            watch: &watch,
+        };
+        let table = self.follow(plan, memory, &follow)?;
+        Ok((table, watch.read()))
+    }
+
+    /// The run of `plan`, followed by `follow`.
+    pub(crate) fn follow(
+        &self,
+        plan: &Plan,
+        memory: &Memory,
+        follow: &Follow<'_>,
+    ) -> Result<Table, RunError> {
         let graph = &self.graph;
         let held = Memory::unlimited();
         let (data, back) = (graph.data().unwrap(), graph.in_data().ok());
@@ -250,6 +287,16 @@ impl<S: ByteSource + Sync> File<S> {
             graph.events(&held).unwrap(),
             graph.in_events(&held).unwrap(),
         ];
+        // A query reads the events of its entries where they lie, as in the host.
+        let events = events.map(|events| {
+            let (events, _) = events?;
+            let query = plan.call().entry().is_query();
+            let places = query.then(|| Arc::new(EventPlaces::of(&events).unwrap()));
+            Some(match places {
+                Some(places) => events.with_places(places),
+                None => events,
+            })
+        });
         let lists = FileAdjacency {
             file: graph.container(),
             index: graph.index(),
@@ -259,19 +306,11 @@ impl<S: ByteSource + Sync> File<S> {
                 .in_index()
                 .zip(back.as_ref())
                 .map(|(i, d)| (i, d.data_part())),
-            events: events.each_ref().map(|e| e.as_ref().map(|(e, _)| e)),
+            events: events.each_ref().map(Option::as_ref),
             pairs: Some(&self.pairs),
             directed: graph.directed(),
         };
-        let watch = Arc::default();
-        let follow = Follow {
-            begin: &|_, _| {},
-            counted: &|_, _| {},
-            clock: None,
-            watch: &watch,
-        };
-        let table = execute_then(plan, &lists, memory, &mut Session::new(), &follow, Ok)?;
-        Ok((table, watch.read()))
+        execute_then(plan, &lists, memory, &mut Session::new(), follow, Ok)
     }
 
     /// The run of `call`, and the entries it read.
@@ -280,7 +319,7 @@ impl<S: ByteSource + Sync> File<S> {
         self.followed(&plan, &Memory::unlimited())
     }
 
-    fn run(&self, call: &Call) -> Table {
+    pub(crate) fn run(&self, call: &Call) -> Table {
         self.run_forced(call, Force::default())
             .unwrap_or_else(|e| panic!("{} {:?}: {e}", call.name(), call.parameters()))
     }

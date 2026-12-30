@@ -154,7 +154,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let refused = |e: &InsufficientBudget| past_plan(limits, e);
     let failed = table::not_written(out, &refused);
     let written =
-        everygraph_host::table::write((out, format), (&memory, &failed), &schema, |writer| {
+        everygraph_host::table::write((out, format, &[]), (&memory, &failed), &schema, |writer| {
             rows = edges(
                 (&adjacency, events),
                 graph.directed(),
@@ -688,7 +688,7 @@ mod tests {
             let batch = super::Lists::of(&adjacency, None, ids, Format::Csv).batch(u64::MAX);
             let mut rows = 0;
             table::write(
-                (&dir.join("g.csv"), Format::Csv),
+                (&dir.join("g.csv"), Format::Csv, &[]),
                 (&memory, &failed),
                 &super::ends(&ids),
                 |writer| {

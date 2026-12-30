@@ -54,9 +54,12 @@ fn every_operation_declares_its_first_rows() {
             directed,
             in_lists,
             repeats,
+            weight: repeats,
+            time: repeats,
         })
     });
-    for entry in everygraph_engine::operations() {
+    let entries = everygraph_engine::operations().into_iter();
+    for entry in entries.chain(everygraph_engine::queries()) {
         for call in entry.variants(0) {
             for shape in shapes.as_flattened() {
                 let schema = call.result(*shape);
@@ -192,7 +195,7 @@ fn a_stored_result_is_found_under_its_own_operation_only() {
         c.result(Shape {
             directed,
             in_lists: directed,
-            repeats: false,
+            ..Shape::default()
         })
         .stored
     };
@@ -293,7 +296,7 @@ fn the_schema_before_the_run_is_the_schema_of_the_result() {
             let shape = Shape {
                 directed: true,
                 in_lists: true,
-                repeats: false,
+                ..Shape::default()
             };
             match result {
                 // The projection's degrees are the executor's column.
@@ -738,7 +741,7 @@ fn a_result_is_kept_under_the_key_it_is_found_by() {
         let shape = Shape {
             directed: true,
             in_lists: true,
-            repeats: false,
+            ..Shape::default()
         };
         let output = EdgeMap::with_pair(&o, &i, &memory, Settings::default(), |o, i| {
             let lanes = KernelInput {

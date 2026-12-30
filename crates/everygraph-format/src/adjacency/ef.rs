@@ -5,6 +5,7 @@
 //! runs under Miri. Select samples (the position of every 64th one) are rebuilt in
 //! memory, never stored.
 
+use everygraph_core::le::u64_at;
 use everygraph_core::{index, par, usize_of, widen};
 
 use super::encode::zeroed;
@@ -230,6 +231,110 @@ impl EliasFano {
     }
 }
 
+/// Where the values of a stored sequence are, so that a few of them are read where they lie:
+/// the bit position in the high part of the one of every `STEP`-th value.
+#[derive(Debug)]
+pub(super) struct Places(Vec<u64>);
+
+/// Values between two places: a read passes over the ones of half as many, about 160 words at
+/// the most, and the places of 10^9 values take 2 MB.
+const STEP: u64 = 4096;
+
+/// A stored sequence of `len` values up to `universe`, read in place.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct InPlace<'a> {
+    low: &'a [u8],
+    high: &'a [u8],
+    l: u32,
+    len: u64,
+}
+
+impl<'a> InPlace<'a> {
+    /// The sequence that `bytes` store; `None` when their length is not its own.
+    pub(super) fn new(bytes: &'a [u8], len: u64, universe: u64) -> Option<Self> {
+        let (low_words, high_words) = stored_words(len, universe)?;
+        let (low, high) = bytes.split_at_checked(low_words * 8)?;
+        (high.len() == high_words * 8).then_some(Self {
+            low,
+            high,
+            l: low_bits(len, universe),
+            len,
+        })
+    }
+
+    /// Bytes of the places of `len` values.
+    pub(super) const fn places_bytes(len: u64) -> u64 {
+        8 * len.div_ceil(STEP)
+    }
+
+    /// The places, by one pass over the high part; `None` when it does not have a one for each
+    /// value, or they cannot be allocated.
+    pub(super) fn places(&self) -> Option<Places> {
+        let mut places = Vec::new();
+        let most = usize::try_from(self.len.div_ceil(STEP)).ok()?;
+        places.try_reserve_exact(most).ok()?;
+        let mut seen = 0_u64;
+        for (word, bits) in (0..).zip(self.high.chunks_exact(8)) {
+            let bits = u64_at(bits, 0);
+            let ones = u64::from(bits.count_ones());
+            let next = seen.next_multiple_of(STEP);
+            if next < seen + ones && places.len() < most {
+                places.push(word * 64 + widen(select_in_word(bits, index(next - seen))));
+            }
+            seen += ones;
+        }
+        (seen == self.len).then_some(Places(places))
+    }
+
+    /// Writes the values from `first` on to `out`; `None` where the ones end before.
+    pub(super) fn read(&self, places: &Places, first: u64, out: &mut [u64]) -> Option<()> {
+        let place = *places.0.get(index(first / STEP))?;
+        let word_at = |word: usize| Some(u64_at(self.high.get(word * 8..word * 8 + 8)?, 0));
+        let mut word = index(place / 64);
+        let mut bits = word_at(word)? & (u64::MAX << (place % 64));
+        // The ones before the one of `first`.
+        let mut before = usize_of(u32::try_from(first % STEP).ok()?);
+        loop {
+            let ones = usize_of(bits.count_ones());
+            if before < ones {
+                break;
+            }
+            before -= ones;
+            word += 1;
+            bits = word_at(word)?;
+        }
+        for _ in 0..before {
+            bits &= bits - 1;
+        }
+        for (i, out) in (first..).zip(out) {
+            while bits == 0 {
+                word += 1;
+                bits = word_at(word)?;
+            }
+            let one = widen(word) * 64 + u64::from(bits.trailing_zeros());
+            bits &= bits - 1;
+            *out = one.checked_sub(i)? << self.l | self.low(i)?;
+        }
+        Some(())
+    }
+
+    /// The low bits of value `i`.
+    fn low(&self, i: u64) -> Option<u64> {
+        if self.l == 0 {
+            return Some(0);
+        }
+        let bit = i.checked_mul(self.l.into())?;
+        let (word, shift) = (index(bit / 64) * 8, bit % 64);
+        let this = u64_at(self.low.get(word..word + 8)?, 0) >> shift;
+        let next = if shift + u64::from(self.l) > 64 {
+            u64_at(self.low.get(word + 8..word + 16)?, 0) << (64 - shift)
+        } else {
+            0
+        };
+        Some((this | next) & low_mask(self.l))
+    }
+}
+
 /// Sequential access; each value costs a few instructions.
 #[derive(Clone, Debug)]
 pub(super) struct Iter<'a> {
@@ -371,6 +476,40 @@ mod tests {
                 prop_assert_eq!(back.iter_from(0).count(), values.len());
             }
             prop_assert!(EliasFano::read(&bytes[..bytes.len() - 1], len, universe).is_err());
+        }
+    }
+
+    /// Values that are read in place are those of the sequence, from any of them on, across
+    /// words and across places; and a stored form with a one more or less has no places.
+    #[test]
+    fn values_are_read_in_place() {
+        for (gap, len) in [
+            (1, 9000),
+            (2, 4096),
+            (3, 4097),
+            (700, 9001),
+            (1 << 40, 5000),
+        ] {
+            let values: Vec<u64> = (0..len).map(|i| i * gap + (i * i) % gap).collect();
+            let (mut bytes, len, universe) = written(&values);
+            let sequence = InPlace::new(&bytes, len, universe).unwrap();
+            let places = sequence.places().unwrap();
+            assert_eq!(8 * places.0.len() as u64, InPlace::places_bytes(len));
+            for first in [0, 1, 63, 64, 4095, 4096, 4097, 8192, len - 1] {
+                let Some(expected) = values.get(index(first)..) else {
+                    continue;
+                };
+                let mut read = vec![0; expected.len()];
+                sequence.read(&places, first, &mut read).unwrap();
+                assert_eq!(read, expected, "from {first} on, by {gap}");
+                let mut past = vec![0; expected.len() + 1];
+                assert_eq!(sequence.read(&places, first, &mut past), None);
+            }
+            assert!(InPlace::new(&bytes[8..], len, universe).is_none());
+            let last = bytes.len() - 8;
+            bytes[last] ^= 1;
+            let sequence = InPlace::new(&bytes, len, universe).unwrap();
+            assert!(sequence.places().is_none());
         }
     }
 

@@ -325,7 +325,7 @@ fn the_help_says_which_results_are_kept() {
     let help = stdout(&run(&dir, &["run", "--help"]));
     let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
     let sentences: Vec<&str> = help.split(". ").collect();
-    for listed in everygraph_engine::listing() {
+    for listed in everygraph_engine::list(everygraph_engine::operations()) {
         let name = listed.entry.name;
         let of = |s: &&&str| s.contains(" of ") && s.split([' ', ',']).any(|word| word == name);
         let said = sentences.iter().find(of);
@@ -2767,7 +2767,7 @@ fn masked(text: &str) -> String {
 
 /// Compares `md` with the stored transcripts `name`, which `EVERYGRAPH_BLESS=1`
 /// writes again, and checks them against the terminal rules.
-fn golden(name: &str, md: &str) {
+pub(crate) fn golden(name: &str, md: &str) {
     let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(name);

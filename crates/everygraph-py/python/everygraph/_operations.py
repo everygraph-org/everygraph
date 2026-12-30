@@ -2,9 +2,9 @@
 """The operations of the registry as `Graph` methods. At import, each operation that
 `_native.operations()` lists (a JSON array) becomes a method of `Operations`, which `Graph`
 inherits, with the operation's name, parameters, defaults and doc lines. No method is
-written per operation: each calls `Graph._operation`, which checks the values by their
-types and runs the operation through the engine. `tools/python_stubs.py` writes the type
-stubs (`_operations.pyi`) from the same listing.
+written per operation: each calls `Graph._operation`, or `Graph._query` for a question about
+nodes, which checks the values by their types and runs it through the engine.
+`tools/python_stubs.py` writes the type stubs (`_operations.pyi`) from the same listing.
 """
 
 from __future__ import annotations
@@ -72,17 +72,23 @@ def keeps(op: Op) -> bool:
 
 
 def signature(op: Op) -> inspect.Signature:
-    """The signature of the method of `op`: the parameters a call gives first, in order,
-    and the one that selects the rows, then the others, the flags and the run parameters by
-    keyword."""
+    """The signature of the method of `op`: the nodes that a call must give, in order, and the
+    parameter that selects the rows, then by keyword the others, those that it must give first,
+    the flags and the run parameters, of which a query has none."""
     p = inspect.Parameter
-    given = [p(q["name"], p.POSITIONAL_OR_KEYWORD, annotation=annotation(q)) for q in op["params"] if q["required"]]
-    named = [p(q["name"], p.POSITIONAL_OR_KEYWORD if q["name"] == op["rows"] else p.KEYWORD_ONLY, default=default(q),
-               annotation=annotation(q))
-             for q in op["params"] if not q["required"]]
+
+    def parameter(q: dict[str, Any]) -> inspect.Parameter:
+        by_place = q["name"] == op["rows"] or (q["required"] and q["type"] in ("node", "nodes"))
+        return p(q["name"], p.POSITIONAL_OR_KEYWORD if by_place else p.KEYWORD_ONLY,
+                 default=p.empty if q["required"] else default(q), annotation=annotation(q))
+
+    given = sorted(map(parameter, op["params"]), key=lambda q: (q.kind, q.default is not p.empty))
+    if op["query"]:
+        return inspect.Signature([p("self", p.POSITIONAL_ONLY), *given],
+                                 return_annotation="bool" if op["domain"] == "one" else "Table")
     flags = [p(f, p.KEYWORD_ONLY, default=False, annotation="bool") for f, _ in op["flags"]]
     run = [p(name, p.KEYWORD_ONLY, default=value, annotation=kind) for name, kind, value in (*RUN, *(KEEP if keeps(op) else ()))]
-    return inspect.Signature([p("self", p.POSITIONAL_ONLY), *given, *named, *flags, *run],
+    return inspect.Signature([p("self", p.POSITIONAL_ONLY), *given, *flags, *run],
                              return_annotation="Table | Plan")
 
 
@@ -129,6 +135,8 @@ def docstring(op: Op) -> str:
             changed += _facts(flagged) or ["`meta` has none of the facts above."]
         if changed:
             lines += ["", f"With `{flag}=True`:", *(f"    {line}" for line in changed)]
+    if op["query"]:
+        return "\n".join(lines)
     if keeps(op):
         lines += ["", "The file of the graph keeps the result, and the same call reads it from there. With",
                   "`keep=False` it is neither read nor kept; with `recompute=True` it is computed again,",
@@ -152,6 +160,8 @@ def method(op: Op) -> Callable[..., Any]:
         bound.apply_defaults()
         values = dict(bound.arguments)
         del values["self"]
+        if op["query"]:
+            return self._query(op, values)
         run = {name: values.pop(name, value) for name, _, value in (*RUN, *KEEP)}
         return self._operation(op, values, run, force=force)
 

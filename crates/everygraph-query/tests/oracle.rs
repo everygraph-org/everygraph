@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The point queries through the correctness oracle: `neighbors` of every node give the
-//! adjacency, `degrees` the three degrees, `khop` without a limit the BFS distances, and
-//! `has_edges`, `common_neighbors` and `edges_between` what the hub of a graph shares with every
+//! adjacency, `khop` without a limit the BFS distances, and
+//! `has_edge`, `common_neighbors` and `edges_between` what the hub of a graph shares with every
 //! node and the edges between two sets.
 //! Each runs on the CI corpus on four sources (raw arrays, the compressed lists in the
 //! heap, memory-mapped and streamed), whose answers
@@ -25,14 +25,15 @@
 )]
 
 use everygraph_core::Memory;
-use everygraph_kernels::edge_map::Source;
+use everygraph_kernels::edge_map::{Error, Source};
+use everygraph_kernels::operation::{Asked, PairValues};
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::plugin::{
     Case, Config, KernelUnderTest, Options, Prepared, Regime, Storage, run,
 };
 use everygraph_oracle::projection::{Adjacency as Analytic, Projection};
 use everygraph_oracle::{Kernel, Output};
-use everygraph_query::{Direction, EdgeRows, Never, QueryGraph};
+use everygraph_query::{Direction, EdgeRows, QueryGraph};
 use support::{Lists, Stored};
 
 mod support;
@@ -69,19 +70,19 @@ fn by_source(n: u32, rows: &EdgeRows) -> Output {
 }
 
 fn answer<S: Source>(g: &QueryGraph<'_, S>, n: u32, kernel: &Kernel) -> Result<Output, String> {
-    let e = |e: everygraph_query::QueryError| e.to_string();
+    let e = |e: Error| e.to_string();
     let mut r = g.reader(&Memory::unlimited()).map_err(e)?;
     let all: Vec<u32> = (0..n).collect();
     match kernel {
         Kernel::Adjacency => {
-            let rows = r.neighbors(&all, Direction::Out, u64::MAX).map_err(e)?;
+            let rows = r
+                .neighbors(Asked::Many(&all), Direction::Out, u64::MAX, &|| false)
+                .map_err(e)?;
             Ok(by_source(n, &rows))
         }
         Kernel::HasEdge { node } => {
-            let has = r.has_edges(&vec![*node; n as usize], &all).map_err(e)?;
-            Ok(Output::Ints(
-                has.iter().map(|&h| Some(u64::from(h))).collect(),
-            ))
+            let has = all.iter().map(|&v| Ok(Some(r.has_edge(*node, v)?.into())));
+            has.collect::<Result<_, _>>().map(Output::Ints).map_err(e)
         }
         Kernel::CommonNeighbors { node } => {
             let (mut offsets, mut targets) = (vec![0], Vec::new());
@@ -98,23 +99,12 @@ fn answer<S: Source>(g: &QueryGraph<'_, S>, n: u32, kernel: &Kernel) -> Result<O
             // In any order.
             let of = |k| (0..n).rev().filter(move |v| v % k == 0);
             let (a, b): (Vec<u32>, Vec<u32>) = (of(*a).collect(), of(*b).collect());
-            let rows = r.edges_between(&a, &b, u64::MAX).map_err(e)?;
+            let rows = r.edges_between(&a, &b, u64::MAX, &|| false).map_err(e)?;
             Ok(by_source(n, &rows))
-        }
-        Kernel::Degree | Kernel::DegreeOut | Kernel::DegreeIn => {
-            let d = r.degrees(&all).map_err(e)?;
-            let column = match kernel {
-                Kernel::DegreeOut => d.out_degree.ok_or("no out_degree")?,
-                Kernel::DegreeIn => d.in_degree.ok_or("no in_degree")?,
-                _ => d.degree,
-            };
-            Ok(Output::Ints(
-                column.iter().map(|&x| Some(x.into())).collect(),
-            ))
         }
         Kernel::Bfs { source } => {
             let h = r
-                .khop(*source, u32::MAX, Direction::Out, u64::MAX, &Never)
+                .khop(*source, u32::MAX, Direction::Out, u64::MAX, &|| false)
                 .map_err(e)?;
             let mut d = vec![None; n as usize];
             for (&v, &k) in h.node.iter().zip(h.distance.iter()) {
@@ -133,11 +123,9 @@ fn on<S: Source>(
     n: u32,
     k: &Kernel,
 ) -> Result<Output, String> {
-    let g = if directed {
-        QueryGraph::directed(out, inn).map_err(|e| e.to_string())?
-    } else {
-        QueryGraph::undirected(out)
-    };
+    let pairs = PairValues::default();
+    let inn = inn.map(|lists| (lists, pairs));
+    let g = QueryGraph::new((out, pairs), inn, directed).map_err(|e| e.to_string())?;
     answer(&g, n, k)
 }
 
@@ -155,9 +143,6 @@ impl KernelUnderTest for Queries {
                 | Kernel::HasEdge { .. }
                 | Kernel::CommonNeighbors { .. }
                 | Kernel::EdgesBetween { .. }
-                | Kernel::Degree
-                | Kernel::DegreeOut
-                | Kernel::DegreeIn
                 | Kernel::Bfs { .. }
         )
     }
