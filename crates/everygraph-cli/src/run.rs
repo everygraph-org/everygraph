@@ -42,7 +42,8 @@ use everygraph_ingest::native;
 use everygraph_io::{CallClock, MmapSource};
 use everygraph_kernels::edge_map::Error;
 use everygraph_kernels::operation::{
-    self, ArgError, Cut, LIMIT, NodeList, Representation, Shape, Truncated, Type, Value as Arg,
+    self, ArgError, Cut, LIMIT, Literal, NodeList, Representation, Shape, Truncated, Type,
+    Value as Arg,
 };
 use everygraph_kernels::result::{Column, Domain, EdgeNames, First, Schema, is_valid};
 use serde_json::{Value, json};
@@ -318,11 +319,13 @@ fn opening(
     });
     // What a call reads does not follow which nodes it names, but for a query: the index says
     // what that reads, once the graph is open.
+    // It does follow whether it has a set, whose list `sets` counts.
+    let lists = args.asked.files.iter();
+    let lists = lists.map(|(name, _)| (*name, NodeList::counted(0)));
     let op = (!args.is_query())
         .then(|| {
-            call(&args.asked, Vec::new(), recorded.weight.as_deref(), |_| {
-                Ok(0)
-            })
+            let weight = recorded.weight.as_deref();
+            call(&args.asked, lists.collect(), weight, |_| Ok(0))
         })
         .transpose()?;
     let needs = op.as_ref().and_then(|op| op.needs(recorded.directed).ok());
@@ -440,21 +443,40 @@ fn most_rows(op: &Call, edges: u64) -> usize {
 
 /// The query `op` as `args` shows it: the rows that are ranked for a person are the first of all
 /// that there are, unless `--limit` says to stop before. Those of the queries whose order says it
-/// all are its first ones ([`First::Order`]).
+/// all are its first ones ([`First::Order`]), as many as `--top` asks for.
 fn ranking(args: &Args, op: Call, order: Option<First>, shape: Shape) -> Result<Call, Failure> {
-    let limited = args.asked.given.iter().any(|(name, _)| *name == LIMIT);
+    let Some(most) = default_limit(&args.asked, &op) else {
+        return Ok(op);
+    };
+    let with = |limit| {
+        op.with(LIMIT, Arg::Int(limit))
+            .map_err(|e| failure::internal(&format!("{e:?}")))
+    };
     let of_all = matches!(op.result(shape).first, First::Highest(_) | First::Lowest(_));
-    let Some(by) = order.filter(|_| of_all && !limited && args.common.out.is_none()) else {
-        return Ok(op);
-    };
-    let Some(&Arg::Int(most)) = op.args().value(LIMIT) else {
-        return Ok(op);
-    };
-    // A pipe gets as many as without a ranking.
-    let rows = shown_rows(args, usize::try_from(most).unwrap_or(usize::MAX));
-    let all = op.with(LIMIT, Arg::Int(i64::MAX));
-    let all = all.map_err(|e| failure::internal(&format!("{e:?}")))?;
-    Ok(all.showing(operation::Shown { by, rows }))
+    if let Some(by) = order.filter(|_| of_all && args.common.out.is_none()) {
+        // A pipe gets as many as without a ranking.
+        let rows = args.top.unwrap_or_else(|| shown_rows(args, most));
+        return Ok(with(i64::MAX)?.showing(operation::Shown { by, rows }));
+    }
+    match args.top.filter(|&top| top > most && args.prints()) {
+        Some(top) => with(i64::try_from(top).unwrap_or(i64::MAX)),
+        None => Ok(op),
+    }
+}
+
+/// The rows that a call as `asked` stops at, where that is for its operation to say: `None` where
+/// `--limit` says it, or nothing does.
+fn default_limit(asked: &ParsedCall, op: &Call) -> Option<usize> {
+    let given = asked.given.iter().any(|(name, _)| *name == LIMIT);
+    let limit = op
+        .entry()
+        .params
+        .iter()
+        .find(|p| p.name == LIMIT && !given)?;
+    match limit.default {
+        Some(Literal::Int(limit)) => usize::try_from(limit).ok(),
+        _ => None,
+    }
 }
 
 /// How the answer `table` of a query is cut short: by its limit or its time, or in a pipe by the
@@ -1174,10 +1196,13 @@ fn words(asked: &ParsedCall, graph: &Path) -> Vec<String> {
     words
 }
 
-/// The command that writes every row of the result of `asked` on `graph`: a row for each
-/// node, where what is printed is the first ones.
-fn whole_command(asked: &ParsedCall, graph: &Path) -> String {
+/// The command that writes every row of the result of `asked` on `graph`, where what is printed is
+/// the first ones: with a `limit`, where the one of the operation is below them.
+fn whole_command(asked: &ParsedCall, graph: &Path, limit: Option<u64>) -> String {
     let mut words = words(asked, graph);
+    if let Some(limit) = limit {
+        words.extend([format!("--{LIMIT}"), limit.to_string()]);
+    }
     words.extend(["--out".to_owned(), format!("{}.parquet", asked.name)]);
     stop::command(&words)
 }
@@ -1651,13 +1676,16 @@ impl Done<'_> {
             "summary": summary_json(self.output),
             "columns": self.shown.names(nodes),
         });
+        let ranked = self.shown.table.ranked;
+        let whole = ranked.unwrap_or(self.output.rows() as u64);
+        let limit = default_limit(self.asked, self.op).filter(|&limit| (limit as u64) < whole);
         let after = json!({
             "rows_returned": self.shown.rows.len(),
-            "rows_total": self.shown.table.ranked.unwrap_or(self.shown.among.len() as u64),
+            "rows_total": ranked.unwrap_or(self.shown.among.len() as u64),
             "stored_in": self.stored_in,
             "whole": args.common.out.is_none().then(|| json!({
-                "rows": self.output.rows(),
-                "command": whole_command(self.asked, &args.graph),
+                "rows": whole,
+                "command": whole_command(self.asked, &args.graph, limit.map(|_| whole)),
             })),
             "cached": self.cached,
             "truncated": self.cut.map(|cut| message::truncated(self.op, &cut)),
@@ -1758,7 +1786,7 @@ mod tests {
         );
         // The command that a result document names has every option, spelled as typed.
         assert_eq!(
-            super::whole_command(&asked(&line), Path::new("my g.eg")),
+            super::whole_command(&asked(&line), Path::new("my g.eg"), None),
             format!(
                 "everygraph run pagerank {} --damping=0.5 --no-weight --out pagerank.parquet",
                 shell_word("my g.eg")
@@ -1782,7 +1810,7 @@ mod tests {
             let call = format!("g.kcore({python})");
             assert_eq!(super::python_call(&kcore, &Names::default()), call);
             assert_eq!(
-                super::whole_command(&kcore, Path::new("g.eg")),
+                super::whole_command(&kcore, Path::new("g.eg"), None),
                 format!("everygraph run kcore g.eg{command} --out kcore.parquet")
             );
         }
@@ -1792,7 +1820,7 @@ mod tests {
             r#"g.communities(method="leiden", deterministic=False)"#
         );
         assert_eq!(
-            super::whole_command(&asked(&line), Path::new("g.eg")),
+            super::whole_command(&asked(&line), Path::new("g.eg"), None),
             "everygraph run communities g.eg --method=leiden --fast --out communities.parquet"
         );
     }

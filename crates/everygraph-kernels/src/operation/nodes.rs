@@ -38,7 +38,7 @@ impl NodeList {
         for id in ids {
             list.try_push(id)?;
         }
-        Ok(Self(Ids::Held(Arc::new(list))))
+        Ok(list.into())
     }
 
     /// A list of `nodes` nodes for a plan alone, which reads none of them: it says the bytes that
@@ -55,6 +55,13 @@ impl NodeList {
             Ids::Held(list) => list.reserved_bytes(),
             Ids::Counted(bytes) => *bytes,
         }
+    }
+}
+
+/// The list as it is, with what it reserved.
+impl From<SegVec<u32>> for NodeList {
+    fn from(list: SegVec<u32>) -> Self {
+        Self(Ids::Held(Arc::new(list)))
     }
 }
 
@@ -144,7 +151,7 @@ impl NodeSetBuilder {
                 left &= left - 1;
             }
         }
-        Ok(NodeList(Ids::Held(Arc::new(list))))
+        Ok(list.into())
     }
 }
 

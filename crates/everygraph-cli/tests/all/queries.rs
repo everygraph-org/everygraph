@@ -198,6 +198,53 @@ fn a_hub_shows_its_highest_rows_whatever_the_default_limit() {
     assert_eq!(limited["rows"][0][0], 10);
     let cut = json!({"by": "limit", "limit": 10, "rows": 10, "where": null, "total": most + 1});
     assert_eq!(limited["truncated"], cut);
+    // The document counts all the rows, and its command writes them.
+    let whole = &top["whole"];
+    assert_eq!(whole["rows"], most + 1);
+    let command = whole["command"].as_str().unwrap();
+    let written = "--limit 100001 --out neighbors.parquet";
+    assert_eq!(
+        command,
+        format!("everygraph query neighbors hub.eg 0 {written}")
+    );
+    let words = command.replace("parquet", "csv");
+    let words: Vec<&str> = words.split(' ').skip(1).collect();
+    let out = run(&dir, &words);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let rows = std::fs::read_to_string(dir.join("neighbors.csv")).unwrap();
+    assert_eq!(rows.lines().count(), 2 + usize::try_from(most).unwrap());
+    // `--top` asks for more rows than the default limit, and gets them: ranked or in the order of
+    // the search, in a pipe and in a document. A limit that is given cuts them, and says so.
+    let above = (most + 1).to_string();
+    let near = (most + 2).to_string();
+    for (query, top) in [
+        (&["neighbors", "hub.eg", "0"][..], &above),
+        (&["khop", "hub.eg", "0", "--k", "1"], &near),
+    ] {
+        let args = [query, &["--top", top]].concat();
+        let out = run(&dir, &[&["query"][..], &args].concat());
+        assert_eq!(stdout(&out).lines().count().to_string(), {
+            let rows: usize = top.parse().unwrap();
+            (1 + rows).to_string()
+        });
+        assert_eq!(stderr(&out), "", "{args:?}");
+        let all = answered(&dir, &args);
+        assert_eq!(all["rows_returned"].to_string(), *top);
+        assert_eq!(
+            (&all["rows_total"], &all["whole"]["rows"], &all["truncated"]),
+            (&all["rows_returned"], &all["rows_returned"], &Value::Null)
+        );
+        let args = [&args[..], &["--limit", "7"]].concat();
+        let out = run(&dir, &[&["query"][..], &args].concat());
+        assert_eq!(stdout(&out).lines().count(), 8);
+        assert!(stderr(&out).contains("limit of 7"), "{}", stderr(&out));
+        let cut = answered(&dir, &args);
+        assert_eq!(cut["rows_returned"], 7);
+        assert_eq!(cut["truncated"]["limit"], 7);
+        assert_eq!(cut["whole"]["rows"], 7);
+        let command = cut["whole"]["command"].as_str().unwrap();
+        assert!(command.contains("--limit=7"), "{command}");
+    }
     // A pipe has as many rows as the default limit, the first of the graph or the highest.
     for (by, first, says) in [
         (&[][..], 1, "the first in the order of the graph"),

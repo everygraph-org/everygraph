@@ -455,6 +455,25 @@ fn every_operation_on_a_directed_graph_completes_at_the_budget_that_is_named() {
     every_operation("directed", "d.eg", "n1");
 }
 
+/// The nodes of a file are counted by its lines, whose list is made at its size: a budget with
+/// room for them holds one more than a power of two too, of lines of two bytes. A node that is
+/// given again is counted once in the answer.
+#[test]
+fn a_long_file_of_nodes_completes_at_the_budget_that_is_named() {
+    let dir = support::dir("budgets", "many-nodes");
+    graphs(&dir);
+    let lines = (1 << 22) + 1;
+    std::fs::write(dir.join("ones"), "1\n".repeat(lines)).unwrap();
+    let nodes = dir.join("ones").display().to_string();
+    let args = ["query", "neighbors", "g.eg", "--nodes-from", &nodes];
+    let args = args.map(str::to_owned).to_vec();
+    let refusals = case(&dir, "asked", (args, false), "s.eg").completes(3);
+    let last = refusals.last().unwrap()["smallest_budget_bytes"].as_u64();
+    let least = 4 * lines as u64;
+    assert!(last.unwrap() > least, "{refusals:?}");
+    assert!(last.unwrap() < 3 * least + (64 << 20), "{refusals:?}");
+}
+
 /// How long the longest name is, no one knows before the graph is open: here one of 20,000 bytes
 /// among 1,000 short ones. A run and an export that write every name say that they may need more than
 /// the budget that opens the graph, and are refused once more there, for what then completes. Of

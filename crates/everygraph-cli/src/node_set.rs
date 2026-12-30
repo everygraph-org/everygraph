@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Nodes in a file (`--personalize FILE`, `--nodes-from FILE`): one identifier on each line, or a
-//! CSV or TSV table with a column `node`, such as `--out` writes; `-` is the standard input. In a graph with types of node, an
-//! identifier has its type before it (`film:1`) or in the column `node_type`, where nodes of two
-//! types have it.
+//! CSV or TSV table with a column `node`, such as `--out` writes; `-` is the standard input. In a
+//! graph with types of node, an identifier has its type before it (`film:1`) or in the column
+//! `node_type`, where nodes of two types have it.
 
 use std::fs::File;
 use std::io::{self, BufReader, Read as _};
@@ -88,15 +88,30 @@ fn is_standard_input(path: &Path) -> bool {
 /// what the nodes that it gives then hold. Those of a query that come from a pipe are counted as
 /// they come.
 pub(crate) fn bytes(path: &Path, nodes: u32, form: As) -> (u64, u64) {
-    // A node takes a byte and the end of its line, but for the one with an empty name. What is
-    // not a regular file does not say how long it is.
-    let file = path.metadata().ok().filter(std::fs::Metadata::is_file);
-    let given = file.and_then(|file| u32::try_from(file.len() / 2 + 2).ok());
+    let given = lines(path);
     match form {
-        As::Set => NodeSetBuilder::bytes(nodes, given.unwrap_or(nodes)),
+        As::Set => {
+            let given = given.and_then(|given| u32::try_from(given).ok());
+            NodeSetBuilder::bytes(nodes, given.unwrap_or(nodes))
+        }
         As::Asked => {
-            let list = 4 * u64::from(given.unwrap_or(0));
-            (2 * list, list)
+            let list = 4 * given.unwrap_or(0) as u64;
+            (list, list)
+        }
+    }
+}
+
+/// The lines of the file at `path`, each at most one node, by a pass over it; `None` for what is
+/// not a regular file, which can be read once, or cannot be read.
+fn lines(path: &Path) -> Option<usize> {
+    let file = path.metadata().ok().filter(std::fs::Metadata::is_file);
+    file.filter(|_| !is_standard_input(path))?;
+    let mut file = File::open(path).ok()?;
+    let (mut text, mut lines) = (vec![0; LONGEST], 1);
+    loop {
+        match file.read(&mut text).ok()? {
+            0 => return Some(lines),
+            read => lines += text[..read].iter().filter(|&&b| b == b'\n').count(),
         }
     }
 }
@@ -123,7 +138,12 @@ pub(crate) fn read<S: ByteSource>(
             let set = NodeSetBuilder::new(nodes.dictionary().len(), memory);
             Read::Set(set.map_err(refused)?)
         }
-        As::Asked => Read::Asked(SegVec::new(memory, "the nodes given")),
+        As::Asked => {
+            let mut ids = SegVec::new(memory, "the nodes given");
+            let given = self::lines(path).unwrap_or(0);
+            ids.try_reserve(given).map_err(refused)?;
+            Read::Asked(ids)
+        }
     };
     let find = |of_type: Option<&[u8]>, name: &[u8]| {
         let found = find(nodes.dictionary(), of_type, name);
@@ -198,10 +218,9 @@ pub(crate) fn read<S: ByteSource>(
         return Err(invalid(path, "it names no node"));
     }
     match read {
-        Read::Set(set) => set.finish(),
-        Read::Asked(ids) => NodeList::new((0..ids.len()).map(|i| ids[i]), memory),
+        Read::Set(set) => set.finish().map_err(refused),
+        Read::Asked(ids) => Ok(ids.into()),
     }
-    .map_err(refused)
 }
 
 /// The nodes of `name`, a line or the cell of a row whose type is `of_type`. A graph without

@@ -1859,10 +1859,11 @@ has no type.
 weight first, without a weight the most `edges`. When rows are ranked (a terminal, `--json`, `--top`,
 `--by`) and no `--limit` is given, the ranking is over every row of the answer, and only the rows
 shown are held in memory. The default limit then cuts only what is written whole: a pipe, `--out`,
-the table of Python; with `--by` in a pipe it keeps the highest rows. A `--limit` that is given cuts
+the table of Python; with `--by` in a pipe it keeps the highest rows. A `--top N` above the default
+limit has its `N` rows: the default does not cut what is asked for. A `--limit` that is given cuts
 first, in the order of § 2.12, and the warning says that a higher value may be among the rows left
 out. The rows of `khop` and `common-neighbors` stay in their own order, with no `rank`, and the limit
-of `khop` always holds, for it bounds the search.
+of `khop`, the default or `N`, bounds the search.
 
 **What a query prints.** It has no plan block, no progress and no `--threads`, and `explain` does not
 take it. The footer of a directed graph has the direction that was followed, and an answer with no
@@ -1998,7 +1999,7 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
 | `columns`, `rows` | The first `--top N` rows (10 without it), in the order of § 2.12, or by `--by`. |
 | `rows_returned`, `rows_total` | How many rows are in `rows`, and how many there are of them in all: a row for each node, for each group, or of a query for each row that was ranked. |
 | `stored_in` | Where the whole result is: the graph file, the `--out` file, or `null` when it is kept nowhere. |
-| `whole` | How many rows the result has, one for each node, and the `command` that writes them all; `null` when `--out` wrote them. |
+| `whole` | How many rows the result has, one for each node, or of a query the rows that were ranked or that its limit let through, and the `command` that writes them all, with a `--limit` that has room for them; `null` when `--out` wrote them. |
 | `cached`, `truncated` | § 2.8 and § 2.5. |
 | `meta` | The `meta` of the table (§ 3.4), without its plan. |
 
