@@ -1052,7 +1052,7 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
     // The readers find what is wrong with the index from its two sides.
     const ANY: &str = "a page of search";
     type Edit = fn(&mut Page);
-    let pages: [(&str, &'static str, (usize, usize), Edit); 32] = [
+    let pages: [(&str, &'static str, (usize, usize), Edit); 33] = [
         ("before", "other names", (0, 1), |p| p.head[0] += 1),
         ("count", ANY, (0, 1), |p| p.head[1] -= 1),
         ("no-name", "no text", (0, 1), |p| p.head[1] = 0),
@@ -1088,7 +1088,9 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
         }),
         ("cut", ANY, (0, 7), |p| p.beside.clear()),
         ("names-order", "not in order", (0, 0), |p| p.texts[0] = b'z'),
-        ("below-its-page", "not in order", (0, 1), |p| p.texts[0] = b'!'),
+        ("below-its-page", "not in order", (0, 1), |p| {
+            p.texts[0] = b'!'
+        }),
         // Of three nodes of one name.
         ("nodes-order", "not in order", (0, 4), |p| {
             p.beside = vec![26, 1, 4];
@@ -1118,6 +1120,7 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
         ("index-bound", ANY, (1, 1), |p| {
             *p.texts.last_mut().unwrap() = 0;
         }),
+        ("index-below-its-page", ANY, (1, 1), |p| p.texts[0] = b'!'),
         ("index-bounds-order", ANY, (1, 1), |p| p.texts[0] = 0xFF),
         ("root-names", ANY, (2, 0), |p| p.beside[1] += 1),
     ];

@@ -443,10 +443,16 @@ fn a_look_up_refuses_a_wrong_page_and_shifts_no_name() {
             let own: Found = good.iter().filter(|n| n.0 == *text).cloned().collect();
             assert_eq!(found, own, "{name}: {text:?}");
         }
+        for (place, own) in (0..).zip(&good) {
+            let mut search = reader.search().unwrap();
+            if let Ok(found) = search.names(place..place + 1) {
+                assert_eq!(plain(found), [own.clone()], "{name}: {place}");
+            }
+        }
     }
     unseen.sort_unstable();
     assert_eq!(unseen, ["index-child", "name-of-another", "node-twice"]);
-    assert!(refused >= 28, "{refused}");
+    assert!(refused >= 30, "{refused}");
 }
 
 /// A read that fails is the error of the look-up, and the next look-up reads again.
