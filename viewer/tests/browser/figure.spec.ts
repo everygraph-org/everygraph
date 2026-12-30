@@ -205,7 +205,7 @@ test("what is said of a picture is that of its own view, however the map moves u
   }
 });
 
-test("a font that could not be read once is read again by the next picture", async ({ viewer, server }) => {
+test("a font that could not be read is read again by the next picture, and a drawing that fails is said to be so", async ({ viewer, server }) => {
   await drawn(viewer, server, "full", open);
   for (const fails of [(route: Route) => route.abort(), (route: Route) => route.fulfill({ status: 503, body: "no font" })]) {
     await viewer.route("**/*.woff2", fails);
@@ -216,6 +216,12 @@ test("a font that could not be read once is read again by the next picture", asy
     await expect(viewer.locator(".notices .said")).toHaveCount(0);
     await viewer.unroute("**/*.woff2", fails);
   }
+  await viewer.evaluate(() => { window.map.figure = () => { throw new Error("no drawing"); }; });
+  await summary(viewer).click();
+  const [logged] = await Promise.all([viewer.waitForEvent("console", (message) => message.type() === "error"), viewer.getByRole("button", { name: FIGURE.kinds.svg }).click()]);
+  expect(logged.text()).toContain("no drawing");
+  await expect(viewer.locator(".notices .said")).toContainText(NOTICE.noFigure);
+  await viewer.evaluate(() => { delete (window.map as Partial<typeof window.map>).figure; });
   expect((await saved(viewer, "png")).name).toBe("test-graph-map.png");
 });
 

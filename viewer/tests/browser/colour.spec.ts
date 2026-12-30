@@ -16,14 +16,18 @@ import { test } from "./page.ts";
 const open = { hasOwnLines: true, hasPanel: true, width: 1440, height: 900 } as const;
 const choice = (page: Page) => page.getByRole("combobox", { name: COLOUR.choice });
 /** The key as it is read: of each colour its name and its count, with the part that it is; and the numbers below. */
-const keyOf = (page: Page) => page.locator(".panel section", { has: page.locator(".key") }).evaluate((section) => ({
-  rows: [...section.querySelectorAll(".key li")].map((row) => [...row.querySelectorAll("span, small")].map(({ textContent }) => textContent)),
-  colours: [...section.querySelectorAll<HTMLElement>(".key i")].map((one) => {
-    const { backgroundColor, borderColor } = getComputedStyle(one);
-    return (one.className === "none" ? borderColor : backgroundColor).match(/\d+/g)!.slice(0, 3).map(Number);
-  }),
-  stats: [...section.querySelectorAll(".stat")].map((row) => [...row.querySelectorAll("span")].map(({ textContent }) => textContent)),
-}));
+const keyOf = (page: Page) => page.evaluate(() => {
+  // Found and read in one go: a section that the panel replaced in between has no colours.
+  const section = document.querySelector("div")!.shadowRoot!.querySelector(".panel section:has(.key)")!;
+  return {
+    rows: [...section.querySelectorAll(".key li")].map((row) => [...row.querySelectorAll("span, small")].map(({ textContent }) => textContent)),
+    colours: [...section.querySelectorAll<HTMLElement>(".key i")].map((one) => {
+      const { backgroundColor, borderColor } = getComputedStyle(one);
+      return (one.className === "none" ? borderColor : backgroundColor).match(/\d+/g)!.slice(0, 3).map(Number);
+    }),
+    stats: [...section.querySelectorAll(".stat")].map((row) => [...row.querySelectorAll("span")].map(({ textContent }) => textContent)),
+  };
+});
 
 interface Dump { readonly arrays: Record<string, (bigint | string)[]>; readonly metadata: { readonly layers: Record<string, { readonly [name: string]: bigint | string | string[] }> } }
 /** The numbers of a layer as the format writes them: the bits of a float, and hexadecimal digits of a sum of decimals. */
@@ -89,9 +93,9 @@ test("a circle has the colour that the key gives to most of its nodes, and the s
   await drawn(viewer, server, "full", open);
   for (const [name, { title, legend }] of Object.entries(layers).filter(([, { legend }]) => Array.isArray(legend) && legend.length > 0) as unknown as [string, { title: string; legend: string[] }][]) {
     await choice(viewer).selectOption({ label: COLOUR.layer(title) });
-    await expect.poll(async () => (await keyOf(viewer)).rows.length).toBeGreaterThan(legend.length - 1);
     await atRest(viewer);
     const { colours } = await keyOf(viewer);
+    expect(colours.length).toBeGreaterThanOrEqual(legend.length);
     // The left end of each outline at the top: nothing lies over it.
     const tops = await viewer.evaluate(() => window.map.shown.regions.filter(({ id }) => id < 4).map(({ id, x, y, r }) => ({ id, at: [x - r, y] as [number, number] })));
     expect(tops.length).toBe(3);

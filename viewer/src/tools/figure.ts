@@ -94,12 +94,18 @@ async function save(map: MapHandle, kind: "png" | "svg", faces: Faces): Promise<
   const reading = (async () => {
     const rules = kind === "png" ? await faces() : "";
     return whenKnown(map, () => {
-      const said = saidOf(map);
-      return said && map.figure(said, rules);
+      try {
+        const said = saidOf(map);
+        return said && map.figure(said, rules);
+      } catch (error) {
+        // Not to the map, which calls this for each picture.
+        return { error };
+      }
     });
   })();
   await whenRead(map, "move", reading, async (sheet) => {
     try {
+      if ("error" in sheet) throw sheet.error;
       const url = URL.createObjectURL(kind === "png" ? await pngOf(sheet) : new Blob([sheet.svg], { type: "image/svg+xml" }));
       Object.assign(document.createElement("a"), { href: url, download: file }).click();
       // The browser reads it after the click.

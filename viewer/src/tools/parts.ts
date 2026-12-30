@@ -69,19 +69,12 @@ export async function whenRead<T>(map: MapHandle, how: "step" | "move", reading:
   if (isWanted()) then(read);
 }
 
-/** What is asked for, once it is known; refused when it will not come, or with the error of who asks. */
+/** What is asked for, once it is known; refused when it will not come. */
 export function whenKnown<T>(map: MapHandle, ask: () => T | undefined): Promise<T> {
   return new Promise((resolve, reject) => {
     let end = (): void => {};
     const look = (): void => {
-      let value: T | undefined;
-      try {
-        value = ask();
-      } catch (e) {
-        // Not to the map, which calls this for each picture.
-        end();
-        return reject(e);
-      }
+      const value = ask();
       const { failure, isSettled, isDrawn } = map.shown;
       if (value === undefined && (failure === undefined || !isSettled || !isDrawn)) return;
       end();
