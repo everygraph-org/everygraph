@@ -217,7 +217,7 @@ export function colourOfSummed({ layer, steps }: Scale, { count, sum, parts }: S
 /** One colour of the key: a step from a value up to the next one, which it has not, or a kind; and how many of some nodes have it. */
 export interface Entry {
   readonly colour: number;
-  readonly token: string;
+  readonly hue: string;
   /** Null for the kinds that share a colour. */
   readonly kind: string | null;
   /** How many kinds. */
@@ -229,13 +229,13 @@ export interface Entry {
 export function entriesOf({ layer: { legend }, steps, stepOf }: Scale, { parts }: Summed): Entry[] {
   if (legend !== undefined) {
     const one = (kind: string | null, kinds: number, first: number): Entry =>
-      ({ colour: colourOfKind(first), token: tokenOf(colourOfKind(first)), kind, kinds, from: null, until: null, nodes: parts!.slice(first, first + kinds).reduce((sum, nodes) => sum + nodes, 0) });
+      ({ colour: colourOfKind(first), hue: tokenOf(colourOfKind(first)), kind, kinds, from: null, until: null, nodes: parts!.slice(first, first + kinds).reduce((sum, nodes) => sum + nodes, 0) });
     const others = legend.length - KINDS;
     // One kind alone needs no word for several.
     return [...legend.slice(0, KINDS).map((kind, i) => one(kind, 1, i)), ...(others > 0 ? [one(others === 1 ? legend[KINDS]! : null, others, KINDS)] : [])];
   }
   return steps.map((from, step): Entry => ({
-    colour: colourOfStep(step, steps.length), token: tokenOf(colourOfStep(step, steps.length)), kind: null, kinds: 0, from, until: steps[step + 1] ?? null,
+    colour: colourOfStep(step, steps.length), hue: tokenOf(colourOfStep(step, steps.length)), kind: null, kinds: 0, from, until: steps[step + 1] ?? null,
     nodes: parts && parts.reduce((sum, nodes, bin) => (stepOf[bin] === step ? sum + nodes : sum), 0),
   }));
 }

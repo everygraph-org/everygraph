@@ -51,8 +51,8 @@
 /* What is open, where one is, and what changes the picture. It never changes its height, which
    would move the map. */
 .top {
-  grid-area: 1 / 1 / 2 / -1; box-sizing: border-box; height: 48px; padding: 0 var(--space-3); min-width: 0;
-  display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto auto; align-items: center; column-gap: var(--space-5);
+  grid-area: 1 / 1 / 2 / -1; position: relative; z-index: 2; box-sizing: border-box; height: 48px; padding: 0 var(--space-3); min-width: 0;
+  display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); grid-auto-flow: column; align-items: center; column-gap: var(--space-3);
   background: var(--surface); color: var(--ink); border-bottom: var(--border) solid var(--line); font-size: var(--text-sm); line-height: var(--lh-sm);
 }
 .top .title { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -75,18 +75,70 @@
 .top .zoom button:hover { background: var(--surface-2); }
 .top .zoom button[aria-disabled="true"] { color: var(--muted); cursor: default; }
 .top svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
-.top .links {
-  height: var(--control-md); max-width: 100%; padding: 0 var(--space-2); border: var(--border) solid var(--line-strong); border-radius: var(--radius-sm);
+.top :is(.links, .colour, .save summary) {
+  box-sizing: border-box; height: var(--control-md); padding: 0 var(--space-2); border: var(--border) solid var(--line-strong); border-radius: var(--radius-sm);
   background: var(--surface); color: var(--ink); font: inherit; cursor: pointer;
 }
+.top select { max-width: 200px; text-overflow: ellipsis; }
+.top .save { position: relative; }
+.top .save summary { display: grid; place-items: center; list-style: none; }
+.top .save summary::-webkit-details-marker { display: none; }
+.top .save[open] summary, .top .save summary:hover { background: var(--surface-2); }
+.top :is(.save > div, .hits) {
+  position: absolute; right: 0; top: calc(100% + var(--space-1)); box-sizing: border-box; padding: var(--space-1);
+  border: var(--border) solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--ink);
+}
+.top .save button { display: block; width: 100%; height: var(--control-md); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: none; color: inherit; font: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
+.top .save button:hover { background: var(--surface-2); }
+
+/* A field, and where there is less room a lens that opens over the bar. */
+.top .find { position: relative; width: 232px; height: var(--control-md); }
+.top .find input {
+  box-sizing: border-box; width: 100%; height: 100%; margin: 0; padding: 0 var(--space-5) 0 30px; border: var(--border) solid var(--line-strong); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--ink); font: inherit; appearance: none; text-overflow: ellipsis;
+}
+.top .find input::placeholder { color: var(--muted); opacity: 1; }
+.top .find input::-webkit-search-cancel-button { display: none; }
+.top .find .lens { position: absolute; left: 0; top: 0; width: 32px; height: 100%; display: grid; place-items: center; color: var(--ink-2); pointer-events: none; }
+.top .find kbd { position: absolute; right: var(--space-2); top: calc(50% - 9px); box-sizing: border-box; min-width: 18px; height: 18px; border: var(--border) solid var(--line); border-radius: var(--radius-xs); color: var(--muted); font: var(--text-xs)/16px var(--font-mono); text-align: center; pointer-events: none; }
+.top .find:focus-within kbd { display: none; }
+.top .hits { width: min(440px, 100cqw - 2 * var(--space-3)); max-height: calc(100cqh - 100px); overflow: auto; scrollbar-width: thin; }
+.top .hits[hidden] { display: none; }
+.top .hits ul { margin: 0; padding: 0; }
+.top .hits li { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-width: 0; gap: 0 var(--space-3); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); cursor: pointer; }
+.top .hits li + li::before { content: none; }
+.top .hits li:hover { background: var(--surface-2); }
+.top .hits li[aria-selected="true"] { background: var(--accent-soft); }
+.top .hits .name { overflow-wrap: anywhere; }
+.top .hits .amount { font-family: var(--font-mono); color: var(--ink-2); }
+.top .hits small { grid-column: 1 / -1; color: var(--ink-2); font-size: var(--text-xs); line-height: var(--lh-xs); overflow-wrap: anywhere; }
+.top .hits p { margin: 0; padding: var(--space-1) var(--space-2); color: var(--ink-2); font-size: var(--text-xs); line-height: var(--lh-xs); overflow-wrap: anywhere; }
+@container (max-width: 1120px) {
+  .top .find:not(:focus-within) { width: 32px; }
+  .top .find:not(:focus-within) input { padding: 0; color: transparent; cursor: pointer; }
+  .top .find:not(:focus-within) kbd { display: none; }
+  .top .find:not(:focus-within) input::placeholder { color: transparent; }
+  .top .find:focus-within { width: 32px; z-index: 1; }
+  .top .find:focus-within input { position: absolute; right: 0; width: min(440px, 45cqw); }
+}
 @container (max-width: 720px) {
-  .top { height: 80px; grid-template: "title links" 40px "way zoom" 32px / minmax(0, 1fr) auto; column-gap: var(--space-3); padding: var(--space-1) var(--space-3); }
+  .top { height: 80px; grid-template: "title links links save" 40px "way find zoom zoom" 32px / minmax(0, 1fr) auto auto auto; padding: var(--space-1) var(--space-3); }
+  .top:has(.colour) { height: 112px; grid-template: "title links links save" 40px "way find zoom zoom" 32px "colour colour colour colour" 32px / minmax(0, 1fr) auto auto auto; }
   .top .title { grid-area: title; }
   .top .title span { display: block; margin: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-xs); line-height: var(--lh-xs); }
   .top .way { grid-area: way; margin-left: calc(-1 * var(--space-1)); }
-  .top .links { grid-area: links; height: var(--control-sm); }
+  .top .links { grid-area: links; }
+  .top .save { grid-area: save; }
+  .top select.colour { grid-area: colour; width: 100%; max-width: none; }
+  .top :is(.links, .colour, .find, .save summary) { height: var(--control-sm); }
   .top .zoom { grid-area: zoom; justify-self: end; }
   .top .zoom button { height: 26px; }
+  .top .find { grid-area: find; }
+  /* Over the whole width, whatever is beside it. */
+  .top .find:focus-within { position: static; }
+  .top .find:focus-within input { left: var(--space-3); right: auto; top: var(--space-2); width: calc(100% - 2 * var(--space-3)); height: var(--control-md); }
+  .top .find:focus-within .lens { left: var(--space-3); top: var(--space-2); height: var(--control-md); z-index: 1; }
+  .top .find:focus-within .hits { right: var(--space-3); top: 44px; width: calc(100% - 2 * var(--space-3)); }
 }
 
 .caption {
@@ -114,7 +166,7 @@
 @container (max-width: 720px) {
   .panel { grid-area: 3 / 1; justify-self: end; z-index: 1; }
 }
-.panel :is(p, h2, h3, ol) { margin: 0; padding: 0; }
+.panel :is(p, h2, h3, ol, ul) { margin: 0; padding: 0; }
 .panel header { position: relative; }
 .panel :is(header, section, .wait) { padding: var(--space-3) var(--space-4); border: 0; border-bottom: var(--border) solid var(--line); margin: 0; }
 .panel section:last-child { border-bottom: 0; }
@@ -141,7 +193,13 @@
 .panel small { font-size: var(--text-xs); }
 /* The bars of one section have one length. */
 .panel .stat small { min-width: 56px; text-align: right; }
-.panel ol { list-style: none; }
+.panel :is(ol, ul) { list-style: none; }
+/* What a colour stands for, and how many nodes have it. */
+.panel .key li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto minmax(56px, auto); gap: 0 var(--space-2); padding: var(--space-1) 0; color: var(--ink-2); }
+.panel .key i { box-sizing: border-box; width: 12px; height: 12px; border-radius: var(--radius-round); }
+.panel .key i.none { border: var(--border-strong) solid var(--d10); }
+.panel .key span { overflow-wrap: anywhere; }
+.panel .key small { text-align: right; }
 .panel .row {
   display: grid; grid-template-columns: minmax(40%, 1fr) minmax(0, auto); gap: 0 var(--space-3); align-items: center; width: 100%; min-height: var(--control-md);
   padding: var(--space-1) 0; border: 0; border-radius: var(--radius-sm); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
@@ -154,7 +212,7 @@
 .panel .bar i { display: block; height: 100%; min-width: 1px; background: var(--ink-2); }
 .panel .shown { margin-top: var(--space-2); font-size: var(--text-xs); line-height: var(--lh-xs); }
 .panel .more { margin-top: var(--space-2); padding: 0; min-height: 24px; border: 0; background: none; color: var(--accent-ink); font: inherit; font-size: var(--text-sm); text-decoration: underline; cursor: pointer; }
-.map :is(.toggle, .panel button, .notices button, .top button, .top select):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.map :is(.toggle, .panel button, .notices button, .top button, .top select, .top summary, .top input):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 .state {
   grid-area: 1 / 1 / -1 / -1; place-self: center; display: grid; justify-items: center; gap: var(--space-3);

@@ -39,8 +39,8 @@ export interface Section {
   readonly wires?: readonly { readonly px: number; readonly ink: number; readonly text: string }[];
   readonly unit: string;
   readonly stats?: readonly { readonly name: string; readonly amount: string; readonly small?: string; readonly part?: number }[];
-  /** What a colour stands for: its token, or null for what is hollow. */
-  readonly keys?: readonly { readonly token: string | null; readonly name: string; readonly amount: string; readonly small: string }[];
+  /** What a colour stands for: its hue, a token of the design, or null for what is hollow. */
+  readonly keys?: readonly { readonly hue: string | null; readonly name: string; readonly amount: string; readonly small: string }[];
   readonly rows?: readonly Row[];
   readonly shown?: string;
   /** How many rows a click adds. */

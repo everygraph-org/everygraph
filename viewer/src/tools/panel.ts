@@ -126,9 +126,9 @@ export const panel: Tool = (map, place) => {
         section.append(make("div", "wire", "", wire, make("span", "", text)));
       }
       if (keys.length > 0) {
-        section.append(make("ul", "key", "", ...keys.map(({ token, name, amount, small }) => {
-          const swatch = make("i", token === null ? "none" : "");
-          if (token !== null) swatch.style.background = `var(${token})`;
+        section.append(make("ul", "key", "", ...keys.map(({ hue, name, amount, small }) => {
+          const swatch = make("i", hue === null ? "none" : "");
+          if (hue !== null) swatch.style.background = `var(${hue})`;
           return make("li", "", "", swatch, make("span", "", name), make("span", "amount", amount), make("small", "", small));
         })));
       }

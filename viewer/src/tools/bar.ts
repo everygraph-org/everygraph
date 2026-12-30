@@ -5,6 +5,7 @@
 import type { MapHandle, Tool } from "../core/map.ts";
 import { LINK_CHOICES, type ColourChoice, type LinkChoice } from "../view/view.ts";
 import { BAR, COLOUR, isolated, linkCount, titleOf, type Called } from "../words.ts";
+import { saveMenu, type Faces } from "./figure.ts";
 import { button, make, viewOf, zoomBy } from "./parts.ts";
 import { searchField } from "./search.ts";
 
@@ -44,7 +45,8 @@ function iconButton(name: keyof typeof ICONS, click: () => void): HTMLButtonElem
   return one;
 }
 
-export const bar: Tool = (map, place) => {
+/** The bar, with the fonts for the figures that it saves. */
+export const barWith = (faces: Faces): Tool => (map, place) => {
   place.className = "top";
   const { nodes, edges, metadata: { name, levels, layers }, arrays } = map.source.about;
   const title = make("p", "title", "", make("strong", "", isolated(name) || BAR.noName), make("span", "", BAR.counts(nodes, linkCount(edges))));
@@ -72,6 +74,8 @@ export const bar: Tool = (map, place) => {
   colour.addEventListener("change", () => map.set({ colour: colours[Number(colour.value)]! }, "step"));
   if (nodes > 0 && colours.length > 1) place.append(colour);
   if (edges > 0n && arrays.has("adjacency.targets")) place.append(choice);
+  const save = saveMenu(map, faces);
+  if (nodes > 0) place.append(save.menu);
 
   let [last, steps]: [string, (Step | null)[]] = ["", []];
   /** Without the steps for which there is no room: the first and the last two are always there. */
@@ -116,6 +120,7 @@ export const bar: Tool = (map, place) => {
   const end = map.on(show);
   return () => {
     search?.end();
+    save.end();
     end();
   };
 };

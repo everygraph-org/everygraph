@@ -4,9 +4,10 @@
 
 import { forgetWidths, Labels, type LabelPlace, type LabelStyle, type Plate, type Under } from "../draw/labels.ts";
 import { leastInk, raised } from "../draw/contrast.ts";
-import { cssOf, figureOf } from "../draw/figure.ts";
+import { figureOf } from "../draw/figure.ts";
 import { markerBoxes, mostMarkers } from "../draw/markers.ts";
 import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.ts";
+import { sheetOf, type Sheet, type SheetSaid } from "../draw/sheet.ts";
 import { CLOSER } from "../format/directory.ts";
 import type { Tile } from "../format/tile.ts";
 import { INK, LIT_INK, type Area, type Drawn, type Far, type Line, type LineLayer, type LineRule, type Lit, type Overview, type Placed } from "../links/line.ts";
@@ -82,15 +83,6 @@ export interface Shown {
   readonly failure: unknown;
 }
 
-/** The picture as the elements of an SVG, one of its units for each pixel, in the colours of paper whatever the theme is. */
-export interface Figure {
-  readonly elements: string;
-  /** The colours and the fonts of its labels. */
-  readonly style: LabelStyle;
-  /** The colour of an entry of the key. */
-  colourOf(colour: number): string;
-}
-
 /** A camera alone moves the view there; a goal alone flies there. A pointer is the focus of the keyboard only if it says so. */
 export type Change = Partial<ViewState>;
 
@@ -150,8 +142,8 @@ export interface MapHandle {
   readonly named: readonly Finder["of"][];
   /** The things with a name that has this text in it, the nearest first, and how many there are. */
   search(text: string, most: number, stop: AbortSignal): Promise<Hits>;
-  /** The picture as it is at rest, for paper. */
-  figure(): Figure;
+  /** The picture as an SVG in the colours of paper, whatever the theme is, with what is said around it. `faces` are the rules of its fonts, for who draws it outside this page. */
+  figure(said: SheetSaid, faces?: string): Sheet;
   /** What is seen at a point of the map, in pixels from its top left; undefined while the browser has the graphics, which alone know it. */
   at(x: number, y: number): Entity | Line | null | undefined;
 }
@@ -538,14 +530,21 @@ class DrawnMap implements MapHandle {
     return this.#links?.called(entity);
   }
 
-  figure(): Figure {
+  figure(said: SheetSaid, faces = ""): Sheet {
     const paper = document.createElement("div");
     paper.dataset["theme"] = "light";
     this.#place.append(paper);
     const { colours, style } = lookOf(paper, "--print-paper", "--print-ink");
+    const tokens = getComputedStyle(paper);
+    const hollow = tokenOf(NO_VALUE);
+    const on = document.createElement("canvas").getContext("2d")!;
+    const picture = figureOf(this.#theScene(), { ...this.#theFrame(false), colours }, this.#placed, this.#labels.plates, style);
+    const sheet = sheetOf(picture, this.#size, said, style, (token) => tokens.getPropertyValue(token ?? hollow).trim(), (text, font) => {
+      on.font = font;
+      return on.measureText(text).width;
+    }, faces);
     paper.remove();
-    const frame = { ...this.#theFrame(false), colours };
-    return { elements: figureOf(this.#theScene(), frame, this.#placed, this.#labels.plates, style), style, colourOf: (colour) => cssOf(colours.regions[colour]!) };
+    return sheet;
   }
 
   stop(): void {

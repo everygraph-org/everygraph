@@ -32,7 +32,8 @@ export function textAt(text: string, x: number, y: number, width: number, font: 
   const [, weight, size, family] = /^(?:(\d+) )?([\d.]+)px (.*)$/.exec(font)!;
   return element("text", {
     x, y, "text-anchor": "middle", textLength: width, lengthAdjust: "spacingAndGlyphs", "font-family": escaped(family!), "font-size": size, "font-weight": weight, ...look,
-  }, escaped(text));
+    // Of several spaces an SVG shows one.
+  }, escaped(text).replaceAll("  ", " \u00a0"));
 }
 
 /** The elements of a scene at rest in a frame, whose colours are those of the paper. */

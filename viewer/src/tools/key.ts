@@ -57,12 +57,12 @@ export function keySection(map: MapHandle): Section {
   // A node has one value, and the counts of it say nothing.
   const isOne = nodes === 1;
   const hasCounts = key !== null && !isOne && key.entries.every((entry) => entry.nodes !== null);
-  const row = (token: string | null, name: string, amount: number | null) =>
-    ({ token, name, amount: amount === null ? "" : written(amount), small: amount === null ? "" : percent(amount, nodes - amount) });
+  const row = (hue: string | null, name: string, amount: number | null) =>
+    ({ hue, name, amount: amount === null ? "" : written(amount), small: amount === null ? "" : percent(amount, nodes - amount) });
   return {
     title, unit: isOne ? "" : PANEL.nodes,
     keys: [
-      ...(key ?? whole).entries.map((entry) => row(entry.token, nameOf(layer, entry), hasCounts ? entry.nodes : null)),
+      ...(key ?? whole).entries.map((entry) => row(entry.hue, nameOf(layer, entry), hasCounts ? entry.nodes : null)),
       ...(whole.summed.count < whole.summed.nodes ? [row(null, COLOUR.none, key === null || isOne ? null : nodes - count)] : []),
     ],
     stats: isOne ? [{ name: COLOUR.value, amount: saidOf(layer, key!) }] : count === 0 || !isNumber ? [] : [

@@ -144,7 +144,7 @@ export const text = (viewer: Page, part: string): Promise<string | null> =>
 
 /** What the caption says of the names in view: those of the main nodes, or in the fixture `full` some that a user gave. */
 export const LABELS = {
-  main: "bold: the main node of the group · light: how many nodes it has", given: "bold: the name of the group, or of its main node · light: how many nodes it has",
+  main: "a label: the main node of the group, then how many nodes it has", given: "a label: the name of the group, or of its main node, then how many nodes it has",
 } as const;
 export const captionIs = async (viewer: Page, said: string): Promise<void> => expect.poll(() => text(viewer, ".caption")).toBe(said);
 

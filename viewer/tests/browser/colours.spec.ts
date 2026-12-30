@@ -3,11 +3,13 @@
 
 import { expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { touch } from "../../src/links/hues.ts";
 import { scaleOf, toScreen, type Camera, type Size } from "../../src/view/view.ts";
 import { withMadeTiles, type MadeNode, type MadeRegion, type MadeTile } from "../made.ts";
 import { answerRange, mapBytes, type Server } from "../server.ts";
 import { colours, drawn, moved, seenColours, strips } from "./map.ts";
 import { test } from "./page.ts";
+import { serves } from "./tree.ts";
 
 type Rgb = readonly number[];
 const TOKENS = readFileSync(new URL("../../../design/system/tokens.css", import.meta.url), "utf8");
@@ -230,4 +232,41 @@ test("a name goes from the box over its disc while it comes below it, at the qua
   expect(goes![1] + comes![1]).toBeCloseTo(1, 5);
   await viewer.clock.runFor(1000);
   expect(await places()).toEqual([[expect.closeTo(14, 1), 1]]);
+});
+
+/** What design/system/ measures its own palette with. */
+const palette = await import("../../../design/system/tools/color.mjs" as string) as {
+  contrast: (a: string, b: string) => number; deltaE: (a: string, b: string, vision?: string | null) => number;
+};
+const hexOf = (colour: Rgb): string => `#${Buffer.from(colour).toString("hex")}`;
+
+test("the groups at the top of the maps of com-livejournal and com-orkut that touch are told apart as they are drawn, by every reader and on both canvases", async ({ viewer, server }) => {
+  const { maps } = JSON.parse(readFileSync(new URL("../shared/hues.json", import.meta.url), "utf8")) as { maps: { name: string; tops: [x: number, y: number, r: number, nodes: number, isNeutral: boolean][]; hues: number[] }[] };
+  let touching = 0;
+  for (const { name, tops, hues } of maps.filter(({ name }) => name === "com-livejournal" || name === "com-orkut")) {
+    for (const theme of ["dark", "light"] as const) {
+      const canvas = hexOf(token("--map-bg", theme));
+      await serves(server, { nodes: 2 * tops.length, maxZoom: 8, links: [], regions: tops.map(([x, y, r, , isNeutral], i) => ({ parent: 0, x, y, r, from: 2 * i, to: 2 * i + 2, colour: hues[i]!, ...(isNeutral ? { kind: 2, merged: 2 } : {}) })) });
+      await drawn(viewer, server, "meeting", { theme });
+      const drawnIn: string[] = [];
+      const { home, size: { width, height } } = await viewer.evaluate(() => ({ home: window.map.home, size: window.map.size }));
+      for (const [x, y, r] of tops) {
+        // Its outline goes through the middle of a pixel, at a zoom that the map can have.
+        const wide = Math.max(Math.ceil(r * scaleOf(home.zoom)), 20) + 0.5;
+        await moved(viewer, { x, y, zoom: Math.log2(wide / r / 256) });
+        drawnIn.push(hexOf((await colours(viewer, [[width / 2 - wide, height / 2]]))[0]!));
+      }
+      for (const [i, a] of tops.entries()) {
+        expect(palette.contrast(drawnIn[i]!, canvas), `${name}, ${theme}: the outline of group ${i + 1}, ${drawnIn[i]}`).toBeGreaterThanOrEqual(3);
+        for (const [j, b] of tops.slice(0, i).entries()) {
+          if (!touch({ x: a[0], y: a[1], r: a[2] }, { x: b[0], y: b[1], r: b[2] }) || (a[4] && b[4])) continue;
+          touching++;
+          for (const [vision, least] of [[null, 15], ["protan", 8], ["deutan", 8], ["tritan", 8]] as const) {
+            expect(palette.deltaE(drawnIn[i]!, drawnIn[j]!, vision), `${name}, ${theme}, ${vision ?? "normal"}: groups ${i + 1} and ${j + 1}, ${drawnIn[i]} and ${drawnIn[j]}`).toBeGreaterThanOrEqual(least);
+          }
+        }
+      }
+    }
+  }
+  expect(touching).toBeGreaterThan(300);
 });

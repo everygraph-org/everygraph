@@ -89,6 +89,9 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
     said.textContent = isUnread ? FIND.unread : rows.length === 0 ? FIND.nothing(input.value.trim(), map.named) : FIND.shown(rows.length, found.total);
     if (rows.length === 0) input.removeAttribute("aria-activedescendant");
     else input.setAttribute("aria-activedescendant", `hit${active}`);
+    // Not `scrollIntoView`, which moves the page around the map too.
+    const row = list.children[active] as HTMLElement | undefined;
+    if (row !== undefined) hits.scrollTop = Math.min(Math.max(hits.scrollTop, row.offsetTop + row.offsetHeight - hits.clientHeight), row.offsetTop);
   };
 
   const look = (): void => {

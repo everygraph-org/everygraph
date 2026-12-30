@@ -146,7 +146,7 @@ export const CAPTION = {
   selected: (called: Pick<Called, "kind" | "groups">): string => `One ${called.kind === "small" ? `circle of ${SMALL(called.groups)}` : called.kind === "ungrouped" ? "circle of nodes in no group" : called.kind} selected`,
   several: (what: string, nodes: number): string => `${capital(what)} selected: ${NODES(nodes)}`,
   /** What the two parts of a label are; a group can have a name that a user gave it. */
-  label: (isGiven: boolean): string => `bold: ${isGiven ? "the name of the group, or of its main node" : "the main node of the group"} · light: how many nodes it has`,
+  label: (isGiven: boolean): string => `a label: ${isGiven ? "the name of the group, or of its main node" : "the main node of the group"}, then how many nodes it has`,
   leaving: (amount: string, isOne: boolean): string => `: ${amount} ${isOne ? "leaves" : "leave"} it`,
   both: (out: string, into: string): string => `: ${out} out of it and ${into} into it`,
   outside: ", outside the view",
@@ -154,6 +154,8 @@ export const CAPTION = {
   hereBoth: (amount: string, isOne: boolean, groups: number, nodes: number): string => `${amount} ${isOne ? "joins" : "join"} it to ${THINGS(groups, nodes)} on the screen`,
   markers: (n: number, amount: string): string => `${COUNT(n, "marker", "markers")} on the border ${n === 1 ? "holds" : "hold"} ${amount} more`,
   listed: (amount: string): string => `the panel lists the other ${amount}`,
+  /** The same in a figure, which has no panel. */
+  notDrawn: (amount: string): string => `the other ${amount} not drawn`,
   unlisted: (amount: string): string => `${amount} not listed`,
   failed: "a part of the map could not be loaded",
   /** What the colours are of. */
@@ -235,6 +237,18 @@ export const BAR = {
   choices: { automatic: "Links: automatic", selection: "Links: selection", none: "Links: none" },
 };
 
+/** The button that saves the view, and what the figure says around it. */
+export const FIGURE = {
+  save: "Save",
+  about: "Save this view as a figure",
+  kinds: { png: "PNG, a picture", svg: "SVG, a drawing" },
+  file: (name: string, kind: string): string => `${name.replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-").replace(/^[-.]+|-+$/g, "").slice(0, 60) || "everygraph"}-map.${kind}`,
+  /** Of which nodes the counts of the key are. */
+  key: (title: string, isSelection: boolean): string => `${title}, nodes of ${isSelection ? "what is selected" : "the whole map"}:`,
+  /** Only the circles beside each other can be measured with one scale; null for those at the top. */
+  scale: (around: Called | null): string => `Size of the groups ${around === null ? "at the top" : `in ${said(around)}`}:`,
+};
+
 /** What the map itself says to who cannot see it, or sees a part of it. */
 export const MAP = (hasNames: boolean): string =>
   `Map. The arrows move through its groups and nodes, Enter selects, plus and minus zoom, 0 shows the whole graph${hasNames ? ", slash finds by a name" : ""}`;
@@ -296,6 +310,7 @@ export const NOTICE = {
   notHere: "This link points to something that this map does not have: this is the whole map.",
   lost: "The browser took the graphics away from this map. The map comes back when the browser gives them back.",
   unread: "A part of the map could not be loaded. Try again.",
+  noFigure: "The figure could not be made. Try again, or in a smaller window.",
 };
 
 /** What the panel says. */
