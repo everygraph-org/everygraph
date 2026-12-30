@@ -503,7 +503,9 @@ fn the_sets_of_many_types_are_held_inside_the_ledger() {
         };
         Ok(bytes.map(|bytes| MemorySource::new(&bytes[..])))
     };
-    scope(|| {
+    // On one thread: another of the pool sleeps when it has no work, and on macOS its first sleep
+    // allocates.
+    counting::scope(NonZeroUsize::MIN, || {
         let new = || ledger::Ledger::new(None, Pages::HEAP, None);
         let checked = |ledger: &ledger::Ledger, start: isize| {
             assert_eq!(counting::untracked_by_phase(), []);
