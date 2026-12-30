@@ -258,7 +258,8 @@ export class NodeSearch {
   readonly #metadata: Metadata;
   readonly #read: ReadPage;
   readonly #stop: AbortSignal | undefined;
-  /** When it last let what waits for this thread go on. */
+  /** The last page to be gone through, and when what waits for this thread could last go on. */
+  #turn: Promise<unknown> = Promise.resolve();
   #since = performance.now();
 
   /** `levels` are those of the map, one at least, and of `nodes` nodes. A look-up ends by `stop`, also where it has all its pages. */
@@ -313,9 +314,9 @@ export class NodeSearch {
     const names: Pick<NodeHit, "node" | "text" | "isWhole">[] = [];
     to = Math.min(to, this.#nodes);
     while (from < to) {
-      const { page, told } = (await this.#page((told) => told.before + told.names > from))!;
+      const told = (await this.#find((told) => told.before + told.names > from))!;
       let place = told.before;
-      eachName(page, told, this.#nodes, (text, _, node) => {
+      await this.#eachName(told, (text, _, node) => {
         if (from <= place && place < to) names.push({ node, text: textOf(text, NOT_TEXT), isWhole: text.length <= WHOLE });
         place++;
       });
@@ -346,11 +347,11 @@ export class NodeSearch {
   async #firstNode(from: number, to: number, node: number): Promise<number> {
     while (from < to) {
       const middle = Math.floor((from + to) / 2);
-      const { page, told } = (await this.#page((told) => told.before + told.names > middle))!;
+      const told = (await this.#find((told) => told.before + told.names > middle))!;
       // All of them that are in this page, at once.
       const [first, end] = [Math.max(from, told.before), Math.min(to, told.before + told.names)];
       let [place, below] = [told.before, 0];
-      eachName(page, told, this.#nodes, (_, __, of) => {
+      await this.#eachName(told, (_, __, of) => {
         if (first <= place && place < end && of < node) below++;
         place++;
       });
@@ -363,34 +364,44 @@ export class NodeSearch {
 
   /** The place of the first name whose text is not below `key`. */
   async #first(key: Uint8Array): Promise<number> {
-    const found = await this.#page(({ bound }) => bound !== null && compare(bound, key) >= 0);
-    if (found === null) return this.#nodes;
+    const told = await this.#find(({ bound }) => bound !== null && compare(bound, key) >= 0);
+    if (told === null) return this.#nodes;
     const below = new Below(key);
-    eachName(found.page, found.told, this.#nodes, (text, shared) => below.take(text, shared));
-    return found.told.before + below.count;
+    await this.#eachName(told, (text, shared) => below.take(text, shared));
+    return told.before + below.count;
   }
 
-  /** The first page of names for which `is` holds, and what the index says of it; null for none. */
-  async #page(is: (page: Told) => boolean): Promise<{ page: Uint8Array; told: Told } | null> {
+  /** What the index says of the first page of names for which `is` holds; null for none. */
+  async #find(is: (page: Told) => boolean): Promise<Told | null> {
     const root = this.#levels.at(-1)!;
     let told: Told = { number: 0, at: { offset: 0, length: root.length - 16 }, before: 0, names: this.#nodes, above: null, bound: null };
     for (let k = this.#levels.length - 1; k > 0; k--) {
-      const next = findPage(await this.#content(k, told), told, this.#nodes, this.#levels[k - 1]!, is);
+      const of = told;
+      const next = await this.#through(k, of, (page) => findPage(page, of, this.#nodes, this.#levels[k - 1]!, is));
       if (next === null) return null;
       told = next;
     }
-    return { page: await this.#content(0, told), told };
+    return told;
   }
 
-  /** A page of the level `k`, when there is time to go through it. */
-  async #content(k: number, { number, at }: Told): Promise<Uint8Array> {
+  #eachName(told: Told, tell: Parameters<typeof eachName>[3]): Promise<void> {
+    return this.#through(0, told, (page) => eachName(page, told, this.#nodes, tell));
+  }
+
+  /** Reads a page of the level `k` and goes `through` it. The look-ups that wait take turns, so that each sees how long the ones before it took. */
+  async #through<T>(k: number, { number, at }: Told, through: (page: Uint8Array) => T): Promise<T> {
     const page = await this.#read(this.#levels[k]!, number, at);
-    if (performance.now() - this.#since > WORK_MS) {
-      // A stop is a message, which comes when this thread has nothing to do.
-      await new Promise<void>((resolve) => { setTimeout(resolve); });
-      this.#since = performance.now();
-    }
-    this.#stop?.throwIfAborted();
-    return page;
+    const turn = this.#turn.then(async () => {
+      if (performance.now() - this.#since > WORK_MS) {
+        // A stop is a message, which comes when this thread has nothing to do.
+        await new Promise<void>((resolve) => { setTimeout(resolve); });
+        this.#since = performance.now();
+      }
+      this.#stop?.throwIfAborted();
+      return through(page);
+    });
+    // An error is that of its look-up alone.
+    this.#turn = turn.catch(() => undefined);
+    return turn;
   }
 }

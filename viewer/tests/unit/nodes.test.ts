@@ -112,8 +112,8 @@ test("other spellings come after the text as it is written, and are counted wher
   assert.deepEqual(await find("\ud83d", ALL), [[], 0], "half of a character");
 });
 
-/** The search of a map that has only names, in one page, with the texts that were asked for: how often the page was gone through. */
-function pageOf(names: readonly [text: string, node: number][], types: readonly [string, number][], stop?: AbortSignal): { search: NodeSearch; read: () => number } {
+/** The search of a map that has only names, in one page: how often it was read, and how often gone through, which `through` hears of at the start of each. */
+function pageOf(names: readonly [text: string, node: number][], types: readonly [string, number][], stop?: AbortSignal, through?: (times: number) => void): { search: NodeSearch; read: () => number; gone: () => number } {
   const encoded = names.map(([text]) => Buffer.from(text));
   const sharedOf = (i: number): number => {
     if (i === 0) return 0;
@@ -135,13 +135,22 @@ function pageOf(names: readonly [text: string, node: number][], types: readonly 
     own, numbers(steps.map((step) => (step < 0 ? -2 * step - 1 : 2 * step))),
   ]));
   let read = 0;
+  const gone = new Set<number>();
   const level = { name: "search.0", chunk: 1 << 20, length: page.length + 16 } as ArrayEntry;
   const node_types = types.map(([name, nodes]) => ({ name, nodes }));
   const search = new NodeSearch([level], names.length, { node_types } as unknown as Metadata, () => {
-    read++;
-    return Promise.resolve(page);
+    const [i, one] = [read++, page.subarray()];
+    // Whoever goes through a page takes its texts from it so.
+    one.subarray = (from, to) => {
+      if (!gone.has(i)) {
+        gone.add(i);
+        through?.(gone.size);
+      }
+      return page.subarray(from, to);
+    };
+    return Promise.resolve(one);
   }, stop);
-  return { search, read: () => read };
+  return { search, read: () => read, gone: () => gone.size };
 }
 
 test("another spelling has a letter and its accents in one form after its change of case too", async () => {
@@ -156,7 +165,7 @@ test("a page of two hundred thousand equal names is gone through a few times for
   const [text, count] = ["x".repeat(1024), 200_000];
   const names = Array.from({ length: count }, (_, node): [string, number] => [text, node]);
   const types: [string, number][] = [["a", 70_001], ["b", count - 70_001]];
-  const { search, read } = pageOf(names, types);
+  const { search, read, gone } = pageOf(names, types);
   const asked = async (of: string): Promise<[total: number, times: number]> => {
     const before = read();
     const { total } = await search.find(of, 8);
@@ -168,11 +177,18 @@ test("a page of two hundred thousand equal names is gone through a few times for
   const typed = await asked(`b:${text}`);
   t.diagnostic(`${Math.round(middle - start)} ms for a text, ${Math.round(performance.now() - middle)} ms with its type`);
   assert.deepEqual([one, typed], [[count, 8], [count - 70_001, 12]]);
+  assert.equal(gone(), read());
 
-  const stop = new AbortController();
-  const stopped = pageOf(names, types, stop.signal);
-  setTimeout(() => stop.abort());
-  await assert.rejects(stopped.search.find(`b:${text}`, 8), { name: "AbortError" });
+  // A stop that comes while a page is gone through is seen before the next one, of all look-ups of the text.
+  for (const at of [1, 2]) {
+    const stop = new AbortController();
+    const stopped = pageOf(names, types, stop.signal, (times) => { if (times === at) setTimeout(() => stop.abort()); });
+    await assert.rejects(stopped.search.find(`b:${text}`, 8), { name: "AbortError" });
+    // Nobody waits for the others now, and they do not go on either.
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    assert.equal(stopped.gone(), at);
+    assert.ok(stopped.read() > 2);
+  }
 });
 
 /** The search of a map that keeps each page it has read, by its pages and not from its open; `wait` is called before each. */
@@ -257,7 +273,7 @@ test("a page that did not come is the error of that look-up alone, and one that 
 
 test("each look-up in a table with one thing wrong is right or an error", async (t) => {
   const names = await namesOf("searched");
-  let [right, wrong] = [0, 0];
+  let [placed, right, wrong] = [0, 0, 0];
   const unseen: string[] = [];
   for (const file of await readdir(new URL("maps/", OUT))) {
     if (!file.startsWith("refused-whole-search-")) continue;
@@ -269,7 +285,9 @@ test("each look-up in a table with one thing wrong is right or an error", async 
     if (/node-twice|name-of-another/.test(file)) continue;
     for (const place of names.keys()) {
       const found = await at(place, place + 1);
-      if (!(found instanceof EgmapError)) assert.deepEqual(found, [names[place]], `${file}: ${place}`);
+      if (found instanceof EgmapError) continue;
+      placed++;
+      assert.deepEqual(found, [names[place]], `${file}: ${place}`);
     }
     // Nor that a bound hides the name after it.
     if (/bound-is-a-name/.test(file)) continue;
@@ -283,9 +301,10 @@ test("each look-up in a table with one thing wrong is right or an error", async 
       }
     }
   }
-  assert.ok(right > 100 && wrong > 100);
+  // An error is that of its look-up: the next one in the same search can be right.
+  assert.ok(placed > 400 && right > 100 && wrong > 100, `${placed} at their places`);
   assert.deepEqual(unseen.sort(), ["index-bound-is-a-name", "index-child", "name-of-another", "node-twice", "unnamed-between"]);
-  t.diagnostic(`${right} right, ${wrong} errors`);
+  t.diagnostic(`${placed} at their places, ${right} right, ${wrong} errors`);
 });
 
 test("a map without a search of its nodes has no such question", async () => {

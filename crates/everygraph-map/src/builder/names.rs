@@ -721,14 +721,24 @@ mod tests {
         let bytes = bytes.sum::<u64>();
         assert!(bytes <= count.runs, "{what}: {bytes} of {}", count.runs);
         assert!(runs.len() <= count.most_runs(), "{what}");
-        let most = count.sorted(1, spills) + if spills { 0 } else { count.runs };
+        let memory = ledger(&merging);
+        // Of the whole stage: in memory the runs are beside it.
+        let [in_memory, held, spilled] = count.bytes(1, memory.pages().rounding());
+        let (most, beside) = if spills {
+            (spilled, 0)
+        } else {
+            (held, in_memory)
+        };
         assert!(
-            sorting.peak() <= most,
-            "{what}: {} of {most}",
+            sorting.peak() <= most + beside,
+            "{what}: {} of {most} and {beside}",
             sorting.peak()
         );
+        assert!(
+            sorting.peak() <= count.sorted(1, spills) + if spills { 0 } else { count.runs },
+            "{what}"
+        );
 
-        let memory = ledger(&merging);
         let mut writer = MapWriter::create(&mut sink, &memory, MapInfo::default()).unwrap();
         let merge = Merge::new(runs, &memory, lent.as_ref()).unwrap();
         let mut below = names_of(merge, stop, &memory, &mut writer).unwrap();
@@ -737,11 +747,18 @@ mod tests {
             below = index_of(pages.len(), below, &memory, &mut writer).unwrap();
             pages.push(below.1.len() - 1);
         }
-        let real = [pages[0], pages.iter().sum()].map(widen);
-        let most = count.most_pages();
+        // What the first level has to spare is not for those above it.
+        let [first, all] = count.most_pages();
+        let above = pages[1..].iter().sum::<usize>();
         assert!(
-            real[0] <= most[0] && real[1] <= most[1],
-            "{what}: {pages:?} of {most:?}"
+            widen(pages[0]) <= first && widen(above) <= all - first,
+            "{what}: {pages:?} of {first} and {all} in all"
+        );
+        let array = array_bytes(0, 4, chunk(Element::U32));
+        assert!(
+            merging.peak() <= most + array,
+            "{what}: {} of {most} and {array} for the merge",
+            merging.peak()
         );
         // That of an array has three purposes: `map chunks`, `map chunk index`, `map compression`.
         let purposes = merging.report().purposes;
