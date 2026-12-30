@@ -320,6 +320,55 @@ fn a_map_holds_the_same_on_each_platform() {
     };
     let expected = [0x4034_B40A_7E30_7099, 0xC198_B111_28AE_9859];
     assert_eq!([false, true].map(of), expected);
+    // And with layers and names, of which one has fractions.
+    let (m, label) = (
+        Mapped::new(Graph::new(60, true, &random(60, 150, 5)), None, &small()),
+        by("word", 1),
+    );
+    let m = colourful(m, 1).with(|w| {
+        let third = (0..60).map(|v| Some(f64::from(v) / 3.0));
+        Rows::F64(third.collect()).of_nodes(w, "third", ColumnType::Float64);
+    });
+    let layers = ["count", "word", "third"].map(of_column);
+    let made = m.asked(&[1], |request| {
+        let request = &Request {
+            layers: &layers,
+            label: Some(&label),
+            ..*request
+        };
+        let memory = Memory::unlimited();
+        let plan = Plan::new(request, &memory, 1).unwrap();
+        let mut sink = Mem::new(Vec::new());
+        build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
+        sink.into_inner()
+    });
+    assert_eq!(digest(made), 0xEA7C_D490_1124_DEB5);
+}
+
+/// What is stored for one graph is not taken for another, and an error gives its cause.
+#[test]
+fn the_lists_of_another_graph_are_refused() {
+    let of = |n| Mapped::new(Graph::new(n, false, &random(50, 90, 2)), None, &small());
+    let (m, other) = (of(50), of(51));
+    let memory = Memory::unlimited();
+    let error = other.asked(&[1], |other| {
+        m.asked(&[1], |request| {
+            let request = &Request {
+                lists: other.lists,
+                ..*request
+            };
+            Plan::new(request, &memory, 1).unwrap_err()
+        })
+    });
+    let said = error.to_string();
+    assert!(said.contains("of another graph"), "{said}");
+    let none = Memory::from(Arc::new(Budget::new(0)));
+    let refused = m.asked(&[1], |request| Plan::new(request, &none, 1).unwrap_err());
+    let broken = BuildError::from(open(vec![0; 200]).unwrap_err());
+    for e in [&error, &refused, &broken] {
+        assert!(std::error::Error::source(e).is_some(), "{e:?}");
+    }
+    assert!(std::error::Error::source(&BuildError::Stopped).is_none());
 }
 
 /// Two graphs with a node a little above the middle of its group, or of the highest point of one. Its
