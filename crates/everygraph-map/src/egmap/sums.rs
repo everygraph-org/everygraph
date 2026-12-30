@@ -75,14 +75,14 @@ pub(crate) fn plus_product(to: &mut [u64], a: &[u64], b: &[u64]) {
     }
 }
 
-/// Gives `sum` its size without its sign, and whether it was below 0.
-pub(crate) fn unsign(sum: &mut [u64]) -> bool {
+/// The size of `sum` without its sign, and whether it is below 0.
+fn unsigned(sum: &[u64]) -> (Vec<u64>, bool) {
     let negative = sum.last().is_some_and(|w| w >> 63 == 1);
-    if negative {
-        sum.iter_mut().for_each(|w| *w = !*w);
-        plus(sum, &[1], 0);
-    }
-    negative
+    let mut size: Vec<_> = (sum.iter())
+        .map(|&w| if negative { !w } else { w })
+        .collect();
+    plus(&mut size, &[negative.into()], 0);
+    (size, negative)
 }
 
 /// The float nearest to the integer `size`, which has no sign, times `2^exponent`; of two as near
@@ -115,8 +115,7 @@ pub(crate) fn nearest(size: &[u64], more: bool, exponent: i64) -> Option<f64> {
 
 /// The float nearest to `sum` units of `2^(lowest − 1074)`; `None` when it is not finite.
 pub(crate) fn rounded(sum: &[u64], lowest: u32) -> Option<f64> {
-    let mut size = sum.to_vec();
-    let negative = unsign(&mut size);
+    let (size, negative) = unsigned(sum);
     let value = nearest(&size, false, i64::from(lowest) + LEAST)?;
     Some(if negative && value > 0.0 {
         -value
@@ -134,8 +133,7 @@ pub(crate) fn spread(count: u64, sum: &[u64], squares: &[u64], lowest: Option<u3
         return Some(0.0);
     }
     let zeros = |len| std::iter::repeat_n(0, len).collect::<Vec<u64>>();
-    let mut size = sum.to_vec();
-    unsign(&mut size);
+    let (size, _) = unsigned(sum);
     let mut square = zeros(2 * size.len());
     plus_product(&mut square, &size, &size);
     // `count · Σx² − (Σx)²`, above two words of 0: a quotient that is not 0 has 65 bits or more.
@@ -159,6 +157,11 @@ mod tests {
     use everygraph_oracle::rng::SplitMix64;
 
     use super::*;
+
+    /// 2^`power`, below 2^1024.
+    fn two_to(power: u32) -> f64 {
+        f64::from_bits(u64::from(1023 + power) << 52)
+    }
 
     /// Against the conversion of the language, which rounds as `nearest` does, for each number of
     /// bits; and with more below the last unit, which only a tie shows.
@@ -247,7 +250,7 @@ mod tests {
             let count = 1 + rng.below(9);
             let far = 1 << rng.below(40);
             let some: Vec<i64> = (0..count)
-                .map(|_| rng.below(2 * far) as i64 - far as i64)
+                .map(|_| rng.below(2 * far).cast_signed() - far.cast_signed())
                 .collect();
             let (mut sum, mut squares, mut of_floats) = ([0; 2], [0; 3], [0; 40]);
             for &x in &some {
@@ -266,17 +269,17 @@ mod tests {
             // A quotient of 64 bits more than the float keeps, and a bit for what is below it.
             let shift = above.leading_zeros().min(100);
             let (shifted, count_of) = (above << shift, u128::from(count));
-            let quotient = shifted / count_of | u128::from(shifted % count_of > 0);
-            let expected = quotient as f64 / 2_f64.powi(shift as i32);
+            let quotient = (shifted / count_of) | u128::from(shifted % count_of > 0);
+            let expected = quotient as f64 / two_to(shift);
             let found = spread(count, &sum, &squares, None);
             assert_eq!(found, Some(expected), "{case}: {some:?}");
         }
         assert_eq!(spread(0, &[0], &[0], None), Some(0.0));
         // Of two of ±2^1023, 2^2047; of two of ±2^511, 2^1023.
-        for (power, exact) in [(1023, None), (511, Some(2_f64.powi(1023)))] {
+        for (power, exact) in [(1023, None), (511, Some(two_to(1023)))] {
             let (mut sum, mut squares) = ([0; 2], [0; 2]);
             for sign in [1.0, -1.0] {
-                let x = sign * 2_f64.powi(power);
+                let x = sign * two_to(power);
                 let (mantissa, lowest, _) = split(x);
                 plus_float(&mut sum, x, lowest);
                 plus_product(&mut squares, &[mantissa], &[mantissa]);

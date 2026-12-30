@@ -920,7 +920,7 @@ fn ratio(num: u128, den: u128) -> f64 {
     let shift = num.leading_zeros().min(127);
     let num = num << shift;
     // More bits than a float has, and whether anything is after them.
-    let all = num / den | u128::from(!num.is_multiple_of(den));
+    let all = (num / den) | u128::from(!num.is_multiple_of(den));
     all as f64 / (1_u128 << shift) as f64
 }
 
