@@ -569,9 +569,7 @@ wiki-clickstream the title of its page. Counts (`map_bench` of `everygraph-map`)
 - **The pairs of siblings with a link between them are 539,217** on com-livejournal and 399,893 on
   com-orkut, for 236,624 and 158,555 regions.
 
-### The time of a map
-
-@@TIMES@@
+### The work of a map
 
 - **Two shorter ways for the labels gave nothing.** A node that has its name, or never gets one,
   can leave the list that each quarter of a zoom goes through; and a search can stop where a node
