@@ -32,8 +32,8 @@ use everygraph_oracle::rng::SplitMix64;
 use parquet::basic::{Compression, LogicalType, Type as PhysicalType};
 use proptest::prelude::*;
 use support::parquet::{
-    Crafted, Ids as TableIds, InMemory, Table, TimeType, Values, Writing, columns, delta_run,
-    empty, empty_of, gzip, read_blocks, uuid_text, wide, wrapping_lengths,
+    Crafted, Ids as TableIds, InMemory, Table, TimeType, Values, Writing, columns, declaring,
+    delta_run, empty, empty_of, gzip, read_blocks, uuid_text, wide, wrapping_lengths,
 };
 
 /// One row as the tests compare it.
@@ -906,15 +906,11 @@ fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
         &one_row,
     );
     let long_names = wide(1_000, &"c".repeat(1_000));
-    let crafted = Crafted::of(&[1, 2, 3]);
     let headers = Crafted {
         header_padding: 600 << 10,
-        ..crafted.clone()
+        ..Crafted::of(&[1, 2, 3])
     };
-    let declared = Crafted {
-        declared_pages: Some(1 << 60),
-        ..crafted
-    };
+    let groups = table(20_000, false).write(&one);
     let group = table(10_000, false).write(&one);
     let folder = || vec![group.clone(); 6];
     for (name, files, node_files, block, exact) in [
@@ -935,10 +931,10 @@ fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
             4 << 20,
             true,
         ),
-        ("a size", vec![declared.bytes()], 0, 4 << 20, true),
+        ("row groups", vec![groups.clone()], 0, 4 << 20, true),
         (
-            "row groups",
-            vec![table(20_000, false).write(&one)],
+            "row groups of 2^60 bytes each, as they say",
+            vec![declaring(groups, 1 << 60)],
             0,
             4 << 20,
             true,
