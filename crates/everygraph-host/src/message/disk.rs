@@ -135,22 +135,24 @@ impl Shortage {
             .key("path", path)
     }
 
-    /// The refusal of `step` before its work. `asked` is its call in Python, where it has one.
+    /// The refusal of `step` before its work. `asked` is its call in Python, where it has one, with
+    /// the argument that names the file.
     #[must_use]
-    pub fn refusal(&self, step: &str, asked: Option<PythonCall<'_>>) -> Message {
+    pub fn refusal(&self, step: &str, asked: Option<(PythonCall<'_>, &str)>) -> Message {
         let other = match (&self.scratch, &self.file) {
             (Some(_), Some(_)) => "another disk,",
             _ => "a disk",
         };
-        let way = |(option, argument): (&str, &str), what: &str, bytes| {
-            let python = asked.map(|call| call.with(&[argument.to_owned()]));
+        let named = asked.map_or("out", |(_, file)| file);
+        let way = |(option, argument, place): (&str, &str, &str), what: &str, bytes| {
+            let python = asked.map(|(call, _)| call.with(&[format!("{argument}=\"{place}\"")]));
             let note = format!("{what} on {other} with {} free", size_up(bytes));
             Way::new(option, &python.unwrap_or_default(), &note)
         };
         let scratch = (self.scratch.as_ref())
-            .map(|&(_, bytes)| way(("--temp-dir DIR", "temp_dir=\"DIR\""), "a directory", bytes));
+            .map(|&(_, bytes)| way(("--temp-dir DIR", "temp_dir", "DIR"), "a directory", bytes));
         let file = (self.file.as_ref())
-            .map(|&(_, bytes)| way(("--out FILE", "out=\"FILE\""), "a file", bytes));
+            .map(|&(_, bytes)| way(("--out FILE", named, "FILE"), "a file", bytes));
         let ways = scratch.into_iter().chain(file).collect();
         self.message("Not enough disk space for this step.", step, false, ways)
     }
@@ -356,7 +358,7 @@ mod tests {
             ),
         ] {
             let short = shortage(files, needs, free, known);
-            let refusal = short.refusal("ingest", Some(read));
+            let refusal = short.refusal("ingest", Some((read, "out")));
             assert_eq!(refusal.why, [why]);
             let said = |way: &Way| format!("{} | {} | {}", way.command, way.python, way.note);
             assert_eq!(refusal.ways.iter().map(said).collect::<Vec<_>>(), ways);

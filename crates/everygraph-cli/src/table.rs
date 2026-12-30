@@ -636,33 +636,23 @@ pub(crate) fn rows_bytes(
 
 /// The bytes that `out` takes with the result of `call` on a graph of `rows` nodes and
 /// `edges` edges, of this `shape`, as its format estimates them before any value is known
-/// (`Format::file_bytes`): an integer has no more digits than the number of edges.
+/// (`Format::file_bytes`).
 pub(crate) fn file_bytes(
     out: &Path,
     ids: &IdForm,
     call: &Call,
     (rows, edges, shape): (u64, u64, Shape),
 ) -> u64 {
-    let identifier = ids.average;
-    let digits = |n: u64| u64::from(n.max(1).ilog10()) + 1;
-    let schema = call.result(shape);
-    // The name of a type counts as an identifier, and as no less than the longest name.
-    let characters = |ty: ResultColumnType, of: usize| match (ty, of) {
-        (ResultColumnType::Node, 1) => identifier,
-        (ResultColumnType::Node, _) => identifier.max(ids.type_name()),
-        _ => digits(rows.max(edges)),
+    let Some(format) = Format::of(out) else {
+        return 0;
     };
-    let of_nodes = (ResultColumnType::Node, ids.columns("node", false));
-    let own = (schema.columns.iter()).map(|c| (c.ty, ids.columns_of(c)));
-    let columns: Vec<_> = std::iter::once(of_nodes)
-        .chain(own)
-        .flat_map(|(ty, columns)| {
-            let characters = characters(ty, columns.len());
-            (columns.into_iter()).map(move |(name, of)| (name, of, characters))
-        })
-        .collect();
-    let bytes = |format: Format| format.file_bytes(&columns, rows, BATCH as u64);
-    Format::of(out).map_or(0, bytes)
+    let schema = call.result(shape);
+    let own = schema.columns.iter().map(|c| {
+        let of_nodes = c.ty == ResultColumnType::Node;
+        (ids.columns_of(c), of_nodes.then_some(*ids))
+    });
+    let columns = std::iter::once((ids.columns("node", false), Some(*ids))).chain(own);
+    everygraph_host::table::file_bytes(format, columns, (rows, rows.max(edges)))
 }
 
 /// The decimals of a floating-point column among the rows `rows` shows, 0 for another

@@ -229,10 +229,11 @@ impl IdForm {
         vec![(spec.name.to_owned(), ty)]
     }
 
-    /// The bytes of the longest name of a type of node; 0 in a graph without.
+    /// The characters of a value of the columns of nodes: those of an average identifier, and no
+    /// fewer than the longest name of a type.
     #[must_use]
-    pub fn type_name(&self) -> u64 {
-        self.written.type_name.unwrap_or(0) as u64
+    pub fn characters(&self) -> u64 {
+        self.average.max(self.written.type_name.unwrap_or(0) as u64)
     }
 
     /// Bytes [`Nodes::ids`] holds for `rows` rows at most.
@@ -522,6 +523,55 @@ pub fn written_from<S: ByteSource>(
         .collect();
     let file = format.bound(&types, rows as u64, BATCH, longest);
     Ok([("batch of rows", batch), ("buffers of the file", file)])
+}
+
+/// The bytes that a file of `format` takes with `rows` rows, as the format estimates them before
+/// any value is written ([`Format::file_bytes`]). `columns` gives each column as what it is in the
+/// file, and the characters of a value of it as text.
+pub fn file_bytes(
+    format: Format,
+    columns: impl Iterator<Item = (Vec<(String, Type)>, u64)>,
+    rows: u64,
+) -> u64 {
+    let columns: Vec<_> = columns
+        .flat_map(|(columns, characters)| {
+            (columns.into_iter()).map(move |(name, ty)| (name, ty, characters))
+        })
+        .collect();
+    format.file_bytes(&columns, rows, BATCH as u64)
+}
+
+/// [`file_bytes`] of what [`write_rows`] writes, with the digits of the integers that it has: they
+/// are read once.
+///
+/// # Errors
+///
+/// As [`Nodes::form`].
+pub fn written_bytes<S: ByteSource>(
+    format: Format,
+    nodes: &Nodes<'_, S>,
+    (columns, rows): (&[Column<'_>], usize),
+) -> Result<u64, DictionaryError> {
+    fn digits(values: impl Iterator<Item = u64>) -> u64 {
+        values
+            .max()
+            .map_or(0, |most| u64::from(most.max(1).ilog10()) + 1)
+    }
+    let columns = (columns.iter())
+        .map(|(name, nullable, cells)| {
+            let characters = match cells {
+                Cells::Node(_) => nodes.form()?.characters(),
+                Cells::U32(read) => digits((0..rows).filter_map(read).map(u64::from)),
+                Cells::U64(read) => digits((0..rows).filter_map(read)),
+                // With its sign.
+                Cells::I64(read) => 1 + digits((0..rows).filter_map(read).map(i64::unsigned_abs)),
+                // The format knows how long these are.
+                Cells::F32(_) | Cells::F64(_) | Cells::Bool(_) | Cells::Time(..) => 0,
+            };
+            Ok((cells.columns((name, *nullable), nodes), characters))
+        })
+        .collect::<Result<Vec<_>, DictionaryError>>()?;
+    Ok(file_bytes(format, columns.into_iter(), rows as u64))
 }
 
 /// The key of what a file says of its result: that of its schema in Arrow (`docs/api-sketch.md`

@@ -39,7 +39,7 @@ impl Disks<'_> {
     ) -> Result<Vec<Warning>, Box<Message>> {
         let left = native::left(self.scratch, spec, self.output);
         if let Some(short) = self.short(room.least, left, Known::AtLeast).first() {
-            return Err(Box::new(short.refusal(INGEST, Some(asked))));
+            return Err(Box::new(short.refusal(INGEST, Some((asked, "out")))));
         }
         let next = "It counts again once its input is read, and stops there if it does not fit.";
         let (files, known) = match room.most {
@@ -74,12 +74,11 @@ impl Disks<'_> {
     /// The disks that `files` do not fit, beside `left` of them that are there.
     fn short(&self, files: Files, left: Files, known: Known) -> Vec<Shortage> {
         let files = files.beside(left);
-        let free = |at: &Path| everygraph_io::storage(at)?.free_bytes;
         let of_scratch = free(self.scratch)
             .and_then(|free| Shortage::of_scratch(self.scratch, files.scratch, free, known));
         let of_file = self
             .output
-            .and_then(|path| Shortage::of_file(path, files.output, free(directory(path))?, known));
+            .and_then(|path| short_of_file(path, files.output, known));
         let short: Vec<_> = of_scratch.into_iter().chain(of_file).collect();
         if !short.is_empty() {
             return short;
@@ -98,6 +97,18 @@ impl Disks<'_> {
         };
         both().into_iter().collect()
     }
+}
+
+/// The bytes free on the disk of the folder `at`, where the system says it.
+fn free(at: &Path) -> Option<u64> {
+    everygraph_io::storage(at)?.free_bytes
+}
+
+/// What the file at `path`, of so many `bytes`, lacks on its disk; `None` where it fits, or where
+/// the system does not say what is free.
+#[must_use]
+pub fn short_of_file(path: &Path, bytes: u64, known: Known) -> Option<Shortage> {
+    Shortage::of_file(path, bytes, free(directory(path))?, known)
 }
 
 /// The error of the first of `short`, as of a disk that is full: what the job finished is kept.

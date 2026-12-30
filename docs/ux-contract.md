@@ -215,10 +215,10 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
   2. the scratch directory has room for the scratch;
   3. the output directory has room for the output, and the output can be created there.
 
-  Of the output of `run`, whose rows are counted, the upper estimate has to fit. What `ingest`,
-  `export` and `compact` write is known only as a range before the work, so they refuse when its
-  low end does not fit (`compact`, the bytes of the sections that it copies), and warn when the
-  high one does not (`low-disk`, § 6.2).
+  Of the output of `run` and of `Table.write`, whose rows are counted, the upper estimate has to
+  fit. What `ingest`, `export` and `compact` write is known only as a range before the work, so
+  they refuse when its low end does not fit (`compact`, the bytes of the sections that it copies),
+  and warn when the high one does not (`low-disk`, § 6.2).
 
   An ingest writes scratch and a graph file, and compares each with its own disk. On one disk it
   compares the most that the two have at once, which is less than their sum: scratch is given back

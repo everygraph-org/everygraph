@@ -12,9 +12,10 @@ use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_engine::planner::Refusal;
 use everygraph_format::container::Container;
-use everygraph_host::build::{Asked, directory, unread};
+use everygraph_host::build::{Asked, unread};
+use everygraph_host::disks::short_of_file;
 use everygraph_host::message::{
-    self, Call, Known, LastLine, Message, PythonCall, Shortage, Shortfall, Warning, Way, Written,
+    self, Call, Known, LastLine, Message, PythonCall, Shortfall, Warning, Way, Written,
 };
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
@@ -273,15 +274,10 @@ fn disk_full(step: &str, what: Written<'_>, e: &io::Error) -> Option<Failure> {
     Some(failure)
 }
 
-/// The bytes free on the disk of the output `out`, where the system says it.
-fn free_for(out: &Path) -> Option<u64> {
-    everygraph_io::storage(directory(out))?.free_bytes
-}
-
 /// The refusal of the output `out` of `step`, which needs so many `bytes`, more than its disk has
 /// (P-5).
 pub(crate) fn no_room(step: &str, out: &Path, bytes: u64, known: Known) -> Option<Failure> {
-    let short = Shortage::of_file(out, bytes, free_for(out)?, known)?;
+    let short = short_of_file(out, bytes, known)?;
     Some(Failure::of_class(short.refusal(step, None)))
 }
 
@@ -291,8 +287,7 @@ pub(crate) fn room(step: &str, out: &Path, least: u64, most: u64) -> Result<(), 
     if let Some(refused) = no_room(step, out, least, Known::AtLeast) {
         return Err(refused);
     }
-    let low = |free| Shortage::of_file(out, most, free, Known::UpTo);
-    if let Some(low) = free_for(out).and_then(low) {
+    if let Some(low) = short_of_file(out, most, Known::UpTo) {
         let next = "The work starts, and stops if the disk fills.";
         warning(&low.warning(step, next));
     }

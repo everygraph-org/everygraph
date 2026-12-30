@@ -25,8 +25,11 @@ use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, Reservation};
 use everygraph_format::columns::TimeUnit;
-use everygraph_host::message;
-use everygraph_host::table::{Cells, Nodes, Read, WriteError, of_type, write_rows, written_from};
+use everygraph_host::disks::short_of_file;
+use everygraph_host::message::{self, Known};
+use everygraph_host::table::{
+    Cells, Nodes, Read, WriteError, of_type, write_rows, written_bytes, written_from,
+};
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, TimeForm};
 use everygraph_kernels::result::Validity;
@@ -736,6 +739,11 @@ impl Table {
                 }
             };
             let rows = (&columns[..], self.rows);
+            let bytes = written_bytes(format, &nodes, rows).map_err(ids)?;
+            if let Some(short) = short_of_file(&path, bytes, Known::UpTo) {
+                let asked = (message::PythonCall::Written(&call.0), "path");
+                return Err(error::document(&short.refusal("write()", Some(asked))));
+            }
             let holds = written_from(format, &nodes, rows).map_err(ids)?;
             let written = self.graph.with_table(&holds, |budget| {
                 let memory = Memory::from(Arc::clone(budget));
