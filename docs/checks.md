@@ -139,7 +139,8 @@ Every run refuses one allocation above 64 MiB and an input of more than 10 secon
 heap it holds beside its ledger, by `a × input length + b`, set per target from its
 format. `compare` requires the same digest with and without overflow checks. `canary`
 must find an off-by-one planted in the adjacency encoder. `tools/check_fuzz_readers.py`
-gives the files to the Rust and the Python readers, which must agree.
+gives the files to the Rust and the Python readers, and the map files to that of the viewer:
+they must agree.
 
 The fault-injection sweep, `everygraph_io::faults` (feature `faults`), fails the k-th
 operation of any source or sink; a test runs the work for every k

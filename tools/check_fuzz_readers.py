@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""The Rust and the Python readers agree on every file the fuzz corpora reach.
+"""The readers agree on every file the fuzz corpora reach.
 
 The fuzz package of `everygraph-format` writes the whole file of each corpus input of
 its `container` and `egmap` targets (`replay --files`): the input itself, or the valid
@@ -13,8 +13,14 @@ reader must both refuse it, or both read the same thing:
 - `.egmap`: `tools/egmap.py dump` against `everygraph-map`'s example `egmap_sample dump`,
   as `tools/check_egmap_readers.py` compares them.
 
+Then the reader of the viewer is held to the Python one on each `.egmap`, by
+`viewer/tests/corpus.ts`: the whole content of a map that both of the others read, and of
+one that they refuse each tile and array alone, as a viewer asks for them. An error of
+another type than its own, or memory reserved past the limits of `docs/spec/egmap.md` § 9,
+is a difference.
+
 Usage: python3 tools/check_fuzz_readers.py
-       (from anywhere; needs cargo and python3, nothing else)
+       (from anywhere; needs cargo, python3 and Node 24.12 or later, nothing else)
 Exit status 0 if the readers agree on every file, 1 otherwise.
 """
 
@@ -80,6 +86,15 @@ def egmap(rust_reader, path):
     return rust, python, rust, python
 
 
+def viewer(maps):
+    """Whether the viewer reads each file of the directory `maps` as `tools/egmap.py` does."""
+    said, tests = WORK / "egmap.jsonl", ROOT / "viewer" / "tests"
+    with said.open("w") as out:
+        subprocess.run([sys.executable, "-I", tests / "unit" / "expected.py", ROOT / "tools" / "egmap.py", maps, "each"],
+                       cwd=ROOT, stdout=out, check=True)
+    return subprocess.run(["node", tests / "corpus.ts", maps, said], cwd=ROOT).returncode == 0
+
+
 def main():
     shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True)
@@ -103,8 +118,9 @@ def main():
         print(f"{target}: {len(paths)} files: {refused} refused by both, "
               f"{len(paths) - refused - differ} read alike, {differ} read differently")
         failed += differ
-    if failed:
-        print(f"FAILED: the readers differ on {failed} files")
+    alike = viewer(WORK / "egmap")
+    if failed or not alike:
+        print("FAILED: the readers differ")
         return 1
     shutil.rmtree(WORK)
     return 0

@@ -753,6 +753,7 @@ class MapFile:
         need(127 + root_len <= size, "the root directory lies outside the file")
         need(meta_len >= 1, "header: no metadata")
         need(addressed == entries == contents, "header: the counts of addressed tiles, entries and contents differ")
+        need(addressed >= 1, "header: no tile")
         need(clustered == 1, "header: the tiles are not in order (clustered)")
         need(icomp == 2 and tcomp == 2, "header: compression is not gzip")
         need(ttype == 0, "header: tile type is not 0")
