@@ -32,7 +32,7 @@ async function selected(viewer: Page, entity: Entity | null): Promise<void> {
   }
   await atRest(viewer);
 }
-interface End { name: string; where: string; amount: string; part: number }
+interface End { name: string; isNode: boolean; where: string; amount: string; part: number }
 interface Found {
   isHere: boolean; total: string; unlisted: string; dashes: number; lines: number;
   ends: End[];
@@ -45,7 +45,7 @@ const found = (viewer: Page): Promise<Found> => viewer.evaluate(() => {
   const nameOf = ({ kind, id }: { kind: string; id: number }): string => `${kind} ${id}`;
   return {
     isHere, total: String(total?.amount), unlisted: String(unlisted.amount), dashes, lines: lines.length, ...size,
-    ends: ends.map(({ name, where, amount, part }) => ({ name: nameOf(name), where, amount: String(amount), part })),
+    ends: ends.map(({ name, isNode, where, amount, part }) => ({ name: nameOf(name), isNode, where, amount: String(amount), part })),
     markers: markers!.map(({ entity, called, end, text, left, top, width, height }) => ({
       text, left, top, width, height, name: nameOf(entity), called: called.name, amount: String(end?.amount),
     })),
@@ -112,7 +112,7 @@ test("the ends of a selection outside the view have markers on the border, at mo
       const [drawnSum, marked] = [sum(here.map(({ amount }) => amount)), sum(markers.map(({ amount }) => amount))];
       const amounts = [
         `${CAPTION.first} · One ${entity.kind === "node" ? "node" : "group"} selected${CAPTION.leaving(`${written(total)} links`, false)}`,
-        ...(here.length > 0 ? [CAPTION.here(written(drawnSum), drawnSum === 1, here.length)] : []),
+        ...(here.length > 0 ? [CAPTION.here(written(drawnSum), drawnSum === 1, here.filter(({ isNode }) => !isNode).length, here.filter(({ isNode }) => isNode).length)] : []),
         CAPTION.markers(markers.length, written(marked)), CAPTION.listed(written(total - drawnSum - marked)),
       ];
       expect((await text(viewer, ".caption"))!.startsWith(amounts.join(" · ")), `${what}: ${await text(viewer, ".caption")}`).toBe(true);
@@ -206,7 +206,7 @@ test("a node has at most 105 lines around it, each other leaf a dash, and the ca
     const { total, lines, dashes, ends, isHere } = await found(viewer);
     expect([isHere, total, ends.length, lines, dashes], `${leaves} leaves`).toEqual([true, String(leaves), leaves, shown, Math.max(shown - 105, 0)]);
     const caption = (await text(viewer, ".caption"))!;
-    expect(caption).toContain(`One node selected: ${written(leaves)} links leave it · ${CAPTION.here(written(shown), false, shown)}`);
+    expect(caption).toContain(`One node selected: ${written(leaves)} links leave it · ${CAPTION.here(written(shown), false, 0, shown)}`);
     if (shown > 105) expect(caption).toContain(CAPTION.dashes(shown - 105));
     else expect(caption).not.toContain("dash");
     if (leaves > shown) expect(caption).toContain(CAPTION.listed(written(leaves - shown)));
@@ -651,6 +651,62 @@ test("lines, markers and bars that say something have a contrast of 3 to 1, and 
     }
   }
 });
+
+test("the caption counts the weak splits when it knows all of them, and no part of them before", async ({ viewer, server }) => {
+  await drawn(viewer, server, "full", { hasOwnLines: true, hasPanel: true, width: 1440 });
+  await viewer.evaluate(() => {
+    const caption = document.querySelector("div")!.shadowRoot!.querySelector(".caption")!;
+    const said = [caption.textContent!];
+    new MutationObserver(() => void said.push(caption.textContent!)).observe(caption, { childList: true });
+    Object.assign(window, { said });
+  });
+  // The panel knows that of what is selected before the caption asks for the others.
+  for (const id of [1, 2, 3]) {
+    await select(viewer, { kind: "region", id });
+    await atRest(viewer);
+  }
+  const counts = (await viewer.evaluate(() => (window as unknown as { said: string[] }).said)).flatMap((text) => /\d+ groups? on the screen ha(?:s|ve) a weak split/.exec(text) ?? []);
+  expect([...new Set(counts)]).toEqual([CAPTION.weak(5)]);
+});
+
+/** Each node of a region with each other one: their lists are in several reads, and no line of the picture needs them while the region is so small. */
+const DENSE: Graph = {
+  nodes: 64, maxZoom: 6,
+  regions: [{ parent: 0, x: 0.3, y: 0.5, r: 0.008, from: 0, to: 60 }, { parent: 0, x: 0.7, y: 0.5, r: 0.2, from: 60, to: 64 }],
+  links: Array.from({ length: 60 }, (_, a) => Array.from({ length: a }, (_, b) => [b, a] as const)).flat(),
+  place: (node) => (node < 60 ? [0.3 + 0.006 * Math.cos(node), 0.5 + 0.006 * Math.sin(node)] : [0.7 + 0.1 * Math.cos(node), 0.5 + 0.1 * Math.sin(node)]),
+};
+for (const [entity, graph] of [[{ kind: "region", id: 1 }, WHEEL], [{ kind: "region", id: 40 }, WHEEL], [{ kind: "node", id: 30 }, DENSE]] as const) {
+  test(`what one leaves is not waited for, whatever of it never comes: ${entity.kind} ${entity.id}`, async ({ viewer, server }) => {
+    const map = await graphFile(graph);
+    /** Whether something of it was asked for after so many answers, and got none or an error; then it is left. */
+    const isLeft = async (answered: number, there: Partial<ViewState>, gone: Partial<ViewState>, isError: boolean): Promise<boolean> => {
+      answersWith(server, map);
+      await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
+      const before = await text(viewer, ".caption");
+      const isHeld = new Promise<boolean>((resolve) => {
+        server.answer = (request, response) => {
+          if (answered-- > 0) return answerRange(request, response, map);
+          if (isError) response.writeHead(404).end();
+          resolve(true);
+        };
+      });
+      await viewer.evaluate((state) => window.map.set(state, "move"), there);
+      if (!await Promise.race([isHeld, atRest(viewer).then(() => new Promise<boolean>((resolve) => { setTimeout(resolve, 0, false); }))])) return false;
+      await expect.poll(() => text(viewer, ".caption")).toContain(isError ? CAPTION.failed : CAPTION.loading);
+      await viewer.evaluate((state) => window.map.set(state, "move"), gone);
+      await expect.poll(() => text(viewer, ".caption")).toBe(before);
+      return true;
+    };
+    for (const isError of [false, true]) {
+      expect(await isLeft(0, { selection: [{ kind: "point", value: entity, join: "or" }] }, { selection: [] }, isError)).toBe(true);
+      // An answer can ask for another: each time one more comes, until all of them do.
+      let answered = 0;
+      while (await test.step(`${answered} answers`, () => isLeft(answered, { pointer: entity }, { pointer: null }, isError))) answered++;
+      expect(answered).toBeGreaterThan(0);
+    }
+  });
+}
 
 test("what is no longer asked for is not waited for: the caption says that it loads no more, though no answer ever comes", async ({ viewer, server }) => {
   const map = await graphFile(WHEEL);

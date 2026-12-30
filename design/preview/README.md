@@ -16,7 +16,7 @@ that owns it.
 
 | Page | What it sketches | Issues |
 |---|---|---|
-| [`viewer.html`](viewer.html) | the whole viewer: search, colour by a result, legend, time, share, compact density, phone | #1129, #78, #79, #74, #75 |
+| [`viewer.html`](viewer.html) | the whole viewer: time, share, compact density, phone; an older drawing of the search and the colour, which are built in another form | #78, #79, #74, #75 |
 | [`map-states.html`](map-states.html) | the list of the groups beside the focus, and what a screen reader hears | #197 |
 | [`overview.html`](overview.html) | the matrix: how a region's parts are connected, beside the map | #504 |
 | [`map.md`](map.md) | `map` and `open` on the command line and in Python: names, layers, summaries | #722, #1033, #75, #196 |

@@ -2,7 +2,7 @@
 
 - **Status:** accepted
 - **Open:** #77, frame times, the size of the caches, real graphics cards and Safari
-- **Open:** #1129, colours, a filter and a figure from the view
+- **Open:** #79, a filter
 
 ## Context
 
@@ -68,9 +68,9 @@ Each is a directory of `viewer/src/`. A check refuses an import that this table 
 | `source` | the questions that a map answers, the static file behind them, the cache | `format` |
 | `view` | the state of the view, the camera, a flight between two views | nothing |
 | `load` | the tiles that a view needs: ask, join, cancel, decode in a worker, keep | `format`, `source`, `view` |
-| `links` | which lines, from which zoom, and what is left out (`docs/spec/egmap.md` § 3.8) | `format`, `source` |
+| `links` | what the arrays of the file say: which lines, from which zoom, and what is left out (`docs/spec/egmap.md` § 3.8), the tree, the names and the search in them, the colours of a level or a layer | `format`, `source` |
 | `scene` | the pure function from the state and the data to the lists to draw | `format`, `view`, `links` |
-| `draw` | WebGL 2, the canvas of the labels, picking; the one module that knows WebGL | `scene`, `view` |
+| `draw` | WebGL 2, the canvas of the labels, picking, and the same lists as the elements of an SVG; the one module that knows WebGL | `scene`, `view` |
 | `core` | joins them: the clock, the size, the events, the handle of § 7 | all above |
 | `tools` | what stands on the map or beside it, one file each | the types of `core`, `view`, `source` |
 | `page` | the exports of the module, the page, the element `<everygraph-map>`, the state in an address, and what stands there when no map can be drawn | `format`, `source`, `view`, `load`, `links`, `core`, `tools` |
@@ -123,6 +123,8 @@ the labels.
   over it lets a quarter through, and ink never adds up where lines cross.
 - Picking draws the same lists in the same order, so what is picked is what is seen on top.
 - Labels are a 2D canvas above, so the browser shapes the text.
+- **A figure is written as an SVG from the lists of the scene,** in the colours of paper. The PNG is a
+  picture of that SVG, with the fonts in it, so the two cannot differ.
 - A frame is drawn only when the state, the data or the size changed. On a software renderer
   only a view that moves has less detail; a view at rest has everything.
 - Nothing lives only on the graphics card: the renderer is made again when the browser took the
@@ -144,7 +146,7 @@ reads. So the tools of #504 and #312 are one file each.
 ## Why
 
 - **No dependency** keeps the page one file that opens from a disk and that nobody has to
-  update. The code is 74 KB compressed.
+  update. The code is 90 KB compressed.
 - **The two buffers were tried in both browsers:** the ink at a crossing, under one disc and
   under two agreed with the arithmetic to 0.003 on SwiftShader, on llvmpipe and on a graphics
   card.

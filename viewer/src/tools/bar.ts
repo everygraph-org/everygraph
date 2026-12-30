@@ -3,9 +3,11 @@
 // and further, and what changes the picture.
 
 import type { MapHandle, Tool } from "../core/map.ts";
-import { LINK_CHOICES, type LinkChoice } from "../view/view.ts";
-import { BAR, isolated, linkCount, titleOf, type Called } from "../words.ts";
+import { LINK_CHOICES, type ColourChoice, type LinkChoice } from "../view/view.ts";
+import { BAR, COLOUR, isolated, linkCount, titleOf, type Called } from "../words.ts";
+import { saveMenu, type Faces } from "./figure.ts";
 import { button, make, viewOf, zoomBy } from "./parts.ts";
+import { searchField } from "./search.ts";
 
 interface Step {
   /** Where it goes: two groups can have one name. */
@@ -43,9 +45,10 @@ function iconButton(name: keyof typeof ICONS, click: () => void): HTMLButtonElem
   return one;
 }
 
-export const bar: Tool = (map, place) => {
+/** The bar, with the fonts for the figures that it saves. */
+export const barWith = (faces: Faces): Tool => (map, place) => {
   place.className = "top";
-  const { nodes, edges, metadata: { name }, arrays } = map.source.about;
+  const { nodes, edges, metadata: { name, levels, layers }, arrays } = map.source.about;
   const title = make("p", "title", "", make("strong", "", isolated(name) || BAR.noName), make("span", "", BAR.counts(nodes, linkCount(edges))));
   title.title = isolated(name);
   const list = make("ol", "");
@@ -56,13 +59,23 @@ export const bar: Tool = (map, place) => {
   const zoom = make("div", "zoom", "", nearer, further, iconButton("all", () => map.set({ goal: map.home }, "step")));
   zoom.setAttribute("role", "group");
   zoom.setAttribute("aria-label", BAR.zoom);
-  place.append(title, way, zoom);
+  const search = searchField(map);
+  place.append(title, way, ...(search === null ? [] : [search.field]), zoom);
 
   const choice = make("select", "links");
   choice.setAttribute("aria-label", BAR.links);
   choice.append(...LINK_CHOICES.map((links) => Object.assign(make("option", "", BAR.choices[links]), { value: links })));
   choice.addEventListener("change", () => map.set({ links: choice.value as LinkChoice }, "step"));
+  // Of one colour there is no choice.
+  const colours: ColourChoice[] = [1, ...levels.slice(1).map((_, i) => i + 2), ...layers.keys()];
+  const colour = make("select", "colour");
+  colour.setAttribute("aria-label", COLOUR.choice);
+  colour.append(...colours.map((one, i) => Object.assign(make("option", "", typeof one === "number" ? COLOUR.level(one) : COLOUR.layer(layers.get(one)!.title)), { value: String(i) })));
+  colour.addEventListener("change", () => map.set({ colour: colours[Number(colour.value)]! }, "step"));
+  if (nodes > 0 && colours.length > 1) place.append(colour);
   if (edges > 0n && arrays.has("adjacency.targets")) place.append(choice);
+  const save = saveMenu(map, faces);
+  if (nodes > 0) place.append(save.menu);
 
   let [last, steps]: [string, (Step | null)[]] = ["", []];
   /** Without the steps for which there is no room: the first and the last two are always there. */
@@ -83,6 +96,7 @@ export const bar: Tool = (map, place) => {
   };
   const show = (): void => {
     choice.value = map.state.links;
+    colour.value = String(colours.indexOf(map.state.colour));
     const [{ goal: { zoom } }, { least, most }] = [map.state, map.limits];
     // Not `disabled`, which takes the keyboard from the button.
     nearer.setAttribute("aria-disabled", String(zoom >= most));
@@ -103,5 +117,10 @@ export const bar: Tool = (map, place) => {
     if (held >= 0) all()[Math.min(held, all().length - 1)]!.focus({ preventScroll: true });
   };
   show();
-  return map.on(show);
+  const end = map.on(show);
+  return () => {
+    search?.end();
+    save.end();
+    end();
+  };
 };

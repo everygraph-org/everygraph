@@ -20,6 +20,8 @@ export interface GraphRegion {
   readonly kind?: number;
   /** Of one that stands for many. */
   readonly merged?: number;
+  /** The hue that a file has for it, 0 without it. */
+  readonly colour?: number;
   /** Its main nodes, the first one alone without it. */
   readonly mains?: readonly number[];
 }

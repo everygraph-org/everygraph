@@ -6,6 +6,7 @@ import type { MapHandle, Tool } from "../core/map.ts";
 import { oneOf } from "../view/selection.ts";
 import { isSameThing, NODE_PX, scaleOf, toScreen, type Entity, type Size } from "../view/view.ts";
 import { nameOf, tagOf } from "../words.ts";
+import { layerOf, valueSaid } from "./key.ts";
 
 /** From the edge of a thing to its tag: the rings of what is selected are between them. */
 const AWAY_PX = 12;
@@ -39,7 +40,7 @@ export const tag: Tool = (map, place) => {
     const { pointer, isFocus, selection, camera } = map.state;
     const what = pointer?.kind === "line" ? null : pointer ?? oneOf(selection);
     const [called, at] = what === null ? [] : [map.called(what), map.disc(what)];
-    if (what === null || called === undefined || at === undefined || (!isFocus && isSaid(map, what))) return tag.remove();
+    if (what === null || called === undefined || at === undefined || (!isFocus && layerOf(map) === null && isSaid(map, what))) return tag.remove();
     const among = isFocus ? map.thing(what) : null;
     if (among === undefined) return tag.remove();
     const { size } = map;
@@ -47,7 +48,7 @@ export const tag: Tool = (map, place) => {
     const r = Math.min(at.r * scaleOf(camera.zoom), called.kind === "node" ? NODE_PX : Infinity);
     // A marker says what is selected and lies outside the view.
     if (x + r < 0 || y + r < 0 || x - r > size.width || y - r > size.height) return tag.remove();
-    const text = tagOf(called, among);
+    const text = tagOf(called, among, valueSaid(map, what));
     if (tag.textContent !== text) tag.textContent = text;
     if (!tag.isConnected) place.append(tag);
     const [left, top] = besideOf([x, y], r, tag.offsetWidth, tag.offsetHeight, size);

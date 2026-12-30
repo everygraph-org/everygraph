@@ -6,7 +6,7 @@ import axe from "axe-core";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Clause } from "../../src/view/selection.ts";
 import type { Camera, Entity } from "../../src/view/view.ts";
-import { BAR, NOTICE, ofSplit, PANEL, percent, written } from "../../src/words.ts";
+import { BAR, COLOUR, FIND, NOTICE, ofSplit, PANEL, percent, written } from "../../src/words.ts";
 import { answerRange, type Server } from "../server.ts";
 import { counted, dumpOf } from "../unit/expected.ts";
 import type { Graph } from "../unit/graph.ts";
@@ -136,10 +136,11 @@ const NEST: Graph = {
   links: [[0, 1], [0, 50], [50, 51]], place: (node) => (node < 50 ? [0.4 + 0.004 * Math.cos(node), 0.5 + 0.004 * Math.sin(node)] : [0.88, 0.45 + 0.01 * (node - 50)]),
 };
 
-for (const width of [1440, 720, 390]) {
+for (const width of [1700, 1440, 720, 390]) {
   test(`${width} px: the bar says what is open and where one is, and each step goes there by pointer and by key, whatever is selected`, async ({ viewer, server }) => {
     await serves(server, NEST);
-    await drawn(viewer, server, "meeting", { ...open, width });
+    // Where one is depends on the shape of the view, so the widest is higher too.
+    await drawn(viewer, server, "meeting", { ...open, width, height: width === 1700 ? 1060 : 900 });
     const [bar, steps] = [viewer.locator(".top"), viewer.locator(".top .way li")];
     await expect(bar.locator(".title span")).toHaveText("60 nodes · 3 links");
     await expect(bar.locator(".title strong")).toHaveText(await viewer.evaluate(() => window.map.source.about.metadata.name) || BAR.noName);
@@ -153,13 +154,13 @@ for (const width of [1440, 720, 390]) {
     const all = [BAR.whole, "Group of 0", ...Array.from({ length: DEEP - 1 }, (_, i) => `Group of ${45 - 5 * i} nodes`)];
     const deep = async (): Promise<void> => void await moved(viewer, { x: 0.4, y: 0.5, zoom: 7.5 });
     await deep();
-    const isShort = width === 390;
-    const shown = isShort || width === 720 ? [all[0]!, BAR.between, ...all.slice(-2)] : all;
+    const shown = width < 1700 ? [all[0]!, BAR.between, ...all.slice(-2)] : all;
     await expect(steps).toHaveText(shown);
     if (shown.length < all.length) await expect(steps.nth(1)).toHaveAttribute("title", all.slice(1, -2).join(" › "));
     // Nothing of the bar is outside it, and it moves no map.
     const box = (await bar.boundingBox())!;
-    for (const part of await bar.locator("button, select, .title").all()) {
+    // The menu of the figure opens under the bar.
+    for (const part of await bar.locator(":is(button, input, select, summary, .title):not(.save > div *)").all()) {
       const { x, y, width, height } = (await part.boundingBox())!;
       expect(x >= box.x && y >= box.y && x + width <= box.x + box.width && y + height <= box.y + box.height, await part.innerText()).toBe(true);
     }
@@ -189,7 +190,7 @@ for (const width of [1440, 720, 390]) {
       await viewer.keyboard.press("Tab");
       expect(await viewer.evaluate(() => (document.querySelector("div")!.shadowRoot!.activeElement as HTMLElement).innerText)).toBe(name);
     }
-    for (const name of [BAR.nearer, BAR.further, BAR.all, BAR.links]) {
+    for (const name of [BAR.nearer, BAR.further, BAR.all, COLOUR.choice, BAR.links]) {
       await viewer.keyboard.press("Tab");
       await expect(bar.getByLabel(name, { exact: true })).toBeFocused();
     }
@@ -692,6 +693,25 @@ const contents = async function* (viewer: Page, server: Server): AsyncGenerator<
       yield `${name}, ${entity === null ? "all" : `${entity.kind} ${entity.id}`}`;
     }
   }
+  // The colour by a level, by a layer of numbers and by one of kinds, with its key; the search with hits and without one; the choices of a figure.
+  await drawn(viewer, server, "full", open);
+  const colour = viewer.getByRole("combobox", { name: COLOUR.choice });
+  for (const said of [COLOUR.level(2), COLOUR.layer("layer l1"), COLOUR.layer("layer l11")]) {
+    await colour.selectOption({ label: said });
+    for (const entity of [null, { kind: "region", id: 1 }] as const) {
+      await select(viewer, entity);
+      yield `${said}, ${entity === null ? "all" : "a group"}`;
+    }
+  }
+  const field = viewer.getByRole("combobox", { name: /^Find/ });
+  for (const [text, says] of [["1", /^Showing 8 of/], ["nobody", FIND.nothing("nobody", ["groups"])]] as const) {
+    await field.fill(text);
+    await expect(viewer.locator(".hits [role=status]")).toHaveText(says);
+    await atRest(viewer);
+    yield `the search of ${text}`;
+  }
+  await viewer.locator(".save summary").click();
+  yield "the choices of a figure";
   // Several things, a notice, a view with nothing in it, the focus, and a map that the browser took the graphics from.
   // A name can be one long word.
   await serves(server, TREE, { node: (id) => `0x${String(id).padStart(64, "4a")}` });
@@ -699,7 +719,7 @@ const contents = async function* (viewer: Page, server: Server): AsyncGenerator<
   await viewer.evaluate(() => window.map.set({
     notice: "", selection: [["region", 4, "or"], ["region", 6, "or"], ["region", 7, "and not"]].map(([kind, id, join]) => ({ kind: "point", value: { kind, id }, join }) as Clause),
   }, "step"));
-  for (const notice of [NOTICE.otherMap, NOTICE.notHere, NOTICE.tooMany(256), NOTICE.unread]) {
+  for (const notice of [NOTICE.otherMap, NOTICE.notHere, NOTICE.tooMany(256), NOTICE.unread, NOTICE.noColour, NOTICE.noFigure]) {
     await viewer.evaluate((notice) => window.map.set({ notice }, "move"), notice);
     await atRest(viewer);
     yield `several, ${notice}`;
@@ -744,7 +764,8 @@ test("axe-core finds nothing on the bar and on each content of the panel, dark a
         passes: passes.length,
         // The order of the headings is checked below: it does not find the one before in a shadow root.
         // Nor does it know the colour of a canvas, on which the words of an empty map lie, or what lies under the panel.
-        found: [...violations, ...incomplete.filter(({ id, nodes }) => id !== "heading-order" && nodes.some(({ html }) => !/class="(empty|tag)"/.test(html)))].map(({ id, nodes }) => `${id}: ${nodes.map(({ html, any }) => `${html.slice(0, 120)} ${any.map(({ message }) => message).join()}`).join(" | ")}`),
+        // Two lines of one text, the sentence of no hit, have different things under their box: that of a hit is decided, in the same colours.
+        found: [...violations, ...incomplete.filter(({ id, nodes }) => id !== "heading-order" && nodes.some(({ html }) => !/class="(empty|tag)"|<p class="" role="status"/.test(html)))].map(({ id, nodes }) => `${id}: ${nodes.map(({ html, any }) => `${html.slice(0, 120)} ${any.map(({ message }) => message).join()}`).join(" | ")}`),
       };
     });
     expect(found, what).toEqual([]);
