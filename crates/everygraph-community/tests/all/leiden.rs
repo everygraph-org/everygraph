@@ -275,7 +275,7 @@ fn reference_graphs() -> Vec<(&'static str, Pairs)> {
 ///
 /// Except on `planted-20x100-80-8`, a planted partition near the limit of detection
 /// (two thirds of each node's edges leave its block). The deterministic runs are pinned with a
-/// small margin: default 0.2828, one iteration 0.2660, against 0.2909. The fast mode is not
+/// small margin: default 0.2848, one iteration 0.2768, against 0.2909. The fast mode is not
 /// deterministic (ADR 0014) and on this graph moves with the schedule, so its gate there asks only
 /// for two thirds of the best.
 #[test]
@@ -299,7 +299,7 @@ fn modularity_is_within_the_gates_of_networkx_and_igraph() {
             .fold(f64::MIN, f64::max);
         let s = Lists::from_pairs(n, &pairs);
         let gates = if name == "planted-20x100-80-8" {
-            [0.280, 0.263, 0.19].map(|q| Some(1.0 - q / best))
+            [0.282, 0.274, 0.19].map(|q| Some(1.0 - q / best))
         } else {
             [Some(0.01), Some(0.03), Some(0.03)]
         };

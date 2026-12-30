@@ -647,7 +647,7 @@ By family, the geometric mean over its graphs:
   of them at its start. The peaks of this table are those of the kernel alone, where the state shows
   on graphs whose peak is on level 0, and not where the quotient graphs hold more.
 - **For a sooner answer,** `iterations=1` takes 0.39 to 0.52 of the instructions of the default on
-  twelve graphs, for a Q that is lower by 0.0001 to 0.018 (`20261230-one`, seeds 31 to 33).
+  twelve graphs, for a Q that is lower by 0.0001 to 0.018 (`20261230-one`, seeds 31 to 33, without the repair of the joint moves).
 - **com-friendster is missing:** it has not run with the present default.
 
 **europe-osm: the limit of ten levels was the cause.** With one iteration, each of its levels
