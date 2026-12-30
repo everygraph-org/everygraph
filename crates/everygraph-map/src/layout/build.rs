@@ -637,6 +637,30 @@ mod tests {
 
     use super::*;
 
+    /// A batch ends before the first region with which it has more bytes than it may, and holds one
+    /// region at least.
+    #[test]
+    fn a_batch_ends_where_its_bytes_do() {
+        let memory = Memory::unlimited();
+        // Regions of no node, of some, and one larger than a batch.
+        let nodes = [0, 3, 0, 2, 400, 1, 0, 0, 7, 5, 0_u32];
+        let before = |x: usize| nodes[..x].iter().sum::<u32>();
+        let len = nodes.len();
+        let leaves = Leaves {
+            leaf: array(&memory, "leaves", 0, |_| 0).unwrap(),
+            start: array(&memory, "leaves", len + 1, before).unwrap(),
+            words: array(&memory, "leaves", len + 1, |x| u64::from(before(x))).unwrap(),
+        };
+        let size = |from, to| (8 + BATCH_NODE) * u64::from(before(to) - before(from));
+        for (from, regions) in (0..len).flat_map(|from| (0..=len).map(move |x| (from, x))) {
+            for bytes in [size(0, regions), size(0, regions) + 1] {
+                let most = (from + 1..=len).filter(|&to| size(from, to) <= bytes).max();
+                let end = most.unwrap_or(from + 1);
+                assert_eq!(leaves.batch(from, bytes), end, "{from}, {bytes}");
+            }
+        }
+    }
+
     /// A task ends at 1,024 regions, or as soon as it has 16,384 rows, and at the end; all are
     /// done once, and an error of any is given back.
     #[test]
