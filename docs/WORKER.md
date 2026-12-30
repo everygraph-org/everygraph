@@ -124,8 +124,10 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
     `Closes` that leaves one open.
   - A criterion you cannot meet is not relaxed: leave it open, with the measured value and
     the reason.
-  - A finding you cannot fix here is a line `BOX #N: text`, which becomes a box of issue N;
-    a bug's text starts with "A bug". For one that no issue holds, propose the title. An
+  - A defect or a weakness in the lines that you add or change is repaired here (`CLAUDE.md`
+    § 4). A finding on what was there before, or one that needs a measurement or a decision
+    that is missing, is a line `BOX #N: text`, which becomes a box of issue N; a bug's text
+    starts with "A bug". For one that no issue holds, propose the title. An
     idea that looked good and was not tried is such a line too, for the issue "Ideas not
     tried" of its area (milestone Research): the idea, why it may pay, the trial that
     decides it.

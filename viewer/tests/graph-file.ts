@@ -29,9 +29,10 @@ function chunks(values: Typed): Uint8Array[] {
     gzipSync(bytes.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES), { level: 1 }));
 }
 
-/** What a user called the map, and its nodes: each has its id as its name without that. */
+/** What a user called the map, its groups by their id, and its nodes: each has its id as its name without that. */
 export interface Names {
   readonly map?: string;
+  readonly groups?: Readonly<Record<number, string>>;
   readonly node?: (id: number) => string;
 }
 
@@ -53,6 +54,12 @@ export async function graphFile(graph: Graph, shown: Iterable<number> = Array(gr
   for (const [a, b] of links) for (const end of [a, b]) degrees[end]!++;
   const nameOf = (id: number): string => names.node?.(id) ?? String(id);
   read.set("regions.partner", new Uint32Array(counts));
+  const given = Array.from({ length: counts }, (_, id) => Buffer.from(names.groups?.[id] ?? ""));
+  if (names.groups !== undefined) {
+    let end = 0;
+    read.set("regions.name.offsets", BigUint64Array.from([0, ...given.map(({ length }) => (end += length))], BigInt));
+    read.set("regions.name.bytes", new Uint8Array(Buffer.concat(given)));
+  }
 
   let map = mapBytes("meeting.egmap");
   const table = 127 + Number(map.readBigUInt64LE(16));
@@ -70,8 +77,8 @@ export async function graphFile(graph: Graph, shown: Iterable<number> = Array(gr
 
   const [ofMeasures, others] = [true, false].map((is) => [...read].filter(([name]) => name.startsWith("measures.") === is));
   for (const [name, values] of others!) {
-    // The fixture has no directions and no loop.
-    if (name === "adjacency.dir" || name === "adjacency.loops") map = withEntry(map, name, CODES.get(values.constructor)!);
+    // The fixture has no directions, no loop and no names of groups.
+    if (name === "adjacency.dir" || name === "adjacency.loops" || name.startsWith("regions.name.")) map = withEntry(map, name, CODES.get(values.constructor)!);
     map = withArray(map, name, sizeOf(values), values.length, chunks(values));
   }
   // These are in a table of their own, which has the place of each.
@@ -93,8 +100,8 @@ export async function graphFile(graph: Graph, shown: Iterable<number> = Array(gr
   map = withArray(map, "measures", Math.max(entries.length, 16), entries.length, [gzipSync(Buffer.concat(entries))]);
 
   map = withMadeTiles(map, maxZoom, {
-    regions: drawnIn(regions).map(({ id, depth, parent, x, y, r, from, to, kind = 0 }): MadeRegion =>
-      ({ id, x, y, r, nodes: to - from, kind, depth, parent, name: kind === 2 ? "" : short(nameOf(from)), zOn: 0 })),
+    regions: drawnIn(regions).map(({ id, depth, parent, x, y, r, from, to, kind = 0, colour = 0 }): MadeRegion =>
+      ({ id, x, y, r, nodes: to - from, kind, colour, depth, parent, name: kind === 2 ? "" : short(names.groups?.[id] ?? nameOf(from)), zOn: 0 })),
     nodes: Array.from(shown, (id): MadeNode => {
       const [x, y] = place(id);
       return { id, region: homes[id]!, x, y, r: 1e-3, degree: degrees[id]!, name: nameOf(id) };

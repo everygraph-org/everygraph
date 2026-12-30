@@ -192,6 +192,7 @@ fn admitted(
     );
     let memory = watch.memory();
     let follow = Follow {
+        stop: None,
         begin: &|p, _| {
             let mut began = began.lock().unwrap();
             if began.is_empty() {

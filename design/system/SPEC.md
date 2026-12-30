@@ -95,6 +95,11 @@ A sequence (`--s1` to `--s7`) has equal steps of lightness. A diverging scale (`
 `--v7`) has a neutral middle and equal arms. A legend shows the classes as blocks, never as a
 smooth gradient: a reader cannot find a value in a gradient.
 
+**On the map a number has one of five steps** (`--m1` to `--m5`), the least one nearest to the canvas.
+Each has 3:1 on the canvas and on paper, since a node is a mark of a few pixels, and two that follow
+keep ΔE 8 for every simulated reader. The seven of the other sequence begin at 1.3:1, which a chart
+can have beside its axis and a node cannot.
+
 A palette chosen by eye was tried: two of its pairs looked the same to colour-blind readers,
 and one colour was the accent. So a new palette comes from `tools/search-palette.mjs` and
 passes `tools/measure.mjs`.

@@ -5,6 +5,8 @@
 
 use std::num::NonZeroUsize;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::sync::{Mutex, PoisonError};
 
 use everygraph_core::Storage;
 
@@ -23,10 +25,24 @@ pub fn physical_cores() -> NonZeroUsize {
     threads
 }
 
-/// The distinct cores of the CPUs in the calling thread's affinity mask.
+/// The distinct cores of the CPUs in the calling thread's affinity mask. The system tells them in
+/// two files for each CPU, longer to read than a query takes: they are read again when the mask
+/// is another one.
 #[cfg(target_os = "linux")]
 fn affine_cores() -> Option<NonZeroUsize> {
+    static LAST: Mutex<Option<(rustix::thread::CpuSet, NonZeroUsize)>> = Mutex::new(None);
     let set = rustix::thread::sched_getaffinity(None).ok()?;
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, cores)) = last.as_ref().filter(|(of, _)| *of == set) {
+        return Some(*cores);
+    }
+    let cores = cores_of(&set)?;
+    *last = Some((set, cores));
+    Some(cores)
+}
+
+#[cfg(target_os = "linux")]
+fn cores_of(set: &rustix::thread::CpuSet) -> Option<NonZeroUsize> {
     let mut cores = std::collections::HashSet::new();
     for cpu in (0..rustix::thread::CpuSet::MAX_CPU).filter(|&c| set.is_set(c)) {
         let topology = format!("/sys/devices/system/cpu/cpu{cpu}/topology");

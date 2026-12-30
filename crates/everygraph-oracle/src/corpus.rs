@@ -474,6 +474,13 @@ pub fn kernels_for(g: &Graph, p: &Projection) -> Vec<Kernel> {
         // per-node kernels above are enough, and they are checked in Rust only.
         return k;
     }
+    if let Some(node) = crate::compare::max_degree_node(&p.undirected.offsets) {
+        k.extend([
+            Kernel::HasEdge { node },
+            Kernel::CommonNeighbors { node },
+            Kernel::EdgesBetween { a: 2, b: 3 },
+        ]);
+    }
     k.extend([Kernel::Triangles, Kernel::TriangleTotal]);
     k.push(Kernel::PageRank {
         damping: 0.85,

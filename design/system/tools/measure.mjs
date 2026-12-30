@@ -86,5 +86,17 @@ for (const t of THEMES) {
   console.log(`  ${check(asym <= 0.05, `${t} diverging arms differ in lightness by ${asym.toFixed(3)}`).padEnd(4)} ${t.padEnd(5)} diverging  ${v.map(x => x.toFixed(2)).join(' ')}`);
 }
 
+// The steps of the map: each is seen on the canvas and on paper, two that follow are told apart by
+// every reader, and none is the accent or a status colour.
+console.log('\nSteps of the map (least contrast; least ΔE of two that follow, normal / protan / deutan / tritan)');
+for (const t of THEMES) {
+  const p = series('m', 5).map(m => tok(t, m)), grounds = [tok(t, 'map-bg'), tok(t, 'surface'), ...(t === 'light' ? [tok(t, 'print-paper')] : [])];
+  const low = Math.min(...p.flatMap(c => grounds.map(g => contrast(c, g))));
+  const next = [null, 'protan', 'deutan', 'tritan'].map(k => Math.min(...p.slice(1).map((c, i) => deltaE(c, p[i], k))));
+  const near = Object.keys(FLOOR[t]).every(c => p.every(m => deltaE(m, tok(t, c)) >= FLOOR[t][c]));
+  const v = check(low >= NEED.graphic && next.every(d => d >= 8) && near, `${t}: the steps --m1…5: ${low.toFixed(2)}, ${next.map(x => x.toFixed(1)).join(' / ')}${near ? '' : ', and one is near the accent or a status'}`);
+  console.log(`  ${v.padEnd(4)} ${t.padEnd(5)} ${low.toFixed(2)}:1 | ${next.map(x => x.toFixed(1)).join(' / ')}`);
+}
+
 if (failures.length) { console.error(`\n${failures.length} failed:\n  ` + failures.join('\n  ')); process.exit(1); }
 console.log('\nAll measurements pass.');

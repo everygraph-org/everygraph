@@ -5,10 +5,17 @@
 use std::ops::ControlFlow;
 
 use everygraph_core::{Memory, SegVec, usize_of, widen};
-use everygraph_kernels::edge_map::Source;
+use everygraph_kernels::edge_map::{Error, Source};
+use everygraph_kernels::operation::{
+    Arg, Args, Bytes, Column, ColumnSpec, Counts, Cut, Deadline, Entry, Fact, FactSpec, FactType,
+    First, Holder, Needs, Output, Param, QueryInput, Range, Reached, Representation,
+    ResultColumnType, Returns, TIMEOUT, Truncated, Usage, Work, kind,
+};
 
+use crate::entries::{self, DIRECTION, LIMIT};
+use crate::rows::ROWS;
 use crate::seen::Seen;
-use crate::{Cut, Deadline, Direction, QueryError, Reader, Truncated, rows_of};
+use crate::{Direction, QueryGraph, Reader, rows_of};
 
 /// The nodes within `k` hops of a node, nearest first: `node`, `distance`.
 #[derive(Debug)]
@@ -31,8 +38,8 @@ impl Hops {
     #[must_use]
     pub fn new(memory: &Memory) -> Self {
         Self {
-            node: SegVec::new(memory, "point query rows"),
-            distance: SegVec::new(memory, "point query rows"),
+            node: SegVec::new(memory, ROWS),
+            distance: SegVec::new(memory, ROWS),
             truncated: None,
         }
     }
@@ -50,9 +57,8 @@ impl<S: Source> Reader<'_, '_, S> {
     ///
     /// # Errors
     ///
-    /// [`QueryError::UnknownNode`], [`QueryError::Invalid`] for a `limit` of 0,
-    /// [`QueryError::Unsupported`] for `In` or `Both` without in-lists,
-    /// [`QueryError::Budget`] before any read, [`QueryError::Lists`].
+    /// [`Error::Invalid`] for a node that is not below the number of nodes, a `limit` of 0,
+    /// and `In` or `Both` without in-lists; those of the lists and of the memory.
     pub fn khop(
         &mut self,
         node: u32,
@@ -60,7 +66,7 @@ impl<S: Source> Reader<'_, '_, S> {
         direction: Direction,
         limit: u64,
         deadline: &dyn Deadline,
-    ) -> Result<Hops, QueryError> {
+    ) -> Result<Hops, Error> {
         let mut out = Hops::new(&self.memory);
         self.khop_into(node, k, direction, limit, deadline, &mut out)?;
         Ok(out)
@@ -80,13 +86,11 @@ impl<S: Source> Reader<'_, '_, S> {
         limit: u64,
         deadline: &dyn Deadline,
         out: &mut Hops,
-    ) -> Result<(), QueryError> {
+    ) -> Result<(), Error> {
         let most = rows_of(limit)?;
         let g = self.graph;
         let (v, direction) = (g.node(node)?, g.lists(direction)?);
         let rows = most.min(usize_of(g.nodes()));
-        let state = 8 * widen(rows) + Seen::bytes(g.nodes(), rows.saturating_add(1));
-        self.admit(state, direction, u64::from(g.longest(direction)), u64::MAX)?;
         out.node.clear();
         out.distance.clear();
         out.truncated = None;
@@ -112,13 +116,13 @@ impl<S: Source> Reader<'_, '_, S> {
         deadline: &dyn Deadline,
         seen: &mut Seen,
         out: &mut Hops,
-    ) -> Result<Option<Truncated>, QueryError> {
+    ) -> Result<Option<Truncated>, Error> {
         let cut = |by, d, out: &Hops| {
             Some(Truncated {
                 by,
                 limit: 0,
                 rows: widen(out.node.len()),
-                hop: Some(d),
+                reached: Some(Reached::Hop(d)),
                 total: None,
             })
         };
@@ -155,4 +159,87 @@ impl<S: Source> Reader<'_, '_, S> {
         }
         Ok(None)
     }
+}
+
+static PARAMS: [Param; 5] = [
+    Param::node("node", "the node to start from"),
+    Param::required_count("k", "the most hops"),
+    DIRECTION,
+    LIMIT,
+    Param::real(TIMEOUT, 10.0, "the most seconds that it takes")
+        .range(Range::Real(0.0, f64::INFINITY)),
+];
+const NODE: Arg<kind::Node> = Arg::new(&PARAMS, "node");
+const K: Arg<kind::Count> = Arg::new(&PARAMS, "k");
+const FOLLOWS: Arg<kind::Choice> = Arg::new(&PARAMS, "direction");
+const MOST: Arg<kind::Int> = Arg::new(&PARAMS, "limit");
+
+static COLUMNS: [ColumnSpec; 2] = [
+    ColumnSpec::new("node", ResultColumnType::Node, "a node within reach"),
+    ColumnSpec::new(
+        "distance",
+        ResultColumnType::U32,
+        "its hops from the node asked about",
+    ),
+];
+
+static FACTS: [FactSpec; 2] = [
+    FactSpec::new("nodes", FactType::Count, "the nodes within reach")
+        .phrase("{} node", "{} nodes")
+        .summary(),
+    FactSpec::new("within", FactType::Count, "the most hops asked for")
+        .phrase("within {} hop", "within {} hops")
+        .summary(),
+];
+
+pub(crate) static KHOP: Entry = Entry::query(
+    "khop",
+    "The nodes within some hops of a node, nearest first",
+    Returns::Fixed(entries::rows(&COLUMNS, First::Order("distance")).facts(&FACTS)),
+    work,
+    run,
+)
+.params(&PARAMS)
+.needs(|args, directed| {
+    let follows = Direction::named(args.get(FOLLOWS));
+    Ok(if directed && follows != Direction::Out {
+        Needs::OUT.with(Representation::InLists, Usage::Needs)
+    } else {
+        Needs::OUT
+    })
+});
+
+fn work(args: &Args, counts: &Counts) -> Work {
+    let rows = args.get(MOST).unsigned_abs().min(counts.nodes.into());
+    let most = usize::try_from(rows).unwrap_or(usize::MAX);
+    let holders = vec![
+        Holder::upper("rows", Bytes::fixed(8 * rows)),
+        Seen::holder(counts.nodes, most.saturating_add(1)),
+    ];
+    entries::work("follow the edges hop by hop", holders)
+}
+
+fn run(args: &Args, input: &QueryInput<'_>, memory: &Memory) -> Result<Output, Error> {
+    let graph = QueryGraph::of(input)?;
+    let (follows, limit) = (args.get(FOLLOWS), args.get(MOST).unsigned_abs());
+    let mut reader = graph.reader(memory)?;
+    let hops = reader.khop(
+        args.get(NODE),
+        args.get(K),
+        Direction::named(follows),
+        limit,
+        input.deadline,
+    )?;
+    let rows = hops.node.len();
+    let columns = vec![
+        ("node", Column::Node(hops.node.into())),
+        ("distance", Column::U32(hops.distance.into())),
+    ];
+    Ok(Output {
+        truncated: hops.truncated,
+        ..Output::columns(columns).with_facts(vec![
+            ("nodes", Fact::Count(widen(rows))),
+            ("within", Fact::Count(args.get(K).into())),
+        ])
+    })
 }

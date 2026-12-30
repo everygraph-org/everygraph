@@ -48,6 +48,13 @@ def test_labels_compare_by_class():
     assert compare("wcc", 3, {"labels": [5, 9, 9]}, {"labels": [0, 0, 2]}) is not None
 
 
+def test_lists_compare_node_by_node():
+    want = {"csr": {"offsets": [0, 1, 1, 3], "targets": [2, 0, 1]}}
+    assert compare("common_neighbors", 3, want, want) is None
+    moved = {"csr": {"offsets": [0, 0, 1, 3], "targets": [2, 0, 1]}}
+    assert compare("common_neighbors", 3, moved, want) == "3 vs 3 lists; 2 differ, first at [0, 1]"
+
+
 def test_tolerance_is_shared_with_rust():
     t = tolerance("pagerank")
     assert t["rel"] == 1e-9 and t["abs_over_n"] == 1e-9
@@ -64,6 +71,23 @@ def test_libraries_agree_on_a_small_graph():
         assert len(values) >= 2
         for v in values.values():
             assert compare(kernel["kernel"], g.n, v, first) is None, (kernel, values)
+
+
+@pytest.mark.parametrize("directed", [False, True])
+def test_pairs_of_a_small_graph(directed):
+    # The nodes 0 and 1 share 2; 3 hangs on 2, and 2 has a loop.
+    p = project(graph([(0, 1), (1, 2), (2, 0), (3, 2), (2, 2)], 4, directed=directed, keep_loops=True))
+    has = compute(p, None, {"kernel": "has_edge", "node": 2})
+    want = [1, 0, 1, 0] if directed else [1, 1, 1, 1]
+    assert has == {"networkx": {"ints": want}, "igraph": {"ints": want}}
+    common = compute(p, None, {"kernel": "common_neighbors", "node": 0})
+    # With itself, its neighbours; with 1, the node 2; with 2, the node 1; with 3, the node 2.
+    want = {"csr": {"offsets": [0, 2, 3, 4, 5], "targets": [1, 2, 2, 1, 2]}}
+    assert common == {"networkx": want, "igraph": want}
+    between = compute(p, None, {"kernel": "edges_between", "a": 2, "b": 3})
+    # The sets are {0, 2} and {0, 3}.
+    lists = {"offsets": [0, 0, 0, 1, 2], "targets": [0, 2]} if directed else {"offsets": [0, 1, 1, 2, 2], "targets": [2, 3]}
+    assert between == {"networkx": {"csr": lists}}
 
 
 def test_kept_loop_adds_two_to_the_degree_once():

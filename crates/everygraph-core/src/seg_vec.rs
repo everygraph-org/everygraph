@@ -346,6 +346,11 @@ impl<T: Copy> SegVec<T> {
         self.truncate(0);
     }
 
+    /// Its segments, its length, the bits of a segment and its reservation.
+    pub(crate) fn into_parts(self) -> (Vec<Segment<T>>, usize, u32, Reservation) {
+        (self.segments, self.len, self.bits, self.reservation)
+    }
+
     /// Frees the capacity beyond the length, and its reservation. Shrinking the last
     /// segment may move it, so it is shrunk only if the budget has room for the
     /// smaller copy next to the old one; otherwise that segment keeps its capacity.

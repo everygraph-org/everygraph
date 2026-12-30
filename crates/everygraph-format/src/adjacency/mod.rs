@@ -76,7 +76,7 @@ use everygraph_core::{InsufficientBudget, MemoryError, ReadError};
 pub use batch::{Batch, List, SLACK};
 pub use data::DataPart;
 pub use encode::{Encoded, encode, encode_within, encoder_bytes};
-pub use events::{AdjacencyEvents, encode_events, events_section_bytes};
+pub use events::{AdjacencyEvents, EventPlaces, encode_events, events_section_bytes};
 pub use index::{
     AdjacencyIndex, BATCH_ENTRIES, BATCH_NODES, IndexError, index_bytes_bound, window_bytes_bound,
 };

@@ -1,8 +1,8 @@
 # Idea: what a plan, a warning and a refusal do not say yet
 
 Cases of memory and disk whose words are not in `docs/ux-contract.md` § 3 to § 5 or came there
-last. A direction, not an obligation; the figures are invented. The numbers are those that the
-issues cite.
+last. A direction, not an obligation; the figures of R5 to R14 are invented, those of R15 and
+R16 are from runs of today. The numbers are those that the issues cite.
 
 ## R5. Free disk when scratch and output are on two drives
 
@@ -15,6 +15,10 @@ scratch and its result against their own drive. Issue #1027.
             220 GB free for the output
 ```
 
+- What the plan then checks, and the words of a disk that is too small, are in the page on the disk
+  of #1022: each figure names its place, `ingest writes at least 32.5 GB of scratch in /tmp, and
+  20.0 GB are free there.` In the plan document `scratch.free_bytes` and `output.free_bytes` are the
+  two figures; on one drive they are equal, and the line has one.
 - Not a `disk` line of its own, always: with one drive, the usual case, it adds a line that says
   nothing new.
 
@@ -43,7 +47,8 @@ Nothing was changed.
   open. The figure is for ten times the average, and its note says that this may not do:
   `--memory 48MB           opens the graph; the run may need more`.
 - Where the file says too little of the graph, such as one without statistics, the way is what the
-  opening needs, with that note too: `--memory 21MB           opens the graph; the run may need more`.
+  opening needs, with that note too: `--memory 21MB           opens the graph; the run may need
+  more`.
 - A run that counts what it needs has two ways, as in its own refusal:
 
 ```text
@@ -136,8 +141,8 @@ A graph has at most 4,294,967,295 nodes, and a node at most 268,435,456 rows of 
 with a weight or a time. An ingest of more asked for a bug report. Issue #298.
 
 ```text
-✗ Cannot read calls.parquet: a node has at least 2,147,483,647 rows of edges, and a graph holds
-  at most 268,435,456 for one node.
+✗ Cannot read calls.parquet: a node has at least 2,147,483,647 rows of
+  edges, and a graph holds at most 268,435,456 for one node.
 
   Ways forward:
     leave out some of its rows, then run the same command again
@@ -146,8 +151,8 @@ Nothing was written.
 ```
 
 ```text
-✗ Cannot read calls.parquet: it has at least 4,294,967,296 identifiers, and a graph holds at most
-  4,294,967,295 nodes.
+✗ Cannot read calls.parquet: it has at least 4,294,967,296 identifiers, and
+  a graph holds at most 4,294,967,295 nodes.
 
   Ways forward:
     read a part of its rows, then run the same command again
@@ -164,8 +169,9 @@ with the budget that it needs alone, which is refused again. Issue #1027.
 
 ```text
 read() needs at least 19.0 MB to open its input: 65.5 kB for the first rows
-of the input and 18.9 MB for the memory outside the ledger; 16.8 MB are left for it.
-Other graphs and calls of this process hold 133 MB of its budget of 150 MB.
+of the input and 18.9 MB for the memory outside the ledger; 16.8 MB are left
+for it. Other graphs and calls of this process hold 133 MB of its budget of
+150 MB.
 
   Ways forward:
     run it again when another call has ended, or with fewer graphs open
@@ -197,9 +203,9 @@ first plan. The words had no figure of the whole. Issue #1027.
 Nothing was written.
 ```
 
-- The budget is for what the opening had read of the input when it stopped. Of a large Parquet footer
-  that may be its length alone, so the words do not say that it opens. Of a folder it is for all the
-  files.
+- The budget is for what the opening had read of the input when it stopped. Of a large Parquet
+  footer that may be its length alone, so the words do not say that it opens. Of a folder it is for
+  all the files.
 
 ## R13. An ingest whose scratch in memory outgrows its budget
 
@@ -236,5 +242,161 @@ the rest; the budget is 19.4 MB.
 Nothing was written.
 ```
 
-- The way opens the graph again: a table has no budget of its own. Of a graph that is in memory it is
-  `eg.read(path, memory="23MB")`.
+- The way opens the graph again: a table has no budget of its own. Of a graph that is in memory it
+  is `eg.read(path, memory="23MB")`.
+
+## R15. In a container
+
+In a container of 100 MB the program says `this machine has 100 MB of memory in all`, on a machine
+of 67 GB. Who reads it looks for a fault in the machine. Issue #1027. The plan:
+
+```text
+  machine   16 cores · 105 MB for this container (105 MB free) · 410 GB free
+            on disk
+```
+
+A budget above the limit:
+
+```text
+✗ The memory budget is more than this container may use.
+
+  --memory 200MB asks for 200 MB; this container may use 105 MB.
+
+  Ways forward:
+    --memory 100MB          what is free now
+    leave out --memory      the default: 83.9 MB now
+
+Nothing was changed.
+```
+
+A run that no budget there holds:
+
+```text
+✗ Not enough memory for this step.
+
+  pagerank needs 186 MB on 16 threads: 121 MB for per-node state (3,774,768
+  nodes × 32 bytes), and 65.4 MB for buffers and the graph's indexes. The budget
+  is 83.9 MB, and this container may use 105 MB, so no budget in it is enough.
+
+  Ways forward:
+    a limit of at least 160 MB for this container; the machine has 67 GB
+
+Nothing was changed.
+```
+
+- **`this container`** is said when a control group or a job holds the process to less than the
+  machine has. A limit of systemd or of a cluster has the same word: one that is a little wrong
+  there is better than `control group` for all. On Windows it is `this job`.
+- **`may use`, not `has`:** a limit is given by somebody, and can be changed. So the way is a higher
+  limit, not another machine, where the machine has the memory; else
+  `a machine with at least 160 MB of memory`.
+- The figure has three digits where two would hide the limit: `105 MB`, for a limit of 100 MiB.
+- In the documents `memory_limit_bytes`, which the plan has under `machine`, is beside
+  `machine_memory_bytes` in an error too. That one is then the machine's own, 66,513,059,840 here,
+  and today it is the limit. In Python the words are the same: `The budget asks for 200 MB; this
+  container may use 105 MB.`
+
+## R16. A way that changes `EVERYGRAPH_MEMORY`
+
+With the variable set, `run` is refused with `--memory 160MB`, a budget above the machine with
+`EVERYGRAPH_MEMORY=40GB`, and `info` with `EVERYGRAPH_MEMORY=31MB`. The last two are not a command,
+and typed as they stand they change nothing for the next one, where the variable was not exported.
+Issue
+#1027. One rule, whatever the budget came from:
+
+**A command that takes `--memory` is offered `--memory`.** It goes before the variable, so it works.
+
+```text
+$ EVERYGRAPH_MEMORY=80GB everygraph run pagerank cit-patents.eg
+✗ The memory budget is more than this machine has.
+
+  EVERYGRAPH_MEMORY=80GB asks for 80.0 GB; this machine has 67 GB of memory in
+  all.
+
+  Ways forward:
+    --memory 40GB           what is free now
+    leave out EVERYGRAPH_MEMORY  the default: 39.7 GB now
+
+Nothing was changed.
+```
+
+**One that takes no `--memory`** (`info`, `verify`) is offered the whole command, with the variable
+before it:
+
+```text
+$ EVERYGRAPH_MEMORY=5MB everygraph info cit-patents.eg
+✗ Not enough memory for this step.
+
+  info needs 30.7 MB on 1 thread: 11.6 MB for the adjacency index, 3.8 kB for
+  the values of the blocks and 19.2 MB for the memory outside the ledger.
+  The budget is 5.0 MB.
+
+  Ways forward:
+    EVERYGRAPH_MEMORY=31MB everygraph info cit-patents.eg
+                            the smallest budget that works
+
+Nothing was changed.
+```
+
+- **It can be pasted,** in every shell but those of Windows, where the line is that of PowerShell:
+  `$env:EVERYGRAPH_MEMORY="31MB"; everygraph info cit-patents.eg`.
+- In Python a call is offered `memory=`, as today. Only where the variable is less than what the
+  process itself takes does no call help: today `EVERYGRAPH_MEMORY=20MB`, in the place of a call.
+  Then:
+
+```text
+InsufficientBudget: Everygraph needs 16.8 MB for the process itself, and
+EVERYGRAPH_MEMORY gives it 5.0 MB.
+
+  Ways forward:
+    start Python again with EVERYGRAPH_MEMORY=20MB, or without it
+
+Nothing was changed.
+```
+
+- Not `--memory` for `info` and `verify`: an option of two commands for a case that nearly nobody
+  meets, since both take some tens of megabytes.
+- `--json`: `command` of a way has the whole line; `change` stays `{"kind": "budget"}` with its
+  bytes.
+
+## R17. A file that another program is reading
+
+A `run` that opens the file while a reader asks for its lock is told
+`process 4711 is writing this file`, of a process that only reads, and its result is not kept. Issue
+#1027. The run asks again for a short while first, so that a reader is not met at all. Where the
+lock is still held:
+
+```text
+! The result will not be kept in web.eg: process 4711 is using the file.
+```
+
+- `using`, for both: the lock does not say which it is, and a word that guesses is wrong half the
+  time.
+- `compact`, which cannot go on, is refused:
+  `✗ Cannot write web.eg: process 4711 is using the file.`, with the way
+  `run it again when that process has ended`.
+
+**`verify` that waited for a commit** checks the file again from its newest one when that changed
+while it waited. So no words are needed for an older generation that is called intact.
+
+## R18. Two columns that would have one name
+
+`two stored columns would be named column 3. Two columns of the header have this name` is not true
+where one of them has that name in the header, and the other has none and is called by its position.
+Issue
+#1027:
+
+```text
+✗ Cannot read t.csv: two stored columns would be named column 3.
+
+  Column 1 has this name in the header, and column 3 has no name, so it is
+  called by its position.
+
+  Ways forward:
+    leave out --time 3
+    give column 3 a name in the header
+
+Nothing was written.
+```
+
+- Where both have it in the header the sentence is `Columns 1 and 4 have this name in the header.`

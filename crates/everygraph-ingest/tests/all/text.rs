@@ -688,7 +688,7 @@ fn written(test: &str, rows: &[[String; 2]]) -> Vec<u8> {
     let file = std::fs::File::create(&path).unwrap();
     let columns = [("source", Type::Text(false)), ("target", Type::Text(false))];
     let memory = Memory::unlimited();
-    let mut table = TableWriter::create(file, Format::Csv, &columns, &memory).unwrap();
+    let mut table = TableWriter::create(file, Format::Csv, &columns, &[], &memory).unwrap();
     let ends = [0, 1].map(|at| -> Vec<_> { rows.iter().map(|r| Some(r[at].clone())).collect() });
     table
         .write(&[Values::Text(&ends[0]), Values::Text(&ends[1])])

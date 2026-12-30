@@ -19,8 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{AccessHint, ByteSource, Memory, ReadError};
 use everygraph_io::FileSource;
-use everygraph_kernels::edge_map::{Compressed, Raw, Source};
-use everygraph_query::{Columns, QueryGraph};
+use everygraph_kernels::edge_map::{Compressed, Error, Raw, Source};
+use everygraph_kernels::operation::{EntryValues, PairValues};
+use everygraph_query::QueryGraph;
 
 /// What a pair carries: its events, the sum of their weights, the first and last time.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,10 +120,9 @@ impl Model {
         for v in 0..self.n {
             for (u, a) in self.list(v, inn) {
                 l.targets.push(u);
-                l.edges.push(a.edges);
-                l.weight.push(a.weight);
-                l.first.push(a.first);
-                l.last.push(a.last);
+                l.edges.0.push(a.edges);
+                l.weight.0.push(a.weight);
+                l.times.0.push([a.first, a.last]);
             }
             l.offsets.push(l.targets.len() as u64);
         }
@@ -135,10 +135,27 @@ impl Model {
 pub struct Lists {
     pub offsets: Vec<u64>,
     pub targets: Vec<u32>,
-    pub edges: Vec<u64>,
-    pub weight: Vec<f64>,
-    pub first: Vec<i64>,
-    pub last: Vec<i64>,
+    pub edges: Column<u64>,
+    pub weight: Column<f64>,
+    pub times: Column<[i64; 2]>,
+}
+
+/// A value for each entry, in memory.
+#[derive(Clone, Debug)]
+pub struct Column<T>(pub Vec<T>);
+
+impl<T> Default for Column<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: Copy + Debug + Send + Sync> EntryValues<T> for Column<T> {
+    fn read(&self, first: u64, out: &mut [T]) -> Result<(), Error> {
+        let first = first as usize;
+        out.copy_from_slice(&self.0[first..first + out.len()]);
+        Ok(())
+    }
 }
 
 /// A byte source that counts what is read from it.
@@ -186,13 +203,11 @@ impl Stored {
         }
     }
 
-    pub fn columns(&self) -> Columns<'_> {
-        Columns {
+    pub fn pairs(&self) -> PairValues<'_> {
+        PairValues {
             edges: Some(&self.lists.edges),
             weight: Some(&self.lists.weight),
-            first: Some(&self.lists.first),
-            last: Some(&self.lists.last),
-            ..Columns::default()
+            times: Some(&self.lists.times),
         }
     }
 
@@ -233,13 +248,8 @@ impl Fixture {
 
     /// The query graph over `out` and `inn`, with every column.
     pub fn graph<'a, S: Source>(&'a self, out: &'a S, inn: Option<&'a S>) -> QueryGraph<'a, S> {
-        let g = if self.model.directed {
-            QueryGraph::directed(out, inn).unwrap()
-        } else {
-            QueryGraph::undirected(out)
-        };
-        let in_columns = self.inn.as_ref().map(Stored::columns).unwrap_or_default();
-        g.with_columns(self.out.columns(), in_columns).unwrap()
+        let inn = inn.zip(self.inn.as_ref().map(Stored::pairs));
+        QueryGraph::new((out, self.out.pairs()), inn, self.model.directed).unwrap()
     }
 }
 

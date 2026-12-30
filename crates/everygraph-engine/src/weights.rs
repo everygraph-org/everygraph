@@ -28,7 +28,10 @@ use everygraph_format::columns::{
 };
 use everygraph_format::container::{Container, ContainerError, Section};
 use everygraph_kernels::edge_map::{Error, Source, one_segment_mut};
-use everygraph_kernels::operation::{Call, EntryValues, KernelInput, Needs, Representation};
+use everygraph_kernels::operation::{
+    Call, EntryValues, KernelInput, Needs, PairValues, Representation, Shape,
+};
+use everygraph_kernels::result::EdgeNames;
 use everygraph_kernels::weights::Extent;
 
 use crate::planner::{CannotRun, GraphFacts};
@@ -95,7 +98,63 @@ pub struct PairColumns {
     /// Of each column, by the entries of the out-lists, and of the in-lists where the file has
     /// them.
     layouts: Vec<(ColumnLayout, Option<ColumnLayout>)>,
+    times: Option<TimeColumns>,
     held: Reservation,
+}
+
+/// The columns with the times of the edges of a graph, as its rows were read.
+#[derive(Debug)]
+struct TimeColumns {
+    /// The first and the last time of a pair (`duplicates="sum"`), or one column that has both:
+    /// the time of the pair, or of each of its events.
+    names: Vec<String>,
+    /// Whether they have a value for each event, and not for each pair.
+    of_events: bool,
+    ty: ColumnType,
+    /// Those of the out-lists, and of the in-lists where the file has them.
+    layouts: [Vec<ColumnLayout>; 2],
+}
+
+impl TimeColumns {
+    /// Those of `file`, whose rows were read `with`, and the bytes that they hold.
+    fn of<S: ByteSource>(
+        file: &Container<S>,
+        with: &ReadWith,
+    ) -> Result<Option<(Self, u64)>, RunError> {
+        let Some(time) = &with.time else {
+            return Ok(None);
+        };
+        let names = if with.sums {
+            vec!["first".to_owned(), "last".to_owned()]
+        } else {
+            vec![time.clone()]
+        };
+        let of_events = !with.sums && !with.collapses;
+        let mut layouts = [Vec::new(), Vec::new()];
+        let mut held = 0;
+        for (scope, layouts) in scopes(of_events).into_iter().zip(&mut layouts) {
+            for name in &names {
+                let sections = SectionNames::new(scope, name);
+                if file.get(&sections.layout).is_some() {
+                    held += framed(file, &sections);
+                    layouts.push(layout(file, &sections)?);
+                }
+            }
+        }
+        let whole = |side: &Vec<ColumnLayout>| side.len() == names.len();
+        if !whole(&layouts[0]) || !(whole(&layouts[1]) || layouts[1].is_empty()) {
+            // `verify` says which column is missing.
+            return Ok(None);
+        }
+        let ty = layouts[0][0].ty();
+        let times = Self {
+            names,
+            of_events,
+            ty,
+            layouts,
+        };
+        Ok(Some((times, held)))
+    }
 }
 
 impl PairColumns {
@@ -113,9 +172,8 @@ impl PairColumns {
         let mut kept = 0;
         let mut columns = Vec::new();
         let mut layouts = Vec::new();
-        let mut names = names(file).peekable();
-        let read_with = names.peek().map(|_| ReadWith::of(file)).transpose()?;
-        let read_with = read_with.unwrap_or_default();
+        let names = names(file);
+        let read_with = ReadWith::of(file)?;
         for name in names {
             let [out, inn] = PAIRS.map(|scope| SectionNames::new(scope, name));
             let bytes = framed(file, &out) + framed(file, &inn);
@@ -136,10 +194,13 @@ impl PairColumns {
             });
             layouts.push((out, inn));
         }
+        let times = TimeColumns::of(file, &read_with)?;
+        kept += times.as_ref().map_or(0, |&(_, bytes)| bytes);
         held.shrink(most - kept);
         Ok(Self {
             columns: columns.into(),
             layouts,
+            times: times.map(|(times, _)| times),
             held,
         })
     }
@@ -159,7 +220,29 @@ impl PairColumns {
             let events = framed(file, &events) + either(&events);
             parsing = sides.iter().map(either).fold(events.max(parsing), u64::max);
         }
+        // The time of each event has no sum over its pair.
+        let prefix = SectionNames::new(EVENTS, "").layout;
+        let events = (file.entries().iter()).filter_map(|e| e.name.strip_prefix(&*prefix));
+        for name in events {
+            let sums = SectionNames::new(PAIRS[0], name);
+            if file.get(&sums.layout).is_none() {
+                let sides = scopes(true).map(|scope| SectionNames::new(scope, name));
+                kept += sides.iter().map(|names| framed(file, names)).sum::<u64>();
+                let one = sides.iter().map(|names| parsing_of(file, names));
+                parsing = one.fold(parsing, u64::max);
+            }
+        }
         (kept + parsing, kept)
+    }
+
+    /// What the graph calls the weight of its edges, and the type of their times.
+    #[must_use]
+    pub fn names(&self) -> EdgeNames {
+        let declared = self.columns.iter().find(|c| c.declared);
+        EdgeNames {
+            weight: declared.map(|c| c.name.clone()),
+            time: self.times.as_ref().map(|times| times.ty),
+        }
     }
 
     /// What the planner reads of each.
@@ -180,6 +263,16 @@ impl PairColumns {
         let at = self.columns.iter().position(|c| c.name == name)?;
         let (out, in_lists) = &self.layouts[at];
         if inn { in_lists.as_ref() } else { Some(out) }
+    }
+}
+
+/// The scopes of the values of the pairs, or `of_events` of their events, by the entries of
+/// the out- and of the in-lists.
+const fn scopes(of_events: bool) -> [&'static str; 2] {
+    if of_events {
+        [EVENTS, "adjacency.in.event"]
+    } else {
+        PAIRS
     }
 }
 
@@ -222,8 +315,12 @@ fn framed<S: ByteSource>(file: &Container<S>, names: &SectionNames) -> u64 {
 struct ReadWith {
     /// With `duplicates="sum"`.
     sums: bool,
+    /// With `duplicates="collapse"`.
+    collapses: bool,
     /// Its weight column.
     weight: Option<String>,
+    /// Its time column.
+    time: Option<String>,
 }
 
 impl ReadWith {
@@ -231,7 +328,9 @@ impl ReadWith {
         let mut record = file.provenance("adjacency.out.index")?.unwrap_or_default();
         Ok(Self {
             sums: (record.parameters.get("duplicates")).is_some_and(|d| d == "sum"),
+            collapses: (record.parameters.get("duplicates")).is_some_and(|d| d == "collapse"),
             weight: record.parameters.remove("weight"),
+            time: record.parameters.remove("time"),
         })
     }
 }
@@ -565,7 +664,7 @@ const COLUMN_READ_BYTES: u64 = 1 << 16;
 
 /// The most that a reader of a column holds, with a piece of its values before they are
 /// converted.
-const READER_BYTES: u64 = COLUMN_READ_BYTES + PIECE_BYTES;
+pub(crate) const READER_BYTES: u64 = COLUMN_READ_BYTES + PIECE_BYTES;
 
 /// The most that the tasks which read the weights hold at once beside them, on `threads`
 /// threads: a reader of the column, if one holds them, also for a kernel that reads them
@@ -612,9 +711,18 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
     pub(crate) fn of(
         lists: &'a FileAdjacency<'a, S>,
         [weighs, edges]: [Weighs<'a>; 2],
-        needs: &Needs,
+        (needs, shape): (&Needs, Shape),
         memory: &'a Memory,
     ) -> Result<Self, RunError> {
+        if needs.reads_pairs() {
+            // The columns of the result are those of the plan.
+            let held = lists
+                .pairs
+                .map(|p| (p.columns.iter().any(|c| c.declared), p.times.is_some()));
+            if held.unwrap_or_default() != (shape.weight, shape.time) {
+                return Err(Error::Invalid("a plan of other columns of a pair").into());
+            }
+        }
         if edges == Weighs::One && needs.counts_edges() {
             let counted = match lists.pairs {
                 Some(pairs) => pairs.columns.iter().any(|c| c.counts && !c.ones),
@@ -641,7 +749,9 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
             Weighs::One => return Ok(Side::One),
             Weighs::Events => {
                 let events = self.lists.events[at].ok_or(missing)?;
-                events.check().map_err(Error::Format)?;
+                if !events.has_places() {
+                    events.check().map_err(Error::Format)?;
+                }
                 (Side::Events(events), events.entries())
             }
             Weighs::Column(name) => {
@@ -700,6 +810,74 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
         let inn = inn.map(|inn| self.of_entries(true, inn)).transpose()?;
         let out = self.of_entries(false, out)?;
         Ok(Beside::Held([out, inn.flatten()]))
+    }
+
+    /// What the rows of a query of these `needs` say of the entries of the out-lists, or with
+    /// `inn` of the in-lists, which are as many.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::Stored`] for a damaged column.
+    pub(crate) fn pairs(
+        &self,
+        needs: &Needs,
+        inn: bool,
+        entries: u64,
+    ) -> Result<Pairs<'_, S>, RunError> {
+        let values = |from| {
+            let side = self.side(from, inn, entries)?;
+            let memory = self.memory;
+            Ok::<_, RunError>(Values { side, memory })
+        };
+        let whole = |pairs: &'a PairColumns| {
+            let weight = pairs.columns.iter().find(|c| c.declared);
+            let weight = weight
+                .map(|c| values(Weighs::column(Some(c))))
+                .transpose()?;
+            let times = pairs.times.as_ref();
+            let times = times.map(|t| self.times(t, inn, entries)).transpose()?;
+            Ok::<_, RunError>((weight, times))
+        };
+        let (weight, times) = match self.lists.pairs.filter(|_| needs.reads_pairs()) {
+            Some(pairs) => whole(pairs)?,
+            None => (None, None),
+        };
+        Ok(Pairs {
+            edges: (self.edges != Weighs::One && needs.counts_edges())
+                .then(|| values(self.edges))
+                .transpose()?,
+            weight,
+            times,
+        })
+    }
+
+    /// The times of the `entries` entries of the out-lists, or with `inn` of the in-lists.
+    fn times(
+        &self,
+        times: &'a TimeColumns,
+        inn: bool,
+        entries: u64,
+    ) -> Result<PairTimes<'_, S>, RunError> {
+        let at = usize::from(inn);
+        let events = self.lists.events[at].filter(|_| times.of_events);
+        let rows = events.map_or(entries, AdjacencyEvents::events);
+        let mut columns = Vec::new();
+        for (name, layout) in times.names.iter().zip(&times.layouts[at]) {
+            if layout.rows() != rows {
+                return Err(Error::Invalid("times: not one per edge").into());
+            }
+            let names = SectionNames::new(scopes(times.of_events)[at], name);
+            let section = self.lists.file.section(&names.column)?;
+            columns.push(ColumnReader::open(layout, section)?);
+        }
+        if columns.is_empty() {
+            return Err(Error::Invalid("no times beside the lists").into());
+        }
+        Ok(PairTimes {
+            columns,
+            events,
+            memory: self.memory,
+        })
     }
 
     /// The weight of each entry of the out-lists, or with `inn` of the in-lists, whose
@@ -848,6 +1026,112 @@ impl<S: ByteSource + Sync> EntryValues<u64> for Values<'_, S> {
     }
 }
 
+/// What the rows of a query say of the entries of some lists.
+pub(crate) struct Pairs<'a, S> {
+    edges: Option<Values<'a, S>>,
+    weight: Option<Values<'a, S>>,
+    times: Option<PairTimes<'a, S>>,
+}
+
+impl<S: ByteSource + Sync> Pairs<'_, S> {
+    /// They, as a query reads them.
+    pub(crate) fn values(&self) -> PairValues<'_> {
+        PairValues {
+            edges: self.edges.as_ref().map(|v| v as _),
+            weight: self.weight.as_ref().map(|v| v as _),
+            times: self.times.as_ref().map(|v| v as _),
+        }
+    }
+}
+
+/// The first and the last time of the edges of each entry of some lists.
+struct PairTimes<'a, S> {
+    /// The two of a pair, or one that has both.
+    columns: Vec<ColumnReader<'a, Section<'a, S>>>,
+    /// Where the events of each entry are, whose times the column has; `None` where it has a
+    /// time for each entry.
+    events: Option<&'a AdjacencyEvents<'a>>,
+    memory: &'a Memory,
+}
+
+impl<S> fmt::Debug for PairTimes<'_, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairTimes").finish_non_exhaustive()
+    }
+}
+
+/// Entries, and events, whose times are read at once.
+const TIMES: usize = 256;
+
+impl<S: ByteSource + Sync> EntryValues<[i64; 2]> for PairTimes<'_, S> {
+    fn read(&self, first: u64, out: &mut [[i64; 2]]) -> Result<(), Error> {
+        let mut read = || {
+            let _reader = reader(self.memory)?;
+            for (at, out) in (first..).step_by(TIMES).zip(out.chunks_mut(TIMES)) {
+                match self.events {
+                    Some(events) => self.of_events(events, at, out)?,
+                    None => self.of_pairs(at, out)?,
+                }
+            }
+            Ok(())
+        };
+        read().map_err(unread)
+    }
+}
+
+impl<S: ByteSource> PairTimes<'_, S> {
+    /// Those of at most [`TIMES`] entries from `first` on, of the columns of the pairs.
+    fn of_pairs(&self, first: u64, out: &mut [[i64; 2]]) -> Result<(), RunError> {
+        let mut times = [0; TIMES];
+        let times = &mut times[..out.len()];
+        let last = self.columns.len() - 1;
+        for (end, column) in [(0, &self.columns[0]), (1, &self.columns[last])] {
+            if end == 0 || last > 0 {
+                column.read(first, times)?;
+            }
+            for (out, &time) in out.iter_mut().zip(&*times) {
+                out[end] = time;
+            }
+        }
+        Ok(())
+    }
+
+    /// Those of at most [`TIMES`] entries from `first` on, of the times of their `events`.
+    fn of_events(
+        &self,
+        events: &AdjacencyEvents<'_>,
+        first: u64,
+        out: &mut [[i64; 2]],
+    ) -> Result<(), RunError> {
+        let mut offsets = [0; TIMES + 1];
+        let offsets = &mut offsets[..=out.len()];
+        events.offsets(first, offsets).map_err(Error::Format)?;
+        let mut times = [0; TIMES];
+        // The events read and not used.
+        let mut left: &[i64] = &[];
+        let mut next = offsets[0];
+        for (out, range) in out.iter_mut().zip(offsets.windows(2)) {
+            let mut more = range[1] - range[0];
+            *out = [i64::MAX, i64::MIN];
+            while more > 0 {
+                if left.is_empty() {
+                    let len = index((offsets[offsets.len() - 1] - next).min(widen(TIMES)));
+                    self.columns[0].read(next, &mut times[..len])?;
+                    next += widen(len);
+                    left = &times[..len];
+                }
+                let (these, others) = left.split_at(left.len().min(index(more)));
+                for &time in these {
+                    *out = [out[0].min(time), out[1].max(time)];
+                }
+                more -= widen(these.len());
+                left = others;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The error of a kernel that reads values as its scan goes on.
 fn unread(e: RunError) -> Error {
     match e {
@@ -863,6 +1147,16 @@ impl<S: ByteSource> Side<'_, S> {
     fn counts(&self, first: u64, out: &mut [u64], memory: &Memory) -> Result<(), RunError> {
         match self {
             Self::One => out.fill(1),
+            Self::Events(events) if events.has_places() => {
+                let mut offsets = [0; TIMES + 1];
+                for (at, out) in (first..).step_by(TIMES).zip(out.chunks_mut(TIMES)) {
+                    let offsets = &mut offsets[..=out.len()];
+                    events.offsets(at, offsets).map_err(Error::Format)?;
+                    for (count, range) in out.iter_mut().zip(offsets.windows(2)) {
+                        *count = range[1] - range[0];
+                    }
+                }
+            }
             Self::Events(events) => {
                 let counts = events.multiplicities_from(first).map_err(Error::Format)?;
                 for (count, edges) in out.iter_mut().zip(counts) {

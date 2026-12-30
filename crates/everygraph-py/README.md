@@ -40,13 +40,15 @@ On the command line:
 everygraph ingest messages.csv
 everygraph run pagerank messages.eg --top 3
 everygraph run communities messages.eg --out communities.csv
+everygraph query neighbors messages.eg Eva
 everygraph info messages.eg
 ```
 
 `ingest` writes the graph file `messages.eg` beside the input and says how it read each
 column. `run` prints a table, or writes the whole result to the file that `--out` names:
 Parquet, Arrow, CSV or JSON. The result stays in the graph file too, and the same call
-reads it from there. `info` lists what the file holds.
+reads it from there. `query` asks about nodes: who Eva writes to, who is within some steps, what
+two nodes share. `info` lists what the file holds.
 
 `run degrees` says who receives most, and how much. It counts three things, each with its
 word: `degree` is the distinct neighbours of a node, `edges` is each edge, and `weight` is the

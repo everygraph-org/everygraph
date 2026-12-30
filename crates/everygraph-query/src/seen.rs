@@ -7,11 +7,11 @@
 //! it is no larger than this query's largest table; a larger one is given back, and a
 //! table of the first size is made.
 
-use everygraph_core::{Memory, NodeArray, SegVec, usize_of, widen};
-use everygraph_kernels::edge_map::one_segment_mut;
+use everygraph_core::{Memory, SegVec, usize_of, widen};
+use everygraph_kernels::edge_map::{Error, one_segment_mut};
+use everygraph_kernels::operation::{Bytes, Holder};
 
-use crate::QueryError;
-
+const PURPOSE: &str = "query nodes met";
 /// A slot that holds no node: ids are below the number of nodes, at most `u32::MAX`.
 const EMPTY: u32 = u32::MAX;
 /// The first table: 64 slots.
@@ -27,13 +27,13 @@ enum Mode {
     Empty,
     /// Open addressing with linear probing, at most half full.
     Table {
-        slots: NodeArray<u32>,
+        slots: SegVec<u32>,
         bits: u32,
         len: usize,
     },
     /// A bit per node of a graph of `n` nodes, and the nodes set, to empty it.
     Bits {
-        words: NodeArray<u64>,
+        words: SegVec<u64>,
         n: u32,
         set: SegVec<u32>,
     },
@@ -66,12 +66,17 @@ fn as_bits(n: u32, most: usize) -> bool {
 
 impl Seen {
     /// The most bytes a set of at most `most` of `n` nodes holds.
-    pub(crate) fn bytes(n: u32, most: usize) -> u64 {
+    fn bytes(n: u32, most: usize) -> u64 {
         if as_bits(n, most) {
             bits_bytes(n, most)
         } else {
             table_bytes(most)
         }
+    }
+
+    /// The holder of a set of at most `most` of `n` nodes.
+    pub(crate) fn holder(n: u32, most: usize) -> Holder {
+        Holder::upper("nodes met", Bytes::fixed(Self::bytes(n, most)))
     }
 
     /// A set that holds nothing yet.
@@ -83,9 +88,8 @@ impl Seen {
     }
 
     /// Empties the set, for at most `most` of `n` nodes.
-    pub(crate) fn begin(&mut self, n: u32, most: usize) -> Result<(), QueryError> {
+    pub(crate) fn begin(&mut self, n: u32, most: usize) -> Result<(), Error> {
         let bits = as_bits(n, most);
-        let purpose = "point query seen";
         match &mut self.mode {
             Mode::Bits { words, n: m, set } if bits && *m == n => {
                 for &v in set.iter() {
@@ -98,7 +102,7 @@ impl Seen {
                 bits: b,
                 len,
             } if !bits && *b <= table_bits(most) => {
-                slots.fill(EMPTY);
+                one_segment_mut(slots)?.fill(EMPTY);
                 *len = 0;
             }
             // The old buffers go first, so that the two are never held at once.
@@ -106,17 +110,15 @@ impl Seen {
                 self.mode = Mode::Empty;
                 let words = usize_of(n).div_ceil(64);
                 self.mode = Mode::Bits {
-                    words: NodeArray::try_from_fn(&self.memory, purpose, words, |_| 0)?,
+                    words: filled(&self.memory, words, 0)?,
                     n,
-                    set: SegVec::new(&self.memory, purpose),
+                    set: SegVec::new(&self.memory, PURPOSE),
                 };
             }
             _ => {
                 self.mode = Mode::Empty;
                 self.mode = Mode::Table {
-                    slots: NodeArray::try_from_fn(&self.memory, purpose, 1 << FIRST_BITS, |_| {
-                        EMPTY
-                    })?,
+                    slots: filled(&self.memory, 1 << FIRST_BITS, EMPTY)?,
                     bits: FIRST_BITS,
                     len: 0,
                 };
@@ -130,7 +132,7 @@ impl Seen {
     }
 
     /// Adds `v`; whether it was not in the set.
-    pub(crate) fn insert(&mut self, v: u32) -> Result<bool, QueryError> {
+    pub(crate) fn insert(&mut self, v: u32) -> Result<bool, Error> {
         match &mut self.mode {
             Mode::Bits { words, set, .. } => {
                 let word = &mut words[usize_of(v / 64)];
@@ -149,12 +151,7 @@ impl Seen {
                 *len += 1;
                 if 2 * *len > slots.len() {
                     let more = *bits + 1;
-                    let mut grown = NodeArray::try_from_fn(
-                        &self.memory,
-                        "point query seen",
-                        1 << more,
-                        |_| EMPTY,
-                    )?;
+                    let mut grown = filled(&self.memory, 1 << more, EMPTY)?;
                     let table = one_segment_mut(&mut grown)?;
                     for &u in slots.iter().filter(|&&u| u != EMPTY) {
                         place(table, more, u);
@@ -167,6 +164,13 @@ impl Seen {
             Mode::Empty => unreachable!("a set takes nodes after `begin`"),
         }
     }
+}
+
+/// `len` elements, each `value`.
+fn filled<T: Copy>(memory: &Memory, len: usize, value: T) -> Result<SegVec<T>, Error> {
+    let mut all = SegVec::new(memory, PURPOSE);
+    all.try_resize(len, value)?;
+    Ok(all)
 }
 
 /// Puts `v` in the table of `2^bits` slots; whether it was not there.

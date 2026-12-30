@@ -32,6 +32,9 @@ export const TREE: Graph = {
   },
 };
 
+/** The groups of it with names of a user. The sixth one is never drawn, and in two names one is a part of the other. */
+export const NAMED: Names = { groups: { 1: "Harbour", 2: "Old town", 4: "Harbour east", 5: "harbour", 6: "The old Harbour", 7: "Quay" } };
+
 export async function serves(server: Server, graph: Graph, names?: Names): Promise<void> {
   const map = await graphFile(graph, undefined, names);
   server.answer = (request, response) => answerRange(request, response, map);

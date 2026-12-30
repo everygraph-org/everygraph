@@ -94,6 +94,16 @@ impl Ranks<'_> {
     }
 }
 
+/// How a filtered view is held (ADR 0010). Either gives the same bits (ADR 0014).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewForm {
+    /// A mask over the parent's lists: the bitsets, the map to parent ids and the
+    /// offsets.
+    Mask,
+    /// The view's own lists, copied once into the budget.
+    Materialized,
+}
+
 /// A filtered view of `parent` (module documentation). It runs as a mask over the
 /// parent's lists until [`materialize`](Self::materialize) copies its lists into a
 /// [`Raw`] copy; [`release`](Self::release) drops the copy.

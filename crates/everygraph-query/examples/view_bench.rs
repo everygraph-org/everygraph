@@ -39,9 +39,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use everygraph_core::{Memory, par};
-use everygraph_engine::run::{self, Column, KernelInput};
-use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings, Source as _};
-use everygraph_kernels::operation::{KernelSource as Dispatched, Value};
+use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings, Source as _, ViewForm};
+use everygraph_kernels::operation::{Column, KernelInput, KernelSource as Dispatched, Value};
 use everygraph_query::{Predicate, Test, Values, ViewSpec};
 
 /// A little-endian array file of `W`-byte words.
@@ -81,11 +80,15 @@ fn kernel<S: Dispatched>(source: &S, name: &str) -> (f64, u64) {
         "cc" => ("components", Vec::new()),
         other => panic!("unknown kernel {other}"),
     };
-    let op = everygraph_engine::call(op, given).expect("an operation of the registry");
+    let entry = everygraph_kernels::operations()
+        .into_iter()
+        .find(|e| e.name == op && e.flag.is_none())
+        .expect("an operation of the kernels");
+    let call = entry.call(given).expect("its parameters");
     let memory = Memory::unlimited();
     let start = Instant::now();
     let out = EdgeMap::with(source, &memory, Settings::default(), |p| {
-        run::run(&op, &KernelInput::out(&p, false), &memory)
+        call.run(&KernelInput::out(&p, false), &memory)
     })
     .expect("the kernel");
     let seconds = start.elapsed().as_secs_f64();
@@ -155,7 +158,8 @@ fn main() {
         let build = start.elapsed().as_secs_f64();
         let start = Instant::now();
         if form == "materialized" {
-            view.hold(u32::MAX, &memory).expect("the materialized view");
+            view.hold(ViewForm::Materialized, &memory)
+                .expect("the materialized view");
         }
         let materialize = start.elapsed().as_secs_f64();
         let v = view.view();

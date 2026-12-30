@@ -89,7 +89,7 @@ would change it. This index is the only list of the decisions.
 | [0032](0032-operation-registry.md) | **An operation is one declaration beside its kernel.** The planner, Python, the command line and the checks are derived from it | accepted | #641 |
 | [0033](0033-result-model.md) | **A result is named, typed columns over one of five domains,** known before the run, with a version for each operation | accepted | #1059, #114 |
 | [0015](0015-leiden-visiting-order.md) | **How Leiden runs:** blocks of nodes in a drawn order, three iterations by default, never a community in two parts | accepted | #1134, #60, #455, #61, #259 |
-| [0021](0021-queries-traversal-api.md) | **Questions on nodes are a traversal API with limits.** No engine of others goes inside; a small language of our own comes only after a trial | accepted | #840, #1043, #91, #110 |
+| [0021](0021-queries-traversal-api.md) | **Questions on nodes are a traversal API with limits.** No engine of others goes inside; a small language of our own comes only after a trial | accepted | #1043, #91, #110 |
 
 ### The map
 
@@ -101,7 +101,7 @@ would change it. This index is the only list of the decisions.
 | [0037](0037-what-a-map-says-of-its-data.md) | **A map says what its numbers count and where its parts come from:** exact named measures, any grouping, the view, layers from outside | accepted | #1037, #1126 |
 | [0043](0043-what-a-tile-shows.md) | **From far, a region shows the name of its main node.** The least size of what is drawn is the only limit of a tile | accepted | #77 |
 | [0040](0040-every-link-has-one-mark.md) | **Every link has one mark at every zoom:** a line, a band, inside a closed region, or counted as left out | accepted | #1145, #77 |
-| [0041](0041-viewer-package.md) | **The viewer is one package with no runtime dependency,** in WebGL 2: its tools, browsers, checks, modules and order of drawing | accepted | #77, #1129 |
+| [0041](0041-viewer-package.md) | **The viewer is one package with no runtime dependency,** in WebGL 2: its tools, browsers, checks, modules and order of drawing | accepted | #77, #79 |
 | [0024](0024-visual-system.md) | **One visual system, Vernier,** for the viewer, the documents, the notebook, the terminal and figures | accepted | #77 |
 
 ### Interfaces

@@ -39,6 +39,7 @@ impl Opens {
         if self.calls {
             let (most, kept) = PairColumns::opening(file);
             opening = opening.stats(file).with("weight columns", most, kept);
+            opening = opening.places(file);
         }
         if self.identifiers {
             opening = opening.identifiers(file);
@@ -115,6 +116,10 @@ pub fn refused_ahead<S: ByteSource>(
     (op, request): (&Call, &Request),
     machine: &Machine,
 ) -> Option<Refusal> {
+    if op.needs(facts.directed).is_ok_and(|n| n.reads_given()) {
+        // What a query reads is told by the index.
+        return None;
+    }
     let data = file.get(OUT_DATA)?;
     let stream = FileRange::new(on, data.offset..data.offset + data.len).ok()?;
     // What cannot be read is told when the graph is open.

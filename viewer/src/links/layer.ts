@@ -99,6 +99,8 @@ export const everyLine: LineRule = (source, changed) => {
 
 class Layer extends Places {
   readonly #maxZoom: number;
+  /** For the lines of the tiles, each is asked for when the scene is made; what the pointer and the tools ask for is apart, so that it can be left alone. */
+  readonly #insides: Known<Inside>;
   readonly #groups: Known<Group>;
   /** Of a region, the scale from which all in it is open, as far as `#limit`. */
   readonly #allOpen: Known<AllOpen>;
@@ -107,6 +109,8 @@ class Layer extends Places {
   /** For what is under the pointer: what joins a region to those outside its parent, and all the links of a node. */
   readonly #outer: Known<Outer>;
   readonly #own: Known<Own>;
+  /** The groups that the lines of the tiles have not. */
+  readonly #others: Known<Group>;
   /** Nodes by their map positions, of regions with too many members to read them all. */
   readonly #singles: Known<Single>;
   /** For what the caption says. */
@@ -128,8 +132,10 @@ class Layer extends Places {
     this.#sizes = new Known((id) => sizesOf(tree, amounts.main, id), changed);
     this.#amounts = amounts;
     this.#allOpen = new Known((id) => allOpen(source, tree, id, this.#limit), changed);
-    this.#groups = new Known(async (id, stop) =>
-      ordered(await contentsOf(source, tree, amounts, await tree.inside(id), stop)), changed);
+    this.#insides = new Known((id) => tree.inside(id), changed);
+    const group = async (id: number, stop: AbortSignal): Promise<Group> => ordered(await contentsOf(source, tree, amounts, await tree.inside(id), stop));
+    this.#groups = new Known(group, changed);
+    this.#others = new Known(group, changed);
     this.#widthOf = widthsOf(amounts.counted).of;
     this.#links = amounts.counted.between_nodes ?? { least: 0, most: 0 };
   }
@@ -190,7 +196,7 @@ class Layer extends Places {
         ink: inkOf(joint.amount, this.#links.least, this.#links.most), depth: ABOVE,
       }));
     }
-    for (const known of [this.#groups, this.#allOpen]) known.sweep();
+    for (const known of [this.#insides, this.#groups, this.#allOpen]) known.sweep();
     lines.sort((a, b) => a.depth - b.depth || a.ink - b.ink || a.width - b.width);
     this.#view = { here, insides, nodes, lines, untilOf, scale: scaleAt(zoom) };
     return { lines, bandsEnd, loops };
@@ -200,7 +206,7 @@ class Layer extends Places {
     const view = this.#view;
     const found = what === null || view === null ? null
       : "kind" in what ? this.#ofOne(what, view, box, scaleAt(zoom)) : this.#between(what, view);
-    for (const known of [this.#outer, this.#own, this.#singles]) known.sweep();
+    for (const known of [this.#outer, this.#own, this.#others, this.#singles]) known.sweep();
     return found;
   }
 
@@ -219,7 +225,7 @@ class Layer extends Places {
   }
 
   protected override get all(): readonly AnyKnown[] {
-    return [...super.all, this.#groups, this.#allOpen, this.#outer, this.#own, this.#singles, this.#sizes];
+    return [...super.all, this.#insides, this.#groups, this.#allOpen, this.#outer, this.#own, this.#others, this.#singles, this.#sizes];
   }
 
   /** The one line between two ends, stronger. */
@@ -240,7 +246,7 @@ class Layer extends Places {
     const seen: Seen = {
       scale, isIn: isInBox(box),
       from: ({ kind, id }) => (kind === "region" ? here.regions : here.nodes).get(id)?.from ?? (kind === "region" && insides.has(id) ? 0 : Infinity),
-      inside: (id) => this.insides.get(id), group: (id) => this.#groups.get(id), single: (position) => this.#singles.get(position),
+      inside: (id) => this.insides.get(id), group: (id) => this.#groups.peek(id) ?? this.#others.get(id), single: (position) => this.#singles.get(position),
     };
     /** As the tiles have it, which know how large a node is drawn. */
     const endOf = ({ kind, id }: Name, { x, y, r }: { readonly x: number; readonly y: number; readonly r: number | null }): End =>
@@ -320,7 +326,7 @@ class Layer extends Places {
     const ways = [...regions.values()].filter(({ end, count }) => end.r * limit >= LEAST_OPEN_PX[count === 1 ? "one" : "more"]);
     for (let [id, isNear] of [[0, true] as const, ...ways.map(({ end, isNear }) => [end.id, isNear] as const)]) {
       while (!found.has(id)) {
-        const inside = isNear ? this.insides.get(id) : this.insides.peek(id);
+        const inside = isNear ? this.#insides.get(id) : this.#insides.peek(id);
         if (inside === undefined) break;
         found.set(id, inside);
         id = inside.around;
