@@ -265,7 +265,10 @@ option whose condition is true gives the graph. Where more than three columns ar
 always to give each column a name. A column without a name that was passed over
 for no value must be empty in every row: a later row with a value there, or after the mark that ends each
 row, is not valid, and the refusal has no option that leaves such rows out. One name alone among two blank
-cells or more is a title.
+cells or more is a title. Where a first line that has one name fewer has a blank cell too, and that
+column is an end by an answer though nobody asked for it, the table is refused with the one way `give
+each column a name`: no form of the list is looked for there, two names of § 2.2 decide before it
+(`source,,target` with a mark at the end of each row), and a blank cell after both ends changes nothing.
 
 A program wrote the names where each is in quotes and so is each first field, as `write.table` of R has
 them, or where every line is as long as the first, which starts with blanks: `to_string()` of pandas and
