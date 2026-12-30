@@ -33,7 +33,7 @@
 //!   Their buffers come from the accountant's [`Pages`], which a native build
 //!   points at an allocator that maps large blocks on their own pages. [`MemoryProbe`] is the
 //!   interface through which the layers above read what the machine has, and
-//!   [`Storage`] what holds a file.
+//!   [`Storage`] what holds a file; [`Sure`] is what was counted of a file, not estimated.
 //! - Numerics that give the same bits on every platform (ADR 0014): [`math`], the
 //!   pinned transcendentals and the canonical form of floats; [`ExactSum`], an exact
 //!   accumulator for global scalars; [`rng`], the counter-based random numbers and
@@ -111,7 +111,7 @@ pub use read_mode::{NoDirect, ReadMode, ReadModes};
 pub use scratch::ScratchPool;
 pub use seg_vec::{MAX_ALLOCATION_BYTES, SegColumns, SegRows, SegVec};
 pub use segment::{AlignedBuf, DEFAULT_SEGMENT_SIZE, SEGMENT_ALIGN, SegmentReader, Segments};
-pub use storage::Storage;
+pub use storage::{Storage, Sure};
 
 // Every conversion in this crate relies on these two facts: a `u32` always fits in a
 // `usize`, and a `usize` always fits in a `u64`. A target where either is false must

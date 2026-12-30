@@ -313,9 +313,12 @@ fn a_table_holds_no_more_than_its_bound() {
     }
 }
 
-/// The room that a plan asks of the disk for a table ([`Format::file_bytes`]) holds the file
-/// that is written, and is at most half as large again: 100,000 rows of distinct values,
-/// scores that sum to 1 among them, and a table of three rows.
+/// The most that a plan says of the file of a table ([`Format::file_bytes`]) holds the file that is
+/// written, and is at most half as large again, and the least is no more than that file: of 100,000
+/// rows of distinct values, scores that sum to 1 among them, and of three rows. Of values as short
+/// as they can be, a digit each and nulls, the least is all of the file but its start and its end,
+/// in every format but Parquet. It fails when the least counts more characters of a value than one,
+/// a null as a value, or a byte for a bit; or when it leaves out a column.
 #[test]
 fn the_room_of_a_table_holds_its_file() {
     let batch = 1_u32 << 14;
@@ -356,13 +359,48 @@ fn the_room_of_a_table_holds_its_file() {
                     .unwrap();
             }
             let written = table.finish().unwrap();
-            let room = format.file_bytes(&columns, u64::from(rows), u64::from(batch));
-            assert!(
-                written <= room,
-                "{format:?}: {written} bytes, room for {room}"
-            );
+            let (least, room) = format.file_bytes(&columns, u64::from(rows), u64::from(batch));
+            let said = format!("{format:?}: {written} bytes, {least:?} and room for {room}");
+            assert!(least.get() <= written && written <= room, "{said}");
             let most = written * 3 / 2 + 8192;
-            assert!(room <= most, "{format:?}: {written} bytes, room for {room}");
+            assert!(room <= most, "{said}");
+        }
+    }
+    // As short as they can be: a digit in each column, which the least counts whole; and nulls,
+    // `true` and texts without a character, which are longer than it counts in some format.
+    const ROWS: usize = 80_000;
+    let (digits, small) = (vec![Some(7); ROWS], vec![Some(7); ROWS]);
+    let (none, flags) = (vec![None; ROWS], vec![Some(true); ROWS]);
+    let texts = vec![Some(String::new()); ROWS];
+    let short = [
+        ("k", Type::U32(false), 1),
+        ("n", Type::U64(false), 1),
+        ("none", Type::U64(true), 1),
+        ("flag", Type::Bool(false), 0),
+        ("text", Type::Text(false), 0),
+    ];
+    let values = [
+        Values::U32(&small),
+        Values::U64(&digits),
+        Values::U64(&none),
+        Values::Bool(&flags),
+        Values::Text(&texts),
+    ];
+    for format in [Format::Parquet, Format::Arrow, Format::Csv, Format::Json] {
+        for some in [2, short.len()] {
+            let (columns, values) = (&short[..some], &values[..some]);
+            let dir = scratch(&format!("room-short-{format:?}-{some}"));
+            let names: Vec<_> = columns.iter().map(|&(name, ty, _)| (name, ty)).collect();
+            let file = File::create(dir.join("t")).unwrap();
+            let mut table =
+                TableWriter::create(file, format, &names, &[], &Memory::unlimited()).unwrap();
+            table.write(values).unwrap();
+            let written = table.finish().unwrap();
+            let least = format.file_bytes(columns, ROWS as u64, ROWS as u64).0.get();
+            let said = format!("{format:?}, {some} columns: {written} bytes, least {least}");
+            assert!(least <= written, "{said}");
+            let whole = some == 2 && format != Format::Parquet;
+            assert!(!whole || written <= least + 4096, "{said}");
         }
     }
 }

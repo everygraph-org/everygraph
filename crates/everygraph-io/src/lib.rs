@@ -115,7 +115,7 @@ pub use clock::{CallClock, now_ns};
 pub use file::FileSource;
 pub use file_range::FileRange;
 pub use heap::Heap;
-pub use machine::{physical_cores, same_disk, same_file, storage};
+pub use machine::{compresses, physical_cores, same_disk, same_file, storage};
 pub use memory_probe::{
     PeakKind, ProcessPeak, SystemMemoryProbe, disk_read, memory_backed, process_peak,
 };

@@ -123,6 +123,33 @@ pub fn storage(path: &Path) -> Option<Storage> {
     }
 }
 
+/// `statfs` types of the file systems that can compress what is written to them (Linux `magic.h`,
+/// and the sources of ZFS and of bcachefs): btrfs, ZFS, bcachefs, F2FS.
+#[cfg(target_os = "linux")]
+const COMPRESSING_FILE_SYSTEMS: [u32; 4] = [0x9123_683e, 0x2fc1_2fc1, 0xca45_1a4e, 0xf2f5_2010];
+
+/// Whether a file written in the directory `dir` may take fewer bytes of its disk than it has:
+/// where its file system can compress it, whether or not it is set to, and on Windows where the
+/// directory has its new files compressed. False where this cannot be told.
+#[must_use]
+pub fn compresses(dir: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::memory_probe::magic(dir).is_some_and(|t| COMPRESSING_FILE_SYSTEMS.contains(&t))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const COMPRESSED: u32 = windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_COMPRESSED;
+        std::fs::metadata(dir).is_ok_and(|dir| dir.file_attributes() & COMPRESSED != 0)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
 /// The free bytes of a file system of `blocks` blocks of `size` bytes, `free` of them free
 /// to this user. One that reports no blocks at all does not say its size.
 #[cfg(any(target_os = "linux", target_os = "macos"))]

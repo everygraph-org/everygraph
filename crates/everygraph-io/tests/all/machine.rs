@@ -101,6 +101,48 @@ fn the_storage_of_a_directory_says_whether_it_is_memory_and_its_free_bytes() {
     assert!(storage(&missing).is_none());
 }
 
+/// Linux: a directory is on a file system that compresses exactly when `stat` of GNU coreutils
+/// names one that can: the project's disk, one held in memory, and one of the kernel. It fails when
+/// the number of one of these four is that of another file system that is mounted here.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_file_system_that_compresses_is_one_that_stat_names() {
+    let own = crate::scratch::scratch("compresses");
+    for dir in [own.to_str().unwrap(), "/", "/dev/shm", "/proc"] {
+        let asked = std::process::Command::new("stat")
+            .args(["--file-system", "--format=%T"])
+            .arg(dir)
+            .output()
+            .unwrap();
+        let name = String::from_utf8_lossy(&asked.stdout);
+        let can = ["btrfs", "zfs", "bcachefs", "f2fs"].contains(&name.trim());
+        assert_eq!(
+            everygraph_io::compresses(dir.as_ref()),
+            can,
+            "{dir}: {name}"
+        );
+    }
+}
+
+/// Windows: a directory whose new files `compact` has the system compress is one that compresses,
+/// and another beside it is not. It fails when the attribute of the drive or of a file is read.
+#[test]
+#[cfg(windows)]
+fn a_windows_directory_that_compresses_is_one_that_compact_sets() {
+    let dir = crate::scratch::scratch("compresses");
+    let [set, other] = ["set", "other"].map(|name| dir.join(name));
+    for dir in [&set, &other] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let compact = std::process::Command::new("compact")
+        .arg("/C")
+        .arg(&set)
+        .output()
+        .unwrap();
+    assert!(compact.status.success(), "{compact:?}");
+    assert!(everygraph_io::compresses(&set) && !everygraph_io::compresses(&other));
+}
+
 /// Windows: the free bytes are those that `DriveInfo` of .NET says of the drive, read a moment
 /// apart: between the ones asked for before and after it, within 64 MiB for what other tests
 /// write meanwhile, on one of ten readings. It fails when the bytes are those of the whole
