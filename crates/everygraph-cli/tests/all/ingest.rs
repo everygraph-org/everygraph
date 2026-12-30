@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use everygraph_format::container::{Container, Kind};
 use everygraph_io::MmapSource;
 
-use crate::support::{self, dir, run, schema, stderr, stdout};
+use crate::support::{self, dir, quoted, run, schema, stderr, stdout};
 
 /// Rows with loops, repeats in both directions and a few hubs.
 fn edges(rows: u64) -> String {
@@ -338,8 +338,10 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
                    duplicates kept as events | self-loops dropped\n";
     let (integers, text) = ("  ids       integers\n", "  ids       text\n");
     let columns = "  columns   column 1 -> source | column 2 -> target\n";
-    let two_types =
-        |names| format!("            if they are two types of node: --node-types {names}\n");
+    let two_types = |names| {
+        let names = quoted(names);
+        format!("            if they are two types of node: --node-types {names}\n")
+    };
     let (named, unnamed) = (two_types("a,b"), two_types("NAME,NAME"));
     let one_set = format!(
         "  nodes     one set: 1 in column 1 and 1 in column 2 are the same node\n{unnamed}"

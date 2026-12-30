@@ -29,6 +29,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory};
+use everygraph_fixtures::command::words;
 use everygraph_host::build::{Asked, PrepareError, Reader, prepare};
 use everygraph_host::message::invalid_input;
 use everygraph_ingest::build::BuildError;
@@ -928,16 +929,11 @@ fn read_as_said(asked: &Asked, says: &dyn Fn(&str) -> Option<bool>) -> Outcome {
 /// What `asked` is with the options `command`; `None` where it is a phrase.
 fn with(asked: &Asked, command: &str) -> Option<Asked> {
     let mut asked = asked.clone();
-    // A blank between `'` parts no words.
-    let mut is_quoted = false;
-    let is_end = |c: char| {
-        is_quoted ^= c == '\'';
-        c == ' ' && !is_quoted
-    };
-    let mut words = command.split(is_end).peekable();
+    let words = words(command);
+    let mut words = words.iter().map(String::as_str).peekable();
     words.peek().filter(|word| word.starts_with("--"))?;
     while let Some(option) = words.next() {
-        let mut value = || words.next().unwrap().trim_matches('\'').to_owned();
+        let mut value = || words.next().unwrap().to_owned();
         let text = &mut asked.text;
         match option {
             "--source" => text.source = Some(value()),

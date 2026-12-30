@@ -561,8 +561,9 @@ def test_every_way_forward_reads_the_same_edges(tmp_path, monkeypatch, name):
         eg.read(path, **asked, progress=False)
     assert raised.value.to_dict()["ways_forward"] == document["ways_forward"]
     ways = [(way, follow(way, path, asked)) for way in raised.value.ways_forward]
-    stated = lambda way: way.command.removeprefix("or ").split(": ")[0]  # noqa: E731
-    assert [stated(way) for way, read in ways if read] == expected
+    stated = [way.command.removeprefix("or ").split(": ")[0] for way, read in ways if read]
+    # The quotes are those of the shell of the system.
+    assert [shlex.split(way) for way in stated] == [shlex.split(way) for way in expected]
     invalid = {p["line"]: p["column"] for p in document.get("problems", [])}
     for way, (file, then) in ((way, read) for way, read in ways if read):
         words = ["ingest", file, *options(then).values()]

@@ -16,6 +16,8 @@ use parquet::arrow::ArrowWriter;
 use parquet::file::properties::{WriterProperties, WriterPropertiesBuilder};
 use serde_json::{Value, json};
 
+use everygraph_fixtures::command::words;
+
 use crate::ingest::graph_sections;
 use crate::support::{dir, document, run, schema, stderr};
 
@@ -703,7 +705,8 @@ fn an_export_of_two_types_with_two_kinds_of_identifiers_reads_back() {
     ok(&[&["ingest", "t.parquet", "--out", "g.eg"][..], &types].concat());
     let said = ok(&["export", "g.eg", "--out", "e.csv"]);
     let (_, next) = said.split_once("everygraph ingest e.csv").expect(&said);
-    let options: Vec<&str> = next.split_whitespace().collect();
+    let options = words(next.lines().next().unwrap());
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
     assert_eq!(options, ["--undirected", "--ids", "string"]);
     ok(&[&["ingest", "e.csv", "--out", "again.eg"][..], &options].concat());
     ok(&["export", "again.eg", "--out", "again.csv"]);
