@@ -148,10 +148,13 @@ and Leiden in the same order differ by 0.4 at most. The random order took 1.38 t
 With the present default, on 18 small and middle graphs, the draw wins by more than the spread between seeds on two:
 by 0.023 on soc-epinions1 and by 0.00001 on web-google.
 
-**In the deterministic mode the draw is no reason for quality.** On the same 18 graphs neither order is
-better by more than the spread on any: the largest gaps are 0.0032 on w-karate and 0.0021 on
-com-youtube, both for the ids. The draw is kept so that both modes have one rule, and because no
-result would be better without it. @READS@
+**In the deterministic mode the draw is no reason for quality.** On the same 18 graphs neither order
+is better by more than the spread on any: the largest gaps are 0.0032 on w-karate and 0.0021 on
+com-youtube, both for the ids. The draw is kept so that both modes have one rule. The reads speak
+for the ids: 1.54 times less on level 0 of com-friendster through a memory map, with a hard limit of
+8 GB, and 1.1 to 1.6 times less for a sweep in windows of 64 KiB. But a whole run reads 1.2 % less
+at the most today, because about 97 % of its reads are for the first quotient graphs. So the choice
+is made again when these are built in one pass (#60).
 
 **Blocks and swap prevention.** A 4 KiB page of Friendster holds the lists of about 26 nodes, so a
 draw for each node reads each page again in many sub-rounds. With blocks, local moving reads the
@@ -168,6 +171,13 @@ modularity on one family is one that no person can see, so it is still the defau
 121, with the repair of the joint moves and on the 18 small and middle graphs, it fails on lfr-0.2
 alone, by 0.00002. Without the repair it would have failed on two families there, by 0.0073 on
 lfr-0.2. It costs 2.1 to 2.8 times the instructions of one iteration before, and 35 more bytes for each node.
+
+**The other two qualities** ([FINDINGS](../FINDINGS.md#the-three-qualities)), on 21 graphs beside the
+default. `low` takes 0.45 times the instructions, and is below the best reference by more than the
+spread on 16 of them, by up to 0.029. `high` takes 2.9 times, is below on none, and gains at most
+0.0032 on the default.
+
+*What the default was compared with:*
 
 - *Two iterations with prolongation* cost less, 2.0 to 2.4 times, but the last communities then
   move on the finer levels, and the levels of the result are no longer those of the run. They fail
