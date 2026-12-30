@@ -23,9 +23,11 @@ interface Entry extends Pick<ViewState, "selection" | "links" | "colour"> {
   readonly goal: ViewState["goal"] | null;
 }
 
-/** Holds the address and the history to the map. */
+/** Holds the title, the address and the history to the map. */
 function keep({ map }: Showing): void {
   if (map === null) return;
+  const { name } = map.source.about.metadata;
+  if (name !== "") document.title = name;
   const of = idOf(map.source.about);
   const entryOf = ({ selection, links, colour, goal }: ViewState): Entry => ({ of, selection, links, colour: writtenColour(map, colour), goal: isHome(map, goal) ? null : goal });
   const back = (how: "camera" | "goal"): Promise<void> => {

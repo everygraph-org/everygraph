@@ -167,18 +167,22 @@ test("a page that is loaded again after the map lost its layer has the colour of
   const { layers: _, ...others } = JSON.parse(gunzipSync(map.subarray(from, from + length)).toString()) as Record<string, unknown>;
   const without = withMetadata(map, gzipSync(JSON.stringify(others)));
   server.answer = (request, response) => answerRange(request, response, without);
-  const isOfGroups = async (): Promise<void> => {
-    await page.reload();
+  const isOfGroups = async (state: object): Promise<void> => {
+    // In one task, for the page writes its state a moment after it changes; and in a later one, for this call has its answer first.
+    const reload = page.evaluate((state) => void setTimeout(() => {
+      history.replaceState({ ...history.state as object, ...state }, "");
+      location.reload();
+    }), state);
+    await Promise.all([page.waitForEvent("load"), reload]);
     await expect(page.locator(".notices .said")).toHaveText(NOTICE.noColour + NOTICE.dismiss);
     await expect(choice(page).locator("option:checked")).toHaveText(COLOUR.level(1));
     await expect(page.locator(".panel h2")).toHaveText("3 groups");
     // A moment after it is at rest the page writes its own entry, over any that is written before.
     await expect.poll(() => page.evaluate(() => (history.state as { colour: unknown }).colour)).toBe(1);
   };
-  await isOfGroups();
+  await isOfGroups({});
   // A level that the map does not have, too.
-  await page.evaluate(() => history.replaceState({ ...history.state as object, colour: 9 }, ""));
-  await isOfGroups();
+  await isOfGroups({ colour: 9 });
 });
 
 test("an element has its colour from its attributes", async ({ page, server }) => {
