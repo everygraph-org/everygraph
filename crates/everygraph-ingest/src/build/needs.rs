@@ -734,6 +734,9 @@ impl BuildStage {
 pub struct BuildNeeds {
     /// The stages in the order the build goes through them.
     pub stages: Vec<BuildStage>,
+    /// PROTOTYPE of #1226: the stages one by one, those of the transposition after the others,
+    /// before [`with_transposition`] keeps the larger of two.
+    pub apart: Vec<BuildStage>,
     /// The items the build sorts, 6 bytes each, or 30 with edge columns: the most of
     /// [`ITEMS`].
     pub working_bytes: u64,
@@ -1239,6 +1242,7 @@ fn staged_in(
     );
     // The budget that admits the build held the sample or the plain copy first.
     let before = sample.before.least.saturating_add(copy);
+    let own_identifiers = identifiers.clone();
     if !known && before > identifiers.held(rounding) {
         identifiers.needs = [sample.before].into_iter().chain(in_memory(copy)).collect();
         identifiers.arrays = 0;
@@ -1327,9 +1331,13 @@ fn staged_in(
     for stage in &mut next {
         stage.needs = stage.needs.iter().copied().map(planned).collect();
     }
-    let stages = with_transposition([identifiers, counting, filling, writing], next, rounding);
+    let stages = [identifiers, counting, filling, writing];
+    let mut apart = apart(&stages, &next);
+    apart[0] = own_identifiers;
+    let stages = with_transposition(stages, next, rounding);
     BuildNeeds {
         stages: stages.into(),
+        apart,
         working_bytes,
         entries: items.saturating_mul(if graph.directed && options.in_adjacency {
             2
@@ -1337,6 +1345,21 @@ fn staged_in(
             1
         }),
     }
+}
+
+/// PROTOTYPE of #1226: `stages`, then those of the transposition that follows.
+fn apart(stages: &[BuildStage], next: &[BuildStage]) -> Vec<BuildStage> {
+    let next = next.iter().cloned().map(|stage| BuildStage {
+        name: match stage.name {
+            "reading" => "in: reading",
+            "counting" => "in: counting",
+            "filling" => "in: filling",
+            "writing" => "in: writing",
+            _ => "in: sealing",
+        },
+        ..stage
+    });
+    stages.iter().cloned().chain(next).collect()
 }
 
 /// `stages`, those of the transposition that follows, `next`, each in the place of the one
@@ -1599,11 +1622,13 @@ impl Cut<'_> {
         for (stage, arrays) in stages.iter_mut().zip([0, 0, FILLING_ARRAYS, 0]) {
             stage.arrays = arrays;
         }
-        let stages =
-            with_transposition(stages, self.transposition(threads, ledger), shape.rounding);
+        let next = self.transposition(threads, ledger);
+        let apart = apart(&stages, &next);
+        let stages = with_transposition(stages, next, shape.rounding);
         let items = self.lengths.items();
         BuildNeeds {
             stages: stages.into(),
+            apart,
             working_bytes: items.saturating_mul(sizes.costs.item),
             entries: items.saturating_mul(if self.directed && self.in_adjacency {
                 2

@@ -1109,6 +1109,7 @@ impl<'a> Transposition<'a> {
                 ),
                 stage("sealing", vec![held, BuildNeed::exact(SEALING, sealing)], 0),
             ],
+            apart: Vec::new(),
             working_bytes: items.saturating_mul(self.sizes.costs.item),
             entries: items,
         }
