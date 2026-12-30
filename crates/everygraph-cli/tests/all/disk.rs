@@ -755,8 +755,9 @@ fn an_ingest_checks_its_graph_file_alone_and_with_its_scratch() {
 
 /// A compressed input whose plain text is not known has a guess for its files: it warns and does
 /// not refuse, for the text may be short. Once the plain copy is there its sample decides, and the
-/// copy is kept. The source of truth is the disk, as above. It fails when the guess refuses, or
-/// when the check after the copy is left out.
+/// copy is kept: it has its room, and is no part of what the ingest still writes. The source of
+/// truth is the disk, as above. It fails when the guess refuses, when the check after the copy is
+/// left out, or when what is there is counted again.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_ingest_checks_its_disk_again_once_it_has_its_plain_copy() {
@@ -814,6 +815,8 @@ fn an_ingest_checks_its_disk_again_once_it_has_its_plain_copy() {
             && said.contains("\nKept the plain copy in "),
         "{said}"
     );
+    let needs = copied["needs_bytes"].as_u64().unwrap();
+    assert!(needs < text.len() as u64, "{copied}");
     fs::remove_file(fill).unwrap();
     let (status, _, said) = json(&home, &call, "file");
     assert_eq!(status, Some(0), "{said}");
