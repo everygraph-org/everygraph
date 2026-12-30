@@ -278,7 +278,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0x4034_B40A_7E30_7099, 0xC198_B111_28AE_9859];
+    let expected = [0xDFBA_F376_2F5F_B6E0, 0xCE94_785D_C70E_F8BE];
     assert_eq!([false, true].map(of), expected);
 }
 

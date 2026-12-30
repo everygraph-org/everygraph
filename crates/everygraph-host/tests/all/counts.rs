@@ -171,7 +171,7 @@ fn a_plan_says_that_its_run_is_decided_twice() {
         flat(fits),
         format!(
             "{} of 4.0 GB budget (--memory) to count the first quotient graph, then up to {}: \
-             decided once it is counted, and again at the second",
+             decided once it is counted, and again at the next ones",
             size(p.counting_bytes()),
             size(p.peak_bytes())
         )
@@ -179,11 +179,11 @@ fn a_plan_says_that_its_run_is_decided_twice() {
     assert!(fits.lines().all(|l| l.chars().count() <= 80), "{fits}");
     let doc = everygraph_host::document::plan(&p);
     assert_eq!(doc["checkpoint"]["counts"], "the first quotient graph");
-    assert_eq!(doc["checkpoint"]["then"], "the second");
-    // A later iteration makes a new quotient graph each time.
-    let more = op.with("iterations", Arg::Count(3)).unwrap();
-    let doc = everygraph_host::document::plan(&plan_of(&more, &orkut(), None, Some(4 * GB)));
+    // Each iteration makes a new quotient graph.
     assert_eq!(doc["checkpoint"]["then"], "the next ones");
+    let one = op.with("iterations", Arg::Count(1)).unwrap();
+    let doc = everygraph_host::document::plan(&plan_of(&one, &orkut(), None, Some(4 * GB)));
+    assert_eq!(doc["checkpoint"]["then"], "the second");
 }
 
 /// At the first of two counts the run is refused only when what it counted does not fit. Its

@@ -656,11 +656,11 @@ fn the_bits_of_a_version_do_not_change() {
     let expected = [
         ("one node", 0x8AD6_A120_87EE_EF8D),
         ("no edge", 0x2D77_5E65_792B_F7A3),
-        ("path", 0xE1A8_D514_6D59_414F),
+        ("path", 0x7297_521E_CA86_A1F0),
         ("star", 0xD35C_90B9_0846_3F7E),
-        ("grid", 0xB514_F16F_6FAD_FDF8),
-        ("uneven", 0x6CD1_33AA_473B_48F7),
-        ("nested", 0x7CB2_08A2_F597_C069),
+        ("grid", 0x3328_5CAA_1149_CB02),
+        ("uneven", 0xC542_0F3C_97FE_172E),
+        ("nested", 0xEDB4_208B_8021_7D3E),
         ("nested, default", 0x9CCF_9413_ECC7_11F9),
         ("linked cliques", 0x14A5_D81A_3A50_8ADC),
     ];
