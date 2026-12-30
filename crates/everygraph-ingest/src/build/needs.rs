@@ -262,19 +262,21 @@ impl Sample {
         sample
     }
 
-    /// About what the files of its dictionary take, made with `options` within `ledger` bytes.
-    fn stored_likely(&self, options: &BuildOptions, ledger: u64) -> Stored {
-        let workers = widen(options.threads.get());
+    /// About what the files of its dictionary take, made with `options` within `ledger` bytes, of
+    /// which `blocks` are for those that are read.
+    fn stored_likely(&self, options: &BuildOptions, ledger: u64, blocks: u64) -> Stored {
+        // One for each block at the most.
+        let workers = widen(options.threads.get()).min(self.blocks);
         let sets = self.sets.iter();
         sets.fold(Stored::default(), |all, set| {
             let read = in_rows(set.of_rows, self.rows).saturating_add(self.node_rows);
-            // The rows sampled are fewer than a table holds, which sees a key as often or more.
-            let again = match set.distinct {
-                0 => read,
-                distinct => in_rows((distinct, set.of_rows.0), read),
-            };
-            let (lengths, read) = (set.lengths(options), (read, again, workers));
-            all.then(Stored::likely(&lengths, set.largest, read, ledger))
+            let sampled = (set.distinct, set.of_rows.0);
+            all.then(Stored::likely(
+                &set.lengths(options),
+                set.largest,
+                (read, sampled),
+                (workers, [ledger, blocks]),
+            ))
         })
     }
 

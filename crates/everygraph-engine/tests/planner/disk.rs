@@ -381,12 +381,12 @@ fn the_files_of_a_build_take_what_its_plan_says() {
 /// The least that a plan says of the files of a build is written whatever the rows are, before the
 /// read, of a sample that saw all of them or their start, and at the cut. The inputs are those that
 /// take less than others of as many rows: integers of 64 bits, with and without types; addresses,
-/// each also in capitals; neighbours that are near; rows that are loops; long names; and rows that
-/// are ten times as long where no sample reads them. The source of truth is each byte that the job
-/// has on its disk ([`Watch`]). It fails when the least counts rows that no sample read, an
-/// identifier that comes again, a byte for a key that has none, the likely bytes of an entry, a
-/// loop, or the sections of a dictionary more than twice while they are copied; and when it counts
-/// next to nothing.
+/// each also in capitals; neighbours that are near; rows that are loops; long names; rows so few
+/// that the buffers have their columns; and rows that are ten times as long where no sample reads
+/// them. The source of truth is each byte that the job has on its disk ([`Watch`]). It fails when
+/// the least counts rows that no sample read, an identifier that comes again, a byte for a key that
+/// has none, the likely bytes of an entry, a loop, what a buffer holds, or the sections of a
+/// dictionary more than twice while they are copied; and when it counts next to nothing.
 #[test]
 fn the_least_that_a_plan_says_of_its_files_is_written() {
     use everygraph_ingest::build::{BuildOptions, GraphOptions};
@@ -405,11 +405,11 @@ fn the_least_that_a_plan_says_of_its_files_is_written() {
         };
         case.input().0
     };
-    let lines = |header: &str, row: &dyn Fn(u64) -> String| {
-        let rows = (0..ROWS).map(row).map(|row| row + "\n");
+    let lines = |rows, header: &str, row: &dyn Fn(u64) -> String| {
+        let rows = (0..rows).map(row).map(|row| row + "\n");
         (header.to_owned() + &rows.collect::<String>()).into_bytes()
     };
-    let addresses = lines("", &|i| {
+    let addresses = lines(ROWS, "", &|i| {
         let address = |end| {
             let digits = format!("{:040x}", mixed(of(i, end)));
             match (i + end) % 2 {
@@ -419,32 +419,36 @@ fn the_least_that_a_plan_says_of_its_files_is_written() {
         };
         format!("0x{} 0x{}", address(0), address(1))
     });
-    let near = lines("", &|i| {
+    let near = lines(ROWS, "", &|i| {
         let from = of(i, 0);
         format!("{from} {}", from + 1 + mixed(i) % 9)
     });
-    let loops = lines("", &|i| match i % 2 {
-        0 => format!("{} {}", 7_000_000_000 + i, 7_000_000_000 + i),
-        _ => format!("{} {}", i % 8, 8 + i % 16),
+    let loops = lines(ROWS, "source target weight\n", &|i| match i % 2 {
+        0 => format!("{} {} 0.5", 7_000_000_000 + i, 7_000_000_000 + i),
+        _ => format!("{} {} 0.5", i % 8, 8 + i % 16),
     });
-    let names = lines("", &|i| {
+    let few = lines(4_000, "source target weight time\n", &|i| {
+        format!("{} {} 0.5 7", of(i, 0), of(i, 1))
+    });
+    let names = lines(ROWS, "", &|i| {
         let name = |end| format!("{:0200x}", mixed(of(i, end)));
         format!("{} {}", name(0), name(1))
     });
-    // A sample of blocks of 512 KiB reads the first rows, and some after the middle.
-    let grown = lines("source target weight time note\n", &|i| {
-        let is_seen = i < 30_000 || (60_000..75_000).contains(&i);
+    // A sample of blocks of 512 KiB reads the first rows and those in the middle of the text.
+    let grown = lines(ROWS, "source target weight time note\n", &|i| {
+        let is_seen = i < 30_000 || (51_000..96_000).contains(&i);
         let note = "x".repeat(if is_seen { 1 } else { 200 });
         format!("{} {} 0.5 7 {note}", of(i, 0), of(i, 1))
     });
     // With the tenths of the scratch that the least is, of a sample that saw every row: next to
-    // nothing for neighbours that are near and for notes that are not in the scratch.
+    // nothing for neighbours that are near and for columns that the buffers may hold.
     for (what, text, tenths) in [
         ("integers", wide(0), 4),
         ("integers with types", wide(5), 9),
         ("addresses", addresses, 5),
         ("near", near, 0),
         ("loops", loops, 4),
+        ("few", few, 0),
         ("names", names, 9),
         ("grown", grown, 0),
     ] {

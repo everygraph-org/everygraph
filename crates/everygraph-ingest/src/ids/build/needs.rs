@@ -135,7 +135,7 @@ impl Stored {
     fn reading(lengths: &KeyLengths, resident: u64, read: &KeyLengths, workers: u64) -> Self {
         let (keys, bytes) = (lengths.keys(), lengths.bytes());
         let base = workers.saturating_mul(SKETCHED_BASE + SMALLEST_RUN);
-        let spilled = runs_bytes(read, workers);
+        let spilled = runs_bytes(read, smallest_runs(read) + workers);
         let within = |tables: u64, runs| {
             let files = Self::hashed(lengths, resident, false, Some(runs));
             Self {
@@ -170,21 +170,23 @@ impl Stored {
         })
     }
 
-    /// About the files of the same dictionary, read by up to so many `workers` that have `room`
-    /// bytes, and that spill no more than `again` of the keys that they read.
+    /// About the files of the same dictionary, read by up to so many `workers` within a ledger of
+    /// `ledger` bytes, of which `blocks` are for the blocks that they read. So many of the keys
+    /// sampled are distinct ([`likely_spilled`]).
     pub(crate) fn likely(
         lengths: &KeyLengths,
         largest: Option<u64>,
-        (read, again, workers): (u64, u64, u64),
-        room: u64,
+        (read, sampled): (u64, (u64, u64)),
+        (workers, [ledger, blocks]): (u64, [u64; 2]),
     ) -> Self {
         Self::formed(lengths, largest, |resident| {
-            let workers = workers.clamp(1, worker_cap(room));
-            let table = (room / workers).saturating_sub(SKETCHED_BASE);
+            // They are made before a block is there.
+            let workers = workers.clamp(1, worker_cap(ledger));
+            let table = (ledger.saturating_sub(blocks) / workers).saturating_sub(SKETCHED_BASE);
             let full = KeyTable::full_at(lengths.keys(), lengths.bytes(), table);
-            let spilled = likely_spilled(lengths.keys(), read / workers, full);
-            let spilled = lengths.scaled(workers.saturating_mul(spilled).min(again));
-            let runs = runs_bytes(&spilled, workers);
+            let spilled = likely_spilled(lengths.keys(), read / workers, full, sampled);
+            let read = lengths.scaled(workers.saturating_mul(spilled));
+            let runs = runs_bytes(&read, workers.saturating_mul(spilled.div_ceil(full.max(1))));
             Self::hashed(lengths, resident, false, Some(runs))
         })
     }
@@ -225,39 +227,55 @@ pub(crate) fn sections_least(
 }
 
 /// About how many keys a worker spills that reads `read` of `keys` keys, were each as likely as
-/// another: its table is full with `held` of them. A key that comes back before that is spilled
-/// once.
+/// another: its table is full with `held` of them, and a key that comes back before that is spilled
+/// once. Rows are often together by one of their ends, and then a key comes back sooner. Of the keys
+/// `sampled` so many are `distinct`: a table that holds as many, of a worker that reads no fewer
+/// keys, sees each as often or more.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "an estimate"
 )]
-fn likely_spilled(keys: u64, read: u64, held: u64) -> u64 {
+fn likely_spilled(keys: u64, read: u64, held: u64, (distinct, sampled): (u64, u64)) -> u64 {
+    let reads = read as f64;
     // A table that is not full before the end has these; one that holds a part of the keys is full
     // after so many reads.
     let part = held.max(1) as f64 / keys.max(1) as f64;
     let full = if part < 1.0 {
-        read as f64 * part / -math::ln(1.0 - part)
+        reads * part / -math::ln(1.0 - part)
     } else {
         0.0
     };
-    met(keys, read).max(full as u64)
+    let spilled = met(keys, read).max(full as u64);
+    if (1..=held).contains(&distinct) && sampled <= read {
+        spilled.min((reads * distinct as f64 / sampled as f64) as u64)
+    } else {
+        spilled
+    }
 }
 
-/// The most bytes of the runs in which `workers` workers spill every key of `read`, and of
-/// their sample, whichever worker reads which key and whenever its table is spilled. A table
-/// spilled before the end is full: it has [`SMALLEST_KEYS`] keys, or its keys and the next
-/// one take [`SMALLEST_ARENA`] bytes, so that two runs in a row do. The sample takes one key
-/// in 1,024, by their hashes: 16 times that, and a few of the longest, are counted.
-fn runs_bytes(read: &KeyLengths, workers: u64) -> u64 {
-    let (keys, bytes) = (read.keys(), read.bytes());
-    let long = read.longest(1) * SMALLEST_KEYS >= SMALLEST_ARENA;
-    let runs = keys / SMALLEST_KEYS + if long { 2 * bytes / SMALLEST_ARENA } else { 0 };
-    let records = keys.saturating_mul(28).saturating_add(bytes);
+/// The most bytes of `runs` runs that have the keys `spilled`, and of their sample. The sample takes
+/// one key in 1,024, by their hashes: 16 times that, and a few of the longest, are counted.
+fn runs_bytes(spilled: &KeyLengths, runs: u64) -> u64 {
+    let records = (spilled.keys().saturating_mul(28)).saturating_add(spilled.bytes());
     (records + records / 64)
-        .saturating_add((runs + workers).saturating_mul(RUN_INDEX))
+        .saturating_add(runs.saturating_mul(RUN_INDEX))
         .saturating_add(4 * widen(MAX_KEY_BYTES))
+}
+
+/// The most runs of full tables in which the keys `read` are spilled, whichever worker reads which
+/// key and whenever its table is spilled; each worker has one more, at the end. A table is full
+/// with [`SMALLEST_KEYS`] keys, or its keys and the next one take [`SMALLEST_ARENA`] bytes, so that
+/// two runs in a row do.
+fn smallest_runs(read: &KeyLengths) -> u64 {
+    let long = read.longest(1) * SMALLEST_KEYS >= SMALLEST_ARENA;
+    let of_bytes = if long {
+        2 * read.bytes() / SMALLEST_ARENA
+    } else {
+        0
+    };
+    read.keys() / SMALLEST_KEYS + of_bytes
 }
 
 /// What is known of the sample that sizes the passes of a hashed form
@@ -888,6 +906,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use everygraph_core::rng::mix64;
     use everygraph_core::{ByteSource, InsufficientBudget, MemoryKind, Pages};
     use proptest::prelude::*;
 
@@ -903,6 +922,46 @@ mod tests {
         /// its tasks from what the sample leaves of it.
         fn needs(&self, room: u64) -> u64 {
             self.held(self.split(task_bytes(room.saturating_sub(self.sample_bytes()))))
+        }
+    }
+
+    /// The keys that a worker likely spills are near those that a table spills which takes the same
+    /// keys one by one, and is emptied when it is full: where it never is, where it is again and
+    /// again, and where each key comes ten times in a row, which a sample shows. The source of truth
+    /// is that table. It fails when a key that comes back is always or never spilled again, or when
+    /// a sample longer than what a table holds says how often a table sees a key.
+    #[test]
+    fn the_keys_likely_spilled_are_near_those_that_a_table_spills() {
+        const KEYS: u64 = 20_000;
+        let random = |i: u64| mix64(i.wrapping_mul(0x9e37_79b9_7f4a_7c15)) % KEYS;
+        for (read, held, in_a_row, sampled) in [
+            (30_000, KEYS, 1, 5_000),
+            (30_000, KEYS, 1, 120_000),
+            (300_000, 2_000, 1, 1_000),
+            (300_000, 2_000, 1, 120_000),
+            (300_000, 15_000, 1, 1_000),
+            (150_000, KEYS, 10, 10_000),
+            (150_000, 5_000, 10, 10_000),
+        ] {
+            let mut table = std::collections::HashSet::new();
+            let mut spilled = 0;
+            for i in 0..read {
+                table.insert(random(i / in_a_row));
+                if table.len() as u64 == held && held < KEYS {
+                    spilled += held;
+                    table.clear();
+                }
+            }
+            spilled += table.len() as u64;
+            let seen: std::collections::HashSet<_> =
+                (0..sampled).map(|i| random(i / in_a_row)).collect();
+            let likely = likely_spilled(KEYS, read, held, (seen.len() as u64, sampled));
+            // One that comes in a row can also come later: that is not counted.
+            let near = spilled - spilled / 8..=spilled + spilled / if in_a_row > 1 { 2 } else { 8 };
+            assert!(
+                near.contains(&likely),
+                "{read} keys, {held} held, {in_a_row} in a row: {likely} of {spilled}"
+            );
         }
     }
 
@@ -1214,7 +1273,7 @@ mod tests {
             budget.raise_to(1 << 30);
             let runs = collector.finish().unwrap().runs;
             let taken: u64 = runs.iter().map(|runs| runs.source.len()).sum();
-            let bound = runs_bytes(&read, workers);
+            let bound = runs_bytes(&read, smallest_runs(&read) + workers);
             assert!(taken <= bound, "{taken} above {bound}: {workers} workers");
         }
     }

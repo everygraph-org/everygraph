@@ -275,10 +275,9 @@ pub fn files(
         let dictionary = Dictionary::of(sample, options, (ledger, rounding), &[]);
         let cut = cut_ahead(sample, options, (ledger, rounding), &dictionary);
         let stored = match end {
-            // The tables of the identifiers have what the blocks read leave them.
             End::Likely => {
-                let read = cut.shape.sets(threads).saturating_mul(cut.shape.set(0));
-                sample.stored_likely(options, ledger.saturating_sub(read))
+                let blocks = cut.shape.sets(threads).saturating_mul(cut.shape.set(0));
+                sample.stored_likely(options, ledger, blocks)
             }
             End::Most => dictionary.stored,
         };
