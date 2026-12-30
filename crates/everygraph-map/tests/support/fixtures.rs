@@ -1052,7 +1052,7 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
     // The readers find what is wrong with the index from its two sides.
     const ANY: &str = "a page of search";
     type Edit = fn(&mut Page);
-    let pages: [(&str, &'static str, (usize, usize), Edit); 33] = [
+    let pages: [(&str, &'static str, (usize, usize), Edit); 34] = [
         ("before", "other names", (0, 1), |p| p.head[0] += 1),
         ("count", ANY, (0, 1), |p| p.head[1] -= 1),
         ("no-name", "no text", (0, 1), |p| p.head[1] = 0),
@@ -1091,6 +1091,7 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
         ("below-its-page", "not in order", (0, 1), |p| {
             p.texts[0] = b'!'
         }),
+        ("past-its-bound", ANY, (0, 0), |p| p.texts[1] = b'S'),
         // Of three nodes of one name.
         ("nodes-order", "not in order", (0, 4), |p| {
             p.beside = vec![26, 1, 4];
