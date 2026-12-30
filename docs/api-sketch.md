@@ -512,7 +512,7 @@ forward as code to copy, and what state things are in. Its attributes hold the s
 | Exception | Also a | Raised when | Particular attributes | Exit status |
 |---|---|---|---|---|
 | `InsufficientBudget` | | An operation does not fit the memory budget: before any work, or at a checkpoint of the run (`when` is then `"checkpoint"`, `docs/ux-contract.md` P-22). | `step`, `needs_bytes`, `budget_bytes`, `smallest_budget_bytes` (`None` when it is not known, as before the last count of `communities`), `when` | 4 |
-| `InsufficientDisk` | | The scratch or output directory lacks room for the plan, or the disk fills during a run. | `step`, `needs_bytes`, `available_bytes`, `path` | 4 |
+| `InsufficientDisk` | | The scratch or output directory lacks room for the plan or, once an ingest has counted, for the rest of its files; or the disk fills during a run (`when` is `"checkpoint"` for the last two, and the two figures are absent for the last). | `step`, `needs_bytes`, `available_bytes`, `path`, `when` | 4 |
 | `InvalidInput` | | The input cannot be read as described: a row with the wrong number of fields, a value that is not of its column's type, a missing column, a file with no bytes. A damaged input is a `CorruptFile`. Or a weight is negative, NaN or infinite where an operation needs weights (§ 2.13). | `problems` (each with `file`, `line`, `problem`, `column`, `excerpt`), `invalid_rows`, `rows_checked`; for a column, `column`; `path` | 3 |
 | `InvalidExpression` | `ValueError` | A filter does not parse, or names a column that the graph lacks. `g.filter()` itself raises it (planned #1037). | `expression`, `position` | 2 |
 | `UnknownNode` | `LookupError` | A call about one node names an identifier that is not in the graph or the view. | `node` | 6 |

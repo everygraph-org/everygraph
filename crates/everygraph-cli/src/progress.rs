@@ -19,6 +19,7 @@ use everygraph_host::progress::{FromDisk, PASSES, Reached};
 use everygraph_host::render::{B_PLAN, Event, MadeReport, Surface, render};
 use everygraph_ingest::build::{BuildPhase, Progress};
 
+use crate::args::Common;
 use crate::render::{Style, WIDTH, counted, to_f64};
 
 /// How often the running line is drawn (G-10).
@@ -257,7 +258,7 @@ impl Drop for Redraw {
 }
 
 impl Lines {
-    /// The lines of an operation, `shown` if it is long (P-3).
+    /// The lines of an operation in `style`, `shown` or not.
     pub(crate) fn new(style: Style, shown: bool) -> Self {
         let now = SharedNow::default();
         let redraw = (shown && style.terminal && !style.piped)
@@ -271,9 +272,16 @@ impl Lines {
         }
     }
 
-    /// The lines of an operation that reads `bytes`, by which it is long or not (P-3).
-    pub(crate) fn of_bytes(style: Style, bytes: u64) -> Self {
-        Self::new(style, bytes >= B_PLAN)
+    /// The lines of an operation that is `long` or not (P-3), as `common` asks for them: of a
+    /// short one they are shown with `--progress plain`.
+    pub(crate) fn of(common: &Common, long: bool) -> Self {
+        let plain = common.plain();
+        Self::new(crate::render::stderr().progress(plain), long || plain)
+    }
+
+    /// [`Self::of`] an operation that reads `bytes`, by which it is long or not.
+    pub(crate) fn of_bytes(common: &Common, bytes: u64) -> Self {
+        Self::of(common, bytes >= B_PLAN)
     }
 
     /// Where the operation is.
@@ -353,7 +361,13 @@ impl Drop for Lines {
 
 impl Progress for Lines {
     fn begin(&self, phase: BuildPhase, total: Option<u64>) {
-        self.start(Phase::told(phase.name(), unit(phase), total));
+        let runs = |now: &mut Now| {
+            let runs = now.phase.as_mut().filter(|runs| runs.name == phase.name());
+            runs.map(|runs| runs.total = total.map(to_f64))
+        };
+        if runs(&mut lock(&self.now)).is_none() {
+            self.start(Phase::told(phase.name(), unit(phase), total));
+        }
     }
 
     fn advance(&self, _phase: BuildPhase, done: u64) {
@@ -378,9 +392,9 @@ impl Progress for Lines {
 /// What a phase of a build counts while it runs.
 fn unit(phase: BuildPhase) -> &'static str {
     match phase {
-        BuildPhase::Reading | BuildPhase::Building => "parts",
+        BuildPhase::Reading | BuildPhase::Checking => "bytes",
         BuildPhase::Identifiers => "identifiers",
-        BuildPhase::Checking => "sections",
+        BuildPhase::Building => "parts",
     }
 }
 
@@ -395,6 +409,7 @@ pub(crate) mod tests {
     use everygraph_ingest::build::{BuildPhase, Progress};
 
     use super::{Lines, Phase, running};
+    use crate::args::{self, Common};
     use crate::render::Style;
 
     /// The style of a pipe: no thread draws.
@@ -410,11 +425,17 @@ pub(crate) mod tests {
         super::lock(lines.now()).reached().map(|(_, r)| r.done)
     }
 
-    /// P-3: an operation is long from `B_PLAN` bytes on, by what it reads.
+    /// P-3: an operation is long from `B_PLAN` bytes on, by what it reads, and a short one says
+    /// its phases where they are asked for.
     #[test]
     fn an_operation_is_long_by_the_bytes_that_it_reads() {
-        assert!(!Lines::of_bytes(PIPED, B_PLAN - 1).shown);
-        assert!(Lines::of_bytes(PIPED, B_PLAN).shown);
+        let (unasked, asked) = (Common::default(), |progress| Common {
+            progress,
+            ..Common::default()
+        });
+        assert!(!Lines::of_bytes(&unasked, B_PLAN - 1).shown);
+        assert!(Lines::of_bytes(&unasked, B_PLAN).shown);
+        assert!(Lines::of_bytes(&asked(args::Progress::Plain), 0).shown);
     }
 
     /// A phase counts what it is told, or the passes that its call has read since it
@@ -451,15 +472,18 @@ pub(crate) mod tests {
 
     /// Each phase's time runs from the end of the phase before it, and a phase begun
     /// twice (`reading`, before and after the plain copy of a compressed input) keeps
-    /// its first beginning: so the times of the lines add up to the time from the
-    /// first beginning to the last end, with no gap between phases left out.
+    /// its first beginning and what it has done: so the times of the lines add up to the time
+    /// from the first beginning to the last end, with no gap between phases left out.
     #[test]
     fn the_times_of_the_phases_add_up() {
         let lines = Lines::new(PIPED, true);
         assert_eq!(since(&lines), None);
         lines.begin(BuildPhase::Reading, None);
         let first = since(&lines).unwrap();
-        lines.begin(BuildPhase::Reading, Some(3));
+        Progress::advance(&lines, BuildPhase::Reading, 2);
+        assert_eq!(running(lines.now()), Some(("reading", None)));
+        lines.begin(BuildPhase::Reading, Some(8));
+        assert_eq!(running(lines.now()), Some(("reading", Some(0.25))));
         assert_eq!(since(&lines), Some(first));
         let mut ends = vec![first];
         let mut seconds = Vec::new();

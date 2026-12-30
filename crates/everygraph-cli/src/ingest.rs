@@ -21,12 +21,13 @@ use everygraph_engine::weights::Total;
 use everygraph_format::container::{Container, Provenance};
 use everygraph_host::Opens;
 use everygraph_host::build::{self, Admitted, Asked, AskedRun, PrepareError, Prepared, shown};
+use everygraph_host::disks::Disks;
 use everygraph_host::message::{self, Message, PythonCall};
 use everygraph_host::reading::weight_document;
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
 use everygraph_host::text::python_string;
 use everygraph_ingest::build::{
-    BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops, Silent,
+    BuildError, BuildPhase, Duplicates, Progress, Report, Room, SelfLoops, Silent,
 };
 use everygraph_ingest::ids;
 use everygraph_ingest::native::{
@@ -366,23 +367,36 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
             held => return Err(failure::output_exists(&output, held == Held::OtherGraph)),
         }
     }
-    failure::can_create(&output)?;
+    failure::can_create("ingest", &output)?;
     let root = build::scratch_root(args.temp_dir.as_deref(), &output);
+    failure::can_scratch("ingest", &root)?;
     let ran_on = RanOn::now(&prepared.beside, Some(&root), machine.pages.page);
     // No one handles a signal yet: an interrupt ends the process.
     let sample = prepared.sample(&opening, &Silent).map_err(unread)?;
     let plan = IngestPlan::new(args, &prepared, machine, asked.0, sample, (&output, &root))?;
+    let spec = prepared.spec(native::canonical(&output).display().to_string());
+    let disks = Disks {
+        scratch: &root,
+        output: Some(&output),
+    };
+    let checked = match plan.fits() {
+        true => plan.check(&disks, args, &spec),
+        false => Err(plan.refusal(args)),
+    };
+    for warning in checked.iter().flatten() {
+        failure::warning(warning);
+    }
     if args.dry_run {
-        return dry_run(args, &prepared, &plan, &output);
+        return dry_run(args, &prepared, &plan, &output, checked.err());
     }
     let err = crate::render::stderr();
-    if !plan.fits() {
+    if let Err(refusal) = checked {
         let _ = writeln!(
             io::stderr(),
             "{}",
             plan.text(args, &prepared, err, plan.long(args, &prepared))
         );
-        return Err(plan.refusal(args));
+        return Err(refusal);
     }
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "The guarantee of memory").
@@ -397,14 +411,13 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         call: call(args),
         budget_bytes: plan.budget(),
         threads: admitted.plan.threads().get(),
-        ..prepared.spec(native::canonical(&output).display().to_string())
+        ..spec
     };
     stop::handle().map_err(|e| failure::internal(&format!("Cannot handle signals: {e}.")))?;
-    // An ingest says each phase it ends, also when it is short.
-    let lines = Lines::new(err.progress(args.common.plain()), true);
+    let lines = Lines::of(&args.common, long);
     let job = Job::open(&root, &spec, &lines).map_err(|e| match e {
         JobError::Busy(_) => Failure::of(message::busy(), failure::FAILED).about(&output),
-        JobError::Io { path, error } => failure::io("write", &path, &error),
+        JobError::Io { path, error } => failure::unwritten("ingest", &path, &error),
         // Stopped while the kept work was checked: nothing changed.
         JobError::Stopped(left) => {
             let reason = stop::requested().unwrap_or(Reason::Interrupt);
@@ -431,6 +444,8 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let run = Run {
         args,
         plan: &plan,
+        disks,
+        spec: &spec,
         untracked,
         copied: Mutex::default(),
         output: &output,
@@ -588,11 +603,22 @@ fn old_scratch_text(others: &[StaleScratch], style: Style) -> String {
 }
 
 /// Prints the plan and what would happen, writes nothing, and returns the exit status
-/// (§ 2.1: all of it on standard output; with `--json` the plan document alone, S-2).
-fn dry_run(args: &Args, input: &Prepared, plan: &IngestPlan, output: &Path) -> Result<u8, Failure> {
-    let refusal = (!plan.fits()).then(|| plan.refusal(args));
+/// (§ 2.1: all of it on standard output; with `--json` the plan document alone, S-2). `refusal`
+/// is of its memory or of its disks.
+fn dry_run(
+    args: &Args,
+    input: &Prepared,
+    plan: &IngestPlan,
+    output: &Path,
+    refusal: Option<Failure>,
+) -> Result<u8, Failure> {
     if args.common.json {
-        output::document(&plan.document(args, input))?;
+        let mut document = plan.document(args, input);
+        if let Some(refusal) = refusal.as_ref().filter(|_| plan.fits()) {
+            document["fits"] = false.into();
+            document["refusal"] = refusal.document();
+        }
+        output::document(&document)?;
     } else {
         let style = crate::render::stdout();
         let mut text = plan.text(args, input, style, true);
@@ -628,6 +654,10 @@ struct Run<'a> {
     args: &'a Args,
     /// The plan the run was first admitted with.
     plan: &'a IngestPlan,
+    /// Where it writes.
+    disks: Disks<'a>,
+    /// What names its job.
+    spec: &'a Spec,
     /// The measure of what the process holds beyond its ledger.
     untracked: untracked::Measure,
     /// What the budgets saw in which the plain copy of a compressed input was written.
@@ -665,7 +695,11 @@ impl Run<'_> {
         drop(admitted);
         let sample = sample.map_err(|e| self.end(e, self.plan.budget()))?;
         let again = self.plan.again(self.args, prepared, sample)?;
-        (prepared.admit(&again, ledger)).map_err(|refused| self.refused(prepared, refused.refusal))
+        let admitted = (prepared.admit(&again, ledger))
+            .map_err(|refused| self.refused(prepared, refused.refusal))?;
+        (self.disks.check_copied(&again.room_on_disk(), self.spec))
+            .map_err(|e| self.end(WriteError::Build(e.into()), again.budget()))?;
+        Ok(admitted)
     }
 
     /// Ends the job after `refusal`, of its build once it has its plain text.
@@ -700,7 +734,7 @@ impl Run<'_> {
                 let scratch = (self.job.dir(), self.job.in_memory());
                 failure::build(&self.args.asked(), limits, Some(scratch), e)
             }
-            WriteError::Io { path, error } => failure::io("write", &path, &error),
+            WriteError::Io { path, error } => failure::unwritten("ingest", &path, &error),
         };
         self.failed(failure, keep)
     }
@@ -745,7 +779,8 @@ impl Run<'_> {
             inputs: vec![prepared.identity.clone()],
             ..Provenance::default()
         };
-        let checkpoint = planner::Checkpoint::new(&plan, &budget, &self.lines);
+        let disks = |room: &Room| self.disks.check_counted(room);
+        let checkpoint = planner::Checkpoint::new(&plan, &budget, &self.lines).with_disks(&disks);
         // The build makes a pool for each part of it, on the threads it has there.
         let written = in_pool(NonZeroUsize::MIN, || {
             prepared.write(

@@ -12,9 +12,9 @@ use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_engine::planner::Refusal;
 use everygraph_format::container::Container;
-use everygraph_host::build::{Asked, unread};
+use everygraph_host::build::{Asked, directory, unread};
 use everygraph_host::message::{
-    self, Call, LastLine, Message, PythonCall, Shortfall, Warning, Way,
+    self, Call, Known, LastLine, Message, PythonCall, Shortage, Shortfall, Warning, Way, Written,
 };
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
@@ -260,15 +260,59 @@ pub(crate) fn io(verb: &str, path: &Path, e: &io::Error) -> Failure {
     failure
 }
 
-/// Checks, before the work, that the output `path` can be created
+/// An operating-system error on `path`, which `step` writes: the refusal of its disk when that is
+/// full.
+pub(crate) fn unwritten(step: &str, path: &Path, e: &io::Error) -> Failure {
+    disk_full(step, Written::File(path), e).unwrap_or_else(|| io("write", path, e))
+}
+
+/// The refusal of a disk that filled while `step` wrote `what`, when `e` says that it did.
+fn disk_full(step: &str, what: Written<'_>, e: &io::Error) -> Option<Failure> {
+    let mut failure = Failure::of_class(message::disk_full(step, what, e)?);
+    failure.0.full = true;
+    Some(failure)
+}
+
+/// The bytes free on the disk of the output `out`, where the system says it.
+fn free_for(out: &Path) -> Option<u64> {
+    everygraph_io::storage(directory(out))?.free_bytes
+}
+
+/// The refusal of the output `out` of `step`, which needs so many `bytes`, more than its disk has
+/// (P-5).
+pub(crate) fn no_room(step: &str, out: &Path, bytes: u64, known: Known) -> Option<Failure> {
+    let short = Shortage::of_file(out, bytes, free_for(out)?, known)?;
+    Some(Failure::of_class(short.refusal(step, None)))
+}
+
+/// Checks, before the work, that the disk of the output `out` of `step` has room for it: it takes
+/// from `least` to `most` bytes. A disk that may not have says so.
+pub(crate) fn room(step: &str, out: &Path, least: u64, most: u64) -> Result<(), Failure> {
+    if let Some(refused) = no_room(step, out, least, Known::AtLeast) {
+        return Err(refused);
+    }
+    let low = |free| Shortage::of_file(out, most, free, Known::UpTo);
+    if let Some(low) = free_for(out).and_then(low) {
+        let next = "The work starts, and stops if the disk fills.";
+        warning(&low.warning(step, next));
+    }
+    Ok(())
+}
+
+/// Checks, before the work, that the output `path` of `step` can be created
 /// ([`everygraph_io::can_create`]).
-pub(crate) fn can_create(path: &Path) -> Result<(), Failure> {
-    everygraph_io::can_create(path).map_err(|e| io("write", path, &e))
+pub(crate) fn can_create(step: &str, path: &Path) -> Result<(), Failure> {
+    everygraph_io::can_create(path).map_err(|e| unwritten(step, path, &e))
+}
+
+/// Checks, before the work, that `step` can write its scratch files in the folder `root`.
+pub(crate) fn can_scratch(step: &str, root: &Path) -> Result<(), Failure> {
+    everygraph_io::can_create(&root.join(".everygraph")).map_err(|e| unwritten(step, root, &e))
 }
 
 /// [`can_create`] of a result, and that no file is in its way without `overwrite`.
-pub(crate) fn can_write(path: &Path, overwrite: bool) -> Result<(), Failure> {
-    can_create(path)?;
+pub(crate) fn can_write(step: &str, path: &Path, overwrite: bool) -> Result<(), Failure> {
+    can_create(step, path)?;
     if path.exists() && !overwrite {
         let message = message::result_exists(&path.display().to_string(), &Call::default());
         return Err(Failure::of(message, FAILED));
@@ -336,8 +380,13 @@ pub(crate) fn build(
     }
 }
 
-/// An operating-system error on the files of `scratch`, whose folder the document names.
+/// An operating-system error on the files of `scratch`, whose folder the document names: the
+/// refusal of its disk when that is full.
 fn io_of_scratch(verb: &str, scratch: Option<(&Path, bool)>, e: &io::Error) -> Failure {
+    let full = scratch.and_then(|(at, _)| disk_full("ingest", Written::Scratch(at), e));
+    if let Some(full) = full {
+        return full;
+    }
     let failure = io(verb, Path::new("the scratch files"), e);
     match scratch {
         Some((folder, _)) => failure.key("path", folder.display().to_string()),

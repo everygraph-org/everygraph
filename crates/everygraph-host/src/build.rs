@@ -733,7 +733,10 @@ impl Prepared {
         }
         let block = u64::try_from(text.block_bytes()).unwrap_or(u64::MAX);
         let (bytes, rows) = self.guess();
-        Ok((Sample::new(&**text, rows, bytes.div_ceil(block)), false))
+        let sample = Sample::new(&**text, rows, bytes.div_ceil(block));
+        // Compression adds a few bytes for each 32 KiB of a text that it cannot make shorter.
+        let least = self.identity.bytes - self.identity.bytes / 1024;
+        Ok((sample.compressed([least, bytes]), false))
     }
 
     /// Takes the budget of `plan` from `ledger` in one reservation (ADR 0031, "The guarantee of

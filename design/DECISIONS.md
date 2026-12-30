@@ -490,6 +490,37 @@ the opposite. The page is D11 of `preview/own-data.md`.
 
 ---
 
+# What a command says of memory and of the disk
+
+The words are in `docs/ux-contract.md` § 3, P-3 and P-5.
+
+- **The `needs` line of an ingest says what its input shows, with `about`:** `peak about 720 MB`.
+  The question is whether it fits beside the other programs, and the budget, 10.3 GB for a file of
+  233 MB, does not answer it. The run can pass the figure, so it must not read as a promise. A
+  build that takes all of its budget says the budget, with no `about`, and the plan document says
+  in `basis` which of the two it is. Not both figures: the budget is two lines above.
+- **A short operation prints no phases,** an ingest neither: they are over before they are read.
+  `--progress plain` asks for them, for every command and however short its work is. Not an option
+  of its own, and not `ingest` alone.
+- **A file that its disk cannot take is refused before the work, and one that it may not take is a
+  warning.** The high end of an estimate can be well above the truth, and a refusal for it would
+  stop an export that fits.
+- **A disk that fills during the work is a refusal too,** with status 4 and `eg.InsufficientDisk`,
+  as before the work. A script tells by one status that there was no room, and the way forward names
+  the one thing that is wrong. Not the error of the system with status 1, whose way forward was to
+  check whether the directory exists. Standard output keeps its status 1: the command did not
+  choose that file.
+- **An ingest checks its disks before it reads, and again once it has counted.** The low end
+  refuses, the high end warns: for text identifiers the high end is far above the truth. More memory
+  is not among the ways, though it can take away the scratch of the lists: the plain copy and the
+  identifiers are written with any budget. When an ingest stops at the second check, the way is the
+  room that is missing, and not another directory, which has none of the work that is kept.
+- **`reading` and `checking` count bytes, `identifiers` its identifiers.** Blocks are a size of the
+  program, and one section of a file may be nine tenths of it: a count of sections stands still at
+  4 % for most of the time.
+
+---
+
 # What `degrees` counts
 
 The preview is [`preview/operations.md`](preview/operations.md) O9.

@@ -6,9 +6,11 @@ from __future__ import annotations
 import base64
 import gzip
 import io
+import os
 import pathlib
 import random
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -764,6 +766,69 @@ def test_progress_events_follow_the_event_schema(tmp_path, validate):
     assert (result["counts"]["nodes"], result["counts"]["edges"]) == (g.num_nodes, g.num_edges)
 
 
+@pytest.mark.parametrize("compressed", [False, True])
+def test_each_phase_of_a_read_counts_to_its_end_in_its_unit(tmp_path, validate, compressed):
+    """G-17, G-21: `reading` counts the bytes of the input, and of its plain text where it is
+    compressed; `checking` those that it reads of the graph file; `identifiers` its identifiers. The sources of
+    truth are the sizes of the files and the nodes of the graph. It fails when a phase says another
+    unit, goes back, or ends before its total."""
+    text = "".join(f"name-{i % 40_000} name-{i * 7 % 40_000}\n" for i in range(200_000)).encode()
+    path = tmp_path / ("e.txt.gz" if compressed else "e.txt")
+    path.write_bytes(gzip.compress(text) if compressed else text)
+    events = []
+    g = eg.read(path, out=tmp_path / "e.eg", threads=1, progress=events.append)
+    for event in events:
+        validate(event, "urn:everygraph:schema:event:1")
+    phases = {}
+    for event in events:
+        if event["event"] == "phase":
+            phases.setdefault(event["name"], []).append(event)
+    units = {name: {event["unit"] for event in told} for name, told in phases.items()}
+    assert units == {"reading": {"bytes"}, "identifiers": {"identifiers"}, "building": {"parts"}, "checking": {"bytes"}}
+    for name, told in phases.items():
+        done = [event["done"] for event in told]
+        assert done == sorted(done) and done[0] == 0, (name, done)
+        assert all(event["fraction"] is None or event["fraction"] < 1 for event in told[:-1]), name
+    ends = {name: told[-1] for name, told in phases.items()}
+    read = len(text) + (path.stat().st_size if compressed else 0)
+    assert (ends["reading"]["done"], ends["reading"]["total"]) == (read, read)
+    checked = ends["checking"]
+    assert g.file.stat().st_size <= checked["done"] == checked["total"] < 2 * g.file.stat().st_size
+    assert ends["identifiers"]["done"] == g.num_nodes <= ends["identifiers"]["total"] <= 1.07 * g.num_nodes
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a file with a hole larger than the disk")
+def test_a_read_that_its_disk_cannot_take_is_refused_before_it(tmp_path, validate):
+    """P-5: the plain copy of a compressed input takes no fewer bytes than the input, but for the frames of a text
+    that does not compress: here a file whose length is more than its disk has free, most of it a hole. The class, the
+    attributes and the document are those of the command, the plan says that it does not fit, and nothing is written.
+    It fails when a read has no check of its disk, or makes its scratch before it."""
+    path = tmp_path / "e.csv.gz"
+    # More text than a plan reads: what comes after it is no gzip.
+    path.write_bytes(gzip.compress(b"source,target\n" + b"1,2\n" * 4_000_000))
+    size = shutil.disk_usage(tmp_path).free + (64 << 30)
+    try:
+        os.truncate(path, size)
+    except OSError as e:
+        pytest.skip(f"no file of {size} bytes here: {e}")
+    events = []
+    with pytest.raises(eg.InsufficientDisk) as refused:
+        eg.read(path, out=tmp_path / "e.eg", progress=events.append)
+    refused = refused.value
+    assert (refused.step, refused.path) == ("ingest", str(tmp_path))
+    assert refused.needs_bytes >= 0.99 * size
+    assert refused.needs_bytes > refused.available_bytes > 0
+    said = str(refused)
+    assert "ingest writes at least " in said and 'temp_dir="DIR"' in said
+    assert said.endswith("Nothing was written.")
+    for event in events:
+        validate(event, "urn:everygraph:schema:event:1")
+    assert [event["event"] for event in events] == ["plan", "error"]
+    assert events[0]["plan"]["fits"] is False
+    assert events[0]["plan"]["refusal"]["needs_bytes"] == refused.needs_bytes
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_a_read_refused_at_its_cut_ends_its_events_with_the_refusal(tmp_path, validate):
     """P-22, G-16: a budget that admits a read, and cannot hold what the read counted at its
     cut, ends its events with the refusal at the checkpoint, which has the exact smallest
@@ -1199,7 +1264,8 @@ def test_the_result_of_a_read_compares_its_peak_with_what_the_read_builds(tmp_pa
                     progress=events.append)
             plan, result = events[0]["plan"], events[-1]
             error = result["estimate_error"]["peak_memory_bytes"]
-            assert plan["estimate"]["peak_memory_bytes"]["value"] == whole
+            said = plan["estimate"]["peak_memory_bytes"]
+            assert said["value"] < said["high"] == whole and said["basis"] == "sampled"
             peak = result["peak_memory_bytes"]
             estimate = error["absolute"] + peak
             # On more threads, more memory is outside the ledger.

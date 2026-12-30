@@ -87,8 +87,22 @@ fn ingest_writes_a_graph_and_says_so() {
     assert_eq!(next, "info edges.eg");
     let hinted = run(&dir, &next.split(' ').collect::<Vec<_>>());
     assert_eq!(hinted.status.code(), Some(0), "{}", stderr(&hinted));
+    // Its phases are said where they are asked for: the operation is short (P-3).
+    let args = [
+        "ingest",
+        "edges.txt",
+        "--overwrite",
+        "--threads",
+        "3",
+        "--progress",
+        "plain",
+    ];
+    let asked = run(&dir, &args);
+    assert_eq!(asked.status.code(), Some(0), "{}", stderr(&asked));
     for phase in ["reading", "identifiers", "building", "checking"] {
-        assert!(text.contains(&format!("  {phase} ")), "{text}");
+        let line = format!("  {phase} ");
+        assert!(!text.contains(&line), "{text}");
+        assert!(stderr(&asked).contains(&line), "{}", stderr(&asked));
     }
     assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
     only(&dir, &["edges.eg", "edges.txt"]);
@@ -714,7 +728,7 @@ fn a_dry_run_prints_the_plan_and_writes_nothing() {
         "  machine ",
         "  budget ",
         "  plan ",
-        "  needs     peak ",
+        "  needs     peak about ",
         "Dry run: nothing was written.",
     ] {
         assert!(plan.contains(line), "{plan}");
@@ -748,6 +762,14 @@ fn a_dry_run_prints_the_plan_and_writes_nothing() {
     assert!(plan["refusal"].is_null());
     assert_eq!(plan["input"]["rows"]["value"], 100.0 + 6.0);
     assert_eq!(plan["input"]["rows"]["basis"], "exact");
+
+    // A run can pass the peak that its sample shows, and never its budget: only the first is
+    // said with "about".
+    let least = plan["estimate"]["peak_memory_bytes"]["low"].to_string();
+    let args = ["ingest", "edges.txt", "--dry-run", "--memory", &least];
+    let text = stdout(&run(&dir, &args));
+    assert!(text.contains("  needs     peak "), "{text}");
+    assert!(!text.contains("about"), "{text}");
 
     // A plan that does not fit is returned, with its refusal, and exits with 4.
     let out = run(
@@ -1221,7 +1243,15 @@ fn a_stopped_ingest_goes_on_with_the_threads_its_budget_holds() {
         (&[], "47MB"),
         (&[], "60MB"),
     ] {
-        let args = ["ingest", "e.txt", "--threads", "16", "--json"];
+        let args = [
+            "ingest",
+            "e.txt",
+            "--threads",
+            "16",
+            "--json",
+            "--progress",
+            "plain",
+        ];
         let args = [&args[..], &["--memory", memory], more].concat();
         let threads = |kept: &[&str]| {
             let out = run(&dir, &args);
@@ -1287,6 +1317,8 @@ fn an_interrupted_ingest_continues_to_the_same_graph() {
                 "--json",
                 "--threads",
                 "3",
+                "--progress",
+                "plain",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1390,6 +1422,8 @@ fn an_interrupted_ingest_continues_to_the_same_graph() {
                 "1",
                 "--memory",
                 "256MB",
+                "--progress",
+                "plain",
             ],
         );
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1430,7 +1464,7 @@ fn a_changed_input_starts_again_and_says_so() {
     for _ in 0..5 {
         let mut child = Command::new(env!("CARGO_BIN_EXE_everygraph"))
             .current_dir(&dir)
-            .args(["ingest", "edges.txt"])
+            .args(["ingest", "edges.txt", "--progress", "plain"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -1451,7 +1485,7 @@ fn a_changed_input_starts_again_and_says_so() {
     }
     let kept = scratch_of(&dir);
     std::fs::write(dir.join("edges.txt"), format!("{text}1 2\n")).unwrap();
-    let out = run(&dir, &["ingest", "edges.txt"]);
+    let out = run(&dir, &["ingest", "edges.txt", "--progress", "plain"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stderr(&out);
     assert_eq!(

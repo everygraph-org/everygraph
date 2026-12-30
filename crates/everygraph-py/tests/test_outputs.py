@@ -163,6 +163,20 @@ def test_a_name_that_is_almost_right_is_answered_with_the_one_that_was_meant(tab
         g.explain("frobnicate")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /dev/full")
+def test_a_disk_that_fills_under_a_table_is_a_refusal(table: pathlib.Path) -> None:
+    """The class, the text and the attributes of the command, and no `OSError`: here a device that
+    is always full under the temporary name of the file."""
+    ranks = eg.read(table, progress=False).pagerank(progress=False)
+    (table.parent / "ranks.csv.partial").symlink_to("/dev/full")
+    with pytest.raises(eg.InsufficientDisk) as refused:
+        ranks.write(table.parent / "ranks.csv")
+    assert "write() could not write ranks.csv: its disk is full." in str(refused.value)
+    assert (refused.value.step, refused.value.path) == ("write()", str(table.parent / "ranks.csv"))
+    assert not (table.parent / "ranks.csv").exists()
+    ranks.write(table.parent / "ranks.csv")
+
+
 def test_a_table_writes_what_it_shows(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
                                       capsys: pytest.CaptureFixture[str]) -> None:
     """`write` takes every table: a result, its first rows with their rank, its groups, and

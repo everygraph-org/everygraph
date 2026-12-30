@@ -690,11 +690,13 @@ impl Table {
         if let Some(message) = over {
             return Err(refused(message));
         }
-        let name = path.display().to_string();
-        let failed = |e: io::Error| Fail::Os(e, name.clone());
+        let failed = |e: io::Error| error::unwritten("write()", &path, e);
         everygraph_io::can_create(&path).map_err(|e| failed(e).into_err(py))?;
         if path.exists() && !overwrite {
-            return Err(refused(message::result_exists(&name, &call)));
+            return Err(refused(message::result_exists(
+                &path.display().to_string(),
+                &call,
+            )));
         }
         let budget = self.graph.budget_bytes();
         let mut raised = None;

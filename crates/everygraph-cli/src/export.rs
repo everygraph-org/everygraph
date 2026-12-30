@@ -104,7 +104,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let out = common.out.as_deref().unwrap_or(path);
     let format = table::format_of(out)?;
     failure::over_input(path, out)?;
-    failure::can_write(out, common.overwrite)?;
+    failure::can_write("export", out, common.overwrite)?;
     let asked = Machine::probe().budget(common.memory.as_ref());
     let asked = asked.map_err(Failure::on_existing_file)?;
     let limits = asked.limits();
@@ -136,23 +136,24 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let ids = nodes.form().map_err(|e| graph::unread(path, limits, e))?;
     let lists = Lists::of(&adjacency, events, ids, format);
     let batch = lists.batch(memory.available());
+    let total = match topology {
+        true => pairs_of(&graph, &memory),
+        false => graph.edges(),
+    };
+    let (least, most) = lists.file_bytes(total, batch.lists);
+    failure::room("export", out, least, most)?;
     // All that the export holds beside its open graph is counted before a row is written.
     let needs = lists.needs(budget.used(), graph.container());
     if let Some(refused) = asked.refusal(&needs, path) {
         return Err(refused);
     }
     // Every list is read once; an undirected graph writes about half of its entries.
-    let style = crate::render::stderr().progress(common.plain());
-    let lines = Lines::of_bytes(style, data_part.len());
-    let total = match topology {
-        true => pairs_of(&graph, &memory),
-        false => graph.edges(),
-    };
+    let lines = Lines::of_bytes(common, data_part.len());
     lines.start(Phase::told("writing", "rows", Some(total)));
     let mut rows = 0_u64;
     let schema = ends(&ids);
     let refused = |e: &InsufficientBudget| past_plan(limits, e);
-    let failed = table::not_written(out, &refused);
+    let failed = table::not_written("export", out, &refused);
     let written =
         everygraph_host::table::write((out, format, &[]), (&memory, &failed), &schema, |writer| {
             rows = edges(
@@ -552,6 +553,25 @@ impl Lists {
             }
         }
         sizes(lists)
+    }
+
+    /// The bytes that the file of their `rows` takes, written in batches of so many: the least,
+    /// where a row has some for each identifier, and about the most. Parquet writes an identifier
+    /// that repeats in next to nothing.
+    fn file_bytes(&self, rows: u64, batch: usize) -> (u64, u64) {
+        let of = |characters| {
+            let ends = ends(&self.ids);
+            let columns: Vec<_> = (ends.iter())
+                .map(|(name, ty)| (name.as_str(), *ty, characters))
+                .collect();
+            self.format.file_bytes(&columns, rows, widen(batch))
+        };
+        let least = if self.format == Format::Parquet {
+            0
+        } else {
+            of(1)
+        };
+        (least, of(self.ids.average))
     }
 
     /// The least that an export of them holds, on the open graph of `file` that takes `graph`

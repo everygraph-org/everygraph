@@ -31,7 +31,7 @@ use everygraph_format::container::{Container, Section};
 use everygraph_host::budget;
 use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
-use everygraph_host::message::{self, AtCounts, Kept, Warning, Way};
+use everygraph_host::message::{self, AtCounts, Kept, Known, Warning, Way};
 use everygraph_host::render::{Event, MadeReport, Surface};
 use everygraph_host::table::{IdForm, Nodes};
 use everygraph_host::text::printable;
@@ -270,8 +270,10 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
             failure::over_input(input, out)?;
         }
         match args.asked.verb {
-            Verb::Run | Verb::Query => failure::can_write(out, common.overwrite)?,
-            Verb::Explain => failure::can_create(out)?,
+            Verb::Run | Verb::Query => {
+                failure::can_write(args.asked.name, out, common.overwrite)?;
+            }
+            Verb::Explain => failure::can_create(args.asked.name, out)?,
         }
     }
     // The process's ledger: the budget asked for, or the default now, or none where the
@@ -684,8 +686,8 @@ fn carry_out(
     let corrupt = |e: DictionaryError| graph::unread(&args.graph, limits, e);
     let names = Names::of(nodes.dictionary());
     lock(&at.at).names = names.clone();
-    let no_room =
-        (common.out.as_deref().zip(out_bytes)).and_then(|(out, needs)| no_room(op, out, needs));
+    let no_room = (common.out.as_deref().zip(out_bytes))
+        .and_then(|(out, needs)| failure::no_room(op.name(), out, needs, Known::UpTo));
     if args.dry_run {
         return dry_run(&plan, args, &names, no_room);
     }
@@ -720,7 +722,7 @@ fn carry_out(
     }
     let name = op.name();
     let cached = plan.kept();
-    let lines = Lines::new(style.progress(common.plain()), long);
+    let lines = Lines::of(common, long);
     lock(&at.at).now = Some(Arc::clone(lines.now()));
     // The watch of a call ends the process ([`watch`]): this one counts.
     let read = Arc::default();
@@ -810,8 +812,14 @@ fn carry_out(
         lines.start(Phase::told("writing", "rows", Some(rows_written)));
         let truncated = cut.map(|cut| message::truncated(op, &cut));
         let meta = everygraph_host::table::meta(op.name(), truncated);
-        let table = (&output, edges, &*meta);
-        let written = table::write_result(out, nodes, (memory, limits), table, &lines, &corrupt);
+        let written = table::write_result(
+            (op.name(), out),
+            nodes,
+            (memory, limits),
+            (&output, edges, &meta),
+            &lines,
+            &corrupt,
+        );
         let bytes = written.map_err(|failure| match kept {
             true => failure.kept_in(&args.graph, !cached),
             false => failure,
@@ -919,19 +927,6 @@ fn carry_out(
         memory_note(file, root);
     }
     Ok(0)
-}
-
-/// The refusal of the output `out` of `op`, which takes up to `needs` bytes, when its disk
-/// has no room for it (P-5).
-fn no_room(op: &Call, out: &Path, needs: u64) -> Option<Failure> {
-    let free = everygraph_io::storage(directory(out))?.free_bytes?;
-    (free < needs).then(|| {
-        let path = out.display().to_string();
-        Failure::of(
-            message::no_room(op.name(), &path, needs, free),
-            failure::NO_MEMORY,
-        )
-    })
 }
 
 /// The dim line under the result of a process that peaked above the budget of `root`,

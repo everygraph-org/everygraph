@@ -12,8 +12,11 @@ use everygraph_core::Storage;
 use everygraph_engine::planner::{self, BuildPlan, BuildSite, Origin, Request};
 use everygraph_host::budget;
 use everygraph_host::build::{self, Prepared};
+use everygraph_host::disks::Disks;
+use everygraph_host::message::{PythonCall, Warning};
 use everygraph_host::render::{Event, Input, Surface, render};
 use everygraph_ingest::build::Sample;
+use everygraph_ingest::native::Spec;
 use serde_json::Value;
 
 use crate::failure::Failure;
@@ -128,6 +131,23 @@ impl IngestPlan {
         crate::ingest::refused(args, refusal)
     }
 
+    /// Whether `disks` have room for the files of the job `spec`: the refusal where they do not,
+    /// what it warns of where they may not.
+    pub(crate) fn check(
+        &self,
+        disks: &Disks<'_>,
+        args: &Args,
+        spec: &Spec,
+    ) -> Result<Vec<Warning>, Failure> {
+        let python = args.asked().again();
+        (disks.check(
+            &self.build.room_on_disk(),
+            spec,
+            PythonCall::Written(&python),
+        ))
+        .map_err(|message| Failure::of_class(*message))
+    }
+
     /// The headline, the summary and, with `block`, the plan block (§ 3.4).
     pub(crate) fn text(&self, args: &Args, input: &Prepared, style: Style, block: bool) -> String {
         let rows = (self.sample.0.rows, self.sample.1);
@@ -169,6 +189,7 @@ impl IngestPlan {
             scratch_storage: self.scratch,
             output: Some(&self.output),
             output_storage: self.output_disk,
+            one_disk: everygraph_io::same_disk(&self.scratch_root, build::directory(&self.output)),
         };
         everygraph_host::document::build(&self.build, &site, &input.reading, &args.asked().again())
     }

@@ -142,6 +142,11 @@ fn an_output_that_cannot_be_created_is_refused_before_the_work() {
         assert_eq!(said, expected, "{args:?}");
         assert_eq!(files(&dir), before, "{args:?}");
     }
+    // So is a folder for the scratch that is not there, by the dry run too.
+    let args = "ingest g.txt --undirected --overwrite --dry-run --temp-dir none";
+    let args: Vec<_> = args.split(' ').collect();
+    let (status, doc, said) = json(&dir, &args, "error");
+    assert_eq!((status, &doc["path"]), (Some(1), &"none".into()), "{said}");
     // The checks do not stand in the way of an output that can be written.
     let args = ["run", "pagerank", "g.eg", "--out", "rows.csv"];
     assert_eq!(json(&dir, &args, "result").0, Some(0));
@@ -165,12 +170,18 @@ fn an_output_that_fails_after_the_work_says_that_the_result_is_kept() {
     for changed in [true, false] {
         full();
         let (status, doc, said) = json(&dir, &args, "error");
-        assert_eq!((status, &doc["changed"]), (Some(1), &changed.into()));
-        assert!(
-            said.contains("error: Cannot write rows.csv: No space left on device.\n")
-                && said.ends_with(&format!("can be written and has room\n\n{kept}")),
-            "{said}"
+        assert_eq!((status, &doc["changed"]), (Some(4), &changed.into()));
+        assert_eq!(
+            (&doc["error"], &doc["step"], &doc["when"]),
+            (
+                &"InsufficientDisk".into(),
+                &"pagerank".into(),
+                &"checkpoint".into()
+            )
         );
+        let full = "error: Not enough disk space to go on.\n\n  pagerank could not write rows.csv: \
+                    its disk is full.\n";
+        assert!(said.contains(full) && said.ends_with(kept), "{said}");
         assert!(!dir.join("rows.csv").exists() && !dir.join("rows.csv.partial").exists());
     }
     assert_eq!(json(&dir, &args, "result").1["cached"], true);
@@ -207,6 +218,23 @@ fn a_result_that_a_read_only_file_cannot_keep_is_said_before_the_work() {
     assert_eq!(json(&dir, &["run", "bfs", "g.eg", "a"], "result").2, "");
 }
 
+/// Leaves `free` bytes of the small `disk`, with a file that takes the rest; gives that file.
+#[cfg(target_os = "linux")]
+fn leave(disk: &Path, free: u64) -> PathBuf {
+    let fill = disk.join("fill");
+    let _ = fs::remove_file(&fill);
+    let now = everygraph_io::storage(disk).unwrap().free_bytes.unwrap();
+    fs::write(&fill, vec![1; usize::try_from(now - free).unwrap()]).unwrap();
+    assert_eq!(everygraph_io::storage(disk).unwrap().free_bytes, Some(free));
+    fill
+}
+
+/// The bytes of the blocks that hold `bytes` of a small disk.
+#[cfg(target_os = "linux")]
+fn blocks(bytes: &Value) -> u64 {
+    bytes.as_u64().unwrap().next_multiple_of(4096)
+}
+
 /// `text` on one line.
 #[cfg(target_os = "linux")]
 fn flat(text: &str) -> String {
@@ -228,20 +256,13 @@ fn a_small_disk_is_told_before_the_work() {
         .map(|v| format!("{} {}\n", 2 * v, 2 * v + 1))
         .collect();
     let home = graph_of("small", &edges);
-    let (small, fill) = (disk.join("g.eg"), disk.join("fill"));
+    let small = disk.join("g.eg");
     fs::copy(home.join("g.eg"), &small).unwrap();
     let before = fs::read(&small).unwrap();
-    // Leaves `free` bytes of the disk.
-    let leave = |free: u64| {
-        let _ = fs::remove_file(&fill);
-        let now = everygraph_io::storage(disk).unwrap().free_bytes.unwrap();
-        fs::write(&fill, vec![1; usize::try_from(now - free).unwrap()]).unwrap();
-        assert_eq!(everygraph_io::storage(disk).unwrap().free_bytes, Some(free));
-    };
     let (g, rows) = (small.to_str().unwrap(), disk.join("rows.csv"));
     let rows = rows.to_str().unwrap();
 
-    leave(4096);
+    let fill = leave(disk, 4096);
     let (status, doc, said) = json(disk, &["run", "components", g], "result");
     assert_eq!((status, &doc["stored_in"]), (Some(0), &Value::Null));
     let line = "warning: The result will not be kept in g.eg: it needs ";
@@ -283,19 +304,18 @@ fn a_small_disk_is_told_before_the_work() {
 
     // The two rooms are one: with room for each alone, the output goes first, also under
     // another path of the disk, and the result is not kept; with room for both it is.
-    let result = plan["output"]["unkept"]["needs_bytes"].as_u64().unwrap();
+    let result = &plan["output"]["unkept"]["needs_bytes"];
     let other_path = home.join("link");
     std::os::unix::fs::symlink(disk, &other_path).unwrap();
     let other_path = other_path.join("rows.csv");
-    let blocks = |bytes: u64| bytes.next_multiple_of(4096);
-    let one = blocks(result.max(most));
-    assert!(one < result + most, "{result} and {most} bytes");
+    let (result, output) = (blocks(result), blocks(&doc["needs_bytes"]));
+    let one = result.max(output);
     for (free, out, kept) in [
         (one, Path::new(rows), false),
         (one, other_path.as_path(), false),
-        (blocks(result) + blocks(most), Path::new(rows), true),
+        (result + output, Path::new(rows), true),
     ] {
-        leave(free);
+        leave(disk, free);
         let call = ["run", "components", g, "--out", out.to_str().unwrap()];
         let (status, plan, _) = json(disk, &[&call[..], &["--dry-run"]].concat(), "plan");
         assert_eq!((status, &plan["fits"]), (Some(0), &true.into()));
@@ -311,4 +331,411 @@ fn a_small_disk_is_told_before_the_work() {
     }
     fs::remove_file(fill).unwrap();
     fs::remove_file(small).unwrap();
+}
+
+/// `export` and `compact` compare what they write with the free bytes of its disk before the
+/// work: less than the least is refused, with nothing written, and a file that may not fit is told
+/// and written. The source of truth is the size of each file on a disk that has room for it. It
+/// fails when either command leaves out the check, or refuses for the high end of its estimate.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_too_small_for_a_table_or_a_copy_is_told_before_the_work() {
+    const TEST: &str = "disk::a_disk_too_small_for_a_table_or_a_copy_is_told_before_the_work";
+    let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
+        return;
+    };
+    let disk = disk.as_path();
+    // Identifiers of one digit and of ten: the least of an export is far from its most.
+    let edges: String = (0..8000)
+        .map(|i| format!("{} {}\n", i % 10, 4_000_000_000_u64 + i))
+        .collect();
+    let home = graph_of("told", &edges);
+    let whole = |args: &[&str], out: &str| {
+        let written = [args, &["--out", out]].concat();
+        assert_eq!(json(&home, &written, "file").0, Some(0));
+        fs::metadata(home.join(out)).unwrap().len()
+    };
+    let export = ["export", "g.eg"];
+    let compact = ["compact", "g.eg"];
+    for (args, out, size) in [
+        (export, "rows.csv", whole(&export, "rows.csv")),
+        (compact, "copy.eg", whole(&compact, "copy.eg")),
+    ] {
+        let target = disk.join(out);
+        let args = [&args[..], &["--out", target.to_str().unwrap()]].concat();
+        let fill = leave(disk, 4096);
+        let (status, doc, said) = json(&home, &args, "error");
+        assert_eq!(
+            (status, &doc["error"], &doc["step"]),
+            (Some(4), &"InsufficientDisk".into(), &args[0].into())
+        );
+        assert_eq!(doc["available_bytes"], 4096);
+        let least = doc["needs_bytes"].as_u64().unwrap();
+        assert!(least <= size + 4096, "{least} and {size} bytes: {said}");
+        assert!(
+            said.contains(&format!("{out} takes at least "))
+                && said.ends_with("\nNothing was written.\n"),
+            "{said}"
+        );
+        assert!(files(disk).into_keys().eq([fill.clone()]), "{said}");
+        // Its file fits: it is written, also where its estimate does not.
+        leave(disk, size.next_multiple_of(4096));
+        let (status, _, said) = json(&home, &args, "file");
+        assert_eq!(status, Some(0), "{said}");
+        let told = format!("warning: {out} takes up to ");
+        assert_eq!(said.contains(&told), out == "rows.csv", "{said}");
+        fs::remove_file(target).unwrap();
+        fs::remove_file(fill).unwrap();
+    }
+}
+
+/// With the scratch on another disk than the graph file, the plan of an ingest gives the free
+/// bytes of both, each with its name, and with one disk the one figure (P-2). The source of truth
+/// is what the system says of the two file systems, the project's disk and a small one. It fails
+/// when the plan takes the two for one, or shows the disk of the graph file alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_free_bytes_of_two_disks_are_both_in_the_plan() {
+    const TEST: &str = "disk::the_free_bytes_of_two_disks_are_both_in_the_plan";
+    let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
+        return;
+    };
+    let dir = graph("two-disks");
+    let call = [
+        "ingest",
+        "g.txt",
+        "--undirected",
+        "--dry-run",
+        "--overwrite",
+    ];
+    let small = [&call[..], &["--temp-dir", disk.to_str().unwrap()]].concat();
+    let free = everygraph_io::storage(&disk).unwrap().free_bytes;
+    let (_, plan, _) = json(&dir, &small, "plan");
+    assert_eq!(plan["scratch"]["free_bytes"].as_u64(), free, "{plan}");
+    assert_eq!(plan["scratch"]["on_output_disk"], false);
+    assert_ne!(plan["output"]["free_bytes"].as_u64(), free);
+    let text = |args: &[&str]| {
+        let out = run(&dir, args);
+        let text = flat(&String::from_utf8_lossy(&out.stdout));
+        let (_, line) = text.split_once(" machine ").expect("a plan block");
+        line.split_once(" budget ").unwrap().0.to_owned()
+    };
+    let both = text(&small);
+    assert!(
+        both.contains(" | 260 kB free for scratch, ") && both.ends_with(" free for the output"),
+        "{both}"
+    );
+    let (_, plan, _) = json(&dir, &call, "plan");
+    assert_eq!(plan["scratch"]["on_output_disk"], true);
+    let one = text(&call);
+    assert!(
+        one.ends_with(" free on disk") && one.matches("free").count() == 2,
+        "{one}"
+    );
+}
+
+/// A disk that fills under the scratch of an ingest is a refusal, with the folder that has no
+/// room, and nothing is written; with room the same ingest ends. It fails when an error of the
+/// scratch files stays one of the system.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_that_fills_under_the_scratch_of_an_ingest_is_a_refusal() {
+    const TEST: &str = "disk::a_disk_that_fills_under_the_scratch_of_an_ingest_is_a_refusal";
+    let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
+        return;
+    };
+    let dir = dir("disk", "scratch-fills");
+    // Names, whose runs take more than the disk has, though the least of them does not.
+    let edges: String = (0..3000)
+        .map(|i| format!("name-{i} other-{}\n", i / 2))
+        .collect();
+    fs::write(dir.join("names.txt"), edges).unwrap();
+    let call = ["ingest", "names.txt", "--directed"];
+    let small = [&call[..], &["--temp-dir", disk.to_str().unwrap()]].concat();
+    let (status, doc, said) = json(&dir, &small, "error");
+    assert_eq!(
+        (status, &doc["error"], &doc["step"], &doc["when"]),
+        (
+            Some(4),
+            &"InsufficientDisk".into(),
+            &"ingest".into(),
+            &"checkpoint".into()
+        ),
+        "{said}"
+    );
+    let folder = doc["path"].as_str().unwrap();
+    assert!(folder.starts_with(disk.to_str().unwrap()), "{doc}");
+    let why = format!("ingest could not write its scratch in {folder}: its disk is full.");
+    assert!(flat(&said).contains(&why), "{said}");
+    assert!(!dir.join("names.eg").exists() && files(&disk).is_empty());
+    assert_eq!(json(&dir, &call, "file").0, Some(0));
+}
+
+/// What an ingest of a small disk is given beyond what its refusal asks for: the blocks that its
+/// files do not fill, and its manifest while it is written again.
+#[cfg(target_os = "linux")]
+const BLOCKS: u64 = 8 * 4096;
+
+/// An ingest compares its scratch with the free bytes of its disk before it reads, in a dry run
+/// too: the least that it writes refuses, the most only warns. At its cut it compares what it still
+/// writes, and keeps what it finished. The same command goes on once there is the room that is
+/// asked for, with less than the first run needed: what the stopped run left counts as room. The
+/// source of truth is the disk, which has at each run the bytes that the refusal before it named.
+/// It fails when the high end refuses, when the cut has no check, or when the files that are there
+/// are counted again.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ingest_checks_its_scratch_before_it_reads_and_at_its_cut() {
+    const TEST: &str = "disk::an_ingest_checks_its_scratch_before_it_reads_and_at_its_cut";
+    let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
+        return;
+    };
+    let disk = disk.as_path();
+    let home = dir("disk", "scratch-checked");
+    // Few names in many rows, with weights: most of the scratch is of the rows.
+    let name = |i: u32| format!("a-name-of-some-length-{}", i % 1500);
+    let rows: String = (0..15_000)
+        .map(|i| format!("{} {} {}.5\n", name(i), name(7 * i + 1), i % 9))
+        .collect();
+    fs::write(home.join("w.txt"), rows).unwrap();
+    let call = "ingest w.txt --directed --header no --weight 3 --threads 1 --out g.eg --temp-dir";
+    let call: Vec<_> = call.split(' ').chain([disk.to_str().unwrap()]).collect();
+    let dry_run = [&call[..], &["--dry-run"]].concat();
+
+    let fill = leave(disk, 4096);
+    let (status, first, said) = json(&home, &call, "error");
+    let refused = (Some(4), &"InsufficientDisk".into(), &4096.into());
+    assert_eq!(
+        (status, &first["error"], &first["available_bytes"]),
+        refused
+    );
+    assert_eq!(first["path"], disk.to_str().unwrap());
+    assert!(
+        flat(&said).contains("error: Not enough disk space for this step. ingest writes at least "),
+        "{said}"
+    );
+    assert!(
+        said.contains("--temp-dir DIR ") && said.ends_with("\nNothing was written.\n"),
+        "{said}"
+    );
+    let (status, plan, _) = json(&home, &dry_run, "plan");
+    assert_eq!(
+        (status, &plan["fits"], &plan["refusal"]),
+        (Some(4), &false.into(), &first)
+    );
+
+    leave(disk, blocks(&first["needs_bytes"]));
+    let may_not_fit = "warning: ingest writes up to ";
+    let (status, plan, said) = json(&home, &dry_run, "plan");
+    assert_eq!((status, &plan["fits"]), (Some(0), &true.into()));
+    assert!(said.starts_with(may_not_fit), "{said}");
+    assert!(files(disk).into_keys().eq([fill.clone()]) && !home.join("g.eg").exists());
+    let (status, cut, said) = json(&home, &call, "error");
+    assert_eq!(
+        (status, &cut["error"], &cut["when"]),
+        (Some(4), &"InsufficientDisk".into(), &"checkpoint".into())
+    );
+    assert!(said.starts_with(may_not_fit), "{said}");
+    let missing = flat(&said);
+    let [needs, free] = ["needs_bytes", "available_bytes"].map(|key| cut[key].as_u64().unwrap());
+    assert!(needs > free, "{cut}");
+    assert!(
+        missing.contains("more of scratch, now counted exactly, and "),
+        "{said}"
+    );
+    assert!(
+        missing.contains(" there to go on from here Kept reading, identifiers in "),
+        "{said}"
+    );
+    assert!(
+        said.ends_with(": once there is room, run the same command again.\n"),
+        "{said}"
+    );
+
+    let room = blocks(&cut["needs_bytes"]) + BLOCKS;
+    assert!(
+        room < first["needs_bytes"].as_u64().unwrap(),
+        "{first} and {cut}"
+    );
+    leave(disk, room);
+    let (status, _, said) = json(&home, &call, "file");
+    assert_eq!(status, Some(0), "{said}");
+    assert!(said.contains("Continuing the run stopped "), "{said}");
+    assert!(files(disk).into_keys().eq([fill]) && home.join("g.eg").exists());
+}
+
+/// The graph file of an ingest is compared with the free bytes of its own disk, at the cut too, and
+/// with its scratch on the same disk the two together: each alone would fit there. A graph that the
+/// disk does not take in the end, though its least did, is a refusal, and no error to report. The
+/// source of truth is the disk, as above. It fails when the two files are compared one by one, when
+/// the scratch of another disk counts, or when a write of the graph file that fails is told as an
+/// error of the build.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ingest_checks_its_graph_file_alone_and_with_its_scratch() {
+    const TEST: &str = "disk::an_ingest_checks_its_graph_file_alone_and_with_its_scratch";
+    let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
+        return;
+    };
+    let disk = disk.as_path();
+    let home = dir("disk", "graph-checked");
+    let rows: String = (0..5000)
+        .map(|i| format!("{} {} {}.5\n", i % 700, (i * 37 + 5) % 700, i % 9))
+        .collect();
+    fs::write(home.join("w.txt"), rows).unwrap();
+    let here = disk.join("g.eg");
+    let call = |out: &Path, scratch: &Path| {
+        let paths = [
+            "--out",
+            out.to_str().unwrap(),
+            "--temp-dir",
+            scratch.to_str().unwrap(),
+        ];
+        let call = "ingest w.txt --directed --weight 3 --threads 1".split(' ');
+        call.chain(paths).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let ingest = |out: &Path, scratch: &Path, form: &str| {
+        let call = call(out, scratch);
+        json(
+            &home,
+            &call.iter().map(String::as_str).collect::<Vec<_>>(),
+            form,
+        )
+    };
+
+    let fill = leave(disk, 24 * 4096);
+    let (status, both, said) = ingest(&here, disk, "error");
+    assert_eq!(
+        (status, &both["error"]),
+        (Some(4), &"InsufficientDisk".into()),
+        "{said}"
+    );
+    let said = flat(&said);
+    assert!(
+        said.contains(" of scratch, and g.eg takes at least "),
+        "{said}"
+    );
+    assert!(
+        said.contains(". They are on one disk, with 98.3 kB free. "),
+        "{said}"
+    );
+    for way in [
+        "--temp-dir DIR a directory on another disk, with ",
+        "--out FILE a file on another disk, with ",
+    ] {
+        assert!(said.contains(way), "{said}");
+    }
+    // With the graph elsewhere the same room is enough.
+    assert_eq!(ingest(&home.join("g.eg"), disk, "file").0, Some(0));
+    assert!(files(disk).into_keys().eq([fill.clone()]));
+
+    // With the scratch elsewhere: refused before the work, then at the cut, where the figure is
+    // nearer, and then the least fits, but not the graph.
+    leave(disk, 4096);
+    let (status, before, said) = ingest(&here, &home, "error");
+    assert_eq!(
+        (status, &before["path"]),
+        (Some(4), &here.to_str().unwrap().into()),
+        "{said}"
+    );
+    assert!(
+        said.contains("  g.eg takes at least ") && said.contains("--out FILE "),
+        "{said}"
+    );
+    leave(disk, blocks(&before["needs_bytes"]));
+    let (status, cut, said) = ingest(&here, &home, "error");
+    assert_eq!(
+        (status, &cut["when"]),
+        (Some(4), &"checkpoint".into()),
+        "{said}"
+    );
+    assert!(
+        flat(&said).contains("to go on. g.eg takes at least ")
+            && said.contains("\nKept reading, identifiers in "),
+        "{said}"
+    );
+    leave(disk, blocks(&cut["needs_bytes"]));
+    let (status, full, said) = ingest(&here, &home, "error");
+    assert_eq!(
+        (status, &full["error"], &full["needs_bytes"]),
+        (Some(4), &"InsufficientDisk".into(), &Value::Null),
+        "{said}"
+    );
+    assert!(
+        said.contains("  ingest could not write g.eg: its disk is full.\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("\nKept reading, identifiers in ") && !here.exists(),
+        "{said}"
+    );
+    fs::remove_file(fill).unwrap();
+    assert_eq!(ingest(&here, &home, "file").0, Some(0));
+    fs::remove_file(here).unwrap();
+}
+
+/// A compressed input whose plain text is not known has a guess for its files: it warns and does
+/// not refuse, for the text may be short. Once the plain copy is there its sample decides, and the
+/// copy is kept. The source of truth is the disk, as above. It fails when the guess refuses, or when
+/// the check after the copy is left out.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ingest_checks_its_disk_again_once_it_has_its_plain_copy() {
+    use std::io::Write as _;
+
+    const TEST: &str = "disk::an_ingest_checks_its_disk_again_once_it_has_its_plain_copy";
+    let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
+        return;
+    };
+    let disk = disk.as_path();
+    let home = dir("disk", "copy-checked");
+    let write = |rows: &str| {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(rows.as_bytes()).unwrap();
+        fs::write(home.join("c.txt.gz"), gz.finish().unwrap()).unwrap();
+    };
+    let call = "ingest c.txt.gz --directed --header no --weight 3 --threads 1 --out g.eg --overwrite --temp-dir";
+    let call: Vec<_> = call.split(' ').chain([disk.to_str().unwrap()]).collect();
+    let rows = |rows: u32| -> String {
+        (0..rows)
+            .map(|i| format!("{} {} {}.5\n", i % 50, i % 49, i % 9))
+            .collect()
+    };
+    let guess = "warning: ingest writes about ";
+
+    // The text is much shorter than the guess of a text that is random.
+    let short: String = (0..4000_u32)
+        .map(|i| {
+            format!(
+                "{} {} 1\n",
+                i.wrapping_mul(2_654_435_769) % 997,
+                i.wrapping_mul(40_503) % 991
+            )
+        })
+        .collect();
+    write(&short);
+    let fill = leave(disk, 30 * 4096);
+    let (status, _, said) = json(&home, &call, "file");
+    assert_eq!(status, Some(0), "{said}");
+    assert!(said.starts_with(guess), "{said}");
+
+    let text = rows(9000);
+    write(&text);
+    leave(disk, (text.len() as u64 + 20_000).next_multiple_of(4096));
+    let (status, copied, said) = json(&home, &call, "error");
+    assert_eq!(
+        (status, &copied["error"], &copied["when"]),
+        (Some(4), &"InsufficientDisk".into(), &"checkpoint".into()),
+        "{said}"
+    );
+    assert!(said.starts_with(guess), "{said}");
+    assert!(
+        flat(&said).contains("ingest needs at least ")
+            && said.contains("\nKept the plain copy in "),
+        "{said}"
+    );
+    leave(disk, blocks(&copied["needs_bytes"]) + BLOCKS);
+    let (status, _, said) = json(&home, &call, "file");
+    assert_eq!(status, Some(0), "{said}");
+    assert!(files(disk).into_keys().eq([fill]), "{said}");
 }

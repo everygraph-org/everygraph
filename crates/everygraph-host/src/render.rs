@@ -698,14 +698,20 @@ fn plan_text(
             rough_size(free)
         );
     }
-    // The disk of the output; the disk of the scratch when there is no output.
-    let disk = output
-        .get("free_bytes")
-        .or(doc["scratch"].get("free_bytes"));
-    if let Some(disk) = disk.and_then(serde_json::Value::as_u64) {
-        let _ = write!(line, "{dot}{} free on disk", rough_size(disk));
-    }
-    let _ = writeln!(out, "  {}   {line}", style.dim("machine"));
+    // The disk of the output, and that of the scratch where it is another one or there is no
+    // output.
+    let scratch = &doc["scratch"];
+    let [disk, other] = [output, scratch].map(|at| at["free_bytes"].as_u64().map(rough_size));
+    let _ = match (disk, other) {
+        (Some(disk), Some(other)) if scratch["on_output_disk"] == false => write!(
+            line,
+            "{dot}{other} free for scratch, {disk} free for the output"
+        ),
+        (Some(disk), _) | (None, Some(disk)) => write!(line, "{dot}{disk} free on disk"),
+        (None, None) => Ok(()),
+    };
+    let lines = wrap_clauses("  machine   ", 12, &line, width);
+    let _ = writeln!(out, "  {}{}", style.dim("machine"), &lines[9..]);
     let budget = &doc["budget"];
     let from = budget["memory_from"].as_str().unwrap_or_default();
     let origin = match (from, surface) {
@@ -778,8 +784,15 @@ fn plan_text(
         0 => "no scratch".to_owned(),
         b => format!("{} scratch", rough_size(b)),
     };
+    // A build may pass what its sample shows, and never its budget.
+    let basis = &doc["estimate"]["peak_memory_bytes"]["basis"];
+    let about = if doc["operation"] == "ingest" && (basis == "sampled" || basis == "model") {
+        "about "
+    } else {
+        ""
+    };
     let mut needs = format!(
-        "peak {}{dot}{scratch}",
+        "peak {about}{}{dot}{scratch}",
         rough_size(estimate("peak_memory_bytes"))
     );
     let result = estimate("output_bytes");

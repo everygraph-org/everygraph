@@ -18,6 +18,7 @@ use std::time::Instant;
 use everygraph_core::{ByteSink, ByteSource, ReadError, WriteError};
 use everygraph_format::container::{ContainerError, Entry, RESULTS, compact};
 use everygraph_format::verify::Lost;
+use everygraph_host::message::Known;
 use everygraph_host::render::MadeReport;
 use everygraph_io::FileSink;
 use serde_json::json;
@@ -166,7 +167,7 @@ fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
     });
     if let Some(out) = out {
         failure::over_input(path, out)?;
-        failure::can_create(out)?;
+        failure::can_create("compact", out)?;
         if out.exists() && !common.overwrite {
             return Err(failure::output_exists(out, failure::is_graph(out)));
         }
@@ -176,7 +177,7 @@ fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
         if e.kind() == io::ErrorKind::ResourceBusy {
             written(path, "is", Vec::new())
         } else {
-            failure::io("write", path, &e).on_existing_file()
+            failure::unwritten("compact", path, &e).on_existing_file()
         }
     };
     // Held until the copy has replaced the file: no other writer commits meanwhile.
@@ -200,8 +201,18 @@ fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
         Newest::Unsettled | Newest::Whole => {}
     }
     let destination = out.cloned().unwrap_or_else(|| path.to_path_buf());
+    let keep = |e: &Entry| !(drop_results && e.name.starts_with(RESULTS));
+    let kept = || file.entries().iter().filter(|e| keep(e));
+    let (copied, sections) = (kept().map(|e| e.len).sum(), kept().count() as u64);
+    if let Some(refused) = failure::no_room("compact", &destination, copied, Known::AtLeast) {
+        return Err(match out {
+            Some(_) => refused,
+            None => refused.on_existing_file(),
+        });
+    }
     let partial = everygraph_io::partial(&destination);
-    let sink = FileSink::create(&partial).map_err(|e| failure::io("write", &partial, &e))?;
+    let sink =
+        FileSink::create(&partial).map_err(|e| failure::unwritten("compact", &partial, &e))?;
     let mut guard = Partial(Some(partial.clone()));
     let results = if drop_results {
         let results = file
@@ -211,17 +222,14 @@ fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
     } else {
         0
     };
-    let keep = |e: &Entry| !(drop_results && e.name.starts_with(RESULTS));
-    let kept = || file.entries().iter().filter(|e| keep(e));
-    let (copied, sections) = (kept().map(|e| e.len).sum(), kept().count() as u64);
-    let lines = Lines::of_bytes(crate::render::stderr().progress(common.plain()), copied);
+    let lines = Lines::of_bytes(common, copied);
     lines.start(Phase::told("copying", "bytes", Some(copied)));
     let sink = Copied {
         sink,
         lines: &lines,
     };
     let sink = compact(&file, sink, keep).map_err(|e| match e {
-        ContainerError::Write(e) => failure::io("write", &partial, &io::Error::other(e)),
+        ContainerError::Write(e) => failure::unwritten("compact", &partial, &io::Error::other(e)),
         e => graph::container_error(path, &e),
     })?;
     let bytes = sink.len();
@@ -229,7 +237,7 @@ fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
     let before = file.source().len();
     drop(file);
     everygraph_io::persist(&partial, &destination)
-        .map_err(|e| failure::io("write", &destination, &e))?;
+        .map_err(|e| failure::unwritten("compact", &destination, &e))?;
     guard.0 = None;
     drop(held);
     let reclaimed = before.saturating_sub(bytes);

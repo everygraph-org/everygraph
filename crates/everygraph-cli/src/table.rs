@@ -728,7 +728,7 @@ fn past_rows(limits: Limits, e: &InsufficientBudget) -> Failure {
     failure::overrun("Printing the rows", limits, e, false).on_existing_file()
 }
 
-/// Writes the whole result `table`, whose edges have these `names`, to `path`, held in `memory`,
+/// Writes the whole result `table` of `operation`, whose edges have these `names`, to `path`, held in `memory`,
 /// within `limits`, with `meta`, what it says of itself; `lines` hears of the rows as they are
 /// written. Returns the bytes written.
 ///
@@ -737,7 +737,7 @@ fn past_rows(limits: Limits, e: &InsufficientBudget) -> Failure {
 /// `UsageError` for an extension that names no format; `IoError`; `InsufficientBudget`;
 /// `CorruptFile` when an identifier cannot be read.
 pub(crate) fn write_result<S: ByteSource>(
-    path: &Path,
+    (operation, path): (&str, &Path),
     nodes: &Nodes<'_, S>,
     (memory, limits): (&Memory, Limits),
     (table, names, meta): (&Table, &EdgeNames, &str),
@@ -753,19 +753,20 @@ pub(crate) fn write_result<S: ByteSource>(
     });
     written.map_err(|e| match e {
         WriteError::Ids(e) => corrupt(e),
-        WriteError::Table(e) => not_written(path, &refused)(e),
+        WriteError::Table(e) => not_written(operation, path, &refused)(e),
         WriteError::Stopped => failure::internal("The writing was stopped."),
     })
 }
 
-/// The failure to write a table to `path`; `refused` reports a refusal of its memory.
+/// The failure of `step` to write a table to `path`; `refused` reports a refusal of its memory.
 pub(crate) fn not_written(
+    step: &str,
     path: &Path,
     refused: &dyn Fn(&InsufficientBudget) -> Failure,
 ) -> impl Fn(TableError) -> Failure {
     move |e| match e {
         TableError::Memory(e) => refused(&e),
-        TableError::Io(e) => failure::io("write", path, &e),
+        TableError::Io(e) => failure::unwritten(step, path, &e),
     }
 }
 
