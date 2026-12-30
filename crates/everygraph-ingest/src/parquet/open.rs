@@ -13,7 +13,7 @@ use everygraph_core::{
 };
 
 use super::column::held_alike;
-use super::meta::{self, Columns, Footer, Lists, Sizes, Takes};
+use super::meta::{self, Columns, Footer, Lists, Sizes, Takes, name_bytes};
 use super::pages::{Named, Start, Walk};
 use super::select::{self, Asked, Picked, Table};
 use super::{
@@ -297,7 +297,6 @@ impl<F: Files> ParquetTable<F> {
 
     /// Bytes that the table keeps from [`open`](Self::open) on.
     pub(super) fn kept_bytes(&self) -> u64 {
-        let name = |name: &String| widen(name.len() + size_of::<String>());
         let nodes = self.layout.nodes.iter().flat_map(|nodes| &nodes.columns);
         let slots = self
             .nodes
@@ -314,7 +313,7 @@ impl<F: Files> ParquetTable<F> {
                 .iter()
                 .flatten()
                 .chain(nodes)
-                .map(name)
+                .map(|name| name_bytes(name.len()))
                 .sum::<u64>()
             + slots.sum::<u64>()
             + self.files.holds()

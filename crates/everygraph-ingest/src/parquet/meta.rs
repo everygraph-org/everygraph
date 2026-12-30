@@ -373,12 +373,11 @@ fn columns(
             return input.skip(t).map_err(ParquetError::from);
         }
         // What they take is counted before any is kept, beside the bytes of the footer.
-        let (mut count, mut of_names) = (0, 0);
-        let mut more = |name: usize| of_names += widen(name + size_of::<String>());
-        folders.iter().for_each(|(name, _)| more(name.len()));
+        let mut count = 0;
+        let mut of_names: u64 = folders.iter().map(|(name, _)| name_bytes(name.len())).sum();
         at_the_top(&mut input.clone(), t, takes.memory, |name, _| {
             count += 1;
-            more(kept(name).map(str::len).sum());
+            of_names += name_bytes(kept(name).map(str::len).sum());
         })?;
         let of_leaves = widen(count) * widen(size_of::<Option<Leaf>>());
         takes.names = of_names;
@@ -464,6 +463,18 @@ fn kept(bytes: &[u8]) -> impl Iterator<Item = &str> {
         };
         [c.valid(), replaced]
     })
+}
+
+/// What the name of a column takes, of `len` bytes: from a page on, a block is whole pages
+/// (`everygraph_io::Heap`).
+pub(super) fn name_bytes(len: usize) -> u64 {
+    const PAGE: usize = 4 << 10;
+    let held = if len < PAGE {
+        len
+    } else {
+        len.next_multiple_of(PAGE)
+    };
+    widen(held + size_of::<String>())
 }
 
 /// The name of a column, which holds no more than its bytes.

@@ -615,11 +615,12 @@ fn a_parquet_table_is_ingested_within_the_budget_that_it_names() {
         );
     }
     let name = "c".repeat(5_000);
-    let columns: String = (0..2_000)
-        .map(|i| format!("required int32 {name}{i}; "))
-        .collect();
-    let schema = format!("message m {{ {columns} }}");
-    parquet_file(&names.join("0.parquet"), &schema, [(0..2_000).collect()]);
+    let columns = (0..2_000).map(|i| format!("required int32 {name}{i}; "));
+    parquet_file(
+        &names.join("0.parquet"),
+        &format!("message m {{ {} }}", columns.collect::<String>()),
+        [(0..2_000).collect()],
+    );
     for dir in [groups, names] {
         let mut budget = 1;
         while let Err(named) = ingest_folder(&dir, budget) {

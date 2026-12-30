@@ -642,9 +642,10 @@ fn sizes_the_bytes_do_not_justify_are_refused() {
 }
 
 /// A page header of any size is read, and is not held: a budget far below the statistics in it
-/// opens the file. The source of truth is the values that were written. One that has no end stops at
-/// that of its column chunk, and the file is refused: fields one after the other, or a length of
-/// more bytes than are left.
+/// opens the file. The source of truth is the values that were written. One that has no end stops
+/// at that of its column chunk, and the file is refused: fields that no reader knows one after the
+/// other, or a length of more bytes than are left. It kills a header that is held whole, and one
+/// that may go on past its chunk.
 #[test]
 fn a_long_page_header_is_not_held() {
     let file = Crafted {
@@ -658,15 +659,20 @@ fn a_long_page_header_is_not_held() {
     };
     let table = open(file.bytes()).unwrap();
     assert_eq!(read_all(&table).unwrap(), 100);
-    // Field 1, a true, again and again; and text of 2^63 bytes.
-    let text = [&[0x18][..], &[0xff; 8], &[0x7f, 0]].concat();
-    for no_end in [&[1, 2][..], &text] {
+    // Field 16, a true, again and again; and text of 2^63 - 1 bytes.
+    let text = [&[8, 32][..], &[0xff; 8], &[0x7f]].concat();
+    for no_end in [&[1, 32][..], &text] {
         let mut bytes = file.bytes();
         let columns = 4..bytes.len() - 1_000;
         for bytes in bytes[columns].chunks_mut(no_end.len()) {
             bytes.copy_from_slice(&no_end[..bytes.len()]);
         }
-        assert!(is_invalid(open(bytes)), "{no_end:?}");
+        let error = open(bytes).unwrap_err();
+        assert!(matches!(error, ParquetError::InvalidInput(_)), "{error:?}");
+        assert!(
+            error.to_string().contains("past its column chunk"),
+            "{error}"
+        );
     }
 }
 
@@ -852,7 +858,8 @@ fn long_fixed_length_values_are_reserved_as_they_are_held() {
 /// named; on one thread, a twentieth less refuses it. It kills an opening that is refused for one
 /// of its lists after the other, for one of its files after the other, or before it has read how
 /// large its row groups are, and a count without the schema, the names, the chunks, the walk over
-/// their pages or the blocks, or with what is not kept: the columns inside others, the headers.
+/// their pages or the blocks, or with what is not kept: the columns inside others, the headers, and the
+/// pages of a size that no codec makes of the bytes of the file.
 #[test]
 fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
     let table = |rows: i64, more: bool| {
