@@ -3,7 +3,7 @@
 Read this first. It says where the project is now; it is not a journal: what was merged
 is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
-## Where we are (2026-12-29)
+## Where we are (2026-12-30)
 
 - **Repository** `everygraph-org/everygraph` (public). `dev` is the fast default branch;
   `main` is the verified branch (`CLAUDE.md` § 2).
@@ -45,13 +45,13 @@ The lines of `design/DECISIONS.md`, `docs/api-sketch.md`, ADR 0038 and ADR 0046 
     all but the checks of an ingest (design: `scratch/lane298/disk-design2.txt`; the page for a person:
     `design/preview/disk.md` there). Then the open boxes of #298.
   - *Text and identifiers* (`everygraph-ingest`): #984 in three pull requests. #1190, how tables are
-    read, takes 2 must-fixes of its third check, both from the principle that it was given. The principle
-    now: a column with a name is never passed over by a sign; with fewer than two named columns, the
-    first pair is read only when exactly two columns are left, else the table is refused with the pairs.
-    Fable writes it, because the checks found twice usual tables that give a wrong graph in silence; a test
-    adds nameless columns to a table, and the graph never changes in silence. #1191 is approved (364cf55a6:
-    the types of node, the sets of the dictionary, format 0.3); it takes the final #1190, with the types in
-    the rule, and enters after it. The third: a column that gives the type of each row, the headers of
+    read, closes the rule of a column without a name as a list, after four checks that each found a usual
+    table with a wrong graph and nothing said. Such a column is passed over only when it is the first and
+    counts from 0 or 1, when it is the quoted first column of R, or when it has no value; two names of a
+    direction decide before that; with exactly two columns left, those are the ends; every other table is
+    refused with the pairs. The rule is not opened again: one check of the difference, then the merge. Fable
+    writes it, because Opus missed the same finding twice. #1191 is approved at 364cf55a6 (the types of
+    node, the sets of the dictionary, format 0.3); it takes the final #1190 and enters after it. The third: a column that gives the type of each row, the headers of
     `neo4j-admin`, `--top N --node-type T` (approved from `design/preview/node-types.md`), and then lines
     such as `0 -> 1`, with the boxes of the verdicts. The files of `data/` are built again once, after #839.
   - *Results and options* is done (#1024, #1178).
@@ -88,8 +88,12 @@ The lines of `design/DECISIONS.md`, `docs/api-sketch.md`, ADR 0038 and ADR 0046 
   `results.txt`): `sizes` and three `time` jobs. On 28 December `matrix validation` (875
   cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the
   map are done: 433 missed of 5,806, in a comment of #1047.
-- **Red:** nothing on `dev`. The next nightly comparison must pass with the accepted cost (#1196). `main` is
-  at #1193. GitHub gives the macOS job no machine now and then.
+- **Red:** #1205, the gate of `dev` at 1c9df2f4a: a property test of the planner of builds met a random
+  input where the budget named for all the threads is 0.11 % above the need, and the test permits 0.1 %. The
+  code is that of the last green run. It is a bug box of #298, for the lane of #1022 (row groups), as its
+  first item when #1190 is in. `main` is at #1194.
+- **The lanes stood still from 16:00 on the 29th to 09:40 on the 30th** (a usage limit), and the `time` jobs
+  of the queue did not run in that night: an orphan trial that did nothing counted as work (a box of #866).
 
 ## What a session must know
 
