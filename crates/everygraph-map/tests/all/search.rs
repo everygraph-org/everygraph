@@ -177,6 +177,30 @@ fn a_cut_identifier_is_never_said_to_be_the_one() {
     }
 }
 
+/// The borders of the pages where a bound is hardest: each text is all of the next one but its last
+/// letter, and thousands of nodes have one beginning, over several pages.
+#[test]
+fn a_page_ends_right_between_texts_that_are_equal_or_begin_alike() {
+    let runs = "abcdefgh".chars();
+    let runs = runs.flat_map(|c| (1..=1000).map(move |n| c.to_string().repeat(n)));
+    let long = "x".repeat(1100);
+    let names: Vec<_> = runs
+        .chain((0..9000).map(|n| format!("{long}{n}")))
+        .collect();
+    let m = Mapped::new(Graph::new(17_000, false, &[]), None, &builder::small());
+    let file = made(&m, &names, |request| built(&request, 2, u64::MAX));
+    let reader = open(file).unwrap();
+    assert!(reader.section("search.0").unwrap().chunks() > 5);
+    reader.verify(&bounded()).unwrap();
+    let mut search = reader.search().unwrap();
+    let all = in_order(&names);
+    assert_eq!(plain(search.names(0..u64::MAX).unwrap()), all);
+    assert_eq!(search.exact(&long).unwrap(), [8000..17_000, 0..0]);
+    for (place, (name, _)) in (0..8000).zip(&all) {
+        assert_eq!(search.exact(name).unwrap(), [place..place + 1, 0..0]);
+    }
+}
+
 /// On a graph with a user 1 and a film 1, `film:1` finds the one, `1` both with their types, and a
 /// search by first letters counts both.
 #[test]
