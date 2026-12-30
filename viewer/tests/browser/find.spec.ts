@@ -205,6 +205,37 @@ test("every number of a hit is in the file, and the total is that of all names",
   expect(checked).toBeGreaterThan(20);
 });
 
+test("a node is found by its first letters with the exact total, each with its way and its group in numbers of the file, and by the keyboard alone one goes there and has it selected", async ({ viewer, server }) => {
+  const { arrays, search } = await dumpOf("grid") as unknown as { arrays: Record<string, (bigint | string)[]>; search: [name: string, node: bigint][] };
+  const [first, nodes, parents, place, bits] = ["regions.first", "regions.nodes", "regions.parent", "order.inverse", "positions"].map((name) => arrays[name]!.map(Number)) as [number[], number[], number[], number[], number[]];
+  await drawn(viewer, server, "grid", open);
+  await map(viewer).focus();
+  await viewer.keyboard.press("/");
+  await viewer.keyboard.type("crossing 1");
+  const begin = search.flatMap(([name, node]) => (name.startsWith("crossing 1") ? [[name, Number(node)] as const] : []));
+  expect(begin).toHaveLength(55);
+  await expect(status(viewer)).toHaveText(FIND.shown(8, begin.length));
+  await expect.poll(async () => (await hits(viewer)).flat().join().includes("…")).toBe(false);
+  expect(await hits(viewer)).toEqual(begin.slice(0, 8).map(([name, node]) => {
+    // The innermost of its groups is the last that has it.
+    const home = nodes.findLastIndex((count, id) => first[id]! <= place[node]! && place[node]! < first[id]! + count);
+    const way = [parents[home]!, home].map((id) => `Group of ${NODES(nodes[id]!)}`);
+    return [name, NODES(nodes[home]!), `node · in ${way.join(" › ")}`];
+  }));
+
+  for (const _ of [1, 2]) await viewer.keyboard.press("ArrowDown");
+  await viewer.keyboard.press("Enter");
+  await expect(map(viewer)).toBeFocused();
+  await atRest(viewer);
+  const [name, node] = begin[2]!;
+  expect([name, await selection(viewer)]).toEqual(["crossing 100", { kind: "node", id: node }]);
+  const [x, y] = new Float32Array(Uint32Array.from(bits.slice(2 * place[node]!)).buffer) as unknown as [number, number];
+  expect(await isInView(viewer, { x, y, r: 0.008 })).toBe(true);
+  await viewer.keyboard.press("/");
+  await viewer.keyboard.type("crossing 1440");
+  await expect(status(viewer)).toHaveText(FIND.nothing("crossing 1440", ["nodes"]));
+});
+
 test("a node is found by its identifier in the file, with its type, and one goes there", async ({ viewer, server }) => {
   await drawn(viewer, server, "typed", open);
   await expect(field(viewer)).toHaveAccessibleName("Find a group or a node");

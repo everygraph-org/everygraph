@@ -233,6 +233,11 @@ pub fn lone() -> Map {
     map_of(&Tree::of(&regions, &nodes), &pairs, Shape::default())
 }
 
+/// The names of the nodes of [`grid`].
+fn crossings() -> Vec<String> {
+    (0..144).map(|v| format!("crossing {v}")).collect()
+}
+
 /// A road network of 12 by 12 crossings: four communities, each cut into four. No node
 /// stands out, so each region has its count alone.
 pub fn grid() -> Map {
@@ -267,7 +272,7 @@ pub fn grid() -> Map {
             pairs.push((v, v + 12));
         }
     }
-    let names: Vec<String> = (0..144).map(|v| format!("crossing {v}")).collect();
+    let names = crossings();
     let nodes: Vec<(usize, Disc, &str)> = nodes
         .iter()
         .zip(&names)
@@ -598,7 +603,12 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("tops", tops().write(64)),
         ("uneven", uneven().write(64)),
         ("crowd", crowd(65_536).write(1 << 14)),
-        ("grid", grid().write(256)),
+        (
+            "grid",
+            Raw::of(&grid(), 256)
+                .searched(&crossings(), 8, |_, _, _| ())
+                .build(),
+        ),
         ("one-node", alone(&[node(0.5, 0.3)], &[]).write(64)),
         (
             "two-nodes",
