@@ -217,8 +217,8 @@ def _program(job: Job) -> str:
 
 
 TOOLS = {
-    "everygraph": Tool(_everygraph(False), "Leiden, deterministic", _program, 1),
-    "everygraph-fast": Tool(_everygraph(True), "Leiden, --fast", _program, 1),
+    "everygraph": Tool(_everygraph(False), "Leiden, deterministic", _program, 3),
+    "everygraph-fast": Tool(_everygraph(True), "Leiden, --fast", _program, 3),
     "networkit-leiden": Tool(_networkit(lambda c, h, job: c.ParallelLeiden(h, iterations=job.iterations, gamma=job.resolution)),
                              "community.ParallelLeiden", _package("networkit"), 3),
     "networkit-plm": Tool(_networkit(lambda c, h, job: c.PLM(h, gamma=job.resolution)), "community.PLM (Louvain)", _package("networkit"), None),

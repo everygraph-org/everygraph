@@ -281,13 +281,13 @@ impl<'a, D: ByteSource> Keys<'a, D> {
     #[cfg(feature = "native")]
     pub(crate) fn from_parts(
         dictionary: Dictionary<'a, D>,
-        blocks: &[u8],
+        blocks: &impl ByteSource,
         counts: KeyCounts,
-        reader: crate::text::ReaderBytes,
+        scratch: Option<u64>,
         threads: NonZeroUsize,
         memory: &Memory,
     ) -> Result<Self, BuildError> {
-        let fingerprints = rows::Fingerprints::from_le_bytes(memory, blocks, reader)?;
+        let fingerprints = rows::Fingerprints::read(memory, blocks, scratch)?;
         Ok(Self {
             dictionary,
             fingerprints,
@@ -335,8 +335,8 @@ impl<'a, D: ByteSource> Keys<'a, D> {
 
     /// The digest of each block, 8 bytes each, little-endian.
     #[must_use]
-    pub fn blocks(&self) -> Vec<u8> {
-        self.fingerprints.to_le_bytes()
+    pub fn blocks(&self) -> &impl ByteSource {
+        &self.fingerprints
     }
 
     /// What the first read counted.
@@ -393,7 +393,8 @@ where
     }
     progress.admit()?;
     progress.begin(BuildPhase::Reading, Some(widen(blocks)));
-    let fingerprints = rows::Fingerprints::new(memory, blocks, table.holds())?;
+    table.hold_in(memory)?;
+    let fingerprints = rows::Fingerprints::new(memory, blocks, table.holds().scratch)?;
     // Made at the start of each read of the dictionary, which takes what the budget
     // has left, and given back at its end.
     let in_flight = InFlight::new(table, memory, options.threads.get(), blocks, 0);
@@ -539,9 +540,9 @@ where
         tuning,
         resources: Resources {
             threads: keys.threads,
-            // What is free, the digests with what the reader holds, and the dictionary's
-            // resident part.
+            // What is free, what the table holds, the digests, and the dictionary's resident part.
             ledger: memory.available()
+                + table.holds().header
                 + keys.fingerprints.reserved_bytes()
                 + dictionary.reserved_bytes(),
         },
@@ -773,7 +774,7 @@ where
     let row = rows::cache_bytes_per_row::<T>();
     let threads = cx.resources.threads.get();
     let (digests, dictionary) = (
-        input.fingerprints.reserved_bytes(),
+        input.fingerprints.reserved_bytes() + input.table.holds().header,
         input.dictionary.reserved_bytes(),
     );
     let before = BeforeCut {

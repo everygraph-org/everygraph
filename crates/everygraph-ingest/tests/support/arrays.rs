@@ -2,7 +2,7 @@
 
 //! Columns held in memory as the input of a build: what a caller with arrays gives.
 
-use everygraph_core::{Memory, widen};
+use everygraph_core::{InsufficientBudget, Memory, widen};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::ids::Keys;
 use everygraph_ingest::table::{
@@ -115,6 +115,10 @@ impl EdgeTable for Arrays {
 
     fn holds(&self) -> ReaderBytes {
         ReaderBytes::default()
+    }
+
+    fn hold_in(&self, _: &Memory) -> Result<(), InsufficientBudget> {
+        Ok(())
     }
 
     fn opening(&self) -> (&'static str, u64) {

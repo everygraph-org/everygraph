@@ -3,7 +3,7 @@
 //! The counter-based generator: purposes are distinct, every part of the key changes a
 //! draw, and the conversions stay in range. The hash mix is `SplitMix64`'s finalizer.
 
-use everygraph_core::rng::{Purpose, below, draw, mix64, unit_f64};
+use everygraph_core::rng::{Purpose, below, draw, mix64};
 use everygraph_oracle::rng::SplitMix64;
 use proptest::prelude::*;
 
@@ -48,8 +48,6 @@ fn every_part_of_the_key_changes_the_draw() {
 
 #[test]
 fn conversions_stay_in_range() {
-    assert_eq!(unit_f64(0), 0.0);
-    assert_eq!(unit_f64(u64::MAX), 1.0 - f64::EPSILON / 2.0);
     assert_eq!(below(u64::MAX, 10), 9);
     assert_eq!(below(0, 10), 0);
     assert_eq!(below(1 << 63, 10), 5);

@@ -53,7 +53,7 @@ use xxhash_rust::xxh3::Xxh3;
 use super::{JobScratch, WriteError, io_error};
 use crate::build::{BuildError, BuildPhase, KeyCounts, Keys, Progress, Report};
 use crate::ids::Dictionary;
-use crate::text::{PlainCopy, ReaderBytes, SCRATCH_IN_MEMORY, TextReader};
+use crate::text::{PlainCopy, SCRATCH_IN_MEMORY, TextReader};
 
 /// The version of the algorithm of each phase whose output a job keeps (R-4, R-7).
 /// Raise one when a change makes that phase write other bytes, or read its kept files
@@ -755,8 +755,7 @@ impl<F: Store> Job<F> {
             .dictionary()
             .sections()
             .map(|(name, s)| (name, s as &dyn ByteSource));
-        let blocks_source = everygraph_core::MemorySource::new(&blocks[..]);
-        for (name, source) in sources.chain([(BLOCKS.into(), &blocks_source as &dyn ByteSource)]) {
+        for (name, source) in sources.chain([(BLOCKS.into(), blocks as &dyn ByteSource)]) {
             let path = self.dir.join(&*name);
             let mut file = self.store.create(&path).map_err(io_error(&path))?;
             let failed = |e| io_error(&path)(io::Error::other(e));
@@ -821,7 +820,6 @@ impl<F: Store> Job<F> {
     /// read as it was written.
     pub fn keys<'m>(
         &self,
-        header: u64,
         threads: NonZeroUsize,
         memory: &'m Memory,
     ) -> Result<Keys<'m, F::Source>, WriteError> {
@@ -848,7 +846,6 @@ impl<F: Store> Job<F> {
         let blocks = kept(BLOCKS)
             .then(|| self.store.open(&blocks_path).ok())
             .flatten()
-            .and_then(|s| read_all(&s))
             .ok_or_else(|| io_error(&blocks_path)(io::ErrorKind::NotFound.into()))?;
         let count = |key: &str| detail.get(key).and_then(Value::as_u64).unwrap_or(0);
         let counts = KeyCounts {
@@ -858,11 +855,8 @@ impl<F: Store> Job<F> {
             loops: count("loops"),
             remarks: manifest::remarks_of(&detail),
         };
-        let reader = ReaderBytes {
-            header,
-            scratch: self.held_in_memory(),
-        };
-        Keys::from_parts(dictionary, &blocks, counts, reader, threads, memory)
+        let scratch = self.held_in_memory();
+        Keys::from_parts(dictionary, &blocks, counts, scratch, threads, memory)
             .map_err(WriteError::Build)
     }
 

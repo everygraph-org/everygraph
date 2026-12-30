@@ -274,7 +274,7 @@ impl Key<'_> {
 pub struct Search<'r, S> {
     map: &'r MapReader<S>,
     levels: Vec<&'r Section>,
-    /// The last pages, each with its level and its number; the last one read first.
+    /// The last pages, each with its level and its place there; the last one read first.
     kept: Vec<(usize, u64, Vec<u8>)>,
 }
 
@@ -375,7 +375,7 @@ impl<S: ByteSource> Search<'_, S> {
                 Ok(())
             })?;
             next = told.end();
-            self.keep(0, told.number, page);
+            self.keep(0, told.place.start, page);
         }
         Ok(found)
     }
@@ -393,7 +393,7 @@ impl<S: ByteSource> Search<'_, S> {
             Ok(())
         })?;
         let (first, end) = (told.before + below, told.end());
-        self.keep(0, told.number, page);
+        self.keep(0, told.place.start, page);
         if equal > 0 && more && first + equal == end {
             let after = [text.as_bytes(), &[0]].concat();
             return Ok(first..self.first(&after)?);
@@ -412,7 +412,7 @@ impl<S: ByteSource> Search<'_, S> {
             below += u64::from(own.as_bytes() < text);
             Ok(())
         })?;
-        self.keep(0, told.number, page);
+        self.keep(0, told.place.start, page);
         Ok(told.before + below)
     }
 
@@ -443,7 +443,7 @@ impl<S: ByteSource> Search<'_, S> {
                 }
                 Ok(())
             })?;
-            self.keep(k, told.number, page);
+            self.keep(k, told.place.start, page);
             match found {
                 Some(page) => told = page,
                 None => return Ok(None),
@@ -455,16 +455,16 @@ impl<S: ByteSource> Search<'_, S> {
     /// The page of level `k` that `told` is about: one that it kept, or read.
     fn page(&mut self, k: usize, told: &Told) -> Result<Vec<u8>, EgmapError> {
         let kept = self.kept.iter();
-        let mut kept = kept.map(|(level, number, _)| (*level, *number));
-        if let Some(i) = kept.position(|of| of == (k, told.number)) {
+        let mut kept = kept.map(|(level, place, _)| (*level, *place));
+        if let Some(i) = kept.position(|of| of == (k, told.place.start)) {
             return Ok(self.kept.remove(i).2);
         }
         (self.map).chunk_at(self.levels[k], told.number, told.place.clone())
     }
 
-    fn keep(&mut self, k: usize, number: u64, page: Vec<u8>) {
+    fn keep(&mut self, k: usize, place: u64, page: Vec<u8>) {
         self.kept.truncate(KEPT - 1);
-        self.kept.insert(0, (k, number, page));
+        self.kept.insert(0, (k, place, page));
     }
 }
 

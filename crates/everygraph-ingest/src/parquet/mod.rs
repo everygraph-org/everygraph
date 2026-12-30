@@ -72,7 +72,9 @@ mod select;
 mod thrift;
 mod values;
 
-use everygraph_core::{ByteSource, Memory, Reservation, widen};
+use std::sync::{Mutex, PoisonError};
+
+use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, Reservation, widen};
 
 use crate::build::{BuildError, Progress, Sample};
 use crate::table::{self, BlockSizes, Counts, EdgeTable, Edges, Passed, Say, Tallies};
@@ -106,6 +108,9 @@ pub(crate) const TUNING: Tuning = Tuning {
     step: 1 << 15,
     block: 4 << 20,
 };
+
+/// What a table reserves for what it keeps.
+const TABLE: &str = "Parquet table";
 
 /// A block has this many times the work that its neighbour does again: a page of each column, and
 /// its dictionary. So a quarter of a read at most is done twice, however large the pages are, and
@@ -243,12 +248,16 @@ pub fn is_parquet<S: ByteSource>(path: &std::path::Path, source: &S) -> bool {
 }
 
 /// A file of a table.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct File {
     /// Its length when it was opened first.
     len: u64,
-    /// The rows of the files before it.
+    /// The rows and the blocks of the files before it.
     first_row: u64,
+    first_block: usize,
+    blocks: Vec<Block>,
+    /// Where each block starts in each column that it reads, block after block.
+    starts: Vec<Start>,
     /// The weight and the time that the names of its folders give.
     weight: f64,
     time: i64,
@@ -257,8 +266,7 @@ struct File {
 /// Consecutive rows of a row group.
 #[derive(Clone, Copy, Debug)]
 struct Block {
-    file: usize,
-    /// The rows of the table before it.
+    /// The rows of its file before it.
     first_row: u64,
     rows: u64,
 }
@@ -308,19 +316,18 @@ pub struct ParquetTable<F> {
     kept: Vec<File>,
     edges: Part,
     nodes: Option<Part>,
-    /// Those of the table of nodes first, `node_blocks` of them.
-    blocks: Vec<Block>,
+    /// The blocks of all the files: those of the table of nodes first, `node_blocks` of them.
+    blocks: usize,
     node_blocks: usize,
-    /// Where each block starts in each column that it reads, block after block.
-    starts: Vec<Start>,
     /// The most batches of a block.
     batches: u64,
     /// The most rows of a block.
     most_rows: u64,
     /// What the row group that names the most identifiers does.
     named: [Named; 2],
-    /// The ledger's count of what is kept, until [`release`](Self::release).
-    held: Reservation,
+    /// The ledger's count of what is kept, in the budget that the table was opened in, where each
+    /// file has its own, or in that of its build.
+    held: Mutex<Vec<Reservation>>,
     /// The most that opening it takes beside what is kept.
     opening: u64,
     on_invalid: OnInvalid,
@@ -362,8 +369,8 @@ impl<F: Files> ParquetTable<F> {
         memory: &Memory,
         progress: &dyn Progress,
     ) -> Result<Sample, BuildError> {
-        let first = self.blocks.get(self.node_blocks);
-        if first.is_some_and(|first| Sample::bytes_within(self, first.rows, memory) > most) {
+        let first = (self.node_blocks < self.blocks).then(|| self.block(self.node_blocks));
+        if first.is_some_and(|(_, first)| Sample::bytes_within(self, first.rows, memory) > most) {
             let named = [0, 1].map(|end| {
                 let Named { values, bytes, .. } = self.named[end];
                 // Of integers the plan counts 8 bytes, whatever their column takes.
@@ -390,30 +397,31 @@ impl<F: Files> ParquetTable<F> {
         columns.map(|at| self.layout.column_name(at))
     }
 
-    /// Gives back to the budget that the table was opened in what is held there: the build
-    /// reserves it in its own ([`EdgeTable::holds`]).
+    /// Gives back to its budget what the table [holds](EdgeTable::holds), which stays counted in
+    /// one without a limit until its build [holds it](EdgeTable::hold_in).
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "a budget without a limit refuses nothing"
+    )]
     pub fn release(&mut self) {
-        self.held.shrink(self.held.bytes());
+        self.hold_in(&Memory::unlimited())
+            .expect("a budget without a limit");
     }
 
-    /// The part that block `block` is of, and its place among those of the part.
-    fn part(&self, block: usize) -> (&Part, usize) {
+    /// The part that block `block` is of.
+    fn part(&self, block: usize) -> &Part {
         match &self.nodes {
-            Some(nodes) if block < self.node_blocks => (nodes, block),
-            _ => (&self.edges, block - self.node_blocks),
+            Some(nodes) if block < self.node_blocks => nodes,
+            _ => &self.edges,
         }
     }
 
-    /// Where block `block` starts in each column.
-    fn starts(&self, block: usize) -> &[Start] {
-        let (part, at) = self.part(block);
-        let slots = part.slots.len();
-        let before = if block < self.node_blocks {
-            0
-        } else {
-            self.node_blocks * self.nodes.as_ref().map_or(0, |nodes| nodes.slots.len())
-        };
-        &self.starts[before + at * slots..][..slots]
+    /// Block `block`, and its file.
+    fn block(&self, block: usize) -> (usize, Block) {
+        // The files after it that have no block start where it ends.
+        let file = (self.kept).partition_point(|file| file.first_block <= block) - 1;
+        let of = &self.kept[file];
+        (file, of.blocks[block - of.first_block])
     }
 
     /// The counts of the table from the tallies of all its blocks, in their order.
@@ -466,12 +474,8 @@ impl<F: Files> ParquetTable<F> {
         mut each: impl FnMut(Edges<'_>) -> Result<(), E>,
     ) -> Result<Tally, E> {
         let of_nodes = block < self.node_blocks;
-        let (part, _) = self.part(block);
-        let Block {
-            file,
-            first_row,
-            rows,
-        } = self.blocks[block];
+        let part = self.part(block);
+        let (file, Block { first_row, rows }) = self.block(block);
         let kept = &self.kept[file];
         let failed = |e: ParquetError| {
             let of_file = |e: ParquetError| e.in_file(&self.files, file);
@@ -489,7 +493,9 @@ impl<F: Files> ParquetTable<F> {
         if source.len() != kept.len {
             return Err(failed(ParquetError::Changed));
         }
-        for (column, &start) in buffers.columns.iter_mut().zip(self.starts(block)) {
+        let slots = part.slots.len();
+        let starts = &kept.starts[(block - kept.first_block) * slots..][..slots];
+        for (column, &start) in buffers.columns.iter_mut().zip(starts) {
             column.go_to(&source, start).map_err(failed)?;
         }
         let mut tally = Tally::default();
@@ -508,7 +514,7 @@ impl<F: Files> ParquetTable<F> {
                 }
                 n = n.min(column.ready());
             }
-            let first = first_row + rows - left - kept.first_row;
+            let first = first_row + rows - left;
             let kept_rows = self.rows(part, buffers, (n, file, first), say, &mut tally);
             tally.rows += widen(kept_rows);
             let read = |slot: usize| {
@@ -756,7 +762,7 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
     }
 
     fn blocks(&self) -> Result<usize, BuildError> {
-        Ok(self.blocks.len())
+        Ok(self.blocks)
     }
 
     fn node_blocks(&self) -> usize {
@@ -764,7 +770,8 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
     }
 
     fn first_row(&self, block: usize) -> u64 {
-        self.blocks[block].first_row
+        let (file, block) = self.block(block);
+        self.kept[file].first_row + block.first_row
     }
 
     fn block_sizes(&self) -> BlockSizes {
@@ -795,9 +802,17 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
         }
     }
 
+    fn hold_in(&self, memory: &Memory) -> Result<(), InsufficientBudget> {
+        let all = memory.reserve(TABLE, MemoryKind::Anonymous, self.kept_bytes())?;
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.clear();
+        held.push(all);
+        Ok(())
+    }
+
     /// The footer of a file and the walk over its pages, its files one after the other.
     fn opening(&self) -> (&'static str, u64) {
-        ("Parquet footer", self.opening)
+        (meta::FOOTER, self.opening)
     }
 
     fn ids_at_most(&self) -> u64 {

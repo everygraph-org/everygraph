@@ -18,10 +18,10 @@ Contents: 1 Names · 2 Numbering · 3 What a writer and a checker guarantee · 4
 
 ## 1. Names
 
-The result is `results/communities/<key>` (operation `communities`, version 2). Its key
+The result is `results/communities/<key>` (operation `communities`, version 3). Its key
 holds every option of the run that can change the partition: `method` (`leiden`),
-`objective`, `use_direction`, `iterations`, `resolution`, `seed`, `refinement`, `prolong` and
-`split`, with the reserved `graph`, `version` and `deterministic`. A run where each pair weighs 1
+`objective`, `use_direction`, `iterations`, `resolution` and `seed`,
+with the reserved `graph`, `version` and `deterministic`. A run where each pair weighs 1
 has no other parameter. Any other has `weight`: `edges` or `column NAME` (`eg-container.md` § 6,
 "Other parameters"). So two columns are two results, and so are a run that reads directions and
 one that does not (`use_direction`). The sections of the result, all referring to its record:
@@ -47,10 +47,6 @@ its `nodes`. The weight of the pairs between a community and the rest of the gra
 record, an integer in decimal. It is no parameter of the key: it follows from the weights, and a
 look-up would have to add them all up to name it. With `use_direction` each arc was rounded alone,
 and otherwise each pair, its two arcs together.
-
-A run with prolongation (`prolong`) stores one level, its partition. Its finer levels are the
-coarsening that the run went through before it moved nodes again, so they do not nest in the
-partition that it returns.
 
 **The quotient graph** of level `ℓ` is an undirected adjacency (`eg-adjacency.md`) over
 the communities of the level: an entry between `a ≠ b` in both lists when some pair joins
@@ -141,7 +137,7 @@ is not served.
 
 The **map tree** of a partition (ADR 0016) is a tree of regions: the root is
 the graph, and the regions without children, the leaves, partition its nodes. It is
-the result `results/map/<key>` (operation `map`, version 4). Its key holds the options
+the result `results/map/<key>` (operation `map`, version 5). Its key holds the options
 of the Leiden run that found the partition (as in § 1, `weight` and the scale of the record
 included), and `fan_out` (the most children
 of a region), `leaf` (a region of more nodes is split where Leiden finds more than one

@@ -336,6 +336,8 @@ expect "on its tree, \`merge\` builds every test and leaves out those that ran" 
 expect "and says so" 1 "$(grep -c 'nextest leaves out what .* passed on this tree: c$' "$tmp/err-s5")"
 expect "and leaves out no other step" "$(grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED)' "$tmp/err-s3")" \
   "$(grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED)' "$tmp/err-s5")"
+expect "a red test hides no other where that is asked for" "${rest/--no-tests/--no-fail-fast --no-tests}" \
+  "$(merged s6 EVERYGRAPH_GATE_EVERY_TEST=1)"
 expect "with other time limits: all run" "$all" "$(merged s6 NEXTEST_PROFILE=queue)"
 expect "at another tier the tests are others: all run" "${all//none/nightly}" "$(merged s6 EVERYGRAPH_TIER=nightly)"
 echo more >>"$repo/crates/c/new.rs"

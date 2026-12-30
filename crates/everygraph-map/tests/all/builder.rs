@@ -328,7 +328,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0x4A69_8165_A28C_D3CB, 0x9D36_DFC0_373B_E520];
+    let expected = [0xC4AF_86FF_921D_FEC6, 0x66C2_97D1_0987_4372];
     assert_eq!([false, true].map(of), expected);
     // And with layers and names, of which one has fractions.
     let (m, label) = (
@@ -352,7 +352,7 @@ fn a_map_holds_the_same_on_each_platform() {
         build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
         sink.into_inner()
     });
-    assert_eq!(digest(made), 0x3672_C6CF_CFCD_F5BA);
+    assert_eq!(digest(made), 0xDB19_F8FB_0293_1CD8);
 }
 
 /// What is stored for one graph is not taken for another, and an error gives its cause.
@@ -385,13 +385,10 @@ fn the_lists_of_another_graph_are_refused() {
 /// name is below the label of the group, and would go up into it as the map grows: in the first
 /// where the name comes after the label, in the second where it comes before.
 pub fn rising() -> [Mapped; 2] {
-    let of = |seed, n, rows, o: &MapOptions| {
-        Mapped::new(Graph::new(n, false, &random(n, rows, seed)), None, o)
-    };
-    [
-        of(262, 550, 1100, &MapOptions::default()),
-        of(3007, 350, 816, &small()),
-    ]
+    [262, 558].map(|seed| {
+        let graph = Graph::new(550, false, &random(550, 1100, seed));
+        Mapped::new(graph, None, &MapOptions::default())
+    })
 }
 
 /// The first 256 children of the root have a hue, and those after them have none (§ 3.2).
@@ -421,7 +418,7 @@ fn the_children_of_the_root_past_the_256th_are_grey() {
 #[test]
 fn a_random_map_is_what_the_specification_gives() {
     let (mut aggregates, mut covered, mut labels) = (0, 0, 0);
-    for seed in 0..tier().pick(8, 50, 1000) {
+    for seed in 0..tier().pick(9, 50, 1000) {
         let n = 10 + (seed * 37 % 400) as u32;
         let rows = random(n, n * (1 + (seed % 5) as u32), seed);
         let m = Mapped::new(Graph::new(n, seed % 2 == 1, &rows), None, &small());

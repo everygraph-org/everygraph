@@ -15,7 +15,7 @@ use everygraph_map::egmap::{EgmapError, MapReader, NodeName, NodeType, Search};
 use everygraph_oracle::rng::SplitMix64;
 
 use crate::mapped::{Graph, Mapped, least, random};
-use crate::support::fixtures::{fixtures, numbers, titles};
+use crate::support::fixtures::{self, fixtures, numbers, titles};
 use crate::support::search::{beginning, in_order};
 use crate::support::{Mem, open};
 use crate::{bounded, builder};
@@ -392,6 +392,52 @@ fn types_that_do_not_fit_are_refused_or_left_out() {
     let reader = open(file).unwrap();
     assert_eq!(reader.metadata().node_types, []);
     reader.verify(&bounded()).unwrap();
+}
+
+/// A look-up refuses each page that breaks a rule, and never gives another name or another node. It
+/// does not see what only the check of the whole file does: a node in the place of another, the name
+/// of a node in a tile, and the number of a page, which it finds by its place.
+#[test]
+fn a_look_up_refuses_a_wrong_page_and_shifts_no_name() {
+    let good = in_order(&titles());
+    let (mut refused, mut unseen) = (0, Vec::new());
+    for (name, _, file) in fixtures::refused() {
+        if !name.starts_with("whole-search-") {
+            continue;
+        }
+        let reader = open(file).unwrap();
+        let nodes = reader.info().nodes;
+        let mut search = reader.search().unwrap();
+        // All in one look-up, and each name in one of its own.
+        let whole = search.names(0..nodes).map(plain);
+        let each = good.iter().map(|(text, _)| {
+            let mut search = reader.search().unwrap();
+            let [found, _] = search.exact(text)?;
+            Ok::<_, EgmapError>((text, plain(search.names(found)?)))
+        });
+        let each: Vec<_> = each.collect();
+        match whole {
+            Err(EgmapError::Malformed(_)) => {
+                assert!(each.iter().any(Result::is_err), "{name}");
+                refused += 1;
+            }
+            Err(e) => panic!("{name}: {e}"),
+            Ok(_) => unseen.push(name.trim_start_matches("whole-search-").to_owned()),
+        }
+        if ["node-twice", "name-of-another"]
+            .iter()
+            .any(|own| name.ends_with(own))
+        {
+            continue;
+        }
+        for (text, found) in each.into_iter().flatten() {
+            let own: Found = good.iter().filter(|n| n.0 == *text).cloned().collect();
+            assert_eq!(found, own, "{name}: {text:?}");
+        }
+    }
+    unseen.sort_unstable();
+    assert_eq!(unseen, ["index-child", "name-of-another", "node-twice"]);
+    assert!(refused >= 28, "{refused}");
 }
 
 /// A read that fails is the error of the look-up, and the next look-up reads again.

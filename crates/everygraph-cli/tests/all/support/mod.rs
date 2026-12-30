@@ -45,7 +45,8 @@ pub fn run_to_its_end(dir: &Path, args: &[&str]) -> Output {
     child.wait_with_output().unwrap()
 }
 
-fn command(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
+/// The command that [`run`] runs, not started.
+pub fn command(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_everygraph"));
     command
         .current_dir(dir)

@@ -25,6 +25,11 @@ use std::hint::black_box;
 use everygraph_core::rng::Purpose;
 use everygraph_core::{ExactSum, math, rng};
 
+/// A float in `[0, 1)` from the top 53 bits of `bits`.
+pub fn unit_f64(bits: u64) -> f64 {
+    (bits >> 11) as f64 / (1_u64 << 53) as f64
+}
+
 /// Inputs per function and draws of the generator.
 const COUNT: u32 = 100_000;
 
@@ -48,7 +53,7 @@ pub const EXPECTED: [(&str, u64); 10] = [
 fn input(i: u32) -> f64 {
     let bits = rng::draw(0, Purpose::TEST, [i, 0, 0, 0]);
     match i % 4 {
-        0 => (rng::unit_f64(bits) - 0.5) * 1600.0,
+        0 => (unit_f64(bits) - 0.5) * 1600.0,
         1 => {
             let draw = rng::draw(0, Purpose::TEST, [i, 1, 0, 0]);
             let exponent = 1023 - 40 + rng::below(draw, 81);

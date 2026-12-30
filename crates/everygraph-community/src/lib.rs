@@ -22,8 +22,8 @@
 //! - [`operations`]: the `communities` operation, declared for the engine's registry
 //!   (ADR 0032).
 //!
-//! The `arms` feature, for tests and benchmarks only, adds `Options::arms`: the variants
-//! of Leiden that open issues compare against the default.
+//! The `arms` feature, for benchmarks only, adds `Options::arms`: a run that ends early, to
+//! measure what it read.
 //!
 //! In memory only: level 0 is read through the source, coarser levels are held in RAM
 //! (out of core: #60). The crate builds for wasm32 and has no `unsafe`; it is under
@@ -68,7 +68,7 @@ mod tests;
 mod weights;
 
 #[cfg(feature = "arms")]
-pub use leiden::{Arms, Refinement, STEPS, SplitAt};
+pub use leiden::{Arms, STEPS};
 pub use leiden::{Communities, LevelStats, Mode, Objective, Options, leiden, leiden_weighted};
 pub use quality::{CommunityTable, modularity, table, weighted_table};
 pub use weights::EdgeWeights;
