@@ -98,7 +98,7 @@ impl Known {
     }
 }
 
-/// The column of numbers `name` of the pairs of `lists`; a null row is 0, as it is stored.
+/// The column of numbers `name` of the pairs of `lists`; a null row is 0.
 fn of_pairs<'f, S: ByteSource>(
     file: &'f Container<S>,
     lists: &AdjacencyIndex,

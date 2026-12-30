@@ -261,6 +261,9 @@ mod tests {
             assert_eq!(found, Some(expected), "{case}: {some:?}");
         }
         assert_eq!(spread(0, &[0], &[0], None), Some(0.0));
+        // Of 2,971, two are 1 and the others 0: rounding it takes both words of 0 after the dividend.
+        let found = spread(2971, &[2], &[2], None);
+        assert_eq!(found.map(f64::to_bits), Some(0x3FFF_FA7C_4073_CEB7));
         // Of two of ±2^1023, 2^2047; of two of ±2^511, 2^1023.
         for (power, exact) in [(1023, None), (511, Some(two_to(1023)))] {
             let (mut sum, mut squares) = ([0; 2], [0; 2]);

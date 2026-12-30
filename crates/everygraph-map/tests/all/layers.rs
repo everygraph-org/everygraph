@@ -8,7 +8,7 @@ use std::sync::Arc;
 use everygraph_community::map::MapOptions;
 use everygraph_community::map::summary::{By, Kept};
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource, par};
-use everygraph_format::columns::{ColumnLayout, ColumnType, SectionNames, TimeUnit};
+use everygraph_format::columns::{BatchLayout, ColumnLayout, ColumnType, SectionNames, TimeUnit};
 use everygraph_format::container::{Container, Domain, ResultKey, Role, Writer};
 use everygraph_map::builder::{Asked, Layer, LayerFrom, LeftOut, Plan, Request, build};
 use everygraph_map::egmap::{KnownLayer, LayerType, MapReader, Metadata, Origin, RegionKind};
@@ -152,12 +152,25 @@ fn with_result(m: Mapped, key: &ResultKey, rows: Rows, ty: ColumnType) -> Mapped
     })
 }
 
+/// 4,000 nodes in communities of two: more regions, and floats of more exponents in them, than are
+/// made at once.
+fn pairs() -> (String, Mapped) {
+    let n = 4_000;
+    let partition = (0..n).map(|v| v / 2).collect();
+    let m = Mapped::new(
+        Graph::new(n, false, &random(n, n, 5)),
+        Some(partition),
+        &small(),
+    );
+    ("pairs".into(), m)
+}
+
 /// Every array of a layer is what a count from its column gives: each statistic of each region of
 /// the exact numbers, rounded once. The program that counts has nothing of this crate.
 #[test]
 fn a_layer_is_what_its_column_gives() {
     let mut all = Vec::new();
-    for (name, m) in graphs(false) {
+    for (name, m) in graphs(false).into_iter().chain([pairs()]) {
         let n = m.graph.n;
         let m = m.with(|w| columns(w, n));
         let key = result(&m, Domain::Nodes);
@@ -272,9 +285,10 @@ fn a_category_has_at_most_256_kinds() {
         text(&|v| format!("{}", v % 257)).of_nodes(w, "more", TEXT);
         text(&|v| "ß".repeat(512 - (v as usize % 2))).of_nodes(w, "long", TEXT);
         text(&|v| "ß".repeat(512) + ["", "x"][v as usize % 2]).of_nodes(w, "longer", TEXT);
-        // More codes than a legend has kinds, all of one text.
+        // More codes than a legend has kinds, of two texts.
         let codes = (0..n).map(|v| Some(v % 300)).collect();
-        Rows::Codes(codes, vec!["one".to_owned(); 300]).of_nodes(w, "one", TEXT);
+        let texts = (0..300).map(|code| ["one", "two"][usize::from(code % 3 == 2)].to_owned());
+        Rows::Codes(codes, texts.collect()).of_nodes(w, "codes", TEXT);
         let ids = (0..n).map(|v| Some(i64::from(v))).collect();
         Rows::I64(ids).of_nodes(w, "time", seconds);
         Rows::F64((0..n).map(|v| Some(1.0 / f64::from(v))).collect()).of_nodes(
@@ -284,7 +298,7 @@ fn a_category_has_at_most_256_kinds() {
         );
     });
     let names = [
-        "more", "twice", "longer", "flag", "most", "time", "long", "infinite", "one",
+        "more", "twice", "longer", "flag", "most", "time", "long", "infinite", "codes",
     ];
     let (file, left) = made(&m, &of_columns(&names), None);
     let left: Vec<_> = left.into_iter().map(|l| (l.what, l.why)).collect();
@@ -293,15 +307,14 @@ fn a_category_has_at_most_256_kinds() {
         (2, "one of its kinds has more than 1,024 bytes"),
         (5, "a map has colours for numbers, texts and booleans only"),
         (7, "it has an infinite value"),
-        (8, "it has more than 256 kinds"),
     ];
     assert_eq!(left, expected.map(|(at, why)| (Asked::Layer(at), why)));
     let map = open(file).unwrap();
     map.verify(&bounded()).unwrap();
     let titles = |name: &str| layer(map.metadata(), name).title.clone();
     assert_eq!(
-        ["l1", "l2", "l3", "l4"].map(titles),
-        ["twice", "flag", "most", "long"]
+        ["l1", "l2", "l3", "l4", "l5"].map(titles),
+        ["twice", "flag", "most", "long", "codes"]
     );
     let legend = |name: &str| match &layer(map.metadata(), name).values {
         LayerType::Category(kinds) => kinds.clone(),
@@ -310,6 +323,8 @@ fn a_category_has_at_most_256_kinds() {
     assert_eq!(legend("l1"), ["b", "a", "c"]);
     assert_eq!(legend("l2"), ["false", "true"]);
     assert_eq!((legend("l3").len(), &legend("l3")[0][..]), (256, "0"));
+    assert_eq!(legend("l5"), ["one", "two"]);
+    assert_eq!(u64s(&map, "layers.l5.hist")[..2], [400, 200]);
     assert_eq!(u64s(&map, "layers.l1.hist")[..3], [300, 150, 150]);
 }
 
@@ -415,37 +430,163 @@ fn a_layer_says_where_it_comes_from() {
 #[test]
 fn a_code_without_a_text_is_an_error() {
     let n = 40;
-    let mut m = Mapped::new(Graph::new(n, false, &random(n, n, 5)), None, &small()).with(|w| {
+    let m = Mapped::new(Graph::new(n, false, &random(n, n, 5)), None, &small()).with(|w| {
         let codes = vec![Some(0); n as usize];
         let mut texts = vec!["a".to_owned(); 1_023];
         texts[0] = String::from_utf8(1_026_u32.to_le_bytes().to_vec()).unwrap();
         Rows::Codes(codes, texts).of_nodes(w, "codes", TEXT);
     });
-    let names = SectionNames::new("nodes", "codes");
+    let m = rewritten(m, &SectionNames::new("nodes", "codes"), |bytes, batch| {
+        bytes[batch.values.start as usize..][..4].copy_from_slice(&1_023_u32.to_le_bytes());
+    });
+    let error = refused_by_the_plan(&m, &of_columns(&["codes"]));
+    assert_eq!(
+        error,
+        "the column codes is damaged: its dictionary has not a text for \
+         each code"
+    );
+}
+
+/// The file of `m` whose column `names` is as `change` leaves its bytes, given its first batch.
+fn rewritten(
+    mut m: Mapped,
+    names: &SectionNames,
+    change: impl FnOnce(&mut [u8], &BatchLayout),
+) -> Mapped {
     let [mut bytes, layout] = m.asked(&[1], |request| {
         [&names.column, &names.layout].map(|name| {
             let section = request.file.section(name).unwrap();
             section.in_memory().unwrap().unwrap().to_vec()
         })
     });
-    let at = ColumnLayout::parse(&layout).unwrap().batches()[0]
-        .values
-        .start as usize;
-    bytes[at..][..4].copy_from_slice(&1_023_u32.to_le_bytes());
+    change(
+        &mut bytes,
+        &ColumnLayout::parse(&layout).unwrap().batches()[0],
+    );
     let mut w = Writer::update(MemorySource::new(m.bytes)).unwrap();
-    let kind = w.remove(&names.column).unwrap().kind;
-    w.add_section(&names.column, kind, &bytes, None).unwrap();
+    let entry = w.remove(&names.column).unwrap();
+    // A column of a result is none without its record.
+    let record = entry.provenance.as_deref();
+    let record = record.filter(|_| names.column.starts_with("results/"));
+    w.add_section(&names.column, entry.kind, &bytes, record)
+        .unwrap();
     w.commit().unwrap();
     m.bytes = w.into_sink().into_inner();
-    let layers = of_columns(&["codes"]);
-    let error = made_by(&m, |request, memory| {
+    m
+}
+
+fn refused_by_the_plan(m: &Mapped, layers: &[Layer<'_>]) -> String {
+    made_by(m, |request, memory| {
+        let request = &Request { layers, ..*request };
+        Plan::new(request, memory, 1).unwrap_err().to_string()
+    })
+}
+
+/// What a plan or a build says of a graph of `n` nodes whose stored result `rows` is as `change`
+/// leaves its bytes, given its first batch: the map, or why there is none.
+fn of_result(
+    n: u32,
+    (rows, ty): (Rows, ColumnType),
+    change: impl FnOnce(&mut [u8], &BatchLayout),
+) -> Result<Vec<u8>, String> {
+    let m = Mapped::new(Graph::new(n, false, &random(n, n, 5)), None, &small());
+    let key = result(&m, Domain::Nodes);
+    let m = with_result(m, &key, rows, ty);
+    let names = m.asked(&[1], |request| {
+        let found = request.file.find_columns(&key).unwrap().unwrap();
+        SectionNames::new(found.name(), "of")
+    });
+    let from = LayerFrom::Result {
+        key: &key,
+        column: "of",
+    };
+    let layers = [Layer {
+        title: "it",
+        unit: None,
+        from,
+    }];
+    let made = made_by(&rewritten(m, &names, change), |request, memory| {
         let request = &Request {
             layers: &layers,
             ..*request
         };
-        Plan::new(request, memory, 1).unwrap_err().to_string()
+        let plan = Plan::new(request, memory, 1)?;
+        let mut sink = Mem::default();
+        let left = build(request, memory, &plan, &mut sink, None::<&mut Mem>)?;
+        assert_eq!(left, []);
+        Ok::<_, everygraph_map::builder::BuildError>(sink.into_inner())
     });
-    assert!(error.contains("whose dictionary is broken"), "{error}");
+    made.map_err(|e| e.to_string())
+}
+
+/// A column that says of another number of rows that they have no value than its bits do: which is
+/// right, nothing says.
+#[test]
+fn a_column_whose_nulls_are_not_its_bits_is_an_error() {
+    let n = 45;
+    // In a whole byte of the bits, and past them.
+    for row in [3, 41] {
+        let some = |v: u32| v != row;
+        let floats = (0..n).map(|v| some(v).then_some(1.5)).collect();
+        let whole = (0..n).map(|v| some(v).then_some(7)).collect();
+        let texts = (0..n).map(|v| some(v).then(|| "a".to_owned())).collect();
+        for column in [
+            (Rows::F64(floats), ColumnType::Float64),
+            (Rows::I64(whole), ColumnType::Int64),
+            (Rows::Text(texts), TEXT),
+        ] {
+            let error = of_result(n, column, |bytes, batch| {
+                assert_eq!(batch.null_count, 1);
+                bytes[(batch.validity.start + u64::from(row / 8)) as usize] |= 1 << (row % 8);
+            });
+            let error = error.unwrap_err();
+            let says = "the column of is damaged: it says that 1 of its rows have no value";
+            assert!(error.contains(says), "{error}");
+        }
+    }
+}
+
+/// What a damaged column holds in a row without a value is nothing; a value that no map has is an
+/// error that names the column.
+#[test]
+fn a_damaged_value_is_an_error_where_there_is_a_value() {
+    let n = 40;
+    let first = |bytes: [u8; 16], len: usize| {
+        move |all: &mut [u8], batch: &BatchLayout| {
+            all[batch.values.start as usize..][..len].copy_from_slice(&bytes[..len]);
+        }
+    };
+    let float = |x: f64| first(u128::from(x.to_bits()).to_le_bytes(), 8);
+    let floats = |of| {
+        let rows = (0..n).map(|v| if v == 0 { of } else { Some(2.0) });
+        (Rows::F64(rows.collect()), ColumnType::Float64)
+    };
+    let null = of_result(n, floats(None), float(f64::INFINITY)).unwrap();
+    assert!(null == of_result(n, floats(None), |_, _| ()).unwrap());
+    let whole = (Rows::I128(vec![Some(1); n as usize]), DECIMAL);
+    for (made, what) in [
+        (of_result(n, floats(Some(1.0)), float(-0.0)), "or −0.0"),
+        (
+            of_result(n, whole, first(i128::MAX.to_le_bytes(), 16)),
+            "a decimal of more digits than its type holds",
+        ),
+    ] {
+        let error = made.unwrap_err();
+        let named = error.contains("the column of is damaged");
+        assert!(named && error.contains(what), "{error}");
+    }
+}
+
+/// A column that was written again has no digest until a record gives one, and a map names a column
+/// by its digest: the plan says so.
+#[test]
+fn a_column_without_a_digest_is_refused_by_the_plan() {
+    let m = Mapped::new(Graph::new(40, false, &random(40, 40, 5)), None, &small());
+    let m = m.with(|w| columns(w, 40));
+    let m = rewritten(m, &SectionNames::new("nodes", "int32"), |_, _| ());
+    let error = refused_by_the_plan(&m, &of_columns(&["int32"]));
+    let says = "the column int32 has no digest since it was written again";
+    assert!(error.contains(says), "{error}");
 }
 
 /// What is not there, or has no row for each node, is no layer and no name.
@@ -549,7 +690,7 @@ fn what_is_not_there_is_an_error() {
 #[test]
 fn the_names_of_the_regions_come_from_a_column() {
     let mut seen = [0; 5];
-    for (graph, m) in graphs(false) {
+    for (graph, m) in graphs(false).into_iter().chain([pairs()]) {
         let n = m.graph.n;
         let long = "a name of very many words, ".repeat(60);
         let words = [

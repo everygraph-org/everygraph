@@ -38,6 +38,20 @@ fn key<S>(request: &Request<'_, S>, kept: &Kept<'_>) -> Result<ResultKey, BuildE
     Ok(summary::key(request.tree.graph(), request.tree, kept)?)
 }
 
+/// The column of `kept`, which is of text.
+fn column<'f, S: ByteSource>(
+    request: &Request<'f, S>,
+    kept: &Kept<'_>,
+) -> Result<Column<'f>, BuildError> {
+    let names = SectionNames::new(kept.scope, kept.column);
+    let rows = ("the nodes of the graph", request.lists.nodes().into());
+    let values = Column::open(request.file, &names, rows)?;
+    match values.ty() {
+        ColumnType::Dictionary(_) => Ok(values),
+        _ => Err(values.wrong("is not of text")),
+    }
+}
+
 /// The most bytes that the names of `regions` regions take, and what they are found with beside
 /// them; 0 without a column to name them by.
 pub(super) fn bytes<S: ByteSource>(
@@ -49,6 +63,7 @@ pub(super) fn bytes<S: ByteSource>(
     };
     let stored = request.file.find_result(&key(request, kept)?)?;
     stored.ok_or_else(missing)?;
+    column(request, kept)?;
     // The nodes with a value of each region; and of each value kept, a node and how many have it.
     let found = (1 + 2 * u64::from(kept.k)).saturating_mul(4 * regions);
     Ok((4 * regions, found))
@@ -66,15 +81,7 @@ impl<'f> Given<'f> {
         let Some(kept) = request.label else {
             return Ok(None);
         };
-        let names = SectionNames::new(kept.scope, kept.column);
-        let rows = ("the nodes of the graph", request.lists.nodes().into());
-        let values = Column::open(request.file, &names, rows)?;
-        if !matches!(values.ty(), ColumnType::Dictionary(_)) {
-            return Err(invalid(format!(
-                "the column {} is not of text",
-                kept.column
-            )));
-        }
+        let values = column(request, kept)?;
         let found = Summary::find(request.file, &key(request, kept)?, memory)?;
         let found = found.ok_or_else(missing)?;
         let [(_, valued), (_, category), (_, count)] = &found.parts[..] else {

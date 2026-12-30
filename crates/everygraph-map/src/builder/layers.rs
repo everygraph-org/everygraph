@@ -9,7 +9,6 @@
 //! another, are counted from it one after another, so that no bar waits.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
@@ -17,14 +16,14 @@ use everygraph_core::{ByteSink, ByteSource, Memory, NodeArray, index, par, widen
 use everygraph_format::columns::{ColumnType, SectionNames};
 use everygraph_format::container::{Domain, ResultKey};
 
-use super::column::{Column, Form};
+use super::column::{Column, Form, NO_DIGEST};
 use super::frame::Regions;
 use super::links::{BATCH, VALUES, chunk};
 use super::regions::{Walk, column};
 use super::{BuildError, Request, digits, go_on, invalid, write};
 use crate::array::{array, whole};
 use crate::egmap::tally::{Adding, Statistics, Tally, Value, value_of};
-use crate::egmap::{Element, KnownLayer, LayerType, MapWriter, Origin, Values};
+use crate::egmap::{EgmapError, Element, KnownLayer, LayerType, MapWriter, Origin, Values};
 use crate::egmap::{MAX_BINS, MAX_TEXT};
 
 /// The most bins of a layer of numbers: each has about the same number of nodes, so that a
@@ -86,8 +85,8 @@ pub(super) struct Known {
     exponents: (u32, u32),
     /// Whether a node has no value.
     missing: bool,
-    /// Of a category, the code of each kind in the column and its place in the legend, in the order
-    /// of the codes.
+    /// Of a category, a code of each kind in the column and its place in the legend, in the order
+    /// of the codes. A dictionary may have the text of a kind under other codes too.
     kinds: Vec<(u32, u8)>,
 }
 
@@ -154,13 +153,13 @@ impl Known {
             kinds: Vec::new(),
         };
         if matches!(ty, LayerType::Category(_)) {
-            let Some(codes) = codes(&values, index(request.lists.nodes().into())) else {
+            let Some(kinds) = Kinds::of(&values, index(request.lists.nodes().into()))? else {
                 return Ok(Err(KINDS));
             };
-            let Some(kinds) = legend(&values, &codes)? else {
+            if kinds.0.iter().any(|kind| kind.text.len() > MAX_TEXT) {
                 return Ok(Err(LONG));
-            };
-            known.kinds = kinds;
+            }
+            known.kinds = kinds.legend();
         } else if values.form() == Some(Form::Float) {
             let floats = values.floats();
             if floats.infinite {
@@ -186,16 +185,17 @@ impl Known {
                 let text = of.map_or(Ok(""), |kind| values.text(kind.0));
                 text.map(str::to_owned)
             };
-            *legend = (0..self.kind_count()).map(text).collect::<Result<_, _>>()?;
+            *legend = (0..self.kinds.len()).map(text).collect::<Result<_, _>>()?;
         }
         Ok(KnownLayer {
             title: layer.title.to_owned(),
             origin: match layer.from {
                 LayerFrom::Column(name) => {
                     let digest = request.file.column_digest(&names.column)?;
+                    let digest = digest.ok_or_else(|| values.wrong(NO_DIGEST))?;
                     Origin::Column {
                         name: name.to_owned(),
-                        digest: digest.map(|d| *d.as_bytes()),
+                        digest: Some(*digest.as_bytes()),
                     }
                 }
                 LayerFrom::Result { key, column } => Origin::Result {
@@ -215,9 +215,16 @@ impl Known {
         widen(size_of::<Self>() + size_of::<&Self>() + size_of_val(&self.kinds[..]))
     }
 
-    fn kind_count(&self) -> usize {
-        let last = self.kinds.iter().map(|kind| kind.1).max();
-        last.map_or(0, |last| usize::from(last) + 1)
+    /// The place in the legend of the code `code` of `values`, the column of this layer.
+    fn place(&self, values: &Column<'_>, code: u32) -> Option<u8> {
+        if let Ok(at) = self.kinds.binary_search_by_key(&code, |kind| kind.0) {
+            return Some(self.kinds[at].1);
+        }
+        let text = values.text(code).ok()?;
+        let mut kinds = self.kinds.iter();
+        kinds
+            .find(|kind| values.text(kind.0).is_ok_and(|own| own == text))
+            .map(|kind| kind.1)
     }
 
     /// The bytes that its arrays take while they are made, for `nodes` nodes and `regions`
@@ -237,58 +244,82 @@ impl Known {
     }
 }
 
-/// Codes of a column of text or booleans in increasing order, each with its rows.
-type Codes = Vec<(u32, u64)>;
-
-/// Adds `rows` rows of the code `code`. False once there are more codes than a legend has kinds.
-fn add(codes: &mut Codes, code: u32, rows: u64) -> bool {
-    match codes.binary_search_by_key(&code, |c| c.0) {
-        Ok(at) => codes[at].1 += rows,
-        Err(at) => codes.insert(at, (code, rows)),
-    }
-    codes.len() <= MAX_BINS
+/// A text of a column of text or booleans, under a code that it has there, and its rows.
+struct Kind<'f> {
+    code: u32,
+    text: &'f str,
+    rows: u64,
 }
 
-/// Those of the `rows` rows of `values`; `None` where there are more than a legend has kinds.
-fn codes(values: &Column<'_>, rows: usize) -> Option<Codes> {
-    let grain = NonZeroUsize::new(ROWS.max(rows.div_ceil(TASKS)));
-    let parts = par::map_ranges(rows, grain.unwrap_or(NODES), |range| {
-        let mut some = Codes::new();
-        let mut of = range.filter_map(|row| values.kind(widen(row)));
-        of.all(|code| add(&mut some, code, 1)).then_some(some)
-    });
-    let mut all = Codes::new();
-    for part in parts {
-        let fits = (part?.into_iter()).all(|(code, rows)| add(&mut all, code, rows));
-        fits.then_some(())?;
-    }
-    Some(all)
-}
+/// Some kinds of a column, in the order of their codes: no two have one text.
+struct Kinds<'f>(Vec<Kind<'f>>);
 
-/// Each kind of `codes` and its place in the legend: the text of the most rows first, and of equals
-/// the first in byte order. `None` where a text is longer than one of a legend. Codes of the same
-/// text, which a dictionary may have, are one kind.
-fn legend(values: &Column<'_>, codes: &Codes) -> Result<Option<Vec<(u32, u8)>>, BuildError> {
-    let texts = codes.iter().map(|&(code, _)| values.text(code));
-    let texts = texts.collect::<Result<Vec<_>, _>>()?;
-    if texts.iter().any(|text| text.len() > MAX_TEXT) {
-        return Ok(None);
+impl<'f> Kinds<'f> {
+    /// Those of the `rows` rows of `values`; `None` where there are more than a legend has.
+    fn of(values: &Column<'f>, rows: usize) -> Result<Option<Self>, BuildError> {
+        let grain = NonZeroUsize::new(ROWS.max(rows.div_ceil(TASKS)));
+        let parts = par::map_ranges(rows, grain.unwrap_or(NODES), |range| {
+            let mut some = Self(Vec::new());
+            for code in range.filter_map(|row| values.kind(widen(row))) {
+                if !some.add(values, code, 1)? {
+                    return Ok(None);
+                }
+            }
+            Ok::<_, BuildError>(Some(some))
+        });
+        let mut all = Self(Vec::new());
+        for part in parts {
+            let Some(part) = part? else {
+                return Ok(None);
+            };
+            for kind in part.0 {
+                if !all.add(values, kind.code, kind.rows)? {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(all))
     }
-    let mut rows = BTreeMap::new();
-    for (&text, &(_, more)) in texts.iter().zip(codes) {
-        *rows.entry(text).or_insert(0) += more;
+
+    /// Adds `rows` rows of the code `code`. False once there are more texts than a legend has.
+    fn add(&mut self, values: &Column<'f>, code: u32, rows: u64) -> Result<bool, BuildError> {
+        let at = match self.0.binary_search_by_key(&code, |kind| kind.code) {
+            Ok(at) => at,
+            Err(place) => {
+                let text = values.text(code)?;
+                self.0
+                    .iter()
+                    .position(|kind| kind.text == text)
+                    .unwrap_or_else(|| {
+                        self.0.insert(
+                            place,
+                            Kind {
+                                code,
+                                text,
+                                rows: 0,
+                            },
+                        );
+                        place
+                    })
+            }
+        };
+        self.0[at].rows += rows;
+        Ok(self.0.len() <= MAX_BINS)
     }
-    let mut kinds: Vec<_> = rows.into_iter().collect();
-    kinds.sort_by_key(|&(_, rows)| Reverse(rows));
-    let places: BTreeMap<_, _> = kinds
-        .iter()
-        .map(|kind| kind.0)
-        .zip(0_u8..=u8::MAX)
-        .collect();
-    let of = codes.iter().zip(&texts);
-    Ok(Some(
-        of.map(|(&(code, _), text)| (code, places[text])).collect(),
-    ))
+
+    /// The code of each and its place in the legend: the text of the most rows first, and of equals
+    /// the first in byte order.
+    fn legend(self) -> Vec<(u32, u8)> {
+        let mut kinds = self.0;
+        kinds.sort_unstable_by_key(|kind| (Reverse(kind.rows), kind.text));
+        let mut places: Vec<_> = kinds
+            .iter()
+            .map(|kind| kind.code)
+            .zip(0..=u8::MAX)
+            .collect();
+        places.sort_unstable();
+        places
+    }
 }
 
 /// The bytes of the statistics of a region whose values are of the type `element`.
@@ -356,13 +387,12 @@ impl<S: ByteSource + Sync> Layers<'_, S> {
         } else {
             let bar = |p: usize| {
                 let code = values.kind(self.order[p].into())?;
-                let kind = layer.kinds.binary_search_by_key(&code, |kind| kind.0);
-                kind.ok().map(|kind| layer.kinds[kind].1)
+                layer.place(&values, code)
             };
             let bars = self.bars(layer, bar)?;
             let nodes = Values::U8(whole(&bars.of));
             write(writer, &format!("layers.{name}.node"), nodes)?;
-            (bars, layer.kind_count())
+            (bars, layer.kinds.len())
         };
         if let Some(valid) = &bars.valid {
             write(
@@ -544,7 +574,12 @@ impl<S: ByteSource + Sync> Numbers<'_, S> {
                 self.part(from + r.start..from + r.end)
             });
             for (bytes, leaves) in made {
-                writer.write_values(Values::Raw(element, &bytes))?;
+                let written = writer.write_values(Values::Raw(element, &bytes));
+                written.map_err(|e| match e {
+                    // A −0.0, or a decimal of too many digits.
+                    EgmapError::Invalid(what) => self.values.wrong(&format!("is damaged: {what}")),
+                    e => e.into(),
+                })?;
                 for (leaf, part) in leaves {
                     let tally = walk.enter(leaf, || adding.none(), &mut shut);
                     adding.join(tally, &part);

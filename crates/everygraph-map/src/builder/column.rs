@@ -15,6 +15,10 @@ use crate::egmap::sums::split;
 /// Rows of a column that a task reads.
 const ROWS: NonZeroUsize = NonZeroUsize::new(1 << 16).expect("not zero");
 
+/// Why a column that the metadata has to name cannot be in a map (`eg-container.md` § 6).
+pub(super) const NO_DIGEST: &str =
+    "has no digest since it was written again: a map names it by that";
+
 /// How the bytes of a value are read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Form {
@@ -54,6 +58,7 @@ pub(super) struct Floats {
 /// A column of `rows` rows.
 #[derive(Debug)]
 pub(super) struct Column<'f> {
+    name: String,
     layout: ColumnLayout,
     bytes: &'f [u8],
     /// `None` for a type that is no number.
@@ -87,11 +92,42 @@ impl<'f> Column<'f> {
             )));
         }
         let form = Form::of(layout.ty());
-        Ok(Self {
+        let column = Self {
+            name: name.to_owned(),
             layout,
             bytes,
             form,
-        })
+        };
+        // Nothing else compares the two (`eg-columns.md` § 7), and each says which rows have one.
+        for (i, batch) in (0..).zip(column.layout.batches()) {
+            let rows = column
+                .layout
+                .batch_rows()
+                .min(rows - i * column.layout.batch_rows());
+            if batch.null_count > 0
+                && column.ones(batch.validity.start, rows) + batch.null_count != rows
+            {
+                return Err(invalid(format!(
+                    "the column {name} is damaged: it says that {} of its rows have no value, and \
+                     its bits say another number",
+                    batch.null_count
+                )));
+            }
+        }
+        Ok(column)
+    }
+
+    /// How many of the `len` bits from byte `start` on are set.
+    fn ones(&self, start: u64, len: u64) -> u64 {
+        let whole = &self.bytes[index(start)..index(start + len / 8)];
+        let whole: u64 = whole.iter().map(|byte| u64::from(byte.count_ones())).sum();
+        let rest = (len / 8 * 8..len).filter(|&at| self.bit(start, at));
+        whole + widen(rest.count())
+    }
+
+    /// The column by its name, for a message: what is wrong with it is `what`.
+    pub(super) fn wrong(&self, what: &str) -> BuildError {
+        invalid(format!("the column {} {what}", self.name))
     }
 
     pub(super) fn ty(&self) -> ColumnType {
@@ -119,11 +155,14 @@ impl<'f> Column<'f> {
         self.bytes[index(start + at / 8)] >> (at % 8) & 1 == 1
     }
 
-    /// The bytes of row `row`, as they are stored: 0 without a value.
+    /// The bytes of row `row`: 0 without a value, whatever is stored there.
     fn raw(&self, row: u64) -> &'f [u8] {
         let per = self.layout.batch_rows();
         let batch = &self.layout.batches()[index(row / per)];
         let width = index(self.ty().width());
+        if batch.null_count > 0 && !self.bit(batch.validity.start, row % per) {
+            return &[0; 32][..width];
+        }
         let at = index(batch.values.start) + index(row % per) * width;
         &self.bytes[at..][..width]
     }
@@ -168,7 +207,7 @@ impl<'f> Column<'f> {
         if self.ty() == ColumnType::Bool {
             return Ok(if kind == 0 { "false" } else { "true" });
         }
-        let broken = || invalid("a column of text whose dictionary is broken");
+        let broken = || self.wrong("is damaged: its dictionary has not a text for each code");
         let dictionary = self.layout.dictionary();
         let dictionary = dictionary.filter(|d| u64::from(kind) < d.values);
         let dictionary = dictionary.ok_or_else(broken)?;
@@ -184,7 +223,7 @@ impl<'f> Column<'f> {
             .ok_or_else(broken)
     }
 
-    /// What a pass over a column of floats finds. A null row is 0, as it is stored.
+    /// What a pass over a column of floats finds. A null row is 0.
     pub(super) fn floats(&self) -> Floats {
         let none = Floats {
             exponents: (u32::MAX, 0),
