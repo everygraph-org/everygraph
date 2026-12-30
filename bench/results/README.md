@@ -10,6 +10,7 @@ are in [bench/README.md](../README.md); the rules for a number are in
 | `<spec>/exploratory/`, `matrix/`, `no-oom/` | Runs beside other work, kept because a document or an issue cites their peaks, hashes or refusals. Their times are not results |
 | `quality/exploratory/` | What `oracle-ref quality run` writes: the communities beside the reference tools ([oracle/README.md](../../oracle/README.md#the-quality-of-the-communities)). It has no spec |
 | `refinement-ooc/exploratory/` | How Leiden refines, where its iterations end and what it reads from the file, for ADR 0015. It has no spec: `examples/leiden_bench.rs` of `everygraph-community` made the rows |
+| `leiden-default/exploratory/` | The last check of the default of the communities, for ADR 0015: four variants beside the reference tools. It has no spec: `examples/leiden_bench.rs` of `everygraph-community` made the rows |
 | `small-graphs/exploratory/` | The layout of the map before and after the rules for small graphs, on 18 small graphs beside two force layouts, on five large ones, and the constants of the rules, for ADR 0017. It has no spec |
 | `close/` | The baseline of the last closed milestone, which `tools/baseline.sh` writes ([docs/close.md](../../docs/close.md)) |
 
@@ -32,6 +33,25 @@ The change, in `crates/everygraph-community/src/leiden.rs`:
 -        || (stats.moves == 0 && !first_of_later)
 +        || stats.communities == n
 ```
+
+**The files of `leiden-default`** are of `leiden_bench` too, from commit `41021733c` with the
+feature `arms`, on graphs as raw lists in memory. `lab/455-default/` of that commit has the scripts that ran
+them and made the tables, and the rows of the trials before.
+Those of the repair (`20261230-repair-`, `-fast`, `-reads`) are of `leiden_bench` from the commit that
+made it, `5315570d0`, and `lab/455-repair/` of `17cabbd8e` has their scripts, with the patch that
+switches a rule off.
+
+| File | What it holds |
+|---|---|
+| `20261230-check-` | The last check: `small` on 1 thread, `mid` on 4, `large` on 14 and its last seeds on 8 (each row says it). Variant `0` is what was the default, `1` the same with no limit on the levels, `c3` the default as it was chosen, `c2p.5` two iterations with prolongation |
+| `20261230-networkit` | NetworKit's Leiden on com-orkut and europe-osm, seeds 1 to 7. The other references are in `quality/exploratory/` |
+| `20261230-one`, `20261230-forest` | Three iterations and one, before the repair of the joint moves; `forest` has `0` and `c3` beside them |
+| `20261230-repair-check` | The rule of the choice asked again on seeds 101 to 121: `6` is the default without the repair, `7` with it. The small graphs ran on 1 thread, the middle ones on 3 |
+| `20261230-repair-rules` | What each of the four rules is for: `old` is the default before #455, `chosen` is `6`, `all` is `7`, and `-A` to `-D` leave out one: a community of its own, the joint gain, no level below its start, no cut for nothing. `of` has the objective and the resolution; `C` and `D` count how often the last two acted. The 60 seeds of the ten hubs in ADR 0015 are in `csweep.log` beside the scripts |
+| `20261230-repair-resolutions` | Four resolutions on 18 graphs, seeds 61 to 67, on 6 to 8 threads: `before` is `6`, `now` has the first three rules, `final` is `7`, for 422 of them |
+| `20261230-repair-seeds` | More seeds: 1000 to 1999 of karate by `7`, and 200 to 5,000 pairs on five graphs whose noise is large, `before` by `6` and `normal` with the first three rules |
+| `20261230-fast` | `7` and its fast mode on europe-osm, 8 threads |
+| `20261230-reads` | What each step reads from the file, `old` and `7`: windows of 64 KiB, 4 threads |
 
 **A `.jsonl` of `no-oom`** has one run of the command line in each row, under a hard limit
 with no swap and with no page of the file in memory: the plan of `explain` under that limit,

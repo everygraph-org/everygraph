@@ -15,12 +15,12 @@
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_community::{Arms, Objective, Options, Refinement};
+use everygraph_community::{Objective, Options};
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource, par};
 use everygraph_determinism::{
     Config, Directed, Lists, Stored, THREADS, calls, communities, communities_hash, corpus,
@@ -175,25 +175,21 @@ fn the_grid_runs_every_deterministic_operation() {
 /// Leiden with each of its variants on each graph of `part` at the configurations of the
 /// grid; below [`full`], a third of the pairs of graph and variant.
 fn leiden_on(part: Part) {
-    let randomized = Options {
-        arms: Arms {
-            refinement: Refinement::Randomized { theta: 0.01 },
-            ..Arms::default()
-        },
+    let one = Options {
+        iterations: NonZeroU32::MIN,
         seed: 7,
         ..Options::default()
     };
     let cpm = Options {
         objective: Objective::Cpm,
         resolution: 0.05,
-        ..randomized
+        ..Options::default()
     };
     // The last two read the graph's weights: 1.0 on the corpus, wide on the planted
     // partitions.
     let variants = [
         ("default", Options::default()),
-        ("quality", Options::quality()),
-        ("randomized", randomized),
+        ("one iteration", one),
         ("weighted", Options::default()),
         ("weighted, CPM", cpm),
     ];
@@ -204,7 +200,7 @@ fn leiden_on(part: Part) {
                 continue;
             }
             let configs = grid(turn + k);
-            let weights = (k >= 3).then_some(&g.lists.weights[..]);
+            let weights = (k >= 2).then_some(&g.lists.weights[..]);
             same(&format!("{name}, {variant}"), &configs, |c: Config| {
                 with_source!(g.source(c.kind), |s| communities_hash(&match weights {
                     None => communities(&s, c.settings(), o),

@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::iter::once_with;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use everygraph_core::{Memory, par};
 use everygraph_kernels::edge_map::{Raw, Settings};
@@ -154,9 +154,13 @@ fn the_results_have_the_same_bits_as_the_recorded_ones() {
         resolution: 0.05,
         ..Options::default()
     };
+    let one = Options {
+        iterations: NonZeroU32::MIN,
+        ..Options::default()
+    };
     let variants = [
         ("default", Options::default(), false),
-        ("quality", Options::quality(), false),
+        ("one iteration", one, false),
         ("weighted", Options::default(), true),
         ("weighted cpm", cpm, true),
     ];
