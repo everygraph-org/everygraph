@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! [`Storage`]: what holds a file, as the planner needs to know it (`docs/ux-contract.md`
-//! P-2). The core defines it and never probes it: `everygraph_io::storage` reads it on
-//! Linux.
+//! P-2). The core defines it and never probes it: `everygraph_io::storage` reads it.
 
 /// The storage of a directory: whether it is memory, and the bytes free there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -79,31 +79,26 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// Whether the files or directories `a` and `b` are on one file system, whatever their
-/// paths, so that they share its free bytes: their device is the same. False where the
-/// platform does not say it, or [`storage`] says nothing, and for two subvolumes of btrfs
-/// or two datasets of a ZFS pool, which share their free bytes and not their device.
+/// paths, so that they share its free bytes: their device, or on Windows their volume, is
+/// the same. False where the system does not say it, and for two subvolumes of btrfs or two
+/// datasets of a ZFS pool, which share their free bytes and not their device.
 #[must_use]
 pub fn same_disk(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    let device = crate::sys::volume;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
+    let device = |path: &Path| {
         use std::os::unix::fs::MetadataExt;
-        let device = |path| {
-            std::fs::metadata(path)
-                .ok()
-                .map(|m: std::fs::Metadata| m.dev())
-        };
-        device(a).is_some_and(|a| device(b) == Some(a))
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (a, b);
-        false
-    }
+        std::fs::metadata(path).ok().map(|m| m.dev())
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let device = |_: &Path| None::<u64>;
+    device(a).is_some_and(|a| device(b) == Some(a))
 }
 
 /// The storage that holds the file or directory `path`: whether it is memory-backed (as
 /// [`crate::memory_backed`] says) and the bytes free there. `None` where it cannot be
-/// read, and on platforms other than Linux and macOS.
+/// read, and on platforms other than Linux, macOS and Windows.
 #[must_use]
 pub fn storage(path: &Path) -> Option<Storage> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -114,7 +109,14 @@ pub fn storage(path: &Path) -> Option<Storage> {
             free_bytes: free_bytes(fs.f_blocks, fs.f_bavail, fs.f_frsize),
         })
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        Some(Storage {
+            memory_backed: crate::memory_backed(path),
+            free_bytes: Some(crate::sys::windows_free_bytes(path)?),
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = path;
         None

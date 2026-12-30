@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Whether two paths lead to one file on Windows, which gives no file number in std.
+//! Whether two paths lead to one file or one volume on Windows, which gives the number of
+//! neither in std, and the free bytes of a volume.
 
 #[cfg(windows)]
 use std::fs::File;
@@ -53,6 +54,41 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
 pub(super) fn open(path: &Path) -> Option<File> {
     use std::os::windows::fs::OpenOptionsExt as _;
     File::options().access_mode(0).open(path).ok()
+}
+
+/// The serial number of the volume of the file or directory `path`; `None` where the system
+/// does not say it.
+#[cfg(windows)]
+pub(crate) fn volume(path: &Path) -> Option<u64> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+
+    let mut options = File::options();
+    // Without this flag the system opens no directory.
+    let options = (options.access_mode(0)).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    file_id(&options.open(path).ok()?).map(|(volume, _)| volume)
+}
+
+/// The bytes that this user may still write on the volume of the file or directory `path`;
+/// `None` where the system refuses.
+#[cfg(windows)]
+pub(crate) fn windows_free_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    // The call takes a directory, and through links the volume of a file is that of its own.
+    let mut folder = std::fs::canonicalize(path).ok()?;
+    if !folder.is_dir() {
+        folder.pop();
+    }
+    let folder: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: a text that ends with a zero and a live integer, both alive for the call; the
+    // null pointers ask for nothing more.
+    let got =
+        unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &raw mut free, null_mut(), null_mut()) };
+    (got != 0).then_some(free)
 }
 
 /// The identity of `file`, or without it what the system says of `path` alone; `None` where

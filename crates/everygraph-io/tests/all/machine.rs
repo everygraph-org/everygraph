@@ -82,14 +82,50 @@ fn siblings(cpu: usize) -> Option<Vec<usize>> {
         })
 }
 
+/// A directory and a file of it have the same storage. It fails when the system is asked about
+/// directories alone, or when a path that is missing has a storage.
 #[test]
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn the_storage_of_a_directory_says_whether_it_is_memory_and_its_free_bytes() {
-    use everygraph_io::{memory_backed, storage};
+    use everygraph_io::{memory_backed, same_disk, storage};
     let dir = crate::scratch::scratch("storage");
-    let s = storage(&dir).expect("statvfs of the scratch directory");
+    let file = dir.join("file");
+    std::fs::write(&file, "a b").unwrap();
+    let missing = dir.join("missing");
+    let s = storage(&dir).expect("the storage of the scratch directory");
+    assert!(storage(&file).is_some());
+    assert!(same_disk(&dir, &file) && !same_disk(&dir, &missing));
     // Memory-backed exactly when `memory_backed` says so, as the plan's scratch needs.
     assert_eq!(s.memory_backed, memory_backed(&dir), "{s:?}");
     assert!(s.free_bytes.is_none_or(|free| free > 0), "{s:?}");
-    assert!(storage(std::path::Path::new("/no/such/directory")).is_none());
+    assert!(storage(&missing).is_none());
+}
+
+/// Windows: the free bytes are those that `DriveInfo` of .NET says of the drive, read a moment
+/// apart: between the ones asked for before and after it, within 64 MiB for what other tests
+/// write meanwhile, on one of ten readings. It fails when the bytes are those of the whole
+/// volume, or of another drive.
+#[test]
+#[cfg(windows)]
+fn the_free_bytes_of_a_windows_disk_are_those_that_the_system_shows() {
+    let dir = std::path::absolute(crate::scratch::scratch("free")).unwrap();
+    let drive = dir.to_str().unwrap().chars().next().unwrap();
+    let free = || everygraph_io::storage(&dir).unwrap().free_bytes.unwrap();
+    let mut readings = Vec::new();
+    for _ in 0..10 {
+        let before = free();
+        let asked = format!("[IO.DriveInfo]::new('{drive}').AvailableFreeSpace");
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &asked])
+            .output()
+            .unwrap();
+        let shown: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        let after = free();
+        let (low, high) = (before.min(after), before.max(after));
+        if low.saturating_sub(64 << 20) <= shown && shown <= high + (64 << 20) {
+            return;
+        }
+        readings.push(format!("DriveInfo {shown}, asked for {low} to {high}"));
+    }
+    panic!("never within the readings:\n{}", readings.join("\n"));
 }
