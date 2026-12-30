@@ -37,8 +37,8 @@ export function assertAgrees(is: Said | EgmapError, said: Said, at: string): voi
   }
 }
 
-/** What is wrong with a search and no look-up sees: a node that has the place of another, and the numbers of the pages and the chunk indexes, which it does not read. */
-const UNSEEN = /^(?:a node is twice in search\.0|a page of search\.\*: it is not about the pages below it|array search\.\d+: the chunk)/;
+/** What is wrong with a search and no look-up sees: a node that has the place of another, a border of two pages that hides a name, and the numbers of the pages and the chunk indexes, which it does not read. */
+const UNSEEN = /^(?:a node is twice in search\.0|a page of search\.\*: (?:it is not about the pages below it|a bound is not between|whether its last text goes on)|array search\.\d+: the chunk)/;
 
 /** All names, one page after the other: a page that breaks a rule is refused with what it says. */
 async function assertSearch(map: Source, search: Said, at: string): Promise<void> {

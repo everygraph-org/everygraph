@@ -101,8 +101,8 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
   const look = (): void => {
     looking.abort();
     looking = new AbortController();
-    const [{ signal }, text] = [looking, input.value.trim()];
-    if (text === "") {
+    const [{ signal }, text] = [looking, input.value];
+    if (text.trim() === "") {
       [found, isLooking, last, said.textContent] = [null, false, "", ""];
       turn = Promise.resolve(null);
       list.replaceChildren();
@@ -110,14 +110,14 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
     }
     // The first hit of a new text is chosen before it is there.
     [active, isLooking] = [0, true];
-    const have = (all: Hits, isFailed: boolean): Hits | null => {
+    const have = (all: Hits): Hits | null => {
       if (signal.aborted) return null;
-      [found, isLooking, isUnread, last] = [all, false, isFailed, ""];
+      [found, isLooking, isUnread, last] = [all, false, !all.isAll, ""];
       show();
       return all;
     };
     // The caption does not say that it failed: nothing else asks for these names.
-    turn = map.search(text, ROWS, signal).then((all) => have(all, false), () => have({ hits: [], total: 0 }, true));
+    turn = map.search(text, ROWS, signal).then(have, () => have({ hits: [], total: 0, isAll: false }));
     show();
   };
 

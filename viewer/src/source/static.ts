@@ -119,7 +119,7 @@ class StaticMap implements Source {
     const levels = searchLevels(about.arrays);
     if (levels.length > 0) {
       this.find = (text, most, signal) => new NodeSearch(levels, about.nodes, about.metadata,
-        (level, i, at) => this.#chunk(level, i, signal, at)).find(text, most);
+        (level, i, at) => this.#chunk(level, i, signal, at), signal).find(text, most);
     }
   }
 

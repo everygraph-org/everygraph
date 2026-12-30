@@ -254,7 +254,8 @@ test("a node is found by its identifier in the file, with its type, and one goes
   await expect(status(viewer)).toHaveText("3 found.");
   // The user 1, the film 1 and the user 10.
   await expect.poll(async () => (await hits(viewer)).map(([name, , where]) => [name, where!.split(" · ")[0]])).toEqual([["1", "user"], ["1", "film"], ["10", "user"]]);
-  await field(viewer).fill("film:1");
+  // No identifier here has a space.
+  await field(viewer).fill(" film:1 ");
   await expect(status(viewer)).toHaveText("1 found.");
   await expect(viewer.locator(".hits b")).toHaveText(["1"]);
   await field(viewer).press("Enter");
@@ -292,4 +293,13 @@ test("on a narrow map the field is a lens that opens over the bar, and names tha
   server.answer = answer;
   await field(viewer).fill("harbour e");
   await expect(status(viewer)).toHaveText("1 found.");
+  // Where only some of the names could be read, their hits are there beside that.
+  await viewer.evaluate(() => {
+    const { map } = window;
+    const search = Object.getPrototypeOf(map).search as typeof map.search;
+    map.search = async (...asked) => ({ ...await search.apply(map, asked), isAll: false });
+  });
+  await field(viewer).fill("harbour");
+  await expect(status(viewer)).toHaveText(FIND.unread);
+  await expect(viewer.locator(".hits").getByRole("option")).toHaveCount(4);
 });

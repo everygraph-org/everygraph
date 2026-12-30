@@ -90,5 +90,27 @@ test("two finders are joined by how near their names are, those of the groups fi
   ], "1", 3, signal);
   assert.equal(total, 42);
   assert.deepEqual(hits.map(({ name, type }) => [name.kind, name.id, type]), [["region", 1, null], ["node", 7, "user"], ["node", 9, "film"]]);
-  assert.deepEqual(await findAll([], "1", 3, signal), { hits: [], total: 0 });
+  assert.deepEqual(await findAll([], "1", 3, signal), { isAll: true, hits: [], total: 0 });
+
+  // An index that is damaged or does not answer takes nothing from the groups.
+  const lost: Finder = { of: "nodes", find: () => Promise.reject(new EgmapError("a page")) };
+  const { isAll, ...left } = await findAll([of("groups", 40, hit("region", 1, NEARNESS.same)), lost], "1", 3, signal);
+  assert.deepEqual([isAll, left.total, left.hits.map(({ name }) => name.id)], [false, 40, [1]]);
+  await assert.rejects(findAll([lost, lost], "1", 3, signal), EgmapError);
+});
+
+test("a space at an end of the text is of an identifier that has it, and else of nothing", async () => {
+  const names = ["a", " b", "c "];
+  const find: Source["find"] = (text) => {
+    const hits = names.flatMap((name, node) => (name.startsWith(text) ? [{ node, text: name, isWhole: true, type: null, as: "same" as const }] : []));
+    return Promise.resolve({ hits, total: hits.length });
+  };
+  const source = named(["b", "c d"], [1, 1]);
+  const all = async (text: string): Promise<[string[], number]> => {
+    const { hits, total } = await findAll(findersOf({ ...source, find }), text, 8, signal);
+    return [hits.map(({ name: { kind, id } }) => `${kind} ${id}`).sort(), total];
+  };
+  assert.deepEqual(await all(" b"), [["node 1", "region 1"], 2]);
+  assert.deepEqual(await all("c "), [["node 2", "region 2"], 2]);
+  assert.deepEqual(await all(" a "), [["node 0"], 1]);
 });

@@ -34,5 +34,5 @@ test("a question that was answered is forgotten, and one that waits can be left"
   said = Promise.withResolvers();
   send({ id: 5, question: { ask: "find", text: "Roma", most: 2 } });
   const { answer } = (await said.promise) as { answer: NodeHits };
-  assert.deepEqual([answer.total, ...answer.hits.map(({ text }) => text)], [2, "Roma", "Romania"]);
+  assert.deepEqual([answer.total, ...answer.hits.map(({ text }) => text)], [5, "Roma", "Romania"]);
 });

@@ -182,8 +182,13 @@ Built.
   equals the larger group. Upper and lower case are one. A node that gives its group a name says so:
   who looks for the group finds it there.
 - **A node comes first as it is written.** The index has the identifiers by their bytes, so the same
-  letters in lower case, in upper case and with a first capital are looked for after it, while the
-  list has room. What only stands inside an identifier is not found: that would read all of them.
+  letters in lower case, in upper case and with a first capital come after it. The total counts them
+  too, also where the list has no room for them. What only stands inside an identifier is not found:
+  that would read all of them.
+- **A space at an end of the text counts for a node** as long as an identifier has it there, and is left
+  out where none has. A group is found without it.
+- **Where the nodes cannot be read, the groups are still there,** and the sentence for it is beside
+  them: a search that failed for one of the two has not failed for the other.
 - **An identifier of more than 1,024 bytes ends with "…",** and is never the first as the same name:
   the map has no more of it, and another one may begin alike.
 - **A hit says where it is and how large the group is that it opens,** so that two of one name are
