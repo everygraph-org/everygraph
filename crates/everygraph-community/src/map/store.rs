@@ -25,7 +25,7 @@ use crate::weights::scaled;
 /// The operation of the result (`results/map/<key>`).
 pub const OPERATION: &str = "map";
 /// The version of the layout and of the algorithm that fills it, in the key.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 5;
 
 pub(super) const PARENT: &str = "parent";
 pub(super) const KIND: &str = "kind";

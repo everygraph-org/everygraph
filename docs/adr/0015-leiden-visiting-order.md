@@ -43,8 +43,8 @@ found, then a quotient graph for the next level.
   of the moves of a level, what its communities are worth is counted without rounding. Where that
   is less than at the start of the level, the level takes back the communities that it began with.
   This holds in both modes, for each objective, seed and resolution.
-- **A graph is not cut for nothing.** Where the communities at the end of an iteration are worth no
-  more than all the nodes in one, the result is the connected parts of the graph.
+- **No connected part of a graph is cut for nothing.** Where the communities of a connected part are
+  worth no more at the end of an iteration than that part as one, it is one community.
 - **The deterministic mode is the default** (ADR 0014).
 
 **One level**
@@ -186,8 +186,8 @@ made it worse at a resolution of 50 and 100. Four rules repair it, and each is n
 
 - *Joint gain.* A star of 100 nodes, with the Constant Potts Model at 0.1: 18 of 21 runs
   ended below single nodes, which are worth 0, with a mean of −8.3. The best that there is, 4.5,
-  is now the result of all 21. Without this rule every run loses, takes back the communities that it
-  began with, and ends at 0.9.
+  is now the result of all 21. Without this rule every run loses and takes back the communities that
+  it began with: the mean is 0.9 and the lowest is 0.
 - *A community of its own.* The same star gives 1.0 without it, in place of 4.5: a node that joined
   what grew too large had nowhere to go. At a resolution of 1 it is worth 0.0001 on ego-facebook and
   0.00003 on web-google.
@@ -198,7 +198,8 @@ made it worse at a resolution of 50 and 100. Four rules repair it, and each is n
 - *No cut for nothing.* Three hubs with the same 3,000 leaves: each cut in equal parts has a
   modularity of 0, as the whole graph has, so the seed alone decides. Of 100 seeds the whole graph
   came out with 94 before the present default, with 58 before the repair, with 12 after the first
-  three rules, and with all 100 now.
+  three rules, and with all 100 now. Each connected part is judged alone: with the graph judged as
+  a whole, one separate edge beside these hubs was enough for 6 of 50 seeds to cut them.
 
 The third and the fourth are for what is left, and ordinary graphs do not need them. At a resolution
 of 1, on 14 small graphs with 21 seeds and on four middle ones with 7, neither changes a run.

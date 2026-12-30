@@ -2,9 +2,9 @@
 
 `distances`, `reach` and `eigenvector` are not built (#440). This page sketches their names,
 their parameters and what they print at the edges, which rows `--top N` shows for every operation,
-a result that is not kept, four small cases of a plan, what `degrees` counts in each direction,
-and a word for the quality of `communities`. A direction, not an obligation; most figures are
-invented. The numbers O1 to O11 are those that the issues cite.
+a result that is not kept, four small cases of a plan, and what `degrees` counts in each
+direction. A direction, not an obligation; most figures are invented. The numbers O1 to O10
+are those that the issues cite.
 
 ## O1. `distances`
 
@@ -294,48 +294,3 @@ Dry run: nothing was written.
 ```
 
 `--json` says it as today: the `basis` of the figures is `model`.
-
-## O11. `--quality`: better communities, or sooner
-
-A person who wants good groups does not know how many iterations of Leiden that takes. So the
-number goes, and a word says what you get (#455):
-
-```text
-$ everygraph run communities friends.eg --quality high
-```
-
-```python
-g.communities(quality="high")
-```
-
-| Value | What you get | Today |
-|---|---|---|
-| `low` | sooner, a little less good | `--iterations 1` |
-| `normal` | the default | `--iterations 3` |
-| `high` | a little better, for about three times as long | `--iterations 10` |
-
-The price is said before the run, by `explain` and by `--dry-run`:
-
-```text
-$ everygraph explain communities friends.eg --quality high
-Plan for communities() on friends.eg
-…
-  1  keep per-node state                                memory  161 MB
-  2  find communities, about 3 × the time of normal     memory  402 MB
-     at most 250 passes
-```
-
-- `--precision full|low` has the same form. `--fast` stays what it is: sooner, and not repeatable.
-- The result says it: `quality high` stands in its line and in `meta["parameters"]`, and
-  `meta["iterations"]` still says how many iterations ran.
-- A result of another quality has its own key, so none is given in place of another.
-- `--iterations` leaves. The number behind a word can then change with what we measure, and no
-  call has two answers to one question.
-
-**Not taken:**
-
-- `--thorough`, a flag, beside `--iterations`: a call can give both, and one of them must lose. It has
-  no word for sooner either.
-- `--effort high`: it says what the machine does, not what the person gets.
-- `--quality best`: nobody can promise the best.
-- `--iterations` alone with a word as its value: the number is still the name.

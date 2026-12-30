@@ -100,13 +100,13 @@
 mod moving;
 mod refine;
 mod schedule;
+mod split;
 mod strengths;
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::Ordering::Relaxed;
 
 use everygraph_core::{Memory, NodeArray, par};
-use everygraph_kernels::edge_map::{EdgeMap, Error, Node, NodeCells, Row, Source, all};
+use everygraph_kernels::edge_map::{EdgeMap, Error, Node, Row, Source};
 
 use crate::array::{Whole, array};
 use crate::hierarchy::StoredWeights;
@@ -116,6 +116,7 @@ use crate::weights::quantize;
 pub(crate) use moving::{Moving, local_move};
 pub(crate) use refine::{Refining, refine};
 pub(crate) use schedule::Schedule;
+pub(crate) use split::split;
 pub(crate) use strengths::{Strengths, strengths};
 
 /// Sweeps of local moving per level, at most.
@@ -424,28 +425,6 @@ fn signed(x: i64) -> f64 {
 /// The node of id `v` of a plan: a community label is always one.
 fn node<'g, S: Source>(plan: &EdgeMap<'_, 'g, S>, v: u32) -> Node<'g> {
     plan.node(v).expect("a community label is a node")
-}
-
-/// The connected components inside the communities of `label`, through the entries of
-/// positive weight: each node's label becomes the smallest node of its component,
-/// whatever order the joins land in.
-pub(crate) fn split<'g, S: Source>(
-    plan: &EdgeMap<'_, 'g, S>,
-    memory: &Memory,
-    w: Weights<'_>,
-    label: &NodeCells<'g>,
-) -> Result<NodeCells<'g>, Error> {
-    let parent = plan.node_cells(memory)?;
-    plan.scan((), all, |(): &mut (), (), _, row, _| {
-        let (u, c) = (row.node, label.load(row.node, Relaxed));
-        w.each(&row, |v, x| {
-            if x > 0 && v < u && label.load(v, Relaxed) == c {
-                parent.unite(u, v);
-            }
-        });
-    })?;
-    parent.flatten();
-    Ok(parent)
 }
 
 #[cfg(test)]

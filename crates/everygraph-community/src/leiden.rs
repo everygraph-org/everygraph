@@ -405,15 +405,7 @@ fn level<S: Source>(
             d
         } else {
             drop(d);
-            // Communities that are worth no more than all the nodes in one cut the graph for
-            // nothing: then each connected part of it is one.
-            let whole = Worth::new(k.total, 1, |_| (k.total_mass(), 0));
-            if !whole.below(worth, unit) {
-                plan.vertices((), |(): &mut (), (), _, v, _| {
-                    comm.store(v, plan.node(0).expect("a node"), Relaxed);
-                })?;
-            }
-            let parts = split(plan, memory, w, &comm)?;
+            let parts = split(g, memory, &comm, unit)?;
             drop(comm);
             dense(plan, memory, |v| parts.load(v, Relaxed).get())?
         };

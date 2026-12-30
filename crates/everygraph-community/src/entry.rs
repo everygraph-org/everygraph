@@ -204,7 +204,9 @@ const ENDS: u64 = 128;
 /// - the quotient graph's build: the communities of local moving and of refinement (8),
 ///   the members (4), and for each refined community where its members start, the entries
 ///   before it and its number of keys (20);
-/// - the last level: its communities and their table (`quality::tally`, 40).
+/// - the last level: the communities of local moving, the connected parts of them and of the
+///   graph, and what each part is worth (`level::split`, 44); then the communities and their
+///   table (`quality::tally`, 40).
 ///
 /// Where a row can be too wide for a table, also the shared sums (8), and in the quotient
 /// graph's build their places (8), with the [`pieces`] of the row.
@@ -222,7 +224,7 @@ fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
     let per_node = (moving + shared)
         .max(refining + shared)
         .max(merging)
-        .max(40);
+        .max(44);
     let pieces = if wide { pieces(c.entries) } else { 0 };
     let heavy = if deterministic {
         0
@@ -257,10 +259,10 @@ fn narrow(c: &Counts) -> bool {
 /// projection at their most, and so their weights.
 ///
 /// Each iteration, and there is one at least, reads the lists of level 0 in local moving (one
-/// sweep at least, [`MAX_SWEEPS`] at most), for the cuts of refinement, in refinement, and to
-/// build the quotient graph (once or
-/// twice, and once more where a count that keeps rows is refused beside them), or for the
-/// last level's split and table. A list too wide for a table is read twice in a sweep and
+/// sweep at least, [`MAX_SWEEPS`] at most), for the cuts of refinement (once, and once more
+/// where the level takes back the communities that it began with), in refinement, and to build
+/// the quotient graph (once or twice, and once more where a count that keeps rows is refused
+/// beside them), or for the last level's split and table. A list too wide for a table is read twice in a sweep and
 /// in refinement, and six times more to build the quotient graph.
 fn work(args: &Args, c: &Counts) -> Work {
     let (deterministic, cpm) = (args.get(REPEATABLE), cpm(args));
@@ -308,7 +310,7 @@ fn work(args: &Args, c: &Counts) -> Work {
             Pass::scan("strengths", Times::exactly(1)),
             Pass::mixed(
                 "move nodes, refine and merge",
-                Times::Between(4 * per.min(1), (sweeps + 5 + again * (sweeps + 7)) * per),
+                Times::Between(4 * per.min(1), (sweeps + 6 + again * (sweeps + 7)) * per),
             ),
         ],
     )

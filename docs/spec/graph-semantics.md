@@ -790,8 +790,8 @@ partition is the same. Weights as in § 4.1; `weight=False` gives every pair 1.
 **A run never ends below its start.** For its objective and at its resolution, the communities of
 a run are worth no less than each node alone, whatever the mode, the seed and the resolution. An
 iteration that starts with the communities of the one before is worth no less than those. **Nor is
-a graph cut for nothing:** where the communities are worth no more than all the nodes in one, the
-result is the connected parts of the graph.
+a connected part cut for nothing:** where the communities of a connected part of the graph are worth
+no more than that part as one, it is one community.
 
 Community detection reads real weights as fixed-point integers: each weight becomes
 `round(w·2^s)`, with one scale `s`, the largest with `T·2^s < 2^60`. So every sum above is
