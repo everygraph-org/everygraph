@@ -1413,12 +1413,13 @@ fn doubt(
             with: ends.to_vec(),
             without: Vec::new(),
         };
+        let points = arrow.is_to_second.then_some(true);
+        let directed = direction.map(|said| said.directed).or(points);
         let beside = arrow.is_alone.then(|| {
             let others = (0..columns).filter(|&other| other + 1 != at && other != at + 1);
             let places = places(answer.nameless.clone(), &others.collect::<Vec<_>>()).ok()?;
             let mut reading = places.reading(with(places.ends), direction);
-            let points = arrow.is_to_second().then_some(true);
-            reading.directed = reading.directed.or(points);
+            reading.directed = directed;
             Some(reading)
         });
         let by_place = found.reading(with(found.ends), direction);
@@ -1430,6 +1431,7 @@ fn doubt(
                 is_in_first_line: head.line.windows(text.len()).any(|part| part == text),
                 arrow: arrow.text,
                 instead: arrow.instead,
+                directed,
             },
             names: names.to_vec(),
         });

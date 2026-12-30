@@ -749,7 +749,7 @@ fn the_types_of_node_go_with_the_ends_of_each_answer() {
     let film = |ends| (ends, ["film", "user"]);
     let user = |ends| (ends, ["user", "film"]);
     let reader = |ends| (ends, ["reader", "book"]);
-    let cases: [Case; 9] = [
+    let cases: [Case; 10] = [
         // The rows are numbered, and the ends are of integers and of text.
         (
             ",user,film\n33,4598,a\n12,77,b\n",
@@ -798,6 +798,12 @@ fn the_types_of_node_go_with_the_ends_of_each_answer() {
             "to from\nx a b\ny b c\n",
             ["to", "from"],
             Err(vec![([2, 1], ["from", "to"]), ([1, 0], ["from", "to"])]),
+        ),
+        // An answer gives both ends, so a type may have the name of a column that is none of them.
+        (
+            ",who,what,book\n12,a,b,x\n7,b,c,y\n",
+            ["reader", "book"],
+            Err(vec![reader([1, 2]), reader([0, 1])]),
         ),
     ];
     for (text, types, expected) in cases {
@@ -906,6 +912,11 @@ fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
             by_place(""),
         ),
         ("a->b->c 5\nb->c->d 6\n", by_place("")),
+        ("a->b->c;5\nb->c->d;6\n", by_place("")),
+        // A blank does not make two columns of a word that the arrow only starts.
+        ("7 ->b 5\n8 ->c 6\n", by_place("")),
+        // The names of the columns are above it.
+        ("edge,count\na->b,5\nb->c,6\n", by_place(",")),
         // The arrow is not in every row, is of no end, has no node beside it, has no name after it, or
         // is between two names of a direction, in whatever order.
         ("a->b 5\nc 6\n", None),
@@ -922,12 +933,21 @@ fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
             Err(TextError::Doubtful { doubt, .. }) => {
                 let reading =
                     |reading: &Reading| ([reading.source, reading.target], reading.directed);
-                let instead = match &doubt.sign {
-                    NoEnd::Between { instead, .. } => str::from_utf8(instead).unwrap(),
-                    _ => "",
+                let instead: String = match &doubt.sign {
+                    NoEnd::Between {
+                        arrow,
+                        instead,
+                        is_in_first_line,
+                        ..
+                    } => {
+                        let first = text.lines().next().unwrap();
+                        assert_eq!(*is_in_first_line, first.contains(arrow), "{text}");
+                        instead.iter().map(|&(mark, _)| char::from(mark)).collect()
+                    }
+                    _ => String::new(),
                 };
                 let readings: Vec<_> = doubt.readings.iter().map(reading).collect();
-                Some((readings, instead.to_owned()))
+                Some((readings, instead))
             }
             Err(e) => panic!("{text}: {e}"),
             Ok(_) => None,

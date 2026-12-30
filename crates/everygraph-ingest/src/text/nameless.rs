@@ -111,9 +111,12 @@ pub enum NoEnd {
         /// The arrow.
         arrow: String,
         /// The marks that make a table with the two nodes in their columns when they take the place
-        /// of the arrow: that of the fields, and a blank where the arrow is in a word. Empty where
-        /// the arrow is a column between two others, or where more than two names are around it.
-        instead: Vec<u8>,
+        /// of the arrow, each with these columns: that of the fields, and a blank where the arrow is
+        /// in a word. Empty where the arrow is a column between two others, or where more than two
+        /// names are around it.
+        instead: Vec<(u8, [usize; 2])>,
+        /// Whether that table is directed; `None` where neither the arrow nor a comment says it.
+        directed: Option<bool>,
         /// Whether the first line of the text has it too, and so names no column.
         is_in_first_line: bool,
     },
@@ -149,15 +152,10 @@ pub(super) struct Arrow {
     pub(super) text: String,
     /// Whether it is the whole column in each row, between two others.
     pub(super) is_alone: bool,
+    /// Whether it points from the first of its nodes to the second in each row.
+    pub(super) is_to_second: bool,
     /// [`NoEnd::Between`].
-    pub(super) instead: Vec<u8>,
-}
-
-impl Arrow {
-    /// Whether it points from the first of its nodes to the second.
-    pub(super) fn is_to_second(&self) -> bool {
-        self.text.ends_with(['>', '\u{2192}']) && !self.text.starts_with(['<', '\u{2190}'])
-    }
+    pub(super) instead: Vec<(u8, [usize; 2])>,
 }
 
 impl Column {
@@ -295,12 +293,11 @@ impl<'a> Head<'a> {
         let alone = alone.filter(|&(at, arrow)| is_column(at, arrow));
         let (at, arrow) = alone.or(within)?;
         // Nothing tells a name of two words from two columns between blanks.
-        let sides = rows().map(|row| {
-            let text = match self.delimiter {
-                None => row,
-                Some(_) => self.value(row, at)?,
-            };
-            sides_of(str::from_utf8(text).ok()?, arrow)
+        let around = |text| sides_of(str::from_utf8(text).ok()?, arrow);
+        let in_field = |row| around(self.value(row, at)?);
+        let sides = rows().map(|row| match self.delimiter {
+            None => around(row),
+            Some(_) => in_field(row),
         });
         let sides: Option<Vec<[&str; 2]>> = sides.collect();
         if alone.is_none() && sides.is_none() {
@@ -315,14 +312,28 @@ impl<'a> Head<'a> {
         let is_one = sides.iter().all(|side| arrow_in(side.as_bytes()).is_none());
         let are_names = !sides.is_empty() && is_one && sides.iter().all(is_name);
         let has_blank = sides.iter().any(|side| side.contains(char::is_whitespace));
-        let is_in_words = |row: &[u8]| !row.split(|&b| is_blank(b)).any(is_arrow);
-        let mark =
-            (are_names && (has_blank || alone.is_none())).then(|| self.delimiter.unwrap_or(b','));
-        let blank = (self.delimiter.is_none() && is_one && rows().all(is_in_words)).then_some(b' ');
+        // The fields before that of the arrow stay; a comma between blanks makes two of the line.
+        let here = [at, at + 1];
+        let mark = (are_names && (has_blank || alone.is_none()))
+            .then(|| self.delimiter.map_or((b',', [0, 1]), |mark| (mark, here)));
+        let is_in_words = alone.is_none() && is_one && rows().all(|row| in_field(row).is_some());
+        let blank = (self.delimiter.is_none() && is_in_words).then_some((b' ', here));
+        // `a<->b` has a head on both sides.
+        let is_back = |row| {
+            let has = |head| str::from_utf8(row).is_ok_and(|row| row.contains(head));
+            ["<-", "<=", "\u{2190}"].into_iter().any(has)
+        };
+        let is_there = |mark: &&str| str::from_utf8(first).is_ok_and(|row| row.contains(mark));
+        let whole = ["<->", "<=>"].into_iter().find(is_there);
         Some(Arrow {
             at,
-            text: arrow.to_owned(),
+            text: whole.unwrap_or(arrow).to_owned(),
             is_alone: alone.is_some(),
+            is_to_second: arrow.ends_with(['>', '\u{2192}'])
+                && match alone {
+                    Some(_) => !arrow.starts_with(['<', '\u{2190}']),
+                    None => !rows().any(is_back),
+                },
             instead: mark.into_iter().chain(blank).collect(),
         })
     }

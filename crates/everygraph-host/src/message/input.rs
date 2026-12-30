@@ -580,10 +580,18 @@ impl<'a> Read<'a> {
         let in_place = match &doubt.sign {
             NoEnd::Between {
                 instead,
+                directed,
                 is_in_first_line,
                 ..
             } => (instead.iter())
-                .map(|&mark| in_place_of_arrows(mark, *is_in_first_line))
+                .map(|&(mark, ends)| {
+                    let mut then = self.asked.clone();
+                    let [source, target] = ends.map(|at| Some((at + 1).to_string()));
+                    (then.text.source, then.text.target) = (source, target);
+                    then.directed = then.directed.or(*directed);
+                    let options = options_of(self.asked, &then, None);
+                    in_place_of_arrows(mark, *is_in_first_line, options)
+                })
                 .collect(),
             _ => Vec::new(),
         };
@@ -1822,31 +1830,24 @@ fn place_ends() -> Way {
     )
 }
 
-/// The way that writes `mark` in place of each arrow, as in `Anna Rossi -> Bruno Verdi`. Where the
-/// arrow `is_in_first_line`, this names no column.
-fn in_place_of_arrows(mark: u8, is_in_first_line: bool) -> Way {
-    let other = char::from(mark).to_string();
+/// The way that writes `mark` in place of each arrow, as in `Anna Rossi -> Bruno Verdi`, and gives
+/// the `options` of the table that this makes. Where the arrow `is_in_first_line`, this names no
+/// column. The words are few, so that the options are on their line.
+fn in_place_of_arrows(mark: u8, is_in_first_line: bool, options: Vec<(String, String)>) -> Way {
     let name = match mark {
-        b' ' => "blank",
-        b',' => "comma",
-        b';' => "semicolon",
-        b'\t' => "tab",
-        _ => &other,
+        b'\t' => "a tab".to_owned(),
+        _ => format!("'{}'", char::from(mark)),
     };
     let note = match mark {
         b' ' => "if no name has a blank",
         _ => "if only the two names are around it",
     };
-    let [command, python] = [Surface::Command, Surface::Python].map(|surface| {
-        let option = header_option(false, surface);
-        let option = if is_in_first_line {
-            format!(", and give {option}")
-        } else {
-            String::new()
-        };
-        format!("write a {name} in place of each arrow{option}")
-    });
-    Way::new(&command, &python, note)
+    let header =
+        [Surface::Python, Surface::Command].map(|surface| header_option(false, surface).to_owned());
+    let header = is_in_first_line.then(|| header.into());
+    let (python, command): (Vec<_>, Vec<_>) = header.into_iter().chain(options).unzip();
+    let way = |options: String| format!("write {name} for each arrow: {options}");
+    Way::new(&way(command.join(" ")), &way(python.join(", ")), note)
 }
 
 /// What is true of the columns at the places `at`, from 0: `column 2 has nodes`, `columns 2 and 3

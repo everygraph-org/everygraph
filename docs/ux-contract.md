@@ -3464,10 +3464,10 @@ Nothing was written.
   `--source user --target item`, `if score has no nodes`. Where an arrow is between two columns, `0 ->
   1`, the first pair is that beside it, `--source 1 --target 3 --directed`, `if columns 1 and 3 have
   nodes`. Where names or words have the arrow in them, `Anna Rossi -> Bruno Verdi`, the first way is
-  `write a comma in place of each arrow, and give --header no`, `if only the two names are around it`;
-  in a word, `0->1 5`, it is a blank, `if no name has a blank`. Lines that start with a word and a
-  colon, `0: 1`, have the separators, after `if each line is a node and its neighbours: write one edge
-  in each row`.
+  `write ',' for each arrow: --header no --source 1 --target 2 --directed`, `if only the two names
+  are around it`; in a word, `0->1 5`, it is a blank, `if no name has a blank`. Lines that start
+  with a word and a colon, `0: 1`, have the separators, after `if each line is a node and its
+  neighbours: write one edge in each row`.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.

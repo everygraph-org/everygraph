@@ -278,9 +278,10 @@ are surely the nodes, and the refusal has what to write in its place. That is th
 the fields, a comma where blanks do, if only two names are around the arrow: a name of more than one
 word has a letter in each, so `10:30 anna -> bruno` and `0->1 5` do not have this way. It is a blank
 where the arrow is in a word between blanks. Where the first line has the arrow too, the way says that
-it is no header. Between commas, semicolons, `|` or tabs a text with an arrow in a column that is no end
-(`anna,bruno,a -> b`) says nothing, and neither does an arrow that a line does not have (`a->b 5` over
-`c 6`).
+it is no header. It gives the two columns that the names then have, and `--directed` as above:
+`10:30,anna -> bruno` has `--source 2 --target 3 --directed`. Between commas, semicolons, `|` or tabs a
+text with an arrow in a column that is no end (`anna,bruno,a -> b`) says nothing, and neither does an
+arrow that a line does not have (`a->b 5` over `c 6`).
 
 | The first line | The column without a name | Where |
 |---|---|---|

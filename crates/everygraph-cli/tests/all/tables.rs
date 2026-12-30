@@ -104,9 +104,11 @@ fn a_table_as_a_program_saves_it_gives_its_graph_or_the_option_that_reads_it() {
 fn each_way_of_a_text_with_an_arrow_gives_its_graph() {
     let beside = |source: u8, target: u8| format!("--source {source} --target {target}");
     let directed = |source, target| format!("{} --directed", beside(source, target));
-    let write = |mark: &str| format!("write a {mark} in place of each arrow, and give --header no");
+    let write = |mark: char, options: String| {
+        format!("write '{mark}' for each arrow: --header no {options}")
+    };
     let by_place = || beside(1, 2);
-    let people = "Anna Rossi>Bruno Verdi/Carla Neri>Dan Po/Elsa Neri>Ugo Po";
+    let people = "Anna Rossi>Bruno Verdi/Carla Neri>Dan Po/Ugo Po>Elsa Neri";
     // The text; the ways, each with whether its condition is true of it; and the edges.
     for (n, (text, ways, edges)) in [
         (
@@ -137,7 +139,7 @@ fn each_way_of_a_text_with_an_arrow_gives_its_graph() {
         (
             "Anna Rossi -> Bruno Verdi\nCarla Neri -> Dan Po\nUgo Po -> Elsa Neri\n",
             vec![
-                (write("comma"), true),
+                (write(',', directed(1, 2)), true),
                 (directed(2, 4), false),
                 (by_place(), false),
             ],
@@ -146,30 +148,61 @@ fn each_way_of_a_text_with_an_arrow_gives_its_graph() {
         (
             "Anna Rossi->Bruno Verdi\nCarla Neri->Dan Po\nUgo Po->Elsa Neri\n",
             vec![
-                (write("comma"), true),
-                (write("blank"), false),
+                (write(',', directed(1, 2)), true),
+                (write(' ', directed(2, 3)), false),
                 (by_place(), false),
             ],
             people,
         ),
         (
             "Anna Rossi -> Bruno Verdi;5\nCarla Neri -> Dan Po;6\nUgo Po -> Elsa Neri;7\n",
-            vec![(write("semicolon"), true), (by_place(), false)],
+            vec![(write(';', directed(1, 2)), true), (by_place(), false)],
             people,
         ),
         (
             "0->1 5\n1->2 6\n",
-            vec![(write("blank"), true), (by_place(), false)],
+            vec![(write(' ', directed(1, 2)), true), (by_place(), false)],
             "0>1/1>2",
         ),
         (
             "a->b knows\nb->c likes\n",
             vec![
-                (write("comma"), false),
-                (write("blank"), true),
+                (write(',', directed(1, 2)), false),
+                (write(' ', directed(1, 2)), true),
                 (by_place(), false),
             ],
             "a>b/b>c",
+        ),
+        (
+            "a<->b 5\nb<->c 6\n",
+            vec![(write(' ', beside(1, 2)), true), (by_place(), false)],
+            "a>b/b>c",
+        ),
+        // A column before the text with the arrow stays.
+        (
+            "10:30,anna -> bruno\n10:31,bruno -> carla\n",
+            vec![(write(',', directed(2, 3)), true), (by_place(), false)],
+            "anna>bruno/bruno>carla",
+        ),
+        (
+            "10:30 anna->bruno\n10:31 bruno->carla\n",
+            vec![(write(' ', directed(2, 3)), true), (by_place(), false)],
+            "anna>bruno/bruno>carla",
+        ),
+        (
+            "1,8 -> 7\n2,7 -> 6\n",
+            vec![(write(',', directed(2, 3)), true), (by_place(), false)],
+            "7>6/8>7",
+        ),
+        (
+            "1 10.0.0.5=>10.0.0.4 5\n2 10.0.0.4=>10.0.0.3 6\n",
+            vec![(write(' ', directed(2, 3)), true), (by_place(), false)],
+            "10.0.0.4>10.0.0.3/10.0.0.5>10.0.0.4",
+        ),
+        (
+            "1;anna Neri -> dino Rossi;0.25\n2;dino Rossi -> ugo Po;0.5\n",
+            vec![(write(';', directed(2, 3)), true), (by_place(), false)],
+            "anna Neri>dino Rossi/dino Rossi>ugo Po",
         ),
     ]
     .into_iter()
@@ -203,16 +236,16 @@ fn each_way_of_a_text_with_an_arrow_gives_its_graph() {
             .map(|(way, _)| way)
         {
             let mut written = text.to_owned();
-            let options = match way.strip_prefix("write a ") {
+            let options = match way.strip_prefix("write '") {
                 None => way.as_str(),
                 Some(mark) => {
-                    let (mark, options) = mark
-                        .split_once(" in place of each arrow, and give ")
-                        .unwrap();
-                    let mark = [("comma", ","), ("semicolon", ";"), ("blank", " ")]
+                    let (mark, options) = mark.split_once("' for each arrow: ").unwrap();
+                    let arrows = ["<->", "=>", "->"];
+                    let arrow = arrows
                         .into_iter()
-                        .find_map(|(name, is)| (name == mark).then_some(is));
-                    written = written.replace("->", mark.unwrap());
+                        .find(|arrow| text.contains(arrow))
+                        .unwrap();
+                    written = written.replace(arrow, mark);
                     options
                 }
             };
