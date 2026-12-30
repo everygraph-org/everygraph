@@ -67,8 +67,8 @@ run. `tools/status.py` shows which job is due.
   before it starts.
 - **Mutants** of a whole crate run before a version ("How strict"); those of changed lines, `mutants
   diff last`, when no other job waits: the memory accounting of the core, the crates io, format,
-  ingest and engine, and the map file (`egmap/` of `everygraph-map`), where an error is silent. They
-  cost hours. No pull request waits for them.
+  ingest and engine, and of `everygraph-map` the file (`egmap/`) and the names and layers that it
+  takes, where an error is silent. They cost hours. No pull request waits for them.
 - **`fuzz`** only reproduces a find of `fuzz.yml`.
 
 A missed mutant or a broken guarantee fails its job and becomes a box that day. The next `mutants

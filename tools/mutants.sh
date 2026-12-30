@@ -43,6 +43,8 @@ scope=(
     crates/everygraph-ingest/src/
     crates/everygraph-engine/src/
     crates/everygraph-map/src/egmap/
+    crates/everygraph-map/src/builder/given.rs
+    crates/everygraph-map/src/builder/layers.rs
 )
 
 # A run holds the host lock's class `long` (tools/host_lock.sh): mutant runs take turns,
