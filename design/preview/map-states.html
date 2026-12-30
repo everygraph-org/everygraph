@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Idea: the list of the groups beside the focus, and a screen reader</title>
+<title>Idea: search, colour, a figure, and the list of the groups beside the focus</title>
 <!-- Static drawings with invented data; colours and sizes come from design/system/tokens.css. -->
 <link rel="stylesheet" href="../system/fonts.css">
 <link rel="stylesheet" href="../system/tokens.css">
@@ -33,13 +33,98 @@ table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); }
 th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); }
 td.n, th.n { text-align: right; }
 tr.cur td { background: var(--accent-soft); }
+.bar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: var(--text-sm); }
+.bar b { font-weight: var(--weight-semibold); }
+.bar .way { flex: 1; color: var(--accent-ink); white-space: nowrap; }
+.field, .pick { box-sizing: border-box; height: 32px; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); white-space: nowrap; }
+.field { width: 260px; display: flex; justify-content: space-between; }
+.field.on { outline: 2px solid var(--focus); outline-offset: 1px; }
+.hits { position: absolute; right: 12px; top: 0; width: 380px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-md); box-shadow: var(--shadow-pop); padding: 4px 0; font-size: var(--text-sm); }
+.hit { display: grid; grid-template-columns: 1fr auto; gap: 0 12px; padding: 6px 12px; }
+.hit.on { background: var(--accent-soft); }
+.hit small, .hits > p { color: var(--muted); font-size: var(--text-xs); }
+.hits > p { margin: 0; padding: 6px 12px; border-top: 1px solid var(--line); }
+.key { display: grid; grid-template-columns: 14px 1fr auto auto; gap: 4px 10px; align-items: center; font-size: var(--text-sm); }
+.key i { width: 14px; height: 14px; border-radius: 2px; }
+.key i.none { border: 1.5px solid var(--d10); }
+.key .of { color: var(--muted); }
+.cap { padding: 4px 12px; border-top: 1px solid var(--line); font-size: var(--text-xs); color: var(--ink-2); background: var(--surface); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; } @media (max-width: 900px) { .pair { grid-template-columns: 1fr; } }
+.paper { background: var(--print-paper); color: var(--print-ink); padding: 16px; font-size: 12px; line-height: 16px; }
+.paper svg { display: block; width: 100%; height: auto; }
 .say { font-family: var(--font-mono); font-size: var(--text-sm); border-left: 2px solid var(--line-strong); padding: 2px 0 2px 10px; margin: 4px 0; }
 </style>
 </head>
 <body>
 <main>
-<h1>The list of the groups beside the focus, and a screen reader</h1>
-<p class="muted">An idea for what is not built (<a href="https://github.com/everygraph-org/everygraph/issues/197">#197</a>). A direction, not an obligation: the builder may do better. The data are invented. The keys and the rules that hold are in <a href="../DECISIONS.md">DECISIONS.md</a>, “The keyboard and the screen reader”.</p>
+<h1>Search, colour, a figure, and the list of the groups beside the focus</h1>
+<p class="muted">Ideas for what is not built (<a href="https://github.com/everygraph-org/everygraph/issues/1129">#1129</a>, <a href="https://github.com/everygraph-org/everygraph/issues/197">#197</a>). A direction, not an obligation: the builder may do better. The data are invented. The rules that hold are in <a href="../DECISIONS.md">DECISIONS.md</a>.</p>
+
+<h2 id="search">Find a group or a node</h2>
+<p>A field in the bar, and <kbd>/</kbd> from the map. The first hit is chosen already: <kbd>Enter</kbd> selects it and goes there, <kbd>Shift</kbd>+<kbd>Enter</kbd> adds it and leaves the field open, <kbd>Esc</kbd> goes back to the map. Each hit says where it is and how large the group is that it opens.</p>
+<figure>
+  <div class="bar"><b>transfers</b><span class="way">Whole map</span><span class="field on"><span>lend</span><kbd>/</kbd></span><span class="pick">Colour: groups</span><span class="pick">Links: automatic</span><span class="pick">Save</span></div>
+  <div class="canvas" style="height:270px">
+    <div class="disc" style="left:60px;top:26px;width:200px;height:200px"></div><div class="disc b" style="left:300px;top:60px;width:130px;height:130px"></div>
+    <div class="hits">
+      <div class="hit on"><span><b>Lend</b>ing hub<br><small>at the top</small></span><span class="num">41,207 nodes</span></div>
+      <div class="hit"><span><b>Lend</b>ing hub, small loans<br><small>in Lending hub · not drawn: it fills the circle around it</small></span><span class="num">40,980 nodes</span></div>
+      <div class="hit"><span>Flash <b>lend</b>ers<br><small>in Exchanges › Hot wallets</small></span><span class="num">3,312 nodes</span></div>
+      <div class="hit"><span class="num"><b>lend</b>er-0x28c6</span><span class="num">3,312 nodes</span><small>node · in Exchanges › Hot wallets › Flash lenders</small></div>
+      <p>Showing 4 of 214. More letters show fewer.</p>
+    </div>
+  </div>
+  <figcaption>The groups come first, then the nodes. The last row waits for the index of the identifiers (<a href="https://github.com/everygraph-org/everygraph/issues/70">#70</a>); it is one more source of hits. Two nodes of two types with one number are two rows, <code>user 1</code> and <code>film 1</code>. On a phone the field is a button with a lens, and opens over the bar.</figcaption>
+</figure>
+<div class="pair" style="margin-top:16px">
+<figure><div class="canvas" style="height:112px"><div class="hits" style="top:12px"><p style="border:0;color:var(--ink)">Nothing here is called “lendx”.</p><p>The names of the groups and of the nodes were searched.</p></div></div><figcaption>No hit is a sentence, and it says what was searched.</figcaption></figure>
+<figure><div class="canvas" style="height:112px"><div class="hits" style="top:12px"><p style="border:0;color:var(--ink)">No group is called “0x28c6”.</p><p>This map has no list of its nodes: a node is found on the map alone.</p></div></div><figcaption>A map without the index. A map with no name at all to search has no field.</figcaption></figure>
+</div>
+
+<h2 id="colour">Colour the map</h2>
+<p>One choice in the bar: <code>Colour: groups</code>, <code>Colour: level 2</code> and each deeper level, then each layer that the file has. The key is a part of the panel, not a card over the map, where it would hide names. It is also the count of what one looks at: with a group selected its numbers are those of the group.</p>
+<div class="pair">
+<figure>
+  <div class="canvas" style="height:310px">
+    <div class="disc" style="left:14px;top:60px;width:170px;height:170px;border-color:var(--d2);background:color-mix(in srgb,var(--d2) 35%,transparent)"></div>
+    <div class="disc" style="left:180px;top:30px;width:70px;height:70px;border-color:var(--d1);background:color-mix(in srgb,var(--d1) 35%,transparent)"></div>
+    <div class="disc" style="left:190px;top:170px;width:60px;height:60px;border-color:var(--d10);background:none"></div>
+    <div class="side"><h4>Colour: kind</h4><p class="muted" style="font-size:var(--text-xs)">A circle has the kind that most of its nodes have.</p>
+      <div class="key"><i style="background:var(--d1)"></i><span>exchange</span><span class="num">1,204,118</span><span class="of">61 %</span>
+      <i style="background:var(--d2)"></i><span>bridge</span><span class="num">310,402</span><span class="of">16 %</span>
+      <i style="background:var(--d3)"></i><span>market</span><span class="num">120,011</span><span class="of">6 %</span>
+      <i style="background:var(--d10)"></i><span>14 other kinds</span><span class="num">88,120</span><span class="of">4 %</span>
+      <i class="none"></i><span>no value</span><span class="num">251,004</span><span class="of">13 %</span></div></div>
+  </div>
+  <div class="cap">Distance is not a measurement · colour: kind, the one of most nodes of a circle · …</div>
+  <figcaption>Kinds. The nine with the most nodes have a hue, the others share the grey. No value is a hollow circle: grey alone would read as a kind.</figcaption>
+</figure>
+<figure>
+  <div class="canvas" style="height:310px">
+    <div class="disc" style="left:14px;top:60px;width:170px;height:170px;border-color:var(--m2);background:color-mix(in srgb,var(--m2) 35%,transparent)"></div>
+    <div class="disc" style="left:180px;top:30px;width:70px;height:70px;border-color:var(--m5);background:color-mix(in srgb,var(--m5) 35%,transparent)"></div>
+    <div class="disc" style="left:190px;top:170px;width:60px;height:60px;border-color:var(--m1);background:color-mix(in srgb,var(--m1) 35%,transparent)"></div>
+    <div class="side"><h4>Colour: followers (people)</h4><p class="muted" style="font-size:var(--text-xs)">A circle has the colour of the mean of its nodes.</p>
+      <div class="key"><i style="background:var(--m1)"></i><span class="num">0 to 9</span><span class="num">402,118</span><span class="of">41 %</span>
+      <i style="background:var(--m2)"></i><span class="num">10 to 99</span><span class="num">310,402</span><span class="of">31 %</span>
+      <i style="background:var(--m3)"></i><span class="num">100 to 999</span><span class="num">200,011</span><span class="of">20 %</span>
+      <i style="background:var(--m5)"></i><span class="num">from 1,000</span><span class="num">78,120</span><span class="of">8 %</span></div>
+      <p class="num" style="margin-top:12px">mean 212.4 · 0 to 1,204,331</p></div>
+  </div>
+  <div class="cap">Distance is not a measurement · colour: followers, the mean of a circle · …</div>
+  <figcaption>Numbers: at most five steps, made of the bins of the file so that each has about as many nodes. The mean and not the sum: the size of a circle says already how many nodes it has.</figcaption>
+</figure>
+</div>
+<p style="margin-top:16px"><b>By a level.</b> <code>Colour: groups</code> gives each group at the top a hue, and all in it keeps that. Inside one large group everything has then one colour. <code>Colour: level 2</code> gives the hues to the groups of the second level, no two that touch inside one group alike; what is above them is grey, and a group that is not split further keeps its own.</p>
+
+<h2 id="figure">Save a figure</h2>
+<p><code>Save</code> in the bar has two choices, <code>PNG, a picture</code> and <code>SVG, a drawing</code>. Both have the view as it is, with its names, its counts and its selection, the whole caption, the key of the colour and a scale of counts. The figure is black on white in a dark viewer too: it goes in a paper or a page, and light or dark is a taste of who looks.</p>
+<figure style="max-width:560px"><div class="paper" data-theme="light">
+  <b>transfers</b> · 1,973,655 nodes · 9,120,044 links
+  <svg viewBox="0 0 520 190" role="img" aria-label="Three groups"><g fill="none" stroke-width="2"><circle cx="150" cy="95" r="84" stroke="var(--d1)" fill="var(--d1)" fill-opacity=".12"/><circle cx="330" cy="70" r="52" stroke="var(--d2)" fill="var(--d2)" fill-opacity=".12"/><path d="M233 84Q258 72 279 74" stroke="#000" stroke-width="5" stroke-opacity=".8"/></g><g text-anchor="middle" font-size="12" font-weight="600"><text x="150" y="92">Exchanges</text><text x="330" y="68">Lending hub</text></g><g text-anchor="middle" font-size="12" font-family="var(--font-mono)"><text x="150" y="107">1,204,118</text><text x="330" y="83">41,207</text></g></svg>
+  <svg viewBox="0 0 520 34" aria-hidden="true"><g fill="none" stroke="#000"><circle cx="17" cy="17" r="15"/><circle cx="140" cy="17" r="7"/></g><g font-size="12"><text x="38" y="21">about 40,000 nodes</text><text x="153" y="21">about 10,000 nodes</text></g></svg>
+  Distance is not a measurement · bold: the main node of the group · light: how many nodes it has · colour: the groups at the top · 2 of 3 connected pairs drawn: 81 % of the links between what is shown · 1,973,655 nodes · 9,120,044 links
+</div><figcaption>Under the caption is no address: a figure is read on paper. The text of an SVG stays text, with the widths of the page, so that a name lies over nothing on a machine without the fonts.</figcaption></figure>
 
 <h2 id="v2">The focus ring and the list of siblings</h2>
 <p>Every group can be reached and described without the picture. A person who sees the screen and uses the keyboard has the ring on the map, and in the panel the siblings of the focused group: a table that a header sorts, with the focused one marked. It is the structure that a screen reader walks, shown. A helper who sees and a person who listens are then in the same place.</p>
