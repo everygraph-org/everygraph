@@ -219,7 +219,7 @@ test("a font that could not be read is read again by the next picture, and a dra
   await viewer.evaluate(() => { window.map.figure = () => { throw new Error("no drawing"); }; });
   await summary(viewer).click();
   const [logged] = await Promise.all([viewer.waitForEvent("console", (message) => message.type() === "error"), viewer.getByRole("button", { name: FIGURE.kinds.svg }).click()]);
-  expect(logged.text()).toContain("no drawing");
+  expect(await logged.args()[0]!.evaluate((e: Error) => e.message)).toBe("no drawing");
   await expect(viewer.locator(".notices .said")).toContainText(NOTICE.noFigure);
   await viewer.evaluate(() => { delete (window.map as Partial<typeof window.map>).figure; });
   expect((await saved(viewer, "png")).name).toBe("test-graph-map.png");
