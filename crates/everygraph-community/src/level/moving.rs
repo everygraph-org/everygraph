@@ -2,6 +2,7 @@
 
 //! Local moving.
 
+use std::cmp::Reverse;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering::Relaxed;
@@ -18,7 +19,7 @@ use super::{
 };
 use crate::aggregate::Failed;
 use crate::array::{GRAIN, Whole, array};
-use crate::leiden::{JOINT, SEEN, step};
+use crate::leiden::step;
 use crate::shared::{Sums, visit};
 use crate::table::Tables;
 
@@ -202,9 +203,49 @@ impl Move {
     }
 }
 
-/// Commits `moves` with swap prevention (module documentation), and returns the gain and
-/// the number of the moves made. A cancelled node stays active. The moves are put in the
-/// order of their pairs of communities, so that those which undo each other are together.
+/// Cancels the moves into a community that lose together (module documentation). The moves are
+/// put in the order of the communities that they join, the largest gain first.
+fn hold_back<S: Source>(
+    g: LevelGraph<'_, '_, '_, S>,
+    moves: &mut [Move],
+    from: impl Fn(&Move) -> u32,
+    ctx: &Ctx<'_>,
+) {
+    let to = |m: &Move| match { m.pair } {
+        pair if pair == Move::NONE.pair => u32::MAX,
+        _ => m.to(from(m)),
+    };
+    // In the units of a gain, for each two that join: `2γ·c·(m·m − d·d) / 2W`.
+    let unit = ctx.options.resolution * ctx.coefficient * ctx.inv_total() * GAIN_SCALE;
+    moves.sort_unstable_by_key(|m| (to(m), Reverse({ m.gain }.0), m.node));
+    for joining in moves.chunk_by_mut(|a, b| to(a) == to(b)) {
+        if joining.len() == 1 || to(&joining[0]) == u32::MAX {
+            continue;
+        }
+        // The gain, and the sum and the sum of squares of the masses and of the skews.
+        let (mut gain, mut sums, mut kept) = (0.0, [0.0; 4], 0);
+        for (i, m) in joining.iter().enumerate() {
+            let mass = real(g.mass[m.node as usize]);
+            let skew = g.skew.map_or(0.0, |s| signed(s[m.node as usize]));
+            gain += { m.gain }.0 as f64;
+            for (sum, x) in sums.iter_mut().zip([mass, mass * mass, skew, skew * skew]) {
+                *sum += x;
+            }
+            let [mass, masses, skew, skews] = sums;
+            if gain >= unit * ((mass * mass - masses) - (skew * skew - skews)) {
+                kept = i + 1;
+            }
+        }
+        joining[kept..]
+            .iter_mut()
+            .for_each(|m| m.pair = Move::NONE.pair);
+    }
+}
+
+/// Commits `moves` but those that undo each other or lose together (module documentation), and
+/// returns the gain and the number of the moves made. A cancelled node stays active. The moves
+/// are put in the order of their pairs of communities, so that those which undo each other are
+/// together.
 pub(super) fn commit<'g, S: Source>(
     g: LevelGraph<'_, '_, 'g, S>,
     st: &Moving<'g>,
@@ -227,34 +268,7 @@ pub(super) fn commit<'g, S: Source>(
             cancelled.for_each(|m| m.pair = Move::NONE.pair);
         }
     }
-    if JOINT.load(Relaxed) & 2 == 2 {
-        // Trial: by the community that they join, the largest gain first, as many as gain
-        // together, when no edge joins two of them.
-        let mut by: Vec<(u32, std::cmp::Reverse<u64>, u32, usize)> = moves
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.pair != Move::NONE.pair)
-            .map(|(i, m)| (m.to(from(m)), std::cmp::Reverse({ m.gain }.0), m.node, i))
-            .collect();
-        by.sort_unstable();
-        let unit = ctx.options.resolution * ctx.coefficient * ctx.inv_total() * GAIN_SCALE;
-        for group in by.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1) {
-            let (mut gain, mut sum, mut squares, mut keep) = (0.0, 0.0, 0.0, 1);
-            for (i, x) in group.iter().enumerate() {
-                let k = real(g.mass[x.2 as usize]);
-                gain += x.1.0 as f64;
-                sum += k;
-                squares += k * k;
-                if gain >= unit * (sum * sum - squares) {
-                    keep = i + 1;
-                }
-            }
-            SEEN[1].fetch_add(group.len() - keep, Relaxed);
-            for x in &group[keep..] {
-                moves[x.3].pair = Move::NONE.pair;
-            }
-        }
-    }
+    hold_back(g, moves, from, ctx);
     let apply = |moves: &[Move]| {
         let mut done = (Gain::ZERO, 0);
         for m in moves {
@@ -347,21 +361,10 @@ fn decide<'g, S: Source>(
         },
         |a, b| (a.0 + b.0, a.1.merge(salts, salt, b.1)),
     )?;
-    let stay = value_in(stay, c);
-    // Trial: alone is worth nothing. The label of a node is free when nobody has it.
-    if JOINT.load(Relaxed) & 1 == 1
-        && stay < 0.0
-        && best.0.as_ref().is_none_or(|b| b.0 <= 0.0)
-        && u.get() != c
-        && sigma[u.index()].load(Relaxed) == 0
-        && sigma[c as usize].load(Relaxed) > m
-    {
-        SEEN[0].fetch_add(1, Relaxed);
-        return Ok(Some((u, -2.0 * stay * ctx.inv_total())));
-    }
     let Some((value, d, _)) = best.0 else {
         return Ok(None);
     };
+    let stay = value_in(stay, c);
     if value <= stay {
         return Ok(None);
     }

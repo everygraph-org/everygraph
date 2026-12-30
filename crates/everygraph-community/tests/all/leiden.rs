@@ -32,10 +32,13 @@
 )]
 
 use std::collections::HashMap;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
-use everygraph_community::{Communities, LevelStats, Mode, Options, leiden, modularity};
+use everygraph_community::{
+    Communities, EdgeWeights, LevelStats, Mode, Objective, Options, leiden, leiden_weighted,
+    modularity, weighted_table,
+};
 use everygraph_core::{Budget, Memory, NodeArray, par};
 use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_kernels::edge_map::{Compressed, Error, Raw, Settings, Source, View};
@@ -700,8 +703,7 @@ fn call_on<S: everygraph_kernels::operation::KernelSource>(
 /// each connected; the facts `communities` and `modularity` (recomputed by the oracle,
 /// at the resolution for modularity, at 1 for the Constant Potts Model); and, unless
 /// the call sets `deterministic` to false, the same bits on raw arrays at 1 thread and
-/// on the compressed lists at 4 threads with small chunks. Modularity is not compared with
-/// the singletons': nodes that decide together can end below it.
+/// on the compressed lists at 4 threads with small chunks.
 fn communities_of_the_registry(
     g: &everygraph_oracle::graph::Graph,
     resolution: f64,
@@ -825,27 +827,95 @@ proptest::proptest! {
     }
 }
 
-/// A star at a resolution where one leaf with the hub is the best partition: nodes of
-/// one sub-round decide together, so three leaves join the hub at once, a modularity
-/// below that of the singletons (−0.5158 against −0.5095 at γ = 1.834).
-/// Neither mode promises the singletons' modularity; what is exact still holds.
+/// No run ends below the communities that it begins with, each node alone, and no iteration
+/// below the one before, at any resolution. Nodes that decide together can lose together:
+/// many leaves of a star join its hub at once.
 #[test]
-fn a_star_at_a_high_resolution_keeps_what_is_exact() {
-    use everygraph_oracle::generators::{Decorations, Family, GraphSpec, generate};
-    use everygraph_oracle::graph::{Duplicates, SelfLoops, Semantics};
-    let spec = GraphSpec {
-        name: "star".into(),
-        family: Family::Star { n: 10 },
-        directed: false,
-        decorations: Decorations::default(),
-        semantics: Semantics {
-            self_loops: SelfLoops::Drop,
-            duplicates: Duplicates::Collapse,
-        },
-        seed: 0,
-    };
-    let g = generate(&spec);
-    communities_of_the_registry(&g, 1.834_103_684_436_34, 2, 600).unwrap();
+fn a_run_never_ends_below_where_it_began() {
+    let star = |n: u32| (n, (1..n).map(|v| (0, v)).collect());
+    let graphs: [(&str, Pairs); 6] = [
+        ("star of 10", star(10)),
+        ("star of 1,000", star(1_000)),
+        ("karate", karate()),
+        ("ring", ring(12, 6)),
+        ("planted", planted(20, 40, 700, 20, 1)),
+        ("planted, sparse", planted(8, 100, 100, 20, 2)),
+    ];
+    let memory = Memory::unlimited();
+    let below = |x: f64, y: f64| x < y - 1e-12 * y.abs().max(1.0);
+    for (name, pairs) in graphs {
+        let arcs = support::weighted(pairs, 5);
+        let lists = support::Lists::new(&arcs, true);
+        let csr = Raw::new(&lists.offsets, &lists.targets).unwrap();
+        let sums: Vec<f64> = lists
+            .out
+            .iter()
+            .zip(&lists.inn)
+            .map(|(a, b)| a + b)
+            .collect();
+        let (out, inn) = (&lists.out[..], &lists.inn[..]);
+        let directed = EdgeWeights::Directed { out, inn };
+        let alone: Vec<u32> = (0..lists.nodes()).collect();
+        for (of, w, objective, use_direction) in [
+            (
+                "modularity",
+                EdgeWeights::Unit,
+                Objective::Modularity,
+                false,
+            ),
+            (
+                "weighted",
+                EdgeWeights::Pairs(&sums),
+                Objective::Modularity,
+                false,
+            ),
+            ("directed", directed, Objective::Modularity, true),
+            ("cpm", EdgeWeights::Unit, Objective::Cpm, false),
+            (
+                "weighted cpm",
+                EdgeWeights::Pairs(&sums),
+                Objective::Cpm,
+                false,
+            ),
+        ] {
+            let table = weighted_table(&csr, w, &memory, settings(1 << 16), &alone).unwrap();
+            for resolution in [0.02, 0.3, 1.0, 1.834, 5.0, 20.0, 100.0, 1_000.0] {
+                let first = match objective {
+                    Objective::Cpm => table.cpm(resolution),
+                    Objective::Modularity if use_direction => {
+                        table.directed_modularity(resolution).unwrap()
+                    }
+                    Objective::Modularity => table.modularity(resolution),
+                };
+                for (mode, seed) in [Mode::Deterministic, Mode::Fast]
+                    .into_iter()
+                    .flat_map(|mode| (0..3).map(move |seed| (mode, seed)))
+                {
+                    let mut before = first;
+                    for iterations in 1..=3 {
+                        let options = Options {
+                            mode,
+                            iterations: NonZeroU32::new(iterations).unwrap(),
+                            objective,
+                            resolution,
+                            use_direction,
+                            seed,
+                            ..Options::default()
+                        };
+                        let run = || leiden_weighted(&csr, w, &memory, settings(1 << 16), &options);
+                        // The fast mode has one result on one thread.
+                        let now = on(1, run).unwrap().quality;
+                        assert!(
+                            !below(now, before),
+                            "{name}, {of} at {resolution}, {mode:?}, seed {seed}: \
+                             {now} after {iterations} iterations, {before} before"
+                        );
+                        before = now;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A view that leaves out nodes gives the same bits as a mask over its parent's lists and

@@ -110,6 +110,17 @@ impl CommunityTable {
         inside as f64 * unit - gamma * pairs as f64
     }
 
+    /// What the partition is worth for the objective of `options`.
+    pub(crate) fn worth(&self, options: &Options) -> Worth {
+        let inside = 2 * self.internal.iter().sum::<u64>();
+        let (nodes, volume) = (self.nodes.whole(), self.volume.whole());
+        let skew = self.skew.as_ref().filter(|_| options.use_direction);
+        Worth::new(inside, nodes.len(), |c| match options.objective {
+            Objective::Modularity => (volume[c], skew.map_or(0, |d| d[c])),
+            Objective::Cpm => (nodes[c].into(), 0),
+        })
+    }
+
     /// The value of the objective of `options` at its resolution.
     pub(crate) fn objective(&self, options: &Options) -> f64 {
         let gamma = options.resolution;
@@ -131,6 +142,42 @@ impl CommunityTable {
         let inside: u64 = self.internal.iter().sum();
         let total = total as f64;
         2.0 * inside as f64 / total - gamma * (squares as f64 / (total * total))
+    }
+}
+
+/// What a partition is worth, without rounding: of two partitions of a graph, whatever the level
+/// that each is given on, it says which is the better.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Worth {
+    /// The weight inside the communities, `2·Σ L(c)`.
+    inside: u64,
+    /// `Σ M(c)² − D(c)²`, of the masses and the skews ([`level`](crate::level), "Objectives").
+    squares: u128,
+}
+
+impl Worth {
+    /// Of `count` communities, where `of` gives the mass and the skew of each.
+    pub(crate) fn new(inside: u64, count: usize, of: impl Fn(usize) -> (u64, i64) + Sync) -> Self {
+        let square = |x: u64| u128::from(x) * u128::from(x);
+        let one = |c| {
+            let (mass, skew) = of(c);
+            square(mass) - square(skew.unsigned_abs())
+        };
+        let sums = par::map_ranges(count, GRAIN, |r| r.map(one).sum::<u128>());
+        Self {
+            inside,
+            squares: sums.into_iter().sum(),
+        }
+    }
+
+    /// Whether `other` is better, where a square costs `unit`: `γ·c`.
+    pub(crate) fn below(self, other: Self, unit: f64) -> bool {
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "weights below 2^62, squares below 2^124"
+        )]
+        let more = |a: u128, b: u128| (a as i128 - b as i128) as f64;
+        more(self.inside.into(), other.inside.into()) < unit * more(self.squares, other.squares)
     }
 }
 

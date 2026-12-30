@@ -52,16 +52,7 @@ impl Schedule {
             return Self::order(ranks, memory, ctx);
         }
         let cuts = Cuts::new(g, ranks)?;
-        let drawn_round = rounds(ranks, ctx, Purpose::LEIDEN_ROUND);
-        let (by_id, most) = (by_id(), cuts.most_blocks());
-        let each = u64::from(sub_rounds(ranks));
-        let round = |b: u32| {
-            if by_id {
-                index(u64::from(b) * each / most)
-            } else {
-                drawn_round(b)
-            }
-        };
+        let round = rounds(ranks, ctx, Purpose::LEIDEN_ROUND);
         let (ids, starts) = drawn(ranks, memory, ranks.count(), ranks.blocks(), |b, sink| {
             cuts.each(g, ranks, b, |v, block| sink.push(round(block), v));
         })?;
@@ -125,9 +116,7 @@ impl Schedule {
             let key = draw(ctx.options.seed, Purpose::LEIDEN_ORDER, ctx.counter(b));
             (key, b)
         })?;
-        if !by_id() {
-            blocks.whole_mut().sort_unstable();
-        }
+        blocks.whole_mut().sort_unstable();
         let blocks = blocks.whole();
         par::for_each_chunk_mut(ids.whole_mut(), GRAIN, |first, chunk| {
             for (i, id) in (first..).zip(chunk) {
@@ -192,11 +181,6 @@ impl Cuts {
             at += g.entries(v);
         });
     }
-}
-
-/// Trial: whether a sweep of local moving visits the blocks in the order of their ids.
-fn by_id() -> bool {
-    crate::leiden::ORDER.load(std::sync::atomic::Ordering::Relaxed) == 1
 }
 
 /// The sub-round that `purpose` draws for each number.

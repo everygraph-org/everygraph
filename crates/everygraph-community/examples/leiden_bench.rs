@@ -82,8 +82,7 @@ use std::time::Instant;
 
 use everygraph_community::hierarchy::{self, Hierarchy, PairWeight};
 use everygraph_community::{
-    Communities, EdgeWeights, JOINT, Mode, ORDER, Objective, Options, SEEN, STEPS, leiden_weighted,
-    weighted_table,
+    Communities, EdgeWeights, Mode, Objective, Options, STEPS, leiden_weighted, weighted_table,
 };
 use everygraph_core::{AccessHint, Budget, ByteSource, Memory, MemorySource, ReadError, par};
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, ListWriter};
@@ -120,9 +119,6 @@ fn fnv(h: u64, words: impl Iterator<Item = u32>) -> u64 {
 
 fn options(a: &Args) -> Options {
     let mut o = Options::default();
-    let arm = |k: &str| a.get(k).map_or(0, |x| x.parse().expect("an arm"));
-    ORDER.store(arm("order"), std::sync::atomic::Ordering::Relaxed);
-    JOINT.store(arm("joint"), std::sync::atomic::Ordering::Relaxed);
     if a.get("mode").is_some_and(|m| m == "fast") {
         o.mode = Mode::Fast;
     }
@@ -398,18 +394,13 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
         nodes[x as usize] += 1;
     }
     let small = nodes.iter().filter(|&&n| n < 10).count();
-    let single = {
-        let ids: Vec<u32> = (0..source.nodes() as u32).collect();
-        let t = weighted_table(source, w, &memory, settings, &ids).expect("single nodes");
-        t.modularity(o.resolution)
-    };
     let row = format!(
         "\"mode\": \"{:?}\", \"iterations\": \"{}\", \"iterations_run\": {}, \"seed\": {}, \
          \"seconds_all\": [{}], \"modularity\": {}, \"quality\": {}, \"weight_scale\": {}, \
          \"communities\": {}, \"small\": {}, \"level_sizes\": [{}], \
          \"hash_levels\": \"{levels:016x}\", \"hash_levels_low53\": {}, \"hash_membership\": \
          \"{flat:016x}\", \"read_bytes\": {read}, \"peak_reserved\": {}, \"rss_peak\": {}, \
-         \"stats\": [{}], \"single\": {single}, \"alone\": {}, \"held_back\": {}{check}{hier}",
+         \"stats\": [{}]{check}{hier}",
         c.mode,
         o.iterations,
         c.iterations,
@@ -425,8 +416,6 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
         budget.peak(),
         rss_peak(),
         stats.join(", "),
-        SEEN[0].load(std::sync::atomic::Ordering::Relaxed),
-        SEEN[1].load(std::sync::atomic::Ordering::Relaxed),
     );
     (row, c)
 }

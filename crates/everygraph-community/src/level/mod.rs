@@ -108,7 +108,7 @@ use crate::leiden::{Mode, Options};
 use crate::weights::quantize;
 
 pub(crate) use moving::{Moving, local_move};
-pub(crate) use refine::refine;
+pub(crate) use refine::{Refining, refine};
 pub(crate) use schedule::Schedule;
 pub(crate) use strengths::{Strengths, strengths};
 

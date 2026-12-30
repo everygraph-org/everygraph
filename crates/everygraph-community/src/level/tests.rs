@@ -253,7 +253,8 @@ fn refinement_against_a_reference(
         let g = LevelGraph::new(&plan, w, &k);
         let schedule = Schedule::refining(g, &ranks, &memory, &ctx).unwrap();
         let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
-        let rcomm = refine(g, &memory, &st, &schedule, &tables, &ctx).unwrap();
+        let refining = Refining::new(g, &memory, &st).unwrap();
+        let rcomm = refine(g, &memory, &st, refining, &schedule, &tables, &ctx).unwrap();
         let got: Vec<u32> = (0..plan.nodes())
             .filter_map(|v| plan.node(v))
             .map(|v| rcomm.load(v, Relaxed).get())
@@ -612,7 +613,12 @@ fn commit_case(bound: &[u32], moves: &[(u32, u32, u32, u64)]) -> (Vec<u32>, Vec<
                 Move::new(node, from, to, Gain(gain))
             })
             .collect();
-        let (gain, made) = commit(LevelGraph::new(&plan, Weights::Unit, &k), &st, &mut list);
+        let (gain, made) = commit(
+            LevelGraph::new(&plan, Weights::Unit, &k),
+            &st,
+            &mut list,
+            &ctx,
+        );
         let comm = (0..plan.nodes())
             .filter_map(|v| plan.node(v))
             .map(|v| st.comm.load(v, Relaxed).get())
