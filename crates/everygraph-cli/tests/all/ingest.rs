@@ -1028,6 +1028,36 @@ fn a_zstd_frame_with_a_larger_window_names_a_budget_that_completes() {
     assert!(budgets.iter().all(|b| *b == budgets[0]), "{budgets:?}");
 }
 
+/// Work that is kept outside the working directory is named with a path that a person can
+/// paste: absolute, that of the file system, and on Windows without the prefix `\\?\`.
+#[test]
+fn kept_work_outside_the_working_directory_has_a_path_to_paste() {
+    let dir = dir("ingest", "kept-elsewhere");
+    let away = dir.join("away");
+    std::fs::create_dir(&away).unwrap();
+    let text: String = (0..300_000).map(|i| format!("{i} {}\n", i + 1)).collect();
+    std::fs::write(dir.join("e.txt.zst"), zstd(text.as_bytes(), 40 << 20)).unwrap();
+    let refused = |memory: &str| {
+        let args = "ingest ../e.txt.zst --threads 1 --json --memory";
+        let out = run(&away, &args.split(' ').chain([memory]).collect::<Vec<_>>());
+        assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+        out
+    };
+    // The budget that the first refusal names writes the plain copy, and is then too small.
+    let refusal: serde_json::Value = serde_json::from_slice(&refused("1MB").stdout).unwrap();
+    let least = &refusal["ways_forward"][0]["needs_bytes"];
+    let out = refused(&format!("{least}B"));
+    // The lines are wrapped, and a path has no blank here.
+    let words = stderr(&out);
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, rest) = words.split_once("Kept the plain copy in ").expect(&words);
+    let (named, _) = rest.split_once(": once there is room").expect(&words);
+    assert!(!named.starts_with(r"\\?\"), "{named}");
+    assert!(Path::new(named).is_absolute(), "{named}");
+    let kept = std::fs::canonicalize(dir.join(scratch_of(&dir))).unwrap();
+    assert_eq!(std::fs::canonicalize(named).unwrap(), kept);
+}
+
 /// A compressed input is planned from a guess, which its dry run says, and once its plain copy
 /// is written, on a sample of that, before the read (P-22): refused there, it says what the copy
 /// showed, more bytes than the guess for zstd whose text is many times what its size says, and

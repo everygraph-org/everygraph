@@ -25,10 +25,10 @@ header of each script says exactly what it proves.
 | Each push to `dev` | `ci.yml`: lint, the Linux lanes, the three platforms, the 32-bit tests (the engine's when the push changes `planner/`); Miri and TSan when the push reaches `unsafe` code. `docs.yml`. `viewer.yml` when the push reaches the viewer, also on such a pull request | GitHub |
 | Nightly | `fuzz.yml`, an hour a target; `determinism.yml`, the full grid; `oracle.yml`, the nightly suite and the quality of the communities; in `ci.yml`, the no-OOM sizes, the 32-bit tests of the engine and the performance gate (`gate.yml`, `dev` against the last commit it passed) | GitHub |
 | Weekly | `matrix validation` on the shape `host`; `tier release` | Host, queue |
-| Weekly | Every job of `ci.yml`, with Miri and TSan; `matrix.yml`; the fuzz canary; the Miri run of the `adjacency` corpus | GitHub |
+| Weekly | Every job of `ci.yml`, with Miri and TSan; `matrix.yml`; the Python package's tests with the wheels of macOS, Windows and Linux (`wheels.yml`); the fuzz canary; the Miri run of the `adjacency` corpus | GitHub |
 | The end of a milestone | The whole validation matrix, the seeded bugs, line coverage | Host |
 | Before a version | All the mutants of each crate that has them, a crate at a time | Host, queue |
-| A release | Every check on the tag; `matrix validation`; the double build (`reproducible.yml`, `-f platforms=manylinux,musllinux,win,macosx`); the wheels and the programs to download (`wheels.yml`). One workflow for all of it is #105 | GitHub |
+| A release | Every check on the tag; `matrix validation`; the double build (`reproducible.yml`, `-f platforms=manylinux,musllinux,win,macosx`); the wheels, the Python package's tests with them, and the programs to download (`wheels.yml`). One workflow for all of it is #105 | GitHub |
 
 A branch goes to GitHub only for what no gate of this host runs before the merge:
 `gh workflow run ci.yml --ref BRANCH`, with `-f only=GROUP` (`ready`, `platforms`, `linux`,

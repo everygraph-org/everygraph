@@ -7,6 +7,7 @@ import base64
 import gzip
 import io
 import itertools
+import json
 import os
 import pathlib
 import random
@@ -63,7 +64,7 @@ def test_the_budget_gives_large_buffers_pages_of_their_own(tmp_path):
 def test_a_file_that_cannot_be_opened_is_never_replaced(tmp_path):
     path = write_edges(tmp_path / "e.csv", [(1, 2)])
     locked = tmp_path / "locked.eg"
-    locked.write_text("the user's file")
+    locked.write_text("the user's file", encoding="utf-8")
     locked.chmod(0)
     try:
         with pytest.raises(eg.OutputExists) as e:
@@ -72,7 +73,7 @@ def test_a_file_that_cannot_be_opened_is_never_replaced(tmp_path):
         assert str(e.value).endswith("Nothing was changed.")
     finally:
         locked.chmod(0o600)
-    assert locked.read_text() == "the user's file"
+    assert locked.read_text(encoding="utf-8") == "the user's file"
     (tmp_path / "dir.eg").mkdir()
     with pytest.raises(eg.OutputExists):
         eg.read(path, out=tmp_path / "dir.eg", progress=False)
@@ -83,10 +84,10 @@ def test_a_changed_input_of_the_same_size_and_time_is_not_the_cache(tmp_path):
     import os
 
     path = tmp_path / "c.csv"
-    path.write_text("1,2\n2,3\n")
+    path.write_text("1,2\n2,3\n", encoding="utf-8")
     eg.read(path, out=tmp_path / "c.eg", progress=False)
     stat = path.stat()
-    path.write_text("1,2\n2,4\n")
+    path.write_text("1,2\n2,4\n", encoding="utf-8")
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     with pytest.raises(eg.OutputExists):
         eg.read(path, out=tmp_path / "c.eg", progress=False)
@@ -120,7 +121,7 @@ def test_the_same_read_again_opens_the_cache(tmp_path, capsys):
     err = capsys.readouterr().err
     assert err.count("  ids       ") == 1, "a read that opens its cache prints its summary too"
     assert "e.eg is up to date with e.csv: opened, not rebuilt." in err
-    assert f'reopen later: eg.open("{tmp_path / "e.eg"}")' in err
+    assert f'reopen later: eg.open({json.dumps(str(tmp_path / "e.eg"))})' in err
     assert g.num_edges == 2
 
 
@@ -138,11 +139,11 @@ def test_another_graph_in_the_way_is_refused_then_replaced(tmp_path):
 
 def test_a_file_not_ours_is_never_replaced_without_overwrite(tmp_path, capsys):
     path = write_edges(tmp_path / "e.csv", [(1, 2)])
-    (tmp_path / "e.eg").write_text("mine")
+    (tmp_path / "e.eg").write_text("mine", encoding="utf-8")
     with pytest.raises(eg.OutputExists) as e:
         eg.read(path, out=tmp_path / "e.eg")
     assert e.value.holds == "not ours"
-    assert (tmp_path / "e.eg").read_text() == "mine"
+    assert (tmp_path / "e.eg").read_text(encoding="utf-8") == "mine"
     # Refused before its plan, the read still printed the summary of its input (P-3).
     assert capsys.readouterr().err.count("  ids       ") == 1
 
@@ -165,7 +166,7 @@ def test_a_graph_says_how_its_first_line_and_its_direction_were_read(tmp_path, c
          "undirected (nothing says a direction)"),
         (rows, {"header": True, "directed": True}, (2, 1), "anna, bruno", "directed"),
     ]:
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         for g in (eg.read(path, progress=False, **options),
                   eg.read(path, progress=False, out=tmp_path / "e.eg", overwrite=True, **options),
                   eg.open(tmp_path / "e.eg")):
@@ -173,7 +174,7 @@ def test_a_graph_says_how_its_first_line_and_its_direction_were_read(tmp_path, c
             said = [line.strip() for line in repr(g).splitlines()]
             assert f"header    {header}" in said and f"edges     {edges}" in said, repr(g)
     # A refused column of a direction names the way back.
-    path.write_text(rows)
+    path.write_text(rows, encoding="utf-8")
     g = eg.read(path, progress=False)
     assert "read it again with directed=True" in repr(g), repr(g)
     for name in ("in_degree", "out_degree"):
@@ -185,12 +186,12 @@ def test_a_graph_says_how_its_first_line_and_its_direction_were_read(tmp_path, c
 
 def test_a_weight_is_read_by_the_mark_that_is_said_and_its_figures_are_shown(tmp_path, capsys):
     path = tmp_path / "e.csv"
-    path.write_text("from;to;w\na;b;1.500\nb;c;-2.250\n")
+    path.write_text("from;to;w\na;b;1.500\nb;c;-2.250\n", encoding="utf-8")
     for decimal, figures in ((",", "sum -750, from -2,250 to 1,500"), (".", "sum -0.75, from -2.25 to 1.5")):
         eg.read(path, weight="w", decimal=decimal)
         assert f"weight w: {figures}\n" in capsys.readouterr().err
     # On an undirected graph each edge counts once; with its loops, only the range is known.
-    path.write_text("a;b;1,5\nb;c;2,25\nc;c;9,5\n")
+    path.write_text("a;b;1,5\nb;c;2,25\nc;c;9,5\n", encoding="utf-8")
     for loops, figures in (("drop", "sum 3.75, from 1.5 to 2.25"), ("keep", "from 1.5 to 9.5")):
         eg.read(path, weight=3, directed=False, self_loops=loops)
         assert f"weight column 3: {figures}\n" in capsys.readouterr().err
@@ -296,7 +297,7 @@ def test_an_identifier_that_starts_with_a_zero_is_text_or_refused(tmp_path, caps
 def test_a_format_that_looks_like_an_edge_list_is_refused(tmp_path, validate, text, reason, way):
     # The words are those of the command line.
     path = tmp_path / "edges"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     with pytest.raises(eg.InvalidInput) as e:
         eg.read(path, progress=False)
     assert e.value.reason == reason and e.value.message == f"Cannot read {path}: {reason}."
@@ -316,7 +317,7 @@ def test_gzip_input(tmp_path):
 
 def test_invalid_rows_are_reported_with_their_lines(tmp_path, validate):
     path = tmp_path / "bad.csv"
-    path.write_text("a,b\n1,2\n3\n4,5\n")
+    path.write_text("a,b\n1,2\n3\n4,5\n", encoding="utf-8")
     with pytest.raises(eg.InvalidInput) as e:
         eg.read(path, progress=False)
     assert e.value.invalid_rows == 1
@@ -333,7 +334,7 @@ def test_a_damaged_file_is_corrupt(tmp_path):
     (tmp_path / "bad.eg").write_bytes(bytes(data))
     with pytest.raises(eg.CorruptFile):
         eg.open(tmp_path / "bad.eg")
-    (tmp_path / "text.eg").write_text("not a graph")
+    (tmp_path / "text.eg").write_text("not a graph", encoding="utf-8")
     with pytest.raises(eg.CorruptFile):
         eg.open(tmp_path / "text.eg")
 
@@ -479,7 +480,7 @@ def test_a_refused_variable_leaves_the_process_budget_unset(tmp_path):
     )
     path = write_edges(tmp_path / "e.csv", [(1, 2)])
     env = {**os.environ, "EVERYGRAPH_MEMORY": "900TB"}
-    done = subprocess.run([sys.executable, "-c", script, str(path)], env=env, capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-c", script, str(path)], env=env, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     budget, default = done.stdout.split()
     assert budget != str(900 * 10**12) and abs(int(budget) - int(default)) < 1 << 30, done.stdout
@@ -555,7 +556,7 @@ def test_a_folder_in_parquet_and_its_nodes_become_a_graph(tmp_path, capsys):
     pq.write_to_dataset(table, tmp_path / "moves", partition_cols=["day"])
     pq.write_table(pa.table({"kind": ["x", "y"], "id": ["lone", "b"]}), tmp_path / "people.parquet")
     text = tmp_path / "moves.csv"
-    text.write_text("from,to,value,day\n" + "".join(",".join(map(str, row)) + "\n" for row in rows))
+    text.write_text("from,to,value,day\n" + "".join(",".join(map(str, row)) + "\n" for row in rows), encoding="utf-8")
 
     columns = {"weight": "value", "time": "day", "progress": False}
     g = eg.read(tmp_path / "moves", **columns)
@@ -576,7 +577,7 @@ def test_a_folder_in_parquet_and_its_nodes_become_a_graph(tmp_path, capsys):
 
 
 def test_rows_that_may_be_numbered_are_read_with_a_warning(tmp_path, validate):
-    (tmp_path / "t.csv").write_text("source,target\n1,2,1217567877\n2,3,1217567878\n")
+    (tmp_path / "t.csv").write_text("source,target\n1,2,1217567877\n2,3,1217567878\n", encoding="utf-8")
     said = ("Column 1 was taken for row numbers: the first line has one name fewer. Ways forward: skip_lines=1, header=False, source=1, target=2, directed=True "
             "(if the last column has no name).")
     events = []
@@ -614,7 +615,7 @@ def test_a_codec_that_is_not_read_has_the_way_to_write_it_again(tmp_path, valida
 def test_a_file_with_no_header_has_no_named_column(tmp_path, validate):
     # Naming a column does not make the first line of data a header.
     path = tmp_path / "h.txt"
-    path.write_text("1 2 5\n2 3 6\n3 1 7\n")
+    path.write_text("1 2 5\n2 3 6\n3 1 7\n", encoding="utf-8")
     with pytest.raises(eg.InvalidInput) as e:
         eg.read(path, weight="w", progress=False)
     text = " ".join(str(e.value).split())
@@ -623,13 +624,15 @@ def test_a_file_with_no_header_has_no_named_column(tmp_path, validate):
     validate(e.value.to_dict(), "urn:everygraph:schema:error:1")
 
 
-def test_system_errors_keep_their_class(tmp_path, validate):
-    import os
+def test_a_directory_is_no_graph(tmp_path):
+    with pytest.raises(IsADirectoryError):
+        eg.open(tmp_path)
 
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a user that a file's mode holds")
+def test_system_errors_keep_their_class(tmp_path, validate):
     path = write_edges(tmp_path / "e.csv", [(1, 2)])
     eg.read(path, out=tmp_path / "e.eg", progress=False)
-    if os.geteuid() == 0:
-        pytest.skip("root reads any file")
     # A scratch directory that cannot be written is refused before the work, as an output is:
     # the `error` event of the IoError document, not a stop (G-16).
     locked = tmp_path / "locked"
@@ -648,8 +651,6 @@ def test_system_errors_keep_their_class(tmp_path, validate):
         eg.read(path, out=tmp_path / "other.eg", progress=False)
     with pytest.raises(PermissionError):
         eg.open(tmp_path / "e.eg")
-    with pytest.raises(IsADirectoryError):
-        eg.open(tmp_path)
 
 
 def test_the_budget_refuses_before_any_work(tmp_path, validate):
@@ -803,7 +804,7 @@ def test_a_read_that_its_disk_cannot_take_is_refused_before_it(on_a_small_disk, 
     and nothing is written. The sources of truth are the free bytes that the system says and the size of the graph on
     a disk that has room. It fails when a read has no check of its disk, or makes its scratch before it."""
     rows = [f"{i % 700},{i * 37 % 701},{i % 9}.5" for i in range(20_000)]
-    (tmp_path / "e.csv").write_text("source,target,weight\n" + "\n".join(rows) + "\n")
+    (tmp_path / "e.csv").write_text("source,target,weight\n" + "\n".join(rows) + "\n", encoding="utf-8")
     disk, (free, whole, events, refused, left) = on_a_small_disk("""
 import json, pathlib, shutil, sys
 import everygraph as eg
@@ -947,7 +948,7 @@ def test_a_read_alone_does_not_say_that_others_hold_its_header(tmp_path):
     """ADR 0031, "The guarantee of memory": what others hold of the process's budget is none of
     this read's own, whose header is in its budget from the opening on."""
     path = tmp_path / "wide.csv"
-    path.write_text(f"source,target,{'n' * 300_000}\n1,2,3\n")
+    path.write_text(f"source,target,{'n' * 300_000}\n1,2,3\n", encoding="utf-8")
     script = (
         "import sys, everygraph as eg\n"
         "try:\n"
@@ -955,7 +956,8 @@ def test_a_read_alone_does_not_say_that_others_hold_its_header(tmp_path):
         "except eg.InsufficientBudget as e:\n"
         "    print(e)\n"
     )
-    said = subprocess.run([sys.executable, "-c", script, str(path)], capture_output=True, text=True, check=True).stdout
+    said = subprocess.run([sys.executable, "-c", script, str(path)], capture_output=True, encoding="utf-8",
+                          check=True).stdout
     assert "the budget is 18.0 MB" in " ".join(said.split()) and "Other graphs" not in said, said
 
 
@@ -1022,7 +1024,7 @@ def test_two_ctrl_c_end_the_process_at_once(tmp_path):
         "finally:\n"
         "    print('went on', flush=True)\n"
     )
-    ran = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    ran = subprocess.run([sys.executable, "-c", script], capture_output=True, encoding="utf-8")
     assert (ran.returncode, ran.stdout, ran.stderr) == (130, "", "")
 
 
@@ -1092,7 +1094,7 @@ def test_a_read_stopped_at_any_event_leaves_only_what_its_stop_names(tmp_path, v
 
 def test_weight_and_time_columns_are_read_and_part_of_the_graph(tmp_path, capsys):
     path = tmp_path / "t.csv"
-    path.write_text("a,b,value,at\n1,2,0.5,3\n2,3,1.5,1\n1,2,2.0,2\n")
+    path.write_text("a,b,value,at\n1,2,0.5,3\n2,3,1.5,1\n1,2,2.0,2\n", encoding="utf-8")
     g = eg.read(path, out=tmp_path / "t.eg", weight="value", time="at")
     printed = capsys.readouterr().err
     assert "value → weight\n            at → time (whole numbers, as written; a unit: time_unit=\"ms\")\n" in printed
@@ -1106,7 +1108,7 @@ def test_weight_and_time_columns_are_read_and_part_of_the_graph(tmp_path, capsys
 
 def test_a_weight_column_named_like_a_stored_one_is_refused(tmp_path):
     path = tmp_path / "s.csv"
-    path.write_text("a,b,edges\n1,2,0.5\n")
+    path.write_text("a,b,edges\n1,2,0.5\n", encoding="utf-8")
     with pytest.raises(eg.InvalidInput) as e:
         eg.read(path, weight="edges", duplicates="sum", progress=False)
     assert "two stored columns would be named edges" in " ".join(str(e.value).split())
@@ -1227,12 +1229,12 @@ def test_every_read_sends_its_plan_first_and_one_final_event(tmp_path, validate)
     assert not list(tmp_path.glob(".everygraph-*"))
     # A row that does not parse fails the build: the plan first, the error last.
     bad = tmp_path / "bad.csv"
-    bad.write_text("a,b\n1,2\n3\n4,5\n")
+    bad.write_text("a,b\n1,2\n3\n4,5\n", encoding="utf-8")
     invalid, events, kinds = read(bad)
     assert isinstance(invalid, eg.InvalidInput) and (kinds[0][0], kinds[-1][0]) == ("plan", "error")
     assert events[-1]["error"] == invalid.to_dict()
     # No plan yet: an output in the way sends only its error.
-    (tmp_path / "other.eg").write_text("not a graph")
+    (tmp_path / "other.eg").write_text("not a graph", encoding="utf-8")
     in_the_way, events, kinds = read(plain, out=tmp_path / "other.eg")
     assert isinstance(in_the_way, eg.OutputExists) and [k[0] for k in kinds] == ["error"]
     # No job yet: an input that cannot be understood sends no event.
@@ -1259,11 +1261,11 @@ def test_a_compressed_read_decides_its_output_once_before_its_plan(tmp_path):
 
     # More text than the guess: 100 MB of it in a small file. The graph stays in memory, and
     # what has the name of the file the read does not write is not in its way.
-    (tmp_path / "low.eg").write_text("the user's file")
+    (tmp_path / "low.eg").write_text("the user's file", encoding="utf-8")
     g, plan, result, plain, packed = read("low", ["x" * 1000] * 100_000)
     assert packed * 4 < 100_000_000 <= plain
     assert plan["output"]["path"] is None and result["output"]["path"] is None and g.file is None
-    assert (tmp_path / "low.eg").read_text() == "the user's file" and g.num_edges == 100_000
+    assert (tmp_path / "low.eg").read_text(encoding="utf-8") == "the user's file" and g.num_edges == 100_000
     # Less text than the guess: under 100 MB of it in a file of 25 MB or more. The graph is
     # written to the file the plan names.
     rows = [base64.b64encode(rng.randbytes(750)).decode() for _ in range(36_000)]
@@ -1327,7 +1329,8 @@ def test_a_served_read_that_cannot_open_its_file_offers_the_same_read(tmp_path):
         return e
 
     for threads in (1, 4):
-        call = f'eg.read("{path}", directed=True, duplicates="collapse", out="{out}", threads={threads}, memory='
+        call = (f'eg.read({json.dumps(str(path))}, directed=True, duplicates="collapse", '
+                f'out={json.dumps(str(out))}, threads={threads}, memory=')
         # One thread opens the file.
         reserve = (16 + 2) * 2**20
         named = {refused(budget, threads).smallest_budget_bytes for budget in (reserve - 1, reserve, reserve + 1)}
