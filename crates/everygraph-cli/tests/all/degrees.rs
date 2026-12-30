@@ -264,7 +264,7 @@ fn a_graph_of_single_edges_with_no_weight_has_the_degrees_alone() {
         &["--undirected"],
     );
     let (columns, _) = result(&dir, &[]);
-    assert_eq!(columns, ["node", "degree"]);
+    assert_eq!(columns, ["node", "degree", "rank"]);
 }
 
 /// On a terminal the first rows are those that come first, in no more than 80 columns: the
@@ -311,7 +311,7 @@ fn a_terminal_shows_who_comes_first_and_names_what_it_leaves_out() {
     }
     let named = first.split("not shown: ").nth(1).unwrap();
     let named: Vec<&str> = named.split(" · ").next().unwrap().split(", ").collect();
-    let mut all = [&header[1..header.len() - 1], &named[..]].concat();
+    let mut all = [&header[1..], &named[..]].concat();
     all.sort_unstable();
     let (mut columns, _) = result(&dir, &[]);
     columns.remove(0);

@@ -180,6 +180,11 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
     let names = (0..info.regions)
         .map(|i| reader.region_name(i as u32))
         .collect::<Result<Vec<_>, _>>()?;
+    let found = reader.search().map(|mut search| {
+        let names = search.names(0..info.nodes)?;
+        let names = names.into_iter().map(|n| json!([n.text, n.node]));
+        Ok::<_, EgmapError>(names.collect::<Vec<_>>())
+    });
     Ok(json!({
         "info": {"nodes": info.nodes, "regions": info.regions, "edges": info.edges, "summary": info.summary},
         "zooms": [0, reader.max_zoom()],
@@ -191,6 +196,7 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
         "names": names,
         "sections": sections,
         "arrays": arrays,
+        "search": found.transpose()?,
         "tiles": tiles,
         "absent": absent,
         "rows": [report.whole_rows, report.part_rows],

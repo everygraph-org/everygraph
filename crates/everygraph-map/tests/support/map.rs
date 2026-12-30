@@ -184,6 +184,7 @@ impl Map {
 /// edges, which counts pairs alone and draws no node.
 pub fn metadata(nodes: u64, edges: u64) -> Metadata {
     Metadata {
+        node_types: Vec::new(),
         name: "test \"graph\"\n".into(),
         description: "a pyramid of nested discs".into(),
         attribution: "tests/support".into(),

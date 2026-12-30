@@ -8,7 +8,7 @@
 //! For each it prints `{"map": NAME, "error": …}` when the open refuses the map, or else as
 //! `tiles` the payload at each place and as `arrays` the bytes of each array, all in
 //! hexadecimal digits. `null` is an item that it refuses, and an empty text a tile that it
-//! says is not there.
+//! says is not there. A map with a search has as `search` each name with its node.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -47,11 +47,21 @@ fn items(bytes: Vec<u8>, places: &[Value]) -> Result<Value, EgmapError> {
             .map(|all| all.concat());
         (s.name.clone(), json!(hex(bytes)))
     };
-    Ok(json!({
+    let mut out = json!({
         "count": map.tile_count(),
         "tiles": places.iter().map(tile).collect::<Vec<_>>(),
         "arrays": map.sections().iter().map(array).collect::<serde_json::Map<_, _>>(),
-    }))
+    });
+    if let Some(mut search) = map.search() {
+        let names = search.names(0..map.info().nodes).ok();
+        let names = names.map(|all| {
+            all.into_iter()
+                .map(|n| (n.text, n.node))
+                .collect::<Vec<_>>()
+        });
+        out["search"] = json!(names);
+    }
+    Ok(out)
 }
 
 fn main() {

@@ -477,8 +477,8 @@ cut short says so in itself, not in the documentation only:
 | Exit status | 0 |
 
 **Partial means exact as far as it goes.** Every row is a row of the full answer, with
-its values. Cut by `limit`, the rows are the first ones in the order of § 2.12, the same
-on every run. Cut by `timeout`, how many there are depends on the machine.
+its values. Cut by `limit`, the rows are the first ones by the order that the operation
+declares (§ 5.3), the same on every run. Cut by `timeout`, how many there are depends on the machine.
 
 A table of which only some rows are *shown* is not cut short: its footer says
 `6 of 31,960 rows shown`, and the object holds them all.
@@ -688,7 +688,7 @@ the same set of rows. Ties are broken by graph order (§ 2.2).
 | `.sizes()`, `c.table()` | by number of nodes, largest first; equal sizes by the first column |
 | `g.top()`, `t.top()` | the largest value first, and of `bfs()` the smallest distance; ties in graph order. `rank` is 1, 2, 3 …, with no shared rank. Rows with a null value are left out |
 | `bfs()`, the column `parent` | the earliest node in graph order among those one hop closer to the source that have an edge to the node, in the direction searched |
-| `neighbors()` | graph order. With several nodes, one block for each in the order given (a node given twice appears once), and `limit` is for each |
+| `neighbors()`, `edges_between()`, `common_neighbors()` | graph order. With several nodes, one block for each in the order given (a node given twice appears once), and `limit` is for each |
 | `khop()` | by distance, then in the order of discovery: the parents in the order of the hop before, and the neighbours of a parent in graph order. It stops when `limit` rows exist: the same nodes on every run, at a cost bounded by what it returns |
 | `common_neighbors()`, `edges_between()` | graph order of `neighbor`; of `source`, then `target` |
 | `path()` (planned #1043) | the path that the column `parent` of `bfs()` gives from the target back to the source. By cost: at each node, the earliest among those with the smallest cost and the fewest hops. A step shows the earliest edge of its pair in the view, by cost the cheapest, and how many edges join the pair when there are several. The order of `p.alternatives()` is planned #91 |
@@ -1782,7 +1782,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `--no-keep`, `--recompute` | `keep=False`, `recompute=True` | `run` and `explain` of the operations whose result the graph's file keeps |
 | `--edges EXPRESSION`, `--nodes EXPRESSION` | `g.filter(…)` | `run`, `query`, `map`, `export` (planned #1037) |
 | `--window START END` | `g.window(…)` | the same (planned #1037) |
-| `--limit N`, `--timeout SECONDS` | `limit=`, `timeout=` | `query`. Without `--limit`, `neighbors` and `edges-between` rank before they cut (§ 5.3) |
+| `--limit N`, `--timeout SECONDS` | `limit=`, `timeout=` | `query`. What a limit leaves: § 5.3 |
 | `-h`, `--help`; `--version` | | everywhere |
 
 `-o`, `-m`, `-t` and `-h` are the only short forms.
@@ -1825,11 +1825,11 @@ verbose switch; a short alias of the command.
 One result has three forms, chosen as `docs/ux-contract.md` § 2.2 says:
 
 - **On a terminal**: a table aligned with spaces, numbers with separators, and a footer.
-  Without `--top`, ten rows and `10 of 212,418,907 rows shown`. The table never passes 80
+  It has the first rows, and says `10 of 212,418,907 rows shown`. The table never passes 80
   columns: identifiers are shortened, and the last columns that still have no room are named
   in the footer. The column that ranks the rows always has room.
 - **Piped**: every row, separated by tabs, with a header row, plain numbers, full
-  identifiers and no footer. With `--top N`, those rows. A tab, a newline, a carriage
+  identifiers and no footer. A tab, a newline, a carriage
   return or a backslash inside a value is written `\t`, `\n`, `\r` or `\\`, as
   PostgreSQL's `COPY` does, so that each row is one line. A value that starts or ends with a
   blank, or starts with a `"`, is in quotes, with `""` for each quote in it, so that the file
@@ -1847,25 +1847,31 @@ standard error says what was written.
 table: `2 components · the largest has 3 nodes`. The summary of `run communities` is that of
 § 3.5 (planned #281).
 
-**The first rows.** Each operation declares the rows that its result is about, and `--top N`
-shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.6. A terminal
-shows the first ten without it. `--by COLUMN` ranks by another column, the highest first; in a
-pipe without `--top` it gives every row that has a value, in that order. `components`
+**Which rows leave, and in which order.** Each operation declares what its result is about:
+`docs/ux-contract.md` § 6.6. That is its order, unless `--by COLUMN` names another one. Then one
+rule holds for a run and for a query:
+
+| What leaves | Where | Rows | Order |
+|---|---|---|---|
+| The first rows | a terminal and `--json`, ten; anywhere they are printed `--top N`; in Python `.top(N)` | the first of all by the order | ranked, with a column `rank` |
+| The whole result | a pipe, `--out`, the table of Python | all; of a query those that its limit leaves | the graph's (§ 2.12); a pipe with `--by` is ranked |
+
+**The limit of a query** leaves the first rows by that same order: of `neighbors` and
+`edges-between` the highest weight, without a weight the most `edges`, of all that there are, or
+of all that each node has. So the first rows of what it leaves of a node are the first of all that
+the node has. The limit that nobody gave
+cuts only a whole result, never the first rows that a person sees; and `--top N` above it raises
+it to `N`, also for `--out`: what is asked for is written. A `--limit` that is given holds
+everywhere. The order of `khop` and of `common-neighbors` is that of their rows, with no `rank`,
+so their limit ends the search: with `--by`, a higher value may be among the rows left out, and
+the warning says so.
+
+A row without a value is not among the first. `components`
 and `communities` print a row for each group, the largest first, with and without `--top`:
 the group of each node leaves through `--out`. In a graph with types of node, `--node-type TYPE`
 shows the rows of one type, and `rank` counts these; without it the types are together. The
 calculation is of the whole graph, and `--out` writes every row. A result whose rows are groups
 has no type.
-
-**The first rows of a query.** `neighbors` and `edges-between` show the highest
-weight first, without a weight the most `edges`. When rows are ranked (a terminal, `--json`, `--top`,
-`--by`) and no `--limit` is given, the ranking is over every row of the answer, and only the rows
-shown are held in memory. The default limit then cuts only what is written whole: a pipe, `--out`,
-the table of Python; with `--by` in a pipe it keeps the highest rows. A `--top N` above the default
-limit has its `N` rows: the default does not cut what is asked for. A `--limit` that is given cuts
-first, in the order of § 2.12, and the warning says that a higher value may be among the rows left
-out. The rows of `khop` and `common-neighbors` stay in their own order, with no `rank`, and the limit
-of `khop`, the default or `N`, bounds the search.
 
 **What a query prints.** It has no plan block, no progress and no `--threads`, and `explain` does not
 take it. The footer of a directed graph has the direction that was followed, and an answer with no
@@ -1998,8 +2004,8 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
 |---|---|
 | `result`, `graph`, `view` | The operation, the graph file, and the definition of the view or `null`. |
 | `summary` | The facts printed above the table, or `null`: `components` and `largest`; `largest_core`; `reached` and `hops`; `triangles_total`; `communities` and `modularity`; of `khop`, `nodes` and `within`. |
-| `columns`, `rows` | The first `--top N` rows (10 without it), in the order of § 2.12, or by `--by`. |
-| `rows_returned`, `rows_total` | How many rows are in `rows`, and how many there are of them in all: a row for each node, for each group, or of a query for each row that was ranked. |
+| `columns`, `rows` | The first rows: `--top N` of them, or ten. A row without a value in the column that ranks them is not among them. |
+| `rows_returned`, `rows_total` | How many rows are in `rows`, and how many there are of them in all: a row for each node, for each group, or of a query for each row that was ranked. A row without a value is counted here, so `rows` can have fewer with `truncated` null. |
 | `stored_in` | Where the whole result is: the graph file, the `--out` file, or `null` when it is kept nowhere. |
 | `whole` | How many rows the result has, one for each node, or of a query the rows that were ranked or that its limit let through, and the `command` that writes them all, with a `--limit` that has room for them; `null` when `--out` wrote them. |
 | `cached`, `truncated` | § 2.8 and § 2.5. |

@@ -17,6 +17,10 @@
 # time of a core that no other wants. The command has it in EVERYGRAPH_CPU_WEIGHT, for the
 # scopes that it opens itself (tools/matrix.py).
 #
+# A whole test suite (`cargo nextest run` or `cargo test` with no test chosen by name) is refused:
+# it uses every core, and takes its turn with the gates in tools/suite.sh. A job of the long-run
+# queue has its turn already.
+#
 # The server of the shared compile cache is a service of its own in the slice, on every core
 # and with a limit of 20G; while a measurement of time runs, tools/longrun.sh keeps it on the
 # half of the gates. Else the first command that compiles starts it: it then stays in that
@@ -41,6 +45,36 @@ while :; do
 done
 if ! [[ ${1:-} =~ ^[0-9]+[KMG]?$ ]] || [ $# -lt 2 ]; then usage; fi
 limit=$1; shift
+
+# whole_suite COMMAND...: whether it is cargo that runs tests, and no test is chosen by name.
+whole_suite() {
+  while [ $# -gt 0 ] && [ "$(basename -- "$1")" != cargo ]; do shift; done
+  [ $# = 0 ] || shift
+  [[ ${1:-} != +* ]] || shift
+  case ${1:-}/${2:-} in
+    nextest/run | nextest/r) shift 2 ;;
+    test/* | t/*) shift ;;
+    *) return 1 ;;
+  esac
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --no-run | --doc) return 1 ;;
+      -E | --filterset | --filter-expr) [[ ${2:-} != *test\(* ]] || return 1; shift ;;
+      -E* | --filterset=* | --filter-expr=*) [[ $1 != *test\(* ]] || return 1 ;;
+      -p | --package | --exclude | --bin | --example | --test | --bench | -F | --features | -P | --profile | \
+        --cargo-profile | --target | --target-dir | --manifest-path | -j | --jobs | --build-jobs | \
+        --test-threads | --retries | --max-fail | --no-tests | --skip | --partition | --run-ignored | \
+        --config | -Z | --color | --message-format | --*output | --*status-level) shift ;;
+      -*) ;;
+      *) return 1 ;;
+    esac
+    [ $# = 0 ] || shift
+  done
+}
+if [ "${EVERYGRAPH_HOST_CLASS:-}" != long ] && whole_suite "$@"; then
+  echo "bound: a whole suite takes its turn with the gates: tools/bound.sh 16G tools/suite.sh with the options of \`cargo nextest run\`. Or choose the tests by name" >&2
+  exit 2
+fi
 
 if ! command -v systemd-run >/dev/null || ! systemctl --user show-environment >/dev/null 2>&1; then
   echo "bound: no systemd of the user: $1 runs without a memory limit" >&2

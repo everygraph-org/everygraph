@@ -3,7 +3,8 @@
 //! What is said of the answer of a query: that it was cut short (`docs/ux-contract.md` § 6.2),
 //! and that some of the nodes given are not in the graph.
 
-use everygraph_kernels::operation::{Call, Cut, Reached, TIMEOUT, Truncated, Value as Arg};
+use everygraph_kernels::operation::{Call, Cut, First, Reached, TIMEOUT, Truncated, Value as Arg};
+use everygraph_kernels::result::{EdgeNames, Table};
 use serde_json::{Value, json};
 
 use super::Way;
@@ -54,20 +55,21 @@ pub fn cut_at(op: &Call, cut: &Truncated) -> String {
     format!("cut short at {at}{reached}")
 }
 
-/// Which rows an answer that is cut short has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kept<'a> {
-    /// The first ones of the answer.
-    First,
-    /// The same, shown by this column: another row may come before them.
-    RankedAfter(&'a str),
-    /// The highest of all by this column.
-    Highest(&'a str),
-}
-
-/// The warning that the answer of `op` is `cut` short, with the rows that it has.
+/// The warning that the answer `table` of `op` is `cut` short, with the rows that it has: the
+/// first by the order that the operation declares, or by the column `by` that its caller ranks
+/// it by. The columns have the `names` of the graph.
 #[must_use]
-pub fn cut_short(surface: Surface, op: &Call, cut: &Truncated, kept: Kept<'_>) -> Warning {
+pub fn cut_short(
+    surface: Surface,
+    (op, table, names): (&Call, &Table, &EdgeNames),
+    cut: &Truncated,
+    by: Option<First>,
+) -> Warning {
+    let schema = table.schema();
+    let column = |by: First| {
+        let spec = schema.columns.iter().find(|spec| spec.name == by.column());
+        printable(spec.map_or(by.column(), |spec| names.name(schema, spec)))
+    };
     let (one, many) = match cut.reached {
         Some(Reached::Hop(_)) => ("node", "nodes"),
         _ => ("row", "rows"),
@@ -96,26 +98,31 @@ pub fn cut_short(surface: Surface, op: &Call, cut: &Truncated, kept: Kept<'_>) -
     if let Some(total) = cut.total {
         why.push(format!("There are {}.", count(total)));
     }
-    match kept {
-        Kept::First if cut.by == Cut::Timeout => {
+    match (schema.first, by) {
+        (First::Order(_), Some(by)) => why.push(format!(
+            "These are the first in the order of the graph, so a higher {} may be among the others.",
+            column(by)
+        )),
+        (First::Order(_), None) if cut.by == Cut::Timeout => {
             why.push("Another run may stop at another row.".to_owned());
         }
-        Kept::First if cut.reached.is_none() => {
+        (First::Order(_), None) if cut.reached.is_none() => {
             why.push("These are the first in the order of the graph.".to_owned());
         }
-        Kept::First => {}
-        Kept::RankedAfter(column) => why.push(format!(
-            "These are the first in the order of the graph, so a higher {} may be among the others.",
-            printable(column)
-        )),
-        Kept::Highest(column) => {
-            why.push(format!("These are the highest by {}.", printable(column)));
+        (First::Order(_), None) => {}
+        (first, by) => {
+            why.push(format!(
+                "These are the highest by {}, a tie in the order of the graph.",
+                column(by.unwrap_or(first))
+            ));
         }
     }
     let further = match cut.by {
-        // The number that is enough where the graph says it, else ten times the one before.
+        // The number that is enough where the graph says it, else ten times the one before. That
+        // of several nodes is for each.
         Cut::Limit => {
-            let limit = cut.total.unwrap_or(cut.limit.saturating_mul(10));
+            let total = cut.total.filter(|_| cut.reached.is_none());
+            let limit = total.unwrap_or(cut.limit.saturating_mul(10));
             Way::new(
                 &format!("--limit {limit}"),
                 &format!("limit={}", count(limit).replace(',', "_")),

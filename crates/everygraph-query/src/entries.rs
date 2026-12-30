@@ -8,7 +8,7 @@ use everygraph_kernels::operation::{
     ResultColumnType, Schema, Shape, Usage, Work,
 };
 
-use crate::Direction;
+use crate::{Direction, rows};
 
 pub(crate) const DIRECTION: Param = Param::choice(
     "direction",
@@ -17,17 +17,25 @@ pub(crate) const DIRECTION: Param = Param::choice(
     "the edges that are followed: those that leave the node, those that reach it, or both",
 );
 
+/// The limit of a query that gives its first rows in the order that it finds them.
 pub(crate) const LIMIT: Param =
-    Param::int(operation::LIMIT, 100_000, "the most rows").range(Range::at_least(1));
+    Param::int(operation::LIMIT, 100_000, "the most rows, the first ones")
+        .range(Range::at_least(1));
 
-/// The same, of a query that has one for each node.
+/// Of one that gives a row for each pair, by [`pairs`].
+pub(crate) const LIMIT_OF_PAIRS: Param = Param {
+    doc: "the most rows: those with the highest weight, or without one the most edges",
+    ..LIMIT
+};
+
+/// The same, for each node.
 pub(crate) const LIMIT_OF_EACH: Param = Param {
-    doc: "the most rows, of each node when there are several",
+    doc: "the most rows of each node: those with the highest weight, or without one the most edges",
     ..LIMIT
 };
 
 const EDGES: ColumnSpec = ColumnSpec::new(
-    "edges",
+    rows::EDGES,
     ResultColumnType::U64,
     "the number of edges of the pair",
 );
@@ -91,7 +99,7 @@ pub(crate) fn columns(all: &'static [ColumnSpec], shape: Shape) -> &'static [Col
 /// The result of these `columns` of pairs: the highest weight comes first, and without one the
 /// most edges.
 pub(crate) const fn pairs(columns: &'static [ColumnSpec], shape: Shape) -> Schema {
-    let by = if shape.weight { "weight" } else { "edges" };
+    let by = if shape.weight { "weight" } else { rows::EDGES };
     rows(columns, First::Highest(by))
 }
 

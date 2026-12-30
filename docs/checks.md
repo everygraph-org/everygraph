@@ -87,7 +87,8 @@ and `long`, the queue and `tools/mutants.sh`.
 Runs of one class take turns; the two go at once. `fast` takes no lock.
 
 **The cores.** A gate uses every core. A long run that measures no time has the CPU weight
-`idle`: it gets what the others leave. While a measurement of time runs, it has half of the
+`idle`: it gets what the others leave. A gate or a suite at that weight is refused, because the
+others wait for its turn and its tests have time limits. While a measurement of time runs, it has half of the
 cores, and the gates the other half.
 
 ## The local gate

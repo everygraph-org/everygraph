@@ -59,8 +59,7 @@ carla        40.0       1   2024-03-02   2024-03-02      2
 2 of 2 rows shown, the highest amount first · direction out
 ! cut short: neighbors stopped at its limit of 2 rows.
 
-  There are 3. These are the first in the order of the graph, so a higher amount
-  may be among the others.
+  There are 3. These are the highest by amount, a tie in the order of the graph.
 
   To go further:
     --limit 3

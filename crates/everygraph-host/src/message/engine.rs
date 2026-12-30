@@ -60,7 +60,17 @@ pub enum PythonCall<'a> {
     Written(&'a str),
 }
 
-impl PythonCall<'_> {
+impl<'a> PythonCall<'a> {
+    /// The call that a larger budget is given to where `op` was refused: `op`, or for a query, which
+    /// takes none, the `opening` of its graph.
+    pub(crate) fn of(op: &'a Operation, opening: &'a str) -> Self {
+        if op.entry().is_query() {
+            Self::Written(opening)
+        } else {
+            Self::Call(op)
+        }
+    }
+
     /// The whole call: `g.pagerank()`, `g.bfs(source)`.
     #[must_use]
     pub fn text(self) -> String {
@@ -107,6 +117,23 @@ fn python(call: &Operation, left: &[&str]) -> Vec<String> {
         }
     }
     given
+}
+
+/// The call that opens the graph file `graph`, whose `memory=` is the budget of what takes none
+/// itself: a query, or a table that is written. Without a file, the read that made the graph.
+#[must_use]
+pub fn opening(graph: Option<&str>) -> String {
+    graph.map_or_else(
+        || "eg.read(path)".to_owned(),
+        |graph| format!("eg.open({})", python_string(graph)),
+    )
+}
+
+/// The error document of the refusal `r` of `op` on the graph of the file `graph`, whose ways
+/// forward are calls that take a budget.
+#[must_use]
+pub fn refused_call(r: &Refusal, op: &Operation, graph: Option<&str>) -> Value {
+    refused_document(r, PythonCall::of(op, &opening(graph)))
 }
 
 /// The error document of the engine's refusal `r` (§ 6.1), with its words, for a call

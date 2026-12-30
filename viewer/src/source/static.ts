@@ -11,8 +11,9 @@ import {
   find, HEAD_BYTES, isTile, leafSpan, readHeader, readLeaf, readRoot, tileId, type Header, type Place,
 } from "../format/directory.ts";
 import { parseJson } from "../format/json.ts";
-import { checkArrays, undescribed } from "../format/known.ts";
+import { checkArrays, searchLevels, undescribed } from "../format/known.ts";
 import { readMetadata } from "../format/metadata.ts";
+import { NodeSearch } from "../format/search.ts";
 import { bytesOf, checkTile, readTile, type Tile } from "../format/tile.ts";
 import { LocalFile, RemoteFile, type FileBytes } from "./bytes.ts";
 import { Cache } from "./cache.ts";
@@ -98,6 +99,7 @@ async function readFamily(
 
 class StaticMap implements Source {
   readonly about: About;
+  readonly find?: NonNullable<Source["find"]>;
   readonly #file: FileBytes;
   readonly #header: Header;
   readonly #root: Place;
@@ -114,6 +116,11 @@ class StaticMap implements Source {
     this.#root = root;
     this.#tiles = new Cache(cacheBytes * 0.75, bytesOf);
     this.#cache = new Cache(cacheBytes * 0.25, sizeOf);
+    const levels = searchLevels(about.arrays);
+    if (levels.length > 0) {
+      this.find = (text, most, signal) => new NodeSearch(levels, about.nodes, about.metadata,
+        (level, i, at) => this.#chunk(level, i, signal, at), signal).find(text, most);
+    }
   }
 
   async tile(z: number, x: number, y: number, signal?: AbortSignal): Promise<Tile | null> {
@@ -155,11 +162,12 @@ class StaticMap implements Source {
     return readValues(array, chunks, from - first * chunk, to - from);
   }
 
-  #chunk(array: ArrayEntry, i: number, signal: AbortSignal | undefined): Promise<Bytes> {
+  /** `at` is where it is in its array, when another part of the file than the chunk index says so. */
+  #chunk(array: ArrayEntry, i: number, signal: AbortSignal | undefined, at?: Span): Promise<Bytes> {
     const what = `array ${array.name}`;
-    return this.#kept(`${what} chunk ${i}`, (stop) => this.#chunkTurns.take(async () => {
-      const spans = await this.#index(array, Math.floor(i / INDEX_PIECE), stop);
-      const bytes = await this.#item(array, spans[i % INDEX_PIECE]!, `${what} chunk ${i}`, stop);
+    return this.#kept(`${what} chunk ${i}${at ? ` at ${at.offset} to ${at.offset + at.length}` : ""}`, (stop) => this.#chunkTurns.take(async () => {
+      const span = at ?? (await this.#index(array, Math.floor(i / INDEX_PIECE), stop))[i % INDEX_PIECE]!;
+      const bytes = await this.#item(array, span, `${what} chunk ${i}`, stop);
       checkChunk(array, i, bytes);
       return bytes;
     }, stop), signal);

@@ -78,6 +78,12 @@ export interface Level {
   readonly weak: boolean | null;
 }
 
+/** A type of node; the nodes of one follow one another, in the order of the types (§ 2.2). */
+export interface NodeType {
+  readonly name: string;
+  readonly nodes: number;
+}
+
 export interface Metadata {
   readonly name: string;
   readonly description: string;
@@ -108,6 +114,8 @@ export interface Metadata {
   readonly levels: readonly Level[];
   /** Those that this reader knows, by name. */
   readonly layers: ReadonlyMap<string, Layer>;
+  /** Where the map says them: two nodes of different types can have one identifier. */
+  readonly node_types?: readonly NodeType[];
   /** The measures and layers that it names, known or not: `measure m1`, `layer l1`. */
   readonly described: ReadonlySet<string>;
   /** What it says and this reader does not know, each in a few words. */
@@ -364,6 +372,40 @@ function readLayer(c: Context, name: string, json: Json): Layer | undefined {
   };
 }
 
+/** A control character, or one that stands between a type and an identifier, or between two types. */
+const NOT_OF_A_TYPE = /[\u0000-\u001f\u007f-\u009f:,]/;
+
+function readTypes(c: Context, o: JsonObject): NodeType[] {
+  need(c.summary === 0, "metadata: a summary map has no node_types");
+  let nodes = 0n;
+  const types = get(o, "node_types", "it", listOf((json) => {
+    const type = object(json);
+    need(type !== undefined, "metadata: a type of node is not an object");
+    const [name, own] = [get(type, "name", "a type of node", string), get(type, "nodes", "a type of node", count)];
+    need(name !== "" && utf8Length(name) <= 255 && !NOT_OF_A_TYPE.test(name), "metadata: node_types are not names of types of nodes");
+    nodes += own;
+    return { name, nodes: Number(own) };
+  }));
+  need(types.length > 0, "metadata: node_types are not one type or more");
+  need(isEachOnce(types.map(({ name }) => name)), "metadata: node_types are not types with a name each");
+  need(nodes === BigInt(c.nodes), "metadata: node_types are not types that have the nodes of the map");
+  return types;
+}
+
+/** The nodes `from` to `to`, `to` not included, that have the type of this name; null where the map has none of it. */
+export function nodesOf({ node_types: types = [] }: Metadata, name: string): [from: number, to: number] | null {
+  const at = types.findIndex((type) => type.name === name);
+  if (at < 0) return null;
+  const from = types.slice(0, at).reduce((sum, { nodes }) => sum + nodes, 0);
+  return [from, from + types[at]!.nodes];
+}
+
+/** The type of a node; null where the map says none. */
+export function typeOf({ node_types: types = [] }: Metadata, node: number): string | null {
+  let end = 0;
+  return types.find(({ nodes }) => node < (end += nodes))?.name ?? null;
+}
+
 export function readMetadata(json: Json, table: Counts): Metadata {
   const c: Context = { nodes: table.nodes, edges: table.edges, summary: table.summary, unknown: [] };
   const o = object(json);
@@ -411,6 +453,7 @@ export function readMetadata(json: Json, table: Counts): Metadata {
     if (known !== undefined) layers.set(name, known);
   }
   if (o.has("time")) get(o, "time", "it", object);
+  const types = o.has("node_types") ? { node_types: readTypes(c, o) } : {};
 
   return {
     ...texts,
@@ -422,7 +465,7 @@ export function readMetadata(json: Json, table: Counts): Metadata {
     source: madeFrom,
     measures,
     mainIsKnown: listed[0]?.known !== undefined,
-    levels, layers, unknown: c.unknown,
+    levels, layers, ...types, unknown: c.unknown,
     described: new Set([...listed.map(({ name }) => `measure ${name}`), ...[...described.keys()].map((name) => `layer ${name}`)]),
   };
 }

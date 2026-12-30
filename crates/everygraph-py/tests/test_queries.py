@@ -39,11 +39,11 @@ def payments(rng, nodes: int, edges: int):
     return rows
 
 
-def opened(tmp_path, rows, directed: bool, name: str = "pay"):
+def opened(tmp_path, rows, directed: bool, name: str = "pay", **options):
     path = tmp_path / f"{name}.csv"
     lines = [f"{u},{v},{amount},{at(day):%Y-%m-%d}" for u, v, amount, day in rows]
     path.write_text("\n".join(["from,to,amount,day", *lines]) + "\n", encoding="utf-8")
-    return eg.read(path, weight="amount", time="day", directed=directed, progress=False)
+    return eg.read(path, weight="amount", time="day", directed=directed, progress=False, **options)
 
 
 def rows_of(table) -> list[dict]:
@@ -207,11 +207,11 @@ def test_an_answer_cut_by_its_limit_says_so_everywhere(star, tmp_path):
         t = star.neighbors(0, limit=4)
     assert [(w.filename, w.lineno) for w in warned] == [(__file__, line)]
     assert str(warned[0].message) == (
-        "cut short: neighbors stopped at its limit of 4 rows. There are 30. These are the first in the order "
-        "of the graph. To go further: limit=30.")
+        "cut short: neighbors stopped at its limit of 4 rows. There are 30. These are the highest by amount, "
+        "a tie in the order of the graph. To go further: limit=30.")
     cut = {"by": "limit", "limit": 4, "rows": 4, "where": None, "total": 30}
     assert t.truncated and t.meta["truncated"] == cut
-    assert [r["neighbor"] for r in rows_of(t)] == [1, 2, 3, 4]
+    assert [r["neighbor"] for r in rows_of(t)] == [27, 28, 29, 30]
     assert repr(t).splitlines()[-1] == "cut short at limit=4"
     # What another tool reads says it too: the schema of Arrow, and with it a file of Parquet.
     for schema in (pa.table(t).schema, pq.read_schema(t.write(tmp_path / "cut.parquet"))):
@@ -241,7 +241,7 @@ def test_a_search_says_the_hop_that_it_stopped_in(star):
 def test_the_limit_of_several_nodes_is_for_each(star):
     with pytest.warns(eg.TruncatedWarning, match="for 1 of 3 nodes"):
         t = star.neighbors([5, 0, 6], limit=2)
-    assert [(r["node"], r["neighbor"]) for r in rows_of(t)] == [(5, 6), (0, 1), (0, 2), (6, 7)]
+    assert [(r["node"], r["neighbor"]) for r in rows_of(t)] == [(5, 6), (0, 29), (0, 30), (6, 7)]
     assert t.meta["truncated"]["where"] == "1 of 3 nodes"
 
 
@@ -434,3 +434,39 @@ def test_threads_that_ask_together_have_the_same_answers(both):
     for thread in threads:
         thread.join(120)
     assert failed == [] and got == [True] * 40
+
+
+def test_an_answer_fits_in_the_budget_that_its_refusal_names(tmp_path):
+    """The rows of an answer become its table where they are, with nothing beside the plan: a graph
+    opened in the budget that the refusal of a question names answers it, and the way forward is a
+    call that opens it so."""
+    n = 20_000
+    rows = [(hub, v, v % 89 + 1, v % 300) for hub in (0, 1) for v in range(2, n)]
+    path = tmp_path / "hubs.eg"
+    opened(tmp_path, rows, True, "hubs", out=path)
+    asked = [
+        lambda g: g.neighbors(0),
+        lambda g: g.neighbors([0, 1, *range(-n, 0)]),
+        lambda g: g.neighbors(0, limit=n // 3),
+        lambda g: g.edges_between([0, 1], range(n), limit=n),
+        lambda g: g.common_neighbors(0, 1),
+        lambda g: g.khop(0, k=1),
+    ]
+    with pytest.raises(eg.InsufficientBudget) as least:
+        eg.open(path, memory="1B")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for ask in asked:
+            whole = rows_of(ask(eg.open(path)))
+            bytes_, refusals = least.value.smallest_budget_bytes, 0
+            while True:
+                try:
+                    assert rows_of(ask(eg.open(path, memory=f"{bytes_}B"))) == whole
+                    break
+                except eg.InsufficientBudget as refused:
+                    refusals += 1
+                    way = refused.ways_forward[0]
+                    assert refusals < 4 and way.needs_bytes > bytes_, refused
+                    bytes_ = way.needs_bytes
+                    last = eval(way.python, {"eg": eg})  # noqa: S307 - the way as a user types it
+            assert refusals > 0 and rows_of(ask(last)) == whole

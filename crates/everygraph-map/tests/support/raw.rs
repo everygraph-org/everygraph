@@ -203,8 +203,8 @@ impl Raw {
         let root = directory(&root);
         let section = entries_of(None, &listed);
         let mut table = b"EGMAPTBL".to_vec();
-        // Version 0.3.
-        table.extend([0, 0, 3, 0]);
+        // Version 0.4.
+        table.extend([0, 0, 4, 0]);
         table.extend((section.len() as u32).to_le_bytes());
         for v in [self.info.nodes, self.info.regions, self.info.edges] {
             table.extend(v.to_le_bytes());

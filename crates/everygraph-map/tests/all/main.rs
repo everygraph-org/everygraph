@@ -26,6 +26,7 @@ mod layout;
 #[path = "../support/mapped.rs"]
 mod mapped;
 mod metadata;
+mod search;
 mod shapes;
 #[path = "../support/mod.rs"]
 mod support;

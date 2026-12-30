@@ -53,9 +53,10 @@ fn unchanged(s: &Stored, bytes: &[u8], what: &str) {
     assert!(report.is_intact(), "{what}");
 }
 
-/// Whether `e` is the error of a reservation that the ledger refused.
+/// Whether `e` is the error of a reservation that the ledger refused, of a run whose plan counted
+/// by the statistics of its lists.
 fn refused_reservation(e: &RunError) -> bool {
-    matches!(e, RunError::BeyondPlan { .. })
+    matches!(e, RunError::BeyondPlan { longer: false, .. })
 }
 
 /// What a host does with the result within the run (`run::execute_then`): it reserves
@@ -238,6 +239,40 @@ fn a_reservation_past_the_plan_tells_what_the_plan_in_force_counts() {
     }
     // After it, those of the kernel and the one of the host.
     assert!(refused[0] > 0 && refused[1] > 1, "{refused:?}");
+}
+
+/// A run past its plan says that the statistics of the file are wrong only where a list is longer
+/// than they say, in either direction.
+#[test]
+fn a_run_past_its_plan_blames_the_statistics_only_where_a_list_is_longer() {
+    let s = directed(40, 160, 3);
+    let true_facts = s.graph();
+    let inn = true_facts.inn.unwrap();
+    let shorter = InLists {
+        max_degree: inn.max_degree - 1,
+        ..inn
+    };
+    for (max_degree, inn, longer) in [
+        (true_facts.max_degree, inn, false),
+        (true_facts.max_degree + 1, inn, false),
+        (true_facts.max_degree - 1, inn, true),
+        (true_facts.max_degree, shorter, true),
+    ] {
+        let facts = GraphFacts {
+            max_degree,
+            inn: Some(inn),
+            ..s.graph()
+        };
+        let ask = request(PLENTY, Force::default());
+        let plan = planner::plan(&pagerank("full"), &facts, &machine(), &ask).unwrap();
+        let (lists, mut session) = (s.lists(false), Session::new());
+        let nothing = Memory::from(Arc::new(Budget::new(1)));
+        let ran = execute(&plan, &lists, &nothing, &mut session, &|_| {}, None);
+        let Err(RunError::BeyondPlan { longer: said, .. }) = ran else {
+            panic!("a run in no memory: {ran:?}");
+        };
+        assert_eq!(said, longer, "{max_degree} and {}", inn.max_degree);
+    }
 }
 
 /// A run that panics leaves no trace either: in a phase, on a thread of its pool, and

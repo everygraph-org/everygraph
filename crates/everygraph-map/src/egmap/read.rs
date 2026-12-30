@@ -404,6 +404,22 @@ impl<S: ByteSource> MapReader<S> {
         chunk(&self.source, section, i)
     }
 
+    /// The bytes of chunk `i` of `section`, which an index of the file puts at `place` in the
+    /// section, inside its chunks.
+    pub(super) fn chunk_at(
+        &self,
+        section: &Section,
+        i: u64,
+        place: Range<u64>,
+    ) -> Result<Vec<u8>, EgmapError> {
+        chunk_at(&self.source, section, i, place)
+    }
+
+    /// Where chunk `i` of `section` is in the section.
+    pub(super) fn chunk_place(&self, section: &Section, i: u64) -> Result<Range<u64>, EgmapError> {
+        place(&self.source, section, i)
+    }
+
     /// Checks the index of an array without values, whose chunks no read checks: it is
     /// all of the array, and its one offset is 0 (§ 5.2).
     pub(super) fn check_empty(&self, section: &Section) -> Result<(), EgmapError> {
@@ -460,8 +476,8 @@ fn read_text(source: &impl ByteSource, span: Span) -> Result<String, EgmapError>
     String::from_utf8(text).map_err(|_| malformed("the metadata is not UTF-8"))
 }
 
-/// See [`MapReader::chunk`].
-fn chunk(source: &impl ByteSource, section: &Section, i: u64) -> Result<Vec<u8>, EgmapError> {
+/// Where chunk `i` of `section` is, relative to the section, as the chunk index says.
+fn place(source: &impl ByteSource, section: &Section, i: u64) -> Result<Range<u64>, EgmapError> {
     if i >= section.chunks() {
         return Err(invalid(format!(
             "section {} has no chunk {i}",
@@ -476,9 +492,25 @@ fn chunk(source: &impl ByteSource, section: &Section, i: u64) -> Result<Vec<u8>,
     if i == 0 && span.start != 0 || i + 1 == section.chunks() && span.end != index {
         return Err(bad("the chunks do not fill it"));
     }
+    Ok(span)
+}
+
+/// See [`MapReader::chunk`].
+fn chunk(source: &impl ByteSource, section: &Section, i: u64) -> Result<Vec<u8>, EgmapError> {
+    chunk_at(source, section, i, place(source, section, i)?)
+}
+
+/// The bytes of chunk `i` of `section`, which is at `place` in the section.
+fn chunk_at(
+    source: &impl ByteSource,
+    section: &Section,
+    i: u64,
+    place: Range<u64>,
+) -> Result<Vec<u8>, EgmapError> {
+    let bad = |what: &str| malformed(format!("section {}: {what}", section.name));
     let span = Span {
-        offset: section.offset + span.start,
-        len: span.end - span.start,
+        offset: section.offset + place.start,
+        len: place.end - place.start,
     };
     let want = section.chunk_bytes(i);
     let bytes = gzip::decompress(&read(source, span, "a chunk")?, want, "a chunk")?;

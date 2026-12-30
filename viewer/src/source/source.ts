@@ -3,6 +3,7 @@
 
 import type { ArrayEntry, Values } from "../format/arrays.ts";
 import type { Metadata } from "../format/metadata.ts";
+import type { NodeHits } from "../format/search.ts";
 import type { Tile } from "../format/tile.ts";
 
 /** What is known once a map is open, all of it checked. */
@@ -37,4 +38,6 @@ export interface Source {
    * of a loop (docs/spec/egmap.md § 9).
    */
   values(array: string, from: number, to: number, signal?: AbortSignal): Promise<Values>;
+  /** The nodes that a text finds by their identifiers, `most` at the most; not there for a map without a search of its nodes (§ 5.7). */
+  find?(text: string, most: number, signal?: AbortSignal): Promise<NodeHits>;
 }

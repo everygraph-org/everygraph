@@ -13,7 +13,6 @@ use super::frame::Regions;
 use super::links::chunk;
 use super::{BuildError, Request, invalid};
 use crate::array::array;
-use crate::egmap::names::cut_to;
 use crate::egmap::{Element, MAX_TEXT, MapWriter, RegionKind, Values};
 
 /// The node of a region without such a name.
@@ -105,10 +104,13 @@ impl<'f> Given<'f> {
             let without = regions.nodes[g].saturating_sub(valued[g]);
             let (node, most) = (category[g * k], count[g * k]);
             let kind = (has_name && most >= without.max(1)).then(|| values.kind(node.into()));
-            let text = kind.flatten().map(|kind| values.text(kind));
-            // The empty text is no name.
-            text.filter(|text| !text.as_ref().is_ok_and(|text| text.is_empty()))
-                .map_or(NONE, |_| node)
+            // The empty text is no name. What is wrong with one is said when it is read.
+            let has_text = kind.flatten().map(|kind| values.has_text(kind));
+            if has_text.is_some_and(|has| has.unwrap_or(true)) {
+                node
+            } else {
+                NONE
+            }
         })?;
         Ok(Some(Self { values, nodes }))
     }
@@ -120,9 +122,7 @@ impl<'f> Given<'f> {
         let Some(kind) = kind.flatten() else {
             return Ok(String::new());
         };
-        let mut name = self.values.text(kind)?.to_owned();
-        cut_to(&mut name, MAX_TEXT);
-        Ok(name)
+        self.values.name(kind, MAX_TEXT)
     }
 
     /// Writes `regions.name.*`, if a region has a name.

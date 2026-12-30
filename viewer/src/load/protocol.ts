@@ -5,6 +5,7 @@
 
 import { EgmapError, VersionError, type Wrong } from "../format/bytes.ts";
 import type { Values } from "../format/arrays.ts";
+import type { NodeHits } from "../format/search.ts";
 import type { Tile } from "../format/tile.ts";
 import { SourceError, type Fault } from "../source/bytes.ts";
 import type { About } from "../source/source.ts";
@@ -12,12 +13,13 @@ import type { About } from "../source/source.ts";
 export type Question =
   | { readonly ask: "open"; readonly from: string | Blob; readonly cacheBytes: number }
   | { readonly ask: "tile"; readonly at: readonly [z: number, x: number, y: number] }
-  | { readonly ask: "values"; readonly array: string; readonly from: number; readonly to: number };
+  | { readonly ask: "values"; readonly array: string; readonly from: number; readonly to: number }
+  | { readonly ask: "find"; readonly text: string; readonly most: number };
 
 /** `null`: whoever asked it has left. */
 export type Asked = { readonly id: number; readonly question: Question | null };
 
-export type Answer = About | Tile | null | Values;
+export type Answer = About | Tile | null | Values | NodeHits;
 
 /** An error as data: its class does not cross to the page. */
 export type Failure =

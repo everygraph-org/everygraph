@@ -15,7 +15,7 @@ import { add, restOf } from "../links/amounts.ts";
 import type { Key } from "../links/colour.ts";
 import type { Main, Split } from "../links/names.ts";
 import type { Amount } from "../links/rule.ts";
-import { findAll, type Finder, type Hits } from "../links/search.ts";
+import { findAll, type AllHits, type Finder } from "../links/search.ts";
 import { isInBox, type Sums } from "../links/sums.ts";
 import type { Thing, Way } from "../links/things.ts";
 import type { Together } from "../links/together.ts";
@@ -142,8 +142,8 @@ export interface MapHandle {
   key(of?: Entity | "selection"): Key | null | undefined;
   /** What the names are of that `search` knows; none for a map without a name. */
   readonly named: readonly Finder["of"][];
-  /** The things with a name that has this text in it, the nearest first, and how many there are. */
-  search(text: string, most: number, stop: AbortSignal): Promise<Hits>;
+  /** The things with a name that has this text in it, the nearest first, how many there are, and whether all names could be read. */
+  search(text: string, most: number, stop: AbortSignal): Promise<AllHits>;
   /** The picture as an SVG in the colours of paper, whatever the theme is, with what is said around it. `faces` are the rules of its fonts, for who draws it outside this page. */
   figure(said: SheetSaid, faces?: string): Sheet;
   /** What is seen at a point of the map, in pixels from its top left; undefined while the browser has the graphics, which alone know it. */
@@ -523,7 +523,7 @@ class DrawnMap implements MapHandle {
     return this.#links?.finders.map((finder) => finder.of) ?? [];
   }
 
-  search(text: string, most: number, stop: AbortSignal): Promise<Hits> {
+  search(text: string, most: number, stop: AbortSignal): Promise<AllHits> {
     return findAll(this.#links?.finders ?? [], text, most, stop);
   }
 

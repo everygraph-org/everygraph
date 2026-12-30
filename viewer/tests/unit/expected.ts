@@ -26,6 +26,8 @@ export interface Items {
   names: string[];
   tiles: [Place, Said][];
   arrays: { [name: string]: Said };
+  /** The identifiers of the nodes in the order of the search, each with its node. */
+  search?: Said;
 }
 export type Expected =
   | ({ map: string; patch?: [offset: bigint, bytes: string]; error?: string; dump?: { [key: string]: Said } }
@@ -156,7 +158,7 @@ function plain(value: unknown): Said {
 }
 
 export function saidMetadata(metadata: Metadata): { [key: string]: Said } {
-  const { name, description, attribution, zoom, undrawn_nodes, source, levels, layers } = metadata;
+  const { name, description, attribution, zoom, undrawn_nodes, source, levels, layers, node_types } = metadata;
   const view = source.view?.map((step) => {
     if (!("window" in step)) return step;
     const { from, to } = step.window;
@@ -169,6 +171,7 @@ export function saidMetadata(metadata: Metadata): { [key: string]: Said } {
   return plain({
     format: "everygraph-egmap", version: FORMAT, name, description, attribution, zoom, undrawn_nodes, measures, levels,
     source: { ...source, view: view ?? null }, layers,
+    ...(node_types && { node_types }),
   }) as { [key: string]: Said };
 }
 

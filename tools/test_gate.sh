@@ -6,7 +6,8 @@
 # the second says that it waits and for how long; `fast` takes no lock. The class `long`:
 # a mutant run waits only for another long run, and a gate's test step and a mutant run
 # go at once, each on every core. While a measurement of time has the cores, a gate stays on
-# its half, and no measurement starts while a gate runs. The lanes: steps of two lanes run at once,
+# its half, and no measurement starts while a gate runs. At idle weight neither a gate nor a
+# suite starts. The lanes: steps of two lanes run at once,
 # and the messages, the log, the failed and the skipped lists keep the order of the list,
 # also when two steps fail at once. `changed`: the tests of the changed packages and of
 # their dependents, built first without the lock, and the oracle's seeded half only when a
@@ -585,6 +586,12 @@ expect "it does not run while a gate has the lock" "status 75 taken none nextest
   "$(suite EVERYGRAPH_LOCK_WAIT_S=1) $(paste -sd'|' "$tmp/suite/ran")"
 exec 5>&-
 rm "$tmp/suite/ran"
+expect "at idle weight nothing is built and nothing runs" "status 2 nothing" \
+  "$(suite EVERYGRAPH_CPU_WEIGHT=idle) $(cat "$tmp/suite/ran" 2>/dev/null || echo nothing)"
+expect "nor does a gate, which says why" "status 2 1" "$(status=0
+  EVERYGRAPH_CPU_WEIGHT=idle EVERYGRAPH_LOCK_DIR="$first_dir" tools/gate.sh fast >/dev/null 2>"$tmp/idle" || status=$?
+  echo "status $status $(grep -c 'does not run at idle weight' "$tmp/idle")")"
+rm -f "$tmp/suite/ran"
 (exec env -u EVERYGRAPH_HOST_CLASS -u EVERYGRAPH_LOCK_HELD -u EVERYGRAPH_GATE_FIRST PATH="$tmp/suite:$PATH" \
   EVERYGRAPH_LOCK_DIR="$first_dir" tools/suite.sh -p hang >/dev/null 2>&1) & stopped=$!
 await "$tmp/suite/pid" .

@@ -31,7 +31,7 @@ use everygraph_format::container::{Container, Section};
 use everygraph_host::budget;
 use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
-use everygraph_host::message::{self, AtCounts, Kept, Warning, Way};
+use everygraph_host::message::{self, AtCounts, Warning, Way};
 use everygraph_host::render::{Event, MadeReport, Surface};
 use everygraph_host::table::{IdForm, Nodes};
 use everygraph_host::text::printable;
@@ -42,8 +42,7 @@ use everygraph_ingest::native;
 use everygraph_io::{CallClock, MmapSource};
 use everygraph_kernels::edge_map::Error;
 use everygraph_kernels::operation::{
-    self, ArgError, Cut, LIMIT, Literal, NodeList, Representation, Shape, Truncated, Type,
-    Value as Arg,
+    self, ArgError, LIMIT, Literal, NodeList, Representation, Shape, Truncated, Type, Value as Arg,
 };
 use everygraph_kernels::result::{Column, Domain, EdgeNames, First, Schema, is_valid};
 use serde_json::{Value, json};
@@ -167,6 +166,13 @@ impl Args {
         self.common.json || self.common.out.is_none()
     }
 
+    /// How many rows are printed: `--top N`, else ten where a person looks, on a terminal or in a
+    /// document; `None` in a pipe, which gets them all, and where none is printed.
+    fn first_rows(&self) -> Option<usize> {
+        let few = self.common.json || self.aligned();
+        self.top.or(few.then_some(SHOWN)).filter(|_| self.prints())
+    }
+
     /// Whether they are printed aligned, for a person at a terminal.
     fn aligned(&self) -> bool {
         self.common.out.is_none() && !self.common.json && crate::render::stdout().terminal
@@ -201,14 +207,14 @@ impl Args {
     }
 
     /// What ranks the rows printed of the result `schema` describes: `--by`, else what it
-    /// declares, with `--top N` and where a person looks at the nodes, who asks which comes
-    /// first; `None` leaves them in the order of the table, which for groups is the largest
+    /// declares, with `--top N` and where a person looks at the first of the nodes, who asks which
+    /// they are; `None` leaves them in the order of the table, which for groups is the largest
     /// first, and for some queries says it all ([`First::Order`]). A column has the name that the
     /// graph gives it, by `names`.
     fn order(&self, schema: &Schema, names: &EdgeNames) -> Result<Option<First>, Failure> {
         let Some(by) = &self.by else {
             let ranks = schema.domain == Domain::Nodes || self.is_query();
-            let ranked = self.top.is_some() || self.aligned() && ranks;
+            let ranked = self.top.is_some() || self.first_rows().is_some() && ranks;
             let first = ranked.then_some(schema.first);
             return Ok(first.filter(|first| !matches!(first, First::Order(_))));
         };
@@ -288,7 +294,8 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
     };
     let (on, file) = graph::map(&args.graph)?;
     let opening = opening(args, machine, (&on, &file), &budgeted)?;
-    if let Some(refused) = budgeted.refusal(&opening, &args.graph) {
+    let python = message::opening(Some(&args.graph.display().to_string()));
+    if let Some(refused) = budgeted.refusal(&opening, &args.graph, &python) {
         return Err(refused);
     }
     let root = planner::process_ledger(process, everygraph_io::PAGES)
@@ -408,7 +415,7 @@ fn request(
     let batch = if to.is_some() {
         rows
     } else {
-        shown_rows(args, rows)
+        args.first_rows().map_or(rows, |first| first.min(rows))
     };
     let order = args.order(&op.result(shape), names)?;
     let shown = (batch, args.prints(), order.is_some(), args.aligned());
@@ -431,37 +438,44 @@ fn request(
 /// The most rows that the answer of the query `op` has, on a graph of `edges` edges.
 fn most_rows(op: &Call, edges: u64) -> usize {
     let limit = match op.args().value(LIMIT) {
-        _ if op.args().shown().is_some() => op.args().shown().map(|shown| shown.rows as u64),
-        Some(&Arg::Int(limit)) => Some(limit.unsigned_abs()),
-        _ => None,
+        Some(&Arg::Int(limit)) => limit.unsigned_abs(),
+        _ => 1,
     };
     let given = op.args().given().count() as u64;
     // Each edge joins two nodes, and a node without one can have a row.
-    let most = limit.unwrap_or(1).saturating_mul(given);
-    usize::try_from(most.min(2 * edges + given)).unwrap_or(usize::MAX)
+    let most = limit.saturating_mul(given).min(2 * edges + given);
+    let shown = op.args().shown().and_then(|shown| shown.rows);
+    let shown = shown.map(|rows| rows as u64).filter(|&rows| rows <= limit);
+    usize::try_from(shown.map_or(most, |shown| shown.min(most))).unwrap_or(usize::MAX)
 }
 
-/// The query `op` as `args` shows it: the rows that are ranked for a person are the first of all
-/// that there are, unless `--limit` says to stop before. Those of the queries whose order says it
-/// all are its first ones ([`First::Order`]), as many as `--top` asks for.
-fn ranking(args: &Args, op: Call, order: Option<First>, shape: Shape) -> Result<Call, Failure> {
-    let Some(most) = default_limit(&args.asked, &op) else {
-        return Ok(op);
+/// The query `op`, whose result is that of `schema`, for the rows that leave as `args` asks: the
+/// one rule of `docs/api-sketch.md` § 5.3.
+///
+/// - The limit leaves the first rows by the order that the operation declares, or by `--by`.
+/// - The one that nobody gave is for an answer that leaves whole. It is no less than `--top`, and
+///   does not cut the first rows that a person sees, which are those of all: the query then gives
+///   these alone. An operation whose own order says it all has them at its start, and stops there.
+fn limited(args: &Args, op: Call, by: Option<First>, schema: &Schema) -> Result<Call, Failure> {
+    let default = default_limit(&args.asked, &op);
+    let ranked = matches!(schema.first, First::Highest(_) | First::Lowest(_));
+    let first = args.first_rows().filter(|_| args.common.out.is_none());
+    let op = match default {
+        None => op,
+        Some(default) => {
+            let limit = match first {
+                Some(_) if ranked => i64::MAX,
+                _ => i64::try_from(default.max(args.top.unwrap_or(0))).unwrap_or(i64::MAX),
+            };
+            let limited = op.with(LIMIT, Arg::Int(limit));
+            limited.map_err(|e| failure::internal(&format!("{e:?}")))?
+        }
     };
-    let with = |limit| {
-        op.with(LIMIT, Arg::Int(limit))
-            .map_err(|e| failure::internal(&format!("{e:?}")))
-    };
-    let of_all = matches!(op.result(shape).first, First::Highest(_) | First::Lowest(_));
-    if let Some(by) = order.filter(|_| of_all && args.common.out.is_none()) {
-        // A pipe gets as many as without a ranking.
-        let rows = args.top.unwrap_or_else(|| shown_rows(args, most));
-        return Ok(with(i64::MAX)?.showing(operation::Shown { by, rows }));
-    }
-    match args.top.filter(|&top| top > most && args.prints()) {
-        Some(top) => with(i64::try_from(top).unwrap_or(i64::MAX)),
-        None => Ok(op),
-    }
+    let by = by.unwrap_or(schema.first);
+    Ok(match ranked {
+        true => op.showing(operation::Shown { by, rows: first }),
+        false => op,
+    })
 }
 
 /// The rows that a call as `asked` stops at, where that is for its operation to say: `None` where
@@ -477,23 +491,6 @@ fn default_limit(asked: &ParsedCall, op: &Call) -> Option<usize> {
         Some(Literal::Int(limit)) => usize::try_from(limit).ok(),
         _ => None,
     }
-}
-
-/// How the answer `table` of a query is cut short: by its limit or its time, or in a pipe by the
-/// default limit after the ranking by `order`.
-fn cut(args: &Args, table: &Table, order: Option<First>) -> Option<Truncated> {
-    let ranked = || {
-        let (rows, total) = (table.rows() as u64, table.ranked?);
-        let piped = !args.aligned() && !args.common.json && args.top.is_none();
-        (order.is_some() && piped && total > rows).then_some(Truncated {
-            by: Cut::Limit,
-            limit: rows,
-            rows,
-            reached: None,
-            total: Some(total),
-        })
-    };
-    table.truncated.or_else(ranked)
 }
 
 /// A node typed before the graph: when the graph named is not a file and the node is,
@@ -611,8 +608,9 @@ fn planned<T>(
     let ids = ids.map_or_else(|| nodes.form(), Ok);
     let ids = ids.map_err(|e| graph::unread(&args.graph, limits, e))?;
     let op = if args.is_query() {
-        let order = args.order(&op.result(file.shape()), &names)?;
-        ranking(args, op, order, file.shape())?
+        let schema = op.result(file.shape());
+        let order = args.order(&schema, &names)?;
+        limited(args, op, order, &schema)?
     } else {
         op
     };
@@ -790,7 +788,7 @@ fn carry_out(
         });
         nodes.form_of(shown).map_err(corrupt)?;
     }
-    let cut = cut(args, &output, order);
+    let cut = output.truncated;
     // What a person sees of a result of groups is a row for each group.
     let groups = match args.prints() {
         true => output
@@ -903,17 +901,8 @@ fn carry_out(
         failure::warning(&message::unknown_nodes(&unknown.first, &graph, of));
     }
     if let Some(cut) = &cut {
-        let column = |by: First| {
-            let schema = output.schema();
-            let spec = schema.columns.iter().find(|spec| spec.name == by.column());
-            spec.map_or(by.column(), |spec| edges.name(schema, spec))
-        };
-        let kept = match order.filter(|_| args.prints()).map(column) {
-            None => Kept::First,
-            Some(column) if output.truncated.is_some() => Kept::RankedAfter(column),
-            Some(column) => Kept::Highest(column),
-        };
-        failure::warning(&message::cut_short(Surface::Command, op, cut, kept));
+        let answer = (op, &output, edges);
+        failure::warning(&message::cut_short(Surface::Command, answer, cut, order));
     }
     if !common.json && !args.is_query() {
         memory_note(file, root);
@@ -1377,7 +1366,8 @@ fn dry_run(
 
 /// The failure of the refusal of `op` on `graph`, with its error document.
 fn refused(r: &Refusal, op: &Call, graph: &Path) -> Failure {
-    failure::refused(r, message::PythonCall::Call(op), graph).on_existing_file()
+    let document = message::refused_call(r, op, Some(&graph.display().to_string()));
+    failure::refusal(r, &document, graph).on_existing_file()
 }
 
 /// What a kernel's failure means for the person who ran it within `limits`.
@@ -1393,7 +1383,15 @@ fn kernel_failure(e: RunError, op: &Call, graph: &Path, limits: Limits) -> Failu
         // Nothing asks for it: a signal ends the process.
         RunError::Stopped => failure::internal("The run was stopped."),
         RunError::Refused(r) => refused(&r, op, graph),
-        RunError::BeyondPlan { refused, counted } => {
+        RunError::BeyondPlan {
+            refused,
+            counted,
+            longer,
+        } => {
+            let counted = counted.map(|bytes| message::Counted {
+                bytes,
+                by_wrong_statistics: longer,
+            });
             failure::beyond_plan(op.name(), limits, &refused, counted, graph).on_existing_file()
         }
         RunError::Kernel(Error::Memory(e)) => {
@@ -1412,15 +1410,7 @@ fn kernel_failure(e: RunError, op: &Call, graph: &Path, limits: Limits) -> Failu
     }
 }
 
-/// How many of the `rows` rows of a result the call shows: `--top N`, else 10 on a
-/// terminal and in a document, and every row when piped.
-fn shown_rows(args: &Args, rows: usize) -> usize {
-    let piped = !crate::render::stdout().terminal && !args.common.json;
-    let shown = args.top.unwrap_or(if piped { rows } else { SHOWN });
-    shown.min(rows)
-}
-
-/// The rows of `table` to show, as many of those `among` as [`shown_rows`] says: the first by
+/// The rows of `table` to show, as many of those `among` as [`Args::first_rows`] says: the first by
 /// `order`, as Python's `top` gives them (`docs/api-sketch.md` § 2.12), or those of the table. The
 /// order of the rows is held in `memory`, within `limits`.
 fn shown<'o>(
@@ -1429,11 +1419,10 @@ fn shown<'o>(
     (order, among): (Option<First>, Range<usize>),
     (memory, limits): (&Memory, Limits),
 ) -> Result<Shown<'o>, Failure> {
-    let n = shown_rows(args, among.len());
+    let n = (args.first_rows()).map_or(among.len(), |first| first.min(among.len()));
     let domain = table.schema().domain;
     let rows = match order {
-        // The rows of a query that has the first ones alone are in their order.
-        Some(first) if domain == Domain::Nodes || args.is_query() && table.ranked.is_none() => {
+        Some(first) if domain == Domain::Nodes || args.is_query() => {
             let ranked = table.top(first, &among, n, memory);
             Rows::Chosen(ranked.map_err(|e| failure::overrun("--top", limits, &e, false))?)
         }
@@ -1601,8 +1590,8 @@ impl Done<'_> {
                     Some((_, Weight::Column(name))) => json!(name),
                     weight => json!(!matches!(weight, Some((_, Weight::Pairs)))),
                 },
-                // It ranked every row, and had no limit.
-                Arg::Int(_) if p.name == LIMIT && self.op.args().shown().is_some() => Value::Null,
+                // It had no limit.
+                Arg::Int(i64::MAX) if p.name == LIMIT => Value::Null,
                 Arg::Node(_) => json!(
                     self.asked
                         .nodes
