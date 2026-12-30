@@ -346,10 +346,11 @@ impl<F: Files> ParquetTable<F> {
         &self.layout
     }
 
-    /// Its [`layout`](Self::layout) alone: what else it holds is given back.
+    /// Its [layout](Self::layout) as the message of a refusal keeps it, with the names of its ends
+    /// and the first ones; what else it holds is given back.
     #[must_use]
-    pub fn into_layout(self) -> Layout {
-        self.layout
+    pub fn into_layout(mut self) -> Layout {
+        *self.layout.of_refusal()
     }
 
     /// The files.

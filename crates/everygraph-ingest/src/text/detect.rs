@@ -2,6 +2,8 @@
 
 //! The layout of a text, from its first lines after its head.
 
+use everygraph_format::columns::MAX_NAME_BYTES;
+
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
 use super::header::{
@@ -9,6 +11,7 @@ use super::header::{
     source_and_target, types_before, types_by_role, types_in_order, types_of_ends, under_title,
 };
 use super::nameless::{self, Doubt, Nameless, NoEnd, Reading, RowNames, is_of_no_nodes};
+use super::names::{ColumnNames, UnknownColumn};
 use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, has_no_name, position};
 use super::output::leading_zero;
@@ -389,14 +392,14 @@ pub(super) fn detect(
             names: is_short.then(|| columns - 1),
             line: head_lines + widen(lines[0].index) + 1,
             readings,
-            layout: Box::new(layout),
+            layout: layout.of_refusal(),
         });
     }
     if let Some(doubt) = doubt {
         return Err(TextError::Doubtful {
             doubt: Box::new(doubt),
             short: is_short.then(|| head_lines + widen(lines[0].index) + 1),
-            layout: Box::new(layout),
+            layout: layout.of_refusal(),
         });
     }
     let line_of = |index: usize| head_lines + widen(index) + 1;
@@ -415,31 +418,31 @@ pub(super) fn detect(
                 column: layout.column_name(at),
                 line,
                 number: Box::new(number),
-                layout: Box::new(layout.clone()),
+                layout: layout.of_refusal(),
             }
         })?;
         layout.numbers = Some(numbers);
     }
     if let Some(at) = time {
         let times = rows.times(at, options.time_unit, options.time_format);
-        let column = || layout.column_name(at);
+        let column = layout.column_name(at);
         layout.times = Some(times.map_err(|fault| {
             match fault {
                 TimeFault::Fraction(Found { line, value, .. }) => TextError::FractionOfTime {
-                    column: column(),
+                    column,
                     line: line_of(line),
                     value: text(value),
-                    layout: Box::new(layout.clone()),
+                    layout: layout.of_refusal(),
                 },
-                TimeFault::UnitOfDates => TextError::UnitOfDates { column: column() },
+                TimeFault::UnitOfDates => TextError::UnitOfDates { column },
                 TimeFault::OtherDates(Found { line, value, what }) => TextError::OtherDates {
-                    column: column(),
+                    column,
                     line: line_of(line),
                     value: text(value),
                     formats: (what.into_iter())
                         .filter_map(|format| Some((format, format.read(value)?)))
                         .collect(),
-                    layout: Box::new(layout.clone()),
+                    layout: layout.of_refusal(),
                 },
             }
         })?);
@@ -1393,7 +1396,7 @@ fn doubt(
     }
     let called = |at: usize| {
         name(at)
-            .filter(|name| !name.trim().is_empty())
+            .filter(|name| !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES)
             .cloned()
             .unwrap_or_else(|| format!("column {}", at + 1))
     };
@@ -1423,17 +1426,18 @@ fn doubt(
             Some(reading)
         });
         let by_place = found.reading(with(found.ends), direction);
+        let readings: Vec<_> = beside.flatten().into_iter().chain([by_place]).collect();
         let text = arrow.text.as_bytes();
         return Some(Doubt {
             column: called(at),
-            readings: beside.flatten().into_iter().chain([by_place]).collect(),
             sign: NoEnd::Between {
                 is_in_first_line: head.line.windows(text.len()).any(|part| part == text),
                 arrow: arrow.text,
                 instead: arrow.instead,
                 directed,
             },
-            names: names.to_vec(),
+            names: ColumnNames::of_answers(names.iter().map(String::as_str), &readings),
+            readings,
         });
     }
     let is_doubted = |at: usize| found.finds(at) && seldom_has_nodes((names, shift), head, at);
@@ -1482,8 +1486,8 @@ fn doubt(
             Some(value) => NoEnd::Value(text(value)),
             None => NoEnd::Name,
         },
+        names: ColumnNames::of_answers(names.iter().map(String::as_str), &readings),
         readings,
-        names: names.to_vec(),
     })
 }
 
@@ -1613,10 +1617,7 @@ fn resolve<'n>(
     let given = names.clone().into_iter().flatten();
     column_at(asked, given, columns).map_err(|beyond| match (beyond, names) {
         (Some(position), _) => TextError::BeyondColumns { position, columns },
-        (None, Some(names)) => TextError::UnknownColumn {
-            name: asked.to_owned(),
-            header: names.map(str::to_owned).collect(),
-        },
+        (None, Some(names)) => TextError::UnknownColumn(UnknownColumn::of(asked, names)),
         (None, None) => TextError::NoHeader {
             name: asked.to_owned(),
         },

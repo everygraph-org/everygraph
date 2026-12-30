@@ -23,6 +23,7 @@
 mod build;
 mod dictionary;
 mod parquet;
+mod refusal;
 #[path = "../support/mod.rs"]
 mod support;
 mod text;

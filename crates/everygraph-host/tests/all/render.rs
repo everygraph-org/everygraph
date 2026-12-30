@@ -27,9 +27,9 @@ use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
 use everygraph_ingest::ids::{DictionaryError, InvalidKeys};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
-    Comments, Compression, CrossedType, Decimal, Delimiter, Header, IdType, Layout, LeadingZeros,
-    OnInvalid, Problem, ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Times,
-    Unclear,
+    ColumnNames, Comments, Compression, CrossedType, Decimal, Delimiter, Header, IdType, Layout,
+    LeadingZeros, OnInvalid, Problem, ProblemKind, Summary, TextError, TextOptions, TimeFormat,
+    TimeUnit, Times, Unclear, UnknownColumn,
 };
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::{Value, json};
@@ -216,6 +216,16 @@ fn rows(invalid: u64, kinds: &[ProblemKind], zeros: LeadingZeros) -> Box<Summary
     })
 }
 
+/// The refusal of the column `name`, which none of 100 is.
+fn unknown(name: &str) -> Box<UnknownColumn> {
+    Box::new(UnknownColumn {
+        name: name.to_owned(),
+        first: (0..20).map(|i| format!("column\u{7}{i}")).collect(),
+        columns: 100,
+        is_several: false,
+    })
+}
+
 /// Each way in which an input in Parquet is refused, of one file and of many.
 fn refused_parquet() -> Vec<BuildError> {
     let named = |i| format!("day=2026-01-0{i}/it's \u{1b}[31m.parquet");
@@ -262,10 +272,7 @@ fn refused_parquet() -> Vec<BuildError> {
             wrong("a weight"),
             wrong("a time"),
             ParquetError::TwoTypes([(column.clone(), of.clone()), (of.clone(), column.clone())]),
-            ParquetError::UnknownColumn {
-                name: column.clone(),
-                columns: (0..100).map(|i| format!("column\u{7}{i}")).collect(),
-            },
+            ParquetError::UnknownColumn(unknown(&column)),
             ParquetError::NameTwice {
                 name: column.clone(),
                 positions: vec![2, 5],
@@ -290,7 +297,7 @@ fn refused_parquet() -> Vec<BuildError> {
                 of_source: false,
                 right: None,
                 ends: [0, 1],
-                names: Vec::new(),
+                names: ColumnNames::default(),
             })),
             ParquetError::FractionOfTime(column.clone()),
             ParquetError::UnitOfDates(column.clone()),
@@ -437,10 +444,7 @@ fn refused_inputs() -> Vec<BuildError> {
             columns: 4,
             line: 2,
         },
-        TextError::UnknownColumn {
-            name: name.clone(),
-            header: (0..100).map(|i| format!("column\u{7}{i}")).collect(),
-        },
+        TextError::UnknownColumn(unknown(&name)),
         TextError::NoHeader { name: name.clone() },
         TextError::BeyondColumns {
             position: 7,
@@ -460,7 +464,7 @@ fn refused_inputs() -> Vec<BuildError> {
             of_source: true,
             right: None,
             ends: [0, 1],
-            names: Vec::new(),
+            names: ColumnNames::default(),
         })),
         TextError::CrossedType(Box::new(CrossedType {
             column: name.clone(),
@@ -468,7 +472,7 @@ fn refused_inputs() -> Vec<BuildError> {
             of_source: false,
             right: Some(["film", "user"].map(str::to_owned)),
             ends: [0, 1],
-            names: ["film", "user"].map(str::to_owned).into(),
+            names: ColumnNames::of(["film", "user"].into_iter(), [0, 1]),
         })),
     ]);
     let mut out: Vec<BuildError> = texts.into_iter().map(BuildError::Text).collect();

@@ -109,6 +109,7 @@ mod format;
 mod head;
 mod header;
 mod nameless;
+mod names;
 mod number;
 mod options;
 mod output;
@@ -141,6 +142,7 @@ pub(crate) use header::{
 };
 pub use nameless::{Doubt, Nameless, NoEnd, Reading, RowNames};
 pub(crate) use nameless::{is_of_no_nodes, of_doubtful, of_questions, of_whole};
+pub use names::{ColumnNames, UnknownColumn};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{
     Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout,
@@ -513,7 +515,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
                 names.try_resize(bytes).map_err(TextError::Budget)
             },
         )?;
-        let layout = found.layout;
+        let mut layout = found.layout;
         // Of the most that the names could hold, what they hold stays reserved.
         if let Some(header) = &layout.header {
             let text: usize = header.iter().map(String::capacity).sum();
@@ -534,7 +536,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             });
             return Err(TextError::NotATable {
                 first: Box::new(first.summary),
-                layout: Box::new(layout),
+                layout: layout.of_refusal(),
             });
         }
         let first_rows = [valid, counts.invalid];
@@ -611,6 +613,13 @@ impl<S: ByteSource + Sync> TextReader<S> {
     #[must_use]
     pub const fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// The [layout](Self::layout) as the message of a refusal keeps it, with the names of its ends
+    /// and the first ones; what else the reader holds is given back.
+    #[must_use]
+    pub fn into_layout(mut self) -> Layout {
+        *self.layout.of_refusal()
     }
 
     /// Of the first rows, those that are valid and those that are not.

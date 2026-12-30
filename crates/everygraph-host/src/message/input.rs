@@ -14,9 +14,9 @@ use everygraph_ingest::build::{BuildError, Duplicates, infer_direction};
 use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
-    Compression, Decimal, Delimiter, Doubt, FirstLine, Format, Header, IdType, Layout, Nameless,
-    NoEnd, OnInvalid, Problem, ProblemKind, Reading as TableReading, Summary, TextError,
-    TextOptions, TimeFormat, TimeUnit, Unclear, integer_of,
+    ColumnNames, Compression, Decimal, Delimiter, Doubt, FirstLine, Format, Header, IdType, Layout,
+    Nameless, NoEnd, OnInvalid, Problem, ProblemKind, Reading as TableReading, Summary, TextError,
+    TextOptions, TimeFormat, TimeUnit, Unclear, UnknownColumn, integer_of,
 };
 use everygraph_kernels::operation::{Call, Literal, Value as Arg};
 use everygraph_kernels::result::{Fact, FactSpec};
@@ -291,21 +291,9 @@ fn refused_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> 
     })
 }
 
-/// The name of the column `at`, by which an option asks for it: not one that is there twice, or that
-/// is a position.
-fn name_of(names: &[String], at: usize) -> Option<&String> {
-    let name = names
-        .get(at)
-        .filter(|name| name.parse::<usize>().is_err())?;
-    let mut same = names
-        .iter()
-        .filter(|other| other.eq_ignore_ascii_case(name));
-    (same.nth(1).is_none() && !name.trim().is_empty()).then_some(name)
-}
-
 /// The option for the column at `at`, from 0, of `names`: its name, else its place from 1.
-fn column_at(names: &[String], at: usize) -> String {
-    name_of(names, at).map_or_else(|| (at + 1).to_string(), Clone::clone)
+fn column_at(names: &ColumnNames, at: usize) -> String {
+    (names.get(at)).map_or_else(|| (at + 1).to_string(), str::to_owned)
 }
 
 /// The call `asked` for, changed so that it reads the table `reading`; its direction is as it was.
@@ -315,7 +303,7 @@ fn column_at(names: &[String], at: usize) -> String {
 fn as_answered(
     asked: &Asked,
     reading: &TableReading,
-    names: &[String],
+    names: &ColumnNames,
     short: Option<u64>,
 ) -> Asked {
     let place = |at: usize| Some((at + 1).to_string());
@@ -372,7 +360,7 @@ fn options_of(asked: &Asked, then: &Asked, short: Option<u64>) -> Vec<(String, S
 }
 
 /// Where the table `reading` is the right one.
-fn condition(reading: &TableReading, names: &[String], short: Option<u64>) -> String {
+fn condition(reading: &TableReading, names: &ColumnNames, short: Option<u64>) -> String {
     let said = match &reading.nameless {
         // A short first line has no cell for the column.
         Nameless::Rows if short.is_some() => "if the first field of each row is its name",
@@ -381,7 +369,7 @@ fn condition(reading: &TableReading, names: &[String], short: Option<u64>) -> St
         Nameless::LastOrTitle => "if it is a title, or the last column has no name",
         Nameless::Ends { with, without } => {
             let none = if with.is_empty() { "no nodes" } else { "none" };
-            let called = |at: usize| name_of(names, at).map(|name| printable(name));
+            let called = |at: usize| names.get(at).map(printable);
             let conditions = [have(with, called, "nodes"), have(without, called, none)];
             let conditions: Vec<_> = conditions.into_iter().flatten().collect();
             return format!("if {}", conditions.join(" and "));
@@ -398,7 +386,7 @@ pub(crate) fn if_last_has_no_name(
     line: u64,
     if_last: &TableReading,
 ) -> (String, String) {
-    let mut then = as_answered(asked, if_last, &[], Some(line));
+    let mut then = as_answered(asked, if_last, &ColumnNames::default(), Some(line));
     // Below the first line nothing says a direction.
     then.directed = (then.directed).or(if_last.directed.filter(|&is| is));
     let options = options_of(asked, &then, Some(line));
@@ -501,11 +489,8 @@ impl<'a> Read<'a> {
             })?;
             let sure = then.layout.first_line != FirstLine::Guessed || !to_its_end;
             let has_rows_only = mark.is_some() && lines == from && then.invalid() == 0;
-            (then.layout.header.is_some() && sure || has_rows_only).then_some((
-                lines,
-                asked,
-                then.layout.header,
-            ))
+            let is_one = then.layout.header.is_some() && sure || has_rows_only;
+            is_one.then_some((lines, asked, (then.layout.columns, then.layout.header)))
         };
         let mut found = (from..from + TITLE).find_map(below)?;
         // The empty lines between the title and the table are of the title.
@@ -533,7 +518,7 @@ impl<'a> Read<'a> {
     fn as_reading(
         &self,
         reading: &TableReading,
-        names: &[String],
+        names: &ColumnNames,
         short: Option<u64>,
     ) -> Option<Way> {
         let mut asked = as_answered(self.asked, reading, names, short);
@@ -558,7 +543,7 @@ impl<'a> Read<'a> {
     ) -> Message {
         let ways = readings
             .iter()
-            .filter_map(|reading| self.as_reading(reading, &[], short));
+            .filter_map(|reading| self.as_reading(reading, &ColumnNames::default(), short));
         let ways = ways.chain(cure).chain([name_ends()]).collect();
         self.cannot(e).key("reason", e.to_string()).ways(ways)
     }
@@ -566,11 +551,8 @@ impl<'a> Read<'a> {
     /// An end of the edges may be none: the options of the table by each answer.
     fn doubtful(&self, e: &dyn Display, doubt: &Doubt, short: Option<u64>) -> Message {
         // Past a first line that lacks a name the columns have none.
-        let names = if short.is_some() {
-            &[]
-        } else {
-            &doubt.names[..]
-        };
+        let none = ColumnNames::default();
+        let names = if short.is_some() { &none } else { &doubt.names };
         let ways = (doubt.readings.iter())
             .filter_map(|reading| self.as_reading(reading, names, short))
             .chain([name_ends()]);
@@ -1027,9 +1009,7 @@ impl<'a> Read<'a> {
                     .key("column", column.as_str())
                     .ways(left.into_iter().collect())
             }
-            TextError::UnknownColumn { name, header } => {
-                self.unknown(e, name, ("The header has", header))
-            }
+            TextError::UnknownColumn(unknown) => self.unknown(unknown, "The header has"),
             TextError::NoHeader { name } => {
                 let mut ways = self.other_table(false);
                 ways.extend([
@@ -1070,7 +1050,7 @@ impl<'a> Read<'a> {
                 let by_chance = crossed.role.is_none();
                 let at = crossed.ends[usize::from(!crossed.of_source)];
                 let nodes = format!("nodes of type {}", printable(&crossed.column));
-                let called = |at| name_of(&crossed.names, at).map(|name| printable(name));
+                let called = |at| crossed.names.get(at).map(printable);
                 let when = |what: &str| {
                     let has = have(&[at], called, what).filter(|_| by_chance);
                     has.map(|has| format!("if {has}")).unwrap_or_default()
@@ -1126,23 +1106,27 @@ impl<'a> Read<'a> {
         }
     }
 
-    /// No column is named `name`: those that there are, after what says it of them.
-    fn unknown(&self, e: &dyn Display, name: &str, (are, names): (&str, &[String])) -> Message {
-        const SHOWN: usize = 20;
-        let mut parts = name.split([',', '+']).map(str::trim);
-        if name.contains([',', '+']) && parts.all(|part| names.iter().any(|n| n == part)) {
+    /// No column has the name that was asked for: the first of those that there `are`.
+    fn unknown(&self, unknown: &UnknownColumn, are: &str) -> Message {
+        let UnknownColumn {
+            name,
+            first,
+            columns,
+            is_several,
+        } = unknown;
+        if *is_several {
             return self.key_of_columns(name);
         }
-        let shown: Vec<String> = names.iter().take(SHOWN).map(|n| printable(n)).collect();
-        let more = match names.len().saturating_sub(SHOWN) {
+        let shown: Vec<String> = first.iter().map(|n| cut(&printable(n), 40)).collect();
+        let more = match columns - first.len() {
             0 => String::new(),
             more => format!(", and {more} more"),
         };
         let ways = self.other_table(false);
         let one = Way::phrase("name one of them, or give its position, from 1", "");
-        self.cannot(e)
+        self.cannot(unknown)
             .why(vec![format!("{are}: {}{more}.", shown.join(", "))])
-            .key("column", name)
+            .key("column", name.as_str())
             .ways(or(ways, one))
     }
 
@@ -1187,8 +1171,8 @@ impl<'a> Read<'a> {
             ParquetError::UnitOfDates(column) => TextError::UnitOfDates {
                 column: column.clone(),
             },
-            ParquetError::UnknownColumn { name, columns } => {
-                return self.unknown(e, name, ("Its columns are", columns));
+            ParquetError::UnknownColumn(unknown) => {
+                return self.unknown(unknown, "Its columns are");
             }
             _ => return self.of_parquet(e),
         };

@@ -20,6 +20,7 @@
 
 use super::detect::Line;
 use super::header::{is_none, is_type_of};
+use super::names::ColumnNames;
 use super::number::Numbers;
 use super::parse::{decimal_id, each_field, float, is_blank, signed, unsigned};
 use super::time::{Written, written};
@@ -83,6 +84,15 @@ impl Reading {
         let columns = |of: &Self| (of.source, of.target, of.weight, of.time, of.types);
         columns(self) == columns(other)
     }
+
+    /// The places that the options and the condition of this answer say.
+    pub(super) fn said(&self) -> Vec<usize> {
+        let mut said = vec![self.source, self.target];
+        if let Nameless::Ends { with, without } = &self.nameless {
+            said.extend(with.iter().chain(without));
+        }
+        said
+    }
 }
 
 /// A column of a table that is one of its first two, and that no name and no option calls an end:
@@ -95,8 +105,8 @@ pub struct Doubt {
     pub sign: NoEnd,
     /// The table by each answer to whether it has the nodes.
     pub readings: Vec<Reading>,
-    /// The names of the columns, where the table has them.
-    pub names: Vec<String>,
+    /// The names of the columns that the answers say.
+    pub names: ColumnNames,
 }
 
 /// The sign that a column is no end of the edges.

@@ -12,6 +12,7 @@ use std::fmt;
 use super::detect::Line;
 use super::head::count;
 use super::nameless::is_mark;
+use super::names::ColumnNames;
 use super::options::{FirstLine, has_no_name};
 use super::parse::each_field;
 use crate::ids::are_types;
@@ -244,8 +245,8 @@ pub struct CrossedType {
     pub right: Option<[String; 2]>,
     /// The places of the source and of the target, from 0.
     pub ends: [usize; 2],
-    /// The names of all the columns.
-    pub names: Vec<String>,
+    /// The names of these two.
+    pub names: ColumnNames,
 }
 
 impl fmt::Display for CrossedType {
@@ -325,7 +326,7 @@ pub(crate) fn types_of_ends<'n>(
         of_source: of == 0,
         right: are_types(&right).then(|| right.map(str::to_owned)),
         ends,
-        names: names.clone().map(str::to_owned).collect(),
+        names: ColumnNames::of(names, ends),
     }))
 }
 

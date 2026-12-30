@@ -395,8 +395,8 @@ pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
     }
     match TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory) {
         Ok(reader) => Some(Settled {
-            layout: reader.layout().clone(),
             first_rows: reader.first_rows(),
+            layout: reader.into_layout(),
             has_ends: true,
         }),
         Err(e) => Settled::of(&e),

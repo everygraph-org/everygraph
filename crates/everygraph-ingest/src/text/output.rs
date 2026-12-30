@@ -9,6 +9,7 @@ use std::ops::Range;
 use everygraph_core::{InsufficientBudget, ReadError};
 
 use super::header::CrossedType;
+use super::names::UnknownColumn;
 use super::parse::EXCERPT;
 use super::{
     Comments, Compression, Delimiter, Doubt, Format, Ids, Layout, NoEnd, Reading, Strings,
@@ -482,12 +483,7 @@ pub enum TextError {
         value: String,
     },
     /// A column was asked for by a name the header does not have.
-    UnknownColumn {
-        /// The name asked for.
-        name: String,
-        /// The names in the header.
-        header: Vec<String>,
-    },
+    UnknownColumn(Box<UnknownColumn>),
     /// A column was asked for by name, and the input has no header.
     NoHeader {
         /// The name asked for.
@@ -600,7 +596,7 @@ impl fmt::Display for TextError {
                 f.write_str(&two_readings(column, number))
             }
             Self::LostDigits { column, .. } => f.write_str(&lost_digits(column)),
-            Self::UnknownColumn { name, .. } => write!(f, "it has no column named {name}"),
+            Self::UnknownColumn(unknown) => unknown.fmt(f),
             Self::NoHeader { name } => {
                 write!(f, "it has no header, so there is no column named {name}")
             }
