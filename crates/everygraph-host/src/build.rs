@@ -29,7 +29,6 @@ use everygraph_ingest::build::{
     self, BuildError, BuildOptions, DirectedFrom, Duplicates, GraphOptions, Progress, Report,
     Sample, SelfLoops,
 };
-use everygraph_ingest::ids::KeyKind;
 use everygraph_ingest::native::{
     self, Copied, Held, Job, Leftover, ReadBack, Restart, ResumePoint, Spec, WriteError,
 };
@@ -323,6 +322,7 @@ impl Settled {
     pub(crate) fn of(e: &TextError) -> Option<Self> {
         let (TextError::FractionOfTime { layout, .. }
         | TextError::OtherDates { layout, .. }
+        | TextError::Nameless { layout, .. }
         | TextError::UnclearNumbers { layout, .. }) = e
         else {
             return None;
@@ -338,6 +338,12 @@ impl Settled {
     pub(crate) fn is_table(&self) -> bool {
         let [valid, invalid] = self.first_rows;
         valid > 0 && (valid >= invalid.saturating_mul(9) || invalid <= valid.min(2))
+    }
+
+    /// Whether nothing shows that it [is no table](Self::is_table): the rows of one in Parquet are
+    /// not read here.
+    pub(crate) fn may_be_table(&self) -> bool {
+        self.first_rows == [0; 2] || self.is_table()
     }
 
     /// Those of the first rows that are not valid.
@@ -656,15 +662,10 @@ impl Prepared {
         }
     }
 
-    /// The options of its build on `threads` threads: the graph, and the kind of the
-    /// identifiers its user gave.
+    /// The options of its build on `threads` threads.
     #[must_use]
     pub fn options(&self, threads: NonZeroUsize) -> BuildOptions {
-        let mut options = BuildOptions::new(self.graph, threads);
-        if self.parameters["ids"] == "string" {
-            options.ids = options.ids.with_kind(KeyKind::Bytes);
-        }
-        options
+        BuildOptions::new(self.graph, threads)
     }
 
     /// What the start of the input says about its rows: the build's sample, taken within

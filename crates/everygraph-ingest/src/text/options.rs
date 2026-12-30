@@ -8,6 +8,7 @@ use everygraph_format::columns::MAX_NAME_BYTES;
 
 use super::header::say_direction;
 use super::integer_of;
+use super::nameless::RowNames;
 use super::number::{Decimal, Numbers};
 use super::time_format::TimeFormat;
 #[cfg(doc)]
@@ -118,9 +119,14 @@ pub(super) fn position(asked: &str) -> Option<usize> {
     asked.parse().ok().filter(|&p| digits && p > 0)
 }
 
-/// Whether a header's `name` names nothing.
-pub(super) fn has_no_name(name: &str) -> bool {
-    name.trim().is_empty()
+/// Whether a header's `name` names nothing: it is empty, or `Unnamed: 0`, `Unnamed: 0.1`, as
+/// pandas calls a column whose name is a blank cell in a table that it read.
+pub(crate) fn has_no_name(name: &str) -> bool {
+    let name = name.trim();
+    let of_pandas = name.strip_prefix("Unnamed: ").is_some_and(|place| {
+        !place.is_empty() && place.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    });
+    name.is_empty() || of_pandas
 }
 
 /// How the source and target fields are read.
@@ -430,12 +436,17 @@ pub struct Layout {
     pub kind: Option<usize>,
     /// Positions of the extra columns, in the order of [`Batch::extra`].
     pub extra: Vec<usize>,
+    /// Columns without a name that no first row has a value in, and that are passed over for that:
+    /// a row with a value in one is invalid ([`ProblemKind::NoName`](super::ProblemKind::NoName)).
+    pub empty: Vec<usize>,
+    /// How the first column names the rows, where it has no name and is passed over for that.
+    pub row_names: Option<RowNames>,
     /// [`IdType::Integer`], [`IdType::Signed`], [`IdType::Hex`] or [`IdType::String`].
     pub ids: IdType,
     /// Whether the caller asked for that type, and not [`IdType::Auto`].
     pub ids_asked: bool,
-    /// Why [`IdType::Auto`] chose [`IdType::String`] for columns of decimal integers.
-    /// The dictionary then keeps every key as text, so that none is an invalid row.
+    /// Why [`IdType::Auto`] chose [`IdType::String`] for columns of decimal integers, or of lists
+    /// of them. The dictionary then keeps every key as text, so that none is an invalid row.
     pub(crate) ids_note: Option<String>,
     /// The first integer that a program wrote as a decimal, `10.0`, when every value of the
     /// source or of the target is one: in both columns each is then read as the integer, since
@@ -468,7 +479,7 @@ pub struct NodesLayout {
 }
 
 impl Layout {
-    /// Why the identifiers are text, when each is a decimal integer.
+    /// Why the identifiers are text, when each is a decimal integer or a list of them.
     #[must_use]
     pub fn ids_note(&self) -> Option<&str> {
         self.ids_note.as_deref()
@@ -484,6 +495,13 @@ impl Layout {
         });
         let said: Vec<String> = self.ids_note.clone().into_iter().chain(decimal).collect();
         (!said.is_empty()).then(|| said.join("; "))
+    }
+
+    /// Whether text identifiers are kept as they are written, also addresses and UUIDs: the
+    /// caller asked for text, or they are decimal integers.
+    #[must_use]
+    pub fn keeps_text(&self) -> bool {
+        self.ids_note.is_some() || (self.ids_asked && self.ids == IdType::String)
     }
 
     /// Whether identifiers that start with a zero are read as the integers without it.
@@ -518,7 +536,7 @@ impl Layout {
 /// [`Layout::column_name`] of a text with the names `header`.
 pub(crate) fn column_name(header: Option<&[String]>, index: usize) -> String {
     match header.and_then(|names| names.get(index)) {
-        Some(name) if !has_no_name(name) && name.len() <= MAX_NAME_BYTES => name.clone(),
+        Some(name) if !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES => name.clone(),
         _ => format!("column {}", index + 1),
     }
 }

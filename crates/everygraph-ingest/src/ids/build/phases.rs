@@ -22,7 +22,7 @@ use super::{
 use crate::ids::dense::{DenseBits, PURPOSE as BITMAP, RankBitmap, Settled};
 use crate::ids::dict::{Dictionary, Header, Repr, SectionWriters};
 use crate::ids::hash::{FINE, FINE_BITS, KeyHash, index, top_bits};
-use crate::ids::kind::{IdColumnType, KeyKind, dense_base};
+use crate::ids::kind::{IdColumnType, KeyKind, Lowercase, dense_base};
 use crate::ids::lengths::{KeyLengths, KeySketch};
 use crate::ids::mphf::{Mphf, Part, PartError, build_part, part_bits_for};
 use crate::ids::scratch::{
@@ -52,6 +52,12 @@ pub struct Distinct<'a, Sc: Scratch> {
     pub(super) sketch: (KeySketch, Reservation<'a>),
     pub(super) dense: Option<Settled<'a>>,
     pub(super) invalid: InvalidKeys,
+    /// [`Built::lowered`](super::Built::lowered).
+    pub(super) lowered: bool,
+    /// The forms of the keys in lowercase, of text of other forms too.
+    pub(super) lowercase: Lowercase,
+    /// The forms that every key of a column has.
+    pub(super) of_whole_columns: Lowercase,
 }
 
 impl<Sc: Scratch> std::fmt::Debug for Distinct<'_, Sc> {
@@ -381,6 +387,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
             hash_seed: self.seed,
             part_bits,
             parts: u32::try_from(mphf.parts.len()).expect("at most 2^16 parts"),
+            lowercase: self.lowercase,
         };
         out.finish(
             self.scratch,
@@ -547,6 +554,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
             hash_seed: self.seed,
             part_bits: 0,
             parts: 0,
+            lowercase: Lowercase::default(),
         };
         let out = SectionWriters::new_dense();
         out.finish(

@@ -316,7 +316,33 @@ the opposite. The page is D11 of `preview/own-data.md`.
   comma in one note was refused, and that is what a bank writes most.
 - **No mark separates inside a bracket that is open where an end of an edge would close.** NetworkX
   writes `1 2 {'weight': 3, 'year': 2020}`, whose commas are as regular as those of a table. A
-  bracket decides it for names as for integers, and for a `;` in the text of an attribute.
+  bracket decides it for names as for integers, and for a `;` in the text of an attribute. A text in
+  quotes is the same. Where blanks are inside brackets too, `(1, 2)`, no separator helps, so the
+  refusal says to take the brackets off, or to put the names in quotes.
+- **Four forms of a table stay wrong, and the specification lists them.** `anna bruno a,b` has the
+  form of `Anna Rossi,Bruno Verdi`: to refuse both would refuse a table that people have.
+- **A backslash in a file of nodes is never one of two nodes in silence.** A piped table is read
+  back as it was written. Where another program may have written the file, and the graph has a node
+  for each reading, it is refused, with what the escapes are. One row that no pipe writes is
+  enough to say so of all the others.
+- **Names that leave one column out are read by the rule of R.** `write.table` and `to_string()`
+  number their rows and give that column no name, and R and pandas write most of the tables that
+  people have. Rows that do not count up are refused: a weight without a name has the same form.
+  To pass over the line of the names is not offered, for it makes the names of the rows a node.
+- **A column without a name is passed over only in the forms of a closed list.** The first column
+  that counts from 0 or 1, as pandas writes its index; the first column that R wrote, in quotes;
+  a column with no value. Every other table that has one before an end is refused with the pairs
+  as options, and two columns that are all that is left are the ends. Each sign of what a column
+  holds (fractions, dates, whole numbers without a repeat before two ends of text) gave a wrong
+  graph with nothing said for a table that people have: `Diagnoses,,patients` over codes with a
+  point. A refusal with a command that works costs a person ten seconds. So the index of a table
+  that was sorted, and an index of times, are refused, with the pair after it as the first option.
+- **A column that has a name is never passed over for what it holds.** Codes with a point
+  (`250.00`) and dates are nodes in real tables of pairs, and the index that `to_csv()` writes
+  before them must not change the graph.
+- **The condition of an option names every column without a name that it counts on** (`if column
+  2 has nodes and column 1 has none`), also a first column that the list passes over: a condition
+  that is true must never give a wrong graph.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and
   the decision of one column alone made two nodes of one.
 - **A title is refused, and not passed over.** Whether the lines above a table matter is for its
