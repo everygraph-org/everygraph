@@ -146,6 +146,19 @@ class Drift(unittest.TestCase):
             self.repo.write(rel, "// DESIGN D9\n")
         self.assertEqual(self.repo.errors(), [])
 
+    def test_a_specification_with_another_version_than_the_code(self):
+        self.repo.write("crates/a/src/map.rs", 'pub const OPERATION: &str = "map";\n/// Its version.\n'
+                                               "pub const VERSION: u32 = 5;\n")
+        spec = "docs/spec/a.md"
+        self.repo.write(spec, "The result (operation `map`, version 5).\n")
+        self.assertEqual(self.repo.errors(), [])
+        for said, message in (("`map`, version 4", "gives version 4 of the operation `map`; the code has 5"),
+                              ("`map`", "gives version none of the operation `map`; the code has 5"),
+                              ("`cut`, version 1", "the code has no such operation")):
+            with self.subTest(said):
+                self.repo.write(spec, f"The result (operation {said}).\n")
+                self.assertFails(message)
+
     def test_a_cited_path_or_test_that_history_removed(self):
         def commit():
             self.repo.errors()

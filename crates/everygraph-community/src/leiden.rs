@@ -92,6 +92,16 @@ pub enum Quality {
 impl Quality {
     /// Each one.
     pub(crate) const ALL: [Self; 3] = [Self::Low, Self::Normal, Self::High];
+    /// The name of each.
+    pub(crate) const NAMES: [&'static str; Self::ALL.len()] = {
+        let mut names = [""; Self::ALL.len()];
+        let mut i = 0;
+        while i < names.len() {
+            names[i] = Self::ALL[i].name();
+            i += 1;
+        }
+        names
+    };
 
     /// The name that a person types, and that a result's key has.
     pub(crate) const fn name(self) -> &'static str {
@@ -102,7 +112,8 @@ impl Quality {
         }
     }
 
-    /// The most iterations.
+    /// The most iterations. The key of a kept result has the word and not this number, so who
+    /// changes one raises the versions of the hierarchy and of the map.
     pub(crate) const fn iterations(self) -> u32 {
         match self {
             Self::Low => 1,

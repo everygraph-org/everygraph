@@ -39,11 +39,7 @@ static PARAMS: [Param; 7] = [
     ),
     Param::choice(
         "quality",
-        &[
-            Quality::Low.name(),
-            Quality::Normal.name(),
-            Quality::High.name(),
-        ],
+        &Quality::NAMES,
         Quality::Normal.name(),
         "how good the communities are: low takes about half the time of normal and is a little \
          less good, high takes about three times as long and is a little better",
