@@ -25,6 +25,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import uuid
 
 import networkx as nx
 import pyarrow as pa
@@ -517,7 +518,8 @@ REFUSED = {
                             ["--time-format %d/%m/%Y", "--time-format %m/%d/%Y", "leave out --time t"]),
     "a title": ("Payments,,\n,,\nfrom,to,w\n1,2,3\n2,3,4\n", {"weight": 3}, (1, 2), ["--skip-lines 2"]),
     "another separator": ("1:2:3\n2:3:4\n3:4:5\n", {}, (1, 2), ["--separator :"]),
-    "a title or an edge": ("anna,bruno,,\nbruno,carla,x,y\n", {}, (1, 2), ["--header yes", "--header no"]),
+    "a title or an edge": ("anna,bruno,,\nbruno,carla,x,y\n", {}, (1, 2),
+                           ["--skip-lines 1", "--header yes", "--header no"]),
     "two separators": ("x,1;2\ny,4;5\n", {}, (1, 2), ["--separator ,", "--separator ';'"]),
     "comments alone": ("#ai,#ml\n", {}, None, ["--no-comments"]),
     "utf-16": ("1 2\n".encode("utf-16"), {}, None, ["iconv -f UTF-16 -t UTF-8 'its table' > NEW"]),
@@ -747,6 +749,23 @@ def test_a_result_of_a_replaced_file_is_not_kept_in_the_one_that_replaced_it(tmp
     again = eg.open(tmp_path / "g.eg").pagerank(progress=False)
     assert again.meta["cached"] is True
     assert first(again) == {"node": "a", "pagerank": pytest.approx(0.25676, abs=5e-6)}
+
+
+def test_a_column_of_uuids_is_shown_and_exported_as_text(tmp_path):
+    import pyarrow.parquet as pq
+
+    ids = [uuid.UUID(int=(i * 0x0123_4567_89AB_CDEF) << 32 | i) for i in range(1, 7)]
+    column = pa.array([i.bytes for i in ids], pa.uuid())
+    pq.write_table(pa.table({"a": column[:5], "b": column[1:]}), tmp_path / "u.parquet")
+    g = eg.read(tmp_path / "u.parquet", out=tmp_path / "u.eg", progress=False)
+    assert "not_utf8" not in json.dumps(g._info["counts"]) or g._info["counts"]["not_utf8"] == 0
+    assert pa.table(g.nodes())["node"].to_pylist() == [str(i) for i in ids]
+    reached = pa.table(g.bfs(str(ids[0]).upper(), progress=False)).to_pylist()
+    assert [row["node"] for row in reached if row["distance"] == 0] == [str(ids[0])]
+    exported = command(tmp_path, "export", "u.eg", "--out", "back.csv")
+    assert exported.returncode == 0, exported.stderr.decode()
+    rows = (tmp_path / "back.csv").read_text().splitlines()
+    assert rows[1:] == [f"{a},{b}" for a, b in zip(ids, ids[1:])]
 
 
 @pytest.mark.parametrize("nodes", [[1, 2, 3], ["anna", "bruno", "carla"]])

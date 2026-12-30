@@ -127,9 +127,8 @@ Every other kind of identifier is in the order in which the input first names it
 **The source and the target column** are the ones asked for, by name or by position from 1.
 
 - When neither is asked for, they are the first pair of the list of § 2.2 that the names hold, the
-  whole names before those that go on; else the first two that have a name. A column without a name,
-  as the index that `to_csv()` of pandas writes first, is an end only when it is asked for by
-  its position. In a table without a header every column counts.
+  whole names before those that go on; else the first two, as § 2.3 says where one has no name ("A column
+  without a name"). In a table without a header every column counts.
 - A column asked for in another role (the weight, the time, the edge type, one to keep) is left
   out of these: with `user,time,item`, `--time time` reads `user` and `item`.
 - When only one of the two is asked for, the other is its counterpart in the pair of names that
@@ -152,7 +151,7 @@ first of these cases that holds decides what the first line is, by the first 100
 
 | | The first line | It is | Known by |
 |---|---|---|---|
-| 1 | has `weight`, `time`, a name of the first three pairs of § 2.2, or a whole pair of that list; or a column is asked for by its name, and a field of the line is not a number, or its fields are exactly the names asked for | a header | its words |
+| 1 | has `weight`, `time`, a name of the first three pairs of § 2.2, a whole pair of that list, or `Unnamed: 0`, as pandas calls a blank cell; or a column is asked for by its name, and a field of the line is not a number, or its fields are exactly the names asked for | a header | its words |
 | 2 | has a figure, a number, a date or an amount, and no word | a row | its words |
 | 3 | is the only line, or has a quote out of its place, or a figure at an end, the source or the target | a row | a guess |
 | 4 | has at an end what an end of another line is | a row | a guess |
@@ -171,12 +170,80 @@ hold. A title is no header and no row: where the first line has one name for sev
 leaves two or more without one, and a later line names every one, the file is refused with the N
 that reads it. A line `sep=;`, which Excel writes for itself, says the separator and is no row.
 
+**A column without a name.** Programs leave out the name of the column that names the rows, a mark may
+end each row and not the names, and a person leaves a cell of the header blank or writes a title. The
+same bytes may be of two of these, and are then of two graphs. So a column without a name is never made
+an end of the edges, nor passed over, by a guess. The table is read where the first 100 lines leave one
+answer (`text/nameless.rs`). Else it is refused, with an option for each answer that is left. The option
+says the columns by their positions, and keeps what the names say of the weight, the time and the
+direction. A pair of names of § 2.2, or the columns that the caller asks for, decide before all of this:
+`,source,target,amount` has its two ends whatever its first column holds.
+
+Where the first line has a name or a blank for each column, a column without a name is passed over only
+in the three forms of a closed list, which are the first three rows of the table. Nothing else that a
+column holds is a reason, under a name or without one: codes with a point (`250.00`), dates, numbers with
+a fraction and whole numbers in any order are nodes in real tables of pairs. So the index of a table that
+was sorted, or whose rows were chosen, before `to_csv()` wrote it, and an index of times, are refused
+with the pair after the first column as the first option. A column that has a name is never passed over.
+
+| The first line | The column without a name | Where |
+|---|---|---|
+| has a name or a blank for each column: an empty cell, or `Unnamed: 0`, as pandas calls one when it writes the table again | numbers the rows, and is passed over | it is the first column, and its whole numbers count by one from 0 or 1, as `to_csv()` of pandas writes its index |
+| | names the rows, and is passed over | it is the first column, and R wrote it (`write.csv()`): an empty name, every name and every value of it in quotes, and no two values the same |
+| | has no value, and is passed over | no first row has a value in it, wherever it is |
+| | is an end | it is one of the first two columns that are left after those three forms, and these two are the only ones left: `Unnamed: 0,friend` over names, `Unnamed: 0,icd_b` over codes. Where two are left only with a first column of the first two forms, the table is refused with that one pair |
+| | is an end, or is none: refused | it is one of the first two columns that are left, and another column is left. Its place and its values do not matter: `who,,whom` over `anna,3,bruno` or over `anna,0.5,bruno`; `Diagnoses,,patients` over `250.00,401.9,12`; `,who,whom` over names of rows, over dates, or over whole numbers that do not count; `Unnamed: 0.1,Unnamed: 0,who,whom`, whose second column is not the first; an index of two levels; `,Unnamed: 0,friend` over `3,anna,bruno` |
+| has one name fewer than each row has fields | is the first, and has the name of each row | the first fields count up by one from 0 or 1 over two rows or more; or no two are the same, as `read.table` of R asks; or a program wrote the names. No end is then a number with a fraction or a date, and none is empty in every row, but where the rows count |
+| | is the last | a mark ends each row, with not even `""` after it: this alone is read. Or its name is missing, which is never read, since a weight would be left out in silence. It is not missing where the rows count and the two ends after their numbers are alike, nor where a program wrote the names of the rows too |
+| | is none: the first line is a title | no program wrote the names, no word of it is a name (case 1 above), no mark ends each row, and it is not so that the rows count and only the ends after their numbers are alike |
+
+The first two columns that are left are the ends. Where one of them has no name, it may have no nodes,
+and the ends are then the first two of the other columns. So the answers of a refusal are the pairs of
+the first three columns that are left, but a pair that passes over a column with a name, and the first
+two columns that have a name: four at most, those with more names first. The condition of each names
+every column without a name that it counts on, the ones that are ends and the ones before its last end
+that are none, also a first column that the list passes over: `if column 3 has nodes and column 2 has
+none`, and `if column 1 numbers or names the rows` where the first column alone is passed over. So an
+option whose condition is true gives the graph. Where more than three columns are left, the pair may be in no option: the last way is
+always to give each column a name. A column without a name that was passed over
+for no value must be empty in every row: a later row with a value there, or after the mark that ends each
+row, is not valid, and the refusal has no option that leaves such rows out. One name alone among two blank
+cells or more is a title. Where a first line that has one name fewer has a blank cell too, and that
+column is an end by an answer though nobody asked for it, the table is refused with the one way `give
+each column a name`: no form of the list is looked for there, two names of § 2.2 decide before it
+(`source,,target` with a mark at the end of each row), and a blank cell after both ends changes nothing.
+
+A program wrote the names where each is in quotes and so is each first field, as `write.table` of R has
+them, or where every line is as long as the first, which starts with blanks: `to_string()` of pandas and
+`print()` of R align the columns so. It wrote the names of the rows too where the first fields count, or
+the two ends after them are alike; and R, whose signs are the quotes, has no two rows of one name. Two
+ends are alike where both have integers, or both have text. So `who whom` over `1 anna bruno` has
+numbered rows. `My network` over `1 2 5`, `2 3 4` may be a title. `from,to` over `1,anna,5`, and
+`"from","to"` over `"anna","bruno",5`, may lack the name of a weight. Without names pandas numbers the
+columns, `0 1`, which is such a first line where the rows count from 0. A first line that has
+`Unnamed: 0` is a header (case 1 above).
+
+That two ends are alike is a sign of a first line with one name fewer, and only where one kind of node
+is at both ends. In a table of two kinds it says nothing, for an answer or against one.
+
+In Parquet the rule is the same. No value is read before the plan, so no form of the list is seen
+there, and a type is none: a column without a name is an end where two columns are all that is left,
+and the file is refused where one is before an end. A pair of two types, or of a type that no identifier
+has, is no graph, and has no option. Where no answer can be a graph by its types, the file is refused for
+the types of the first answer, as it is without its columns that have no name: `Unnamed: 0`, `who`,
+`score` of numbers with a fraction, `whom` is refused for the type of `score`.
+
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
 that can separate them: it gives more than half of the first lines two fields or more, and none of
-the first two ends inside a bracket that is closed after it. Where none can, they are separated by
-runs of blanks, and then those at the ends of a line are no field. A file whose first line is one
-of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs, whatever else it holds.
+the first two ends inside a bracket that is closed after it, or inside a text in quotes that starts
+after a blank (`anna bruno "hello, world"`). Where every line has a tab right after another mark, and
+no such mark without one, the tab is a blank of that mark (`1,<tab>2`). Where none can, they are
+separated by runs of blanks, and then those at the ends of a line are no field. Where blanks are
+inside brackets too, the file is refused: `(1, 2)`, as Python prints a pair,
+`Boston (MA, USA),Portland (OR, USA)`. So is one where a mark is inside brackets or quotes and
+outside them too, `Acme "Foo, Bar" Inc,Beta`. A file whose first line is
+one of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs, whatever else it holds.
 
 Where two marks or more can, or a mark and blanks, one is taken only by a sign, and else the file
 is refused, with every one of them: a refusal costs one more command, and the wrong mark makes a
@@ -185,7 +252,9 @@ looked at first:
 
 1. The first line names both ends by it: a whole pair of case 1 (`from,to,note`), or the two names
    that `source=` and `target=` ask for.
-2. It is a tab, and every one of the first lines has as many fields: text has few tabs.
+2. It is a tab, and every one of the first lines has as many fields, or the first line one fewer:
+   text has few tabs. Not where
+   each has another mark before its first tab: `Verdi, Inc.,<tab>Bianchi` may be three columns.
 3. It is blanks, against the comma alone, and in every line both ends are integers and another
    field follows: `1 2 a,b`. Where a line has only digits before its first comma, this is a weak
    sign: `333 123 4567,347 765 4321` may be two phone numbers. Against `;` and `|` it is a reason
@@ -208,15 +277,28 @@ would then choose it. Blanks are in names too, so they count beside a mark only 
 line and more than half of the lines have one number of fields between them, and no tab does the
 same: with a sign, or where no mark does that.
 
-Two forms are read wrongly, with nothing said but the first row in the summary: `anna bruno a,b`
-in every row without a header is split at the comma, and a tab after another mark (`1,<tab>2`) is
-the one that is taken, so that the mark stays in the name. `separator=` reads both.
+Of the marks that no sign tells apart, one that gives fewer fields than the last column that the
+caller asks for by its position is not it: `--weight 3` over `payer;payee;amount, EUR`.
+
+Four forms are read wrongly, with nothing said but the first row in the summary, since another
+table has the same form:
+
+- `anna bruno a,b`, one comma in every row and no header, is split at the comma, as
+  `Anna Rossi,Bruno Verdi` is;
+- `12 5 Main St,45`, names that start with two integers, is split at the blanks, as `1 2 a,b` is;
+- a title with as many commas as every row has, `Network, December, 2026`, over rows separated by
+  another mark and without a header, makes the comma the mark;
+- `New York Los Angeles {'w': 1}`, names with blanks in them between blanks, has five fields.
+
+`separator=` reads the first two, and `skip_lines=` the third. Nothing reads the last.
 
 Between blanks, a last field that starts with `{` goes on to the `}` that ends its line: NetworkX
 writes the attributes of an edge so (`1 2 {'weight': 3, 'year': 2020}`), as many as that edge has.
+A bracket in a text in quotes there, `{'note': 'a } b'}`, is text.
 
 Every row has as many fields as the header, or without one as the first row; a list of neighbours
-(`a,b,c`, `b,c`) has rows of different lengths, and is refused for that.
+(`a,b,c`, `b,c`) has rows of different lengths, and is refused for that. A list in one field
+(`0<tab>1,2,3`) is one node, and the summary says so.
 
 A field between two quotes is what is between them, with `""` for a quote, any separator and any
 line end: a note of several lines is one field of one row, wherever the file is divided for the
@@ -236,14 +318,15 @@ chooses one from the sources and targets of the first 100 lines (`docs/api-sketc
 | decimal integers, some negative and some above 2^63 − 1 | text | `Utf8`; the bytes of the text. The summary says why |
 | decimal integers, some of whose digits start with a zero (`00100`, `00`, `-01`; not `0` or `-0`) | text | `Utf8`; the bytes of the text. The summary says why, with the first of them |
 | in one of the two columns, only decimal integers with a fraction of zeros (`10.0`, `10,0`; not `1.000`, which may be a thousand), as pandas writes a column of integers with a missing value | that of the values, with each of these as its integer | as theirs: `10.0` is 10 in both columns, which name the same nodes, also beside a word or `2.5` in the other; the summary says so. One of 2^53 or more may have lost its last digits: the file is refused |
-| anything else | text | `Utf8`; the kind the dictionary detects (integers, hexadecimal, UUIDs, base58, …) |
+| anything else | text | `Utf8`; the kind that every identifier of the file has: hexadecimal with one number of digits, in lowercase; UUIDs, in lowercase; base58; else the bytes of the text, where each form of hexadecimal or UUID that every identifier of one column has is in lowercase, in whichever column it stands. The first 4,096 say which one, and a later one of another form makes it the bytes: the file is read again |
 
 A value after the first lines that does not fit the chosen type is an invalid row (step 1).
 `00100` does not fit an integer type: `00100` and `100` are two identifiers, and one would
 disappear. A Parquet column has a type: its integers have no zeros to lose, and its text
 stays text. An empty identifier makes its row one that cannot be read, in a text and in a
 table. The columns of the two ends, and that of a table of nodes, have one type: else 1 and `1`
-would be two nodes, or one. The caller cannot ask for another.
+would be two nodes, or one. The caller cannot ask for another. A UUID column, of 16 bytes, is
+read as the text of its UUIDs, and is refused beside one of 16 bytes that nothing says to be UUIDs.
 
 Of a text the caller can give the type instead (`ids=` / `--ids`: `uint64`, `int64`, `string`). Every
 value is checked against it. An integer type that was given reads `00100` as 100, because the

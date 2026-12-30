@@ -16,22 +16,25 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   answers for the owner (the owner's word, 2026-12-25). Visibility, publications, payments,
   credentials and permissions stay with the owner alone.
 
-## The pace: four themes at once
+## The pace: full, four or five lanes of Rust
 
-The owner's word of 28 December, by the monitor session: start again, neither too much nor too
-little. One more lane when the host is under half for an hour with work ready; one less when the
-tests of a lane take twice as long, below 12 GB of free memory, or with `cpu some avg300` above
-25 %. The owner sees no partial measurement: the work of the plan comes first, and the full
-comparisons once, at the end (#100).
+The owner's word of 30 December, by the monitor session: the whole plan, in its order, in parallel
+where it shortens the longest chain, without a host that is too full; a pull request that can be
+merged is merged. At most four or five lanes that compile Rust, reviewers counted within six agents;
+the viewer and the documents are on top. One less when the tests of a lane take twice as long, below
+12 GB of free memory, or with `cpu some avg300` above 25 %. Trials and mutants run with
+`tools/bound.sh --weight idle`. The owner sees no partial measurement: the full comparisons come once,
+at the end (#100).
 
-**The plan has its new order since 29 December** (approved by the owner; it is in the issues, the ROADMAP
-and the ADRs, #1203). Until the trial version, in this order: #1190, #1191 and the third part of #984; the
-memory of a Parquet file with very many row groups and the disk of #1022; #839 with #837; #1025; the rest
-of #298 and #1027; then #840, #722, the default of #455, #450, #1045. Beside them, on crates that nobody
-holds, at most three lanes until #1190 and #1191 are in: #866 (the tests that fail without a defect, and
-`mutants diff`), #455 and the last box of #1047. The part of #840 in `everygraph-query` waits for #1191.
-The lines of `design/DECISIONS.md`, `docs/api-sketch.md`, ADR 0038 and ADR 0046 (igraph) come after #1190 and
-#1191: `scratch/plan-apply/after-1190-1191.patch` and its `.NOTE`.
+- **A stacked pull request** runs its whole gate only after the lower one is merged.
+- **A form of table that was wrong in `dev` before #1190** stops no merge: it is a box of #1207.
+- **The order until the trial version:** #1190, #1191 and #1207 (#984); then, together, the ingest lane (the
+  memory of a Parquet file with very many row groups and #1205, the disk of #1022, #839 with #837), #840 and
+  after it #722, and #434 (it holds #60, #472, #448, #53, #54); #1025; the rest of #298 and #1027; the
+  default of #455; #450; #1045. When #1204 is in: #1031 with #1126 on `everygraph-map`.
+- **One night with a free host** is for the times of #1134 (#60 waits for them): no lane then.
+- The lines of `design/DECISIONS.md`, `docs/api-sketch.md`, ADR 0038 and ADR 0046 (igraph) come after
+  #1190 and #1191: `scratch/plan-apply/after-1190-1191.patch` and its `.NOTE`.
 
 ## In flight
 
@@ -49,11 +52,12 @@ The lines of `design/DECISIONS.md`, `docs/api-sketch.md`, ADR 0038 and ADR 0046 
     table with a wrong graph and nothing said. Such a column is passed over only when it is the first and
     counts from 0 or 1, when it is the quoted first column of R, or when it has no value; two names of a
     direction decide before that; with exactly two columns left, those are the ends; every other table is
-    refused with the pairs. The rule is not opened again: one check of the difference, then the merge. Fable
+    refused with the pairs, and a first line that is one name short, with a blank name that is an end, is
+    refused with `give each column a name`. The rule is not opened again: one check of the difference, then the merge. Fable
     writes it, because Opus missed the same finding twice. #1191 is approved at 364cf55a6 (the types of
-    node, the sets of the dictionary, format 0.3); it takes the final #1190 and enters after it. The third: a column that gives the type of each row, the headers of
-    `neo4j-admin`, `--top N --node-type T` (approved from `design/preview/node-types.md`), and then lines
-    such as `0 -> 1`, with the boxes of the verdicts. The files of `data/` are built again once, after #839.
+    node, the sets of the dictionary, format 0.3); it takes the final #1190 and enters after it. The third is #1207 (a draft): a column that gives the type of each row, the headers of
+    `neo4j-admin`, `--top N --node-type T` (approved from `design/preview/node-types.md`), lines
+    such as `0 -> 1`, and the ends that are a guess (`user,score,item`), with the boxes of the verdicts. The files of `data/` are built again once, after #839.
   - *Results and options* is done (#1024, #1178).
   - *The trial on three systems*: the default budget is in (#852). #450 is last.
   - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both wait for
@@ -65,15 +69,17 @@ The lines of `design/DECISIONS.md`, `docs/api-sketch.md`, ADR 0038 and ADR 0046 
   of the check of the blocks on a quiet host are a box of #100: the branch `measure-blocks` and
   `scratch/blocks-data` stay for it.
 - **#1047,** its last box (the mutants of the layout), with those of `everygraph-map` that say nothing to
-  a person (#621): in work, worktree `wt-1047-a-small-graph-looks-like-what`.
+  a person (#621): #1204.
+- **The viewer:** #72 with #1032, the longest chain to 0.1 (#72, #1039, #76, #462); worktree
+  `wt-72-a-person-selects-a-region-or`. It holds no crate.
 - **#455:** the variants, the cause on europe-osm and the new default, then the quality mode in a second
   pull request: in work, `wt-455-the-default-and-the-quality-mode`.
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.
 - **#838** is open for one time only (strong components), a `time` job of the queue.
-- **#866:** in work on the files that nobody holds, `wt-866-the-tests-are-fast-and-one`. The slow tests of
-  ingest, engine and community, the inputs of the fuzzing and `gate.sh changed` wait for their crates.
+- **#866:** the first part is in (#1206). The slow tests of ingest, engine and community, the inputs of the
+  fuzzing and `gate.sh changed` wait for their crates.
 - **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
   (`scratch/lane1134/friendster2`; the reads follow the model, the hash is that of the run in
   memory). The times are not: the host was busy, so they run again alone. twitter-2010 holds 29 GB
@@ -88,12 +94,9 @@ The lines of `design/DECISIONS.md`, `docs/api-sketch.md`, ADR 0038 and ADR 0046 
   `results.txt`): `sizes` and three `time` jobs. On 28 December `matrix validation` (875
   cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the
   map are done: 433 missed of 5,806, in a comment of #1047.
-- **Red:** #1205, the gate of `dev` at 1c9df2f4a: a property test of the planner of builds met a random
-  input where the budget named for all the threads is 0.11 % above the need, and the test permits 0.1 %. The
-  code is that of the last green run. It is a bug box of #298, for the lane of #1022 (row groups), as its
-  first item when #1190 is in. `main` is at #1194.
-- **The lanes stood still from 16:00 on the 29th to 09:40 on the 30th** (a usage limit), and the `time` jobs
-  of the queue did not run in that night: an orphan trial that did nothing counted as work (a box of #866).
+- **Red:** #1205, a property test of the planner of builds: on a random input the budget named for all the
+  threads is 0.11 % above the need, and the test permits 0.1 %. A bug box of #298, for the ingest lane, as
+  its first item. It does not hold `main`.
 
 ## What a session must know
 

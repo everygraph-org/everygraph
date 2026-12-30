@@ -132,27 +132,6 @@ impl KeyLengths {
         out
     }
 
-    /// These lengths with every key of at least `len` bytes.
-    pub(crate) fn at_least(&self, len: u64) -> Self {
-        let mut out = Self::default();
-        for (i, b) in self.bins.iter().enumerate().filter(|(_, b)| b.keys > 0) {
-            if b.longest <= len {
-                out.merge(&Self::uniform(b.keys, len));
-            } else {
-                // Each key of the bin is at least its lowest length, `2^(i - 1)`.
-                let lowest = (1_u64 << i) >> 1;
-                let raised = b.keys * len.saturating_sub(lowest);
-                let mut one = Self::default();
-                one.bins[i] = Bin {
-                    bytes: b.bytes + raised,
-                    ..*b
-                };
-                out.merge(&one);
-            }
-        }
-        out
-    }
-
     /// The keys and the bytes of a share of the keys, each in it with probability
     /// `1 / d` (by its hash), four standard deviations above their mean: the bytes have
     /// a variance of at most `Σ len² (1/d) (1 − 1/d)`, and at most the longest keys of
@@ -620,26 +599,5 @@ mod tests {
         }
         assert_eq!(above(7), 7 + 4 * 3 + 4);
         assert_eq!((mean_at_most(0), mean_at_most(5)), (16, 5 + 4 * 3 + 8));
-    }
-
-    #[test]
-    fn keys_raised_to_a_length_hold_at_least_it() {
-        let mut lengths = KeyLengths::default();
-        for len in [2, 3, 7, 8, 12, 40] {
-            lengths.add(len);
-        }
-        let raised = lengths.at_least(8);
-        assert_eq!(raised.keys(), 6);
-        assert_eq!(raised.bytes(), 3 * 8 + 8 + 12 + 40);
-        assert_eq!(lengths.scaled(12).keys(), 12);
-        assert_eq!(lengths.scaled(12).bytes(), 2 * lengths.bytes());
-        // The keys of a bin below the length hold it each (2 and 3); those of a bin that
-        // reaches it are counted longer by what the length is above the bin's lowest (7,
-        // in the bin from 4).
-        let raised = lengths.at_least(5);
-        assert_eq!(raised.bytes(), 2 * 5 + (7 + 1) + 8 + 12 + 40);
-        assert_eq!(raised.longest(1), 40);
-        // A bin whose longest key is the length holds it for each key, no more.
-        assert_eq!(lengths.at_least(3).bytes(), 2 * 3 + 7 + 8 + 12 + 40);
     }
 }
