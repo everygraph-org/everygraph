@@ -571,8 +571,9 @@ wiki-clickstream the title of its page. Counts (`map_bench` of `everygraph-map`)
 
 ### The work of a map
 
-- **The labels and the links are the long stages.** The seconds of each stage, the median of three
-  runs in turn (exploratory: a build was up to 28 % from the median on one thread, 9 % on eight).
+- **The labels, the links and the tiles are the long stages:** the labels on com-livejournal, the
+  links on com-orkut. The seconds of each stage, the median of three runs in turn (exploratory: a
+  build was up to 28 % from the median on one thread, 9 % on eight).
   The map has one measure, the pairs, and no other layer. The check of the whole file uses one
   thread, for 11.4 s and 17.9 s.
 

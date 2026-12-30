@@ -289,6 +289,8 @@ fn a_category_has_at_most_256_kinds() {
         let codes = (0..n).map(|v| Some(v % 300)).collect();
         let texts = (0..300).map(|code| ["one", "two"][usize::from(code % 3 == 2)].to_owned());
         Rows::Codes(codes, texts.collect()).of_nodes(w, "codes", TEXT);
+        let codes = (0..n).map(|v| Some(v % 2)).collect();
+        Rows::Codes(codes, vec!["x".repeat(1 << 20); 2]).of_nodes(w, "one long", TEXT);
         let ids = (0..n).map(|v| Some(i64::from(v))).collect();
         Rows::I64(ids).of_nodes(w, "time", seconds);
         Rows::F64((0..n).map(|v| Some(1.0 / f64::from(v))).collect()).of_nodes(
@@ -298,7 +300,7 @@ fn a_category_has_at_most_256_kinds() {
         );
     });
     let names = [
-        "more", "twice", "longer", "flag", "most", "time", "long", "infinite", "codes",
+        "more", "twice", "longer", "flag", "most", "time", "long", "infinite", "codes", "one long",
     ];
     let (file, left) = made(&m, &of_columns(&names), None);
     let left: Vec<_> = left.into_iter().map(|l| (l.what, l.why)).collect();
@@ -307,6 +309,7 @@ fn a_category_has_at_most_256_kinds() {
         (2, "one of its kinds has more than 1,024 bytes"),
         (5, "a map has colours for numbers, texts and booleans only"),
         (7, "it has an infinite value"),
+        (9, "one of its kinds has more than 1,024 bytes"),
     ];
     assert_eq!(left, expected.map(|(at, why)| (Asked::Layer(at), why)));
     let map = open(file).unwrap();

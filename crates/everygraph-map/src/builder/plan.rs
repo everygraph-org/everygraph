@@ -155,7 +155,7 @@ impl Plan {
     /// # Errors
     ///
     /// A budget error whose `needed` is the least that the build runs in, before anything is
-    /// held; the errors of the graph file.
+    /// held; the errors of the graph file; [`BuildError::Stopped`].
     pub fn new<S: ByteSource + Sync>(
         request: &Request<'_, S>,
         memory: &Memory,

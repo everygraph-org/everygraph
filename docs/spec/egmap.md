@@ -1580,10 +1580,10 @@ reader shows "no value", not 0.
 
 A layer changes no count and no measure of the map. A writer leaves out a layer with an
 infinite value, with a statistic that does not fit its element or is not finite, with more
-than 256 kinds or a kind of more than 1,024 bytes, of a type that the table does not have (a time,
-bytes), or for which the metadata (§ 2.2) or the table of the layers (§ 5.4) has no room, and says
-so. A reader leaves out one whose `type` it does not know,
-and says so. The whole-file check refuses a map where, for any other layer:
+than 256 kinds or a kind of more than 1,024 bytes, from a column that has more than 4,096 codes for
+its kinds, of a type that the table does not have (a time, bytes), or for which the metadata (§ 2.2)
+or the table of the layers (§ 5.4) has no room, and says so. A reader leaves out one whose `type` it
+does not know, and says so. The whole-file check refuses a map where, for any other layer:
 
 - an array is missing, or is there against the table, or has another element or count;
 - a bit of `valid` past the last node is set, every node's bit is set, or the value under

@@ -802,7 +802,10 @@ fn faulty<S: ByteSource + Sync>(
     faults: &Arc<Faults>,
 ) -> (Result<Vec<LeftOut>, BuildError>, Vec<u8>) {
     let memory = Memory::unlimited();
-    let mut plan = Plan::new(request, &memory, 1).unwrap();
+    let mut plan = match Plan::new(request, &memory, 1) {
+        Ok(plan) => plan,
+        Err(e) => return (Err(e), Vec::new()),
+    };
     plan.scratch = u64::MAX;
     links(&mut plan).part = 5000;
     let [mut sink, mut scratch] =

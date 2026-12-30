@@ -12,7 +12,7 @@ use std::cmp::{Ordering, Reverse};
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use everygraph_core::{ByteSink, ByteSource, Memory, NodeArray, index, par, widen};
+use everygraph_core::{ByteSink, ByteSource, Memory, NodeArray, par, widen};
 use everygraph_format::columns::{ColumnType, SectionNames};
 use everygraph_format::container::{Domain, ResultKey};
 
@@ -20,7 +20,7 @@ use super::column::{Column, Form, NO_DIGEST};
 use super::frame::Regions;
 use super::links::{BATCH, VALUES, chunk};
 use super::regions::{Walk, column};
-use super::{BuildError, Request, digits, go_on, invalid, write};
+use super::{BuildError, Request, Stop, digits, go_on, invalid, write};
 use crate::array::{array, whole};
 use crate::egmap::tally::{Adding, Statistics, Tally, Value, value_of};
 use crate::egmap::{EgmapError, Element, KnownLayer, LayerType, MapWriter, Origin, Values};
@@ -34,15 +34,19 @@ const SAMPLE: usize = 1 << 14;
 /// Positions and regions of a task.
 const NODES: NonZeroUsize = NonZeroUsize::new(1 << 12).expect("not zero");
 const REGIONS: NonZeroUsize = NonZeroUsize::new(64).expect("not zero");
-/// The least rows of a task that looks for the kinds of a column, and the most tasks.
-const ROWS: usize = 1 << 16;
-const TASKS: usize = 256;
+/// The rows of a column whose codes are looked at at once, and those of a task.
+const ROWS: usize = 1 << 18;
+const CODES: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("not zero");
+/// The most codes of a legend. A column stores a text once (`eg-columns.md` § 2), so only one that
+/// breaks this has more codes than texts.
+const MAX_CODES: usize = 1 << 12;
 
 /// Why a layer is not in the map.
 const NO_LAYER: &str = "a map has colours for numbers, texts and booleans only";
 const INFINITE: &str = "it has an infinite value";
 const KINDS: &str = "it has more than 256 kinds";
 const LONG: &str = "one of its kinds has more than 1,024 bytes";
+const REPEATED: &str = "it has more than 4,096 codes, and one text under many of them";
 pub(super) const NO_ROOM: &str = "a map has room for 1 MiB about its layers, and for 1,820 of them";
 
 /// What a map can be coloured by: one value for each node.
@@ -85,8 +89,8 @@ pub(super) struct Known {
     exponents: (u32, u32),
     /// Whether a node has no value.
     missing: bool,
-    /// Of a category, a code of each kind in the column and its place in the legend, in the order
-    /// of the codes. A dictionary may have the text of a kind under other codes too.
+    /// Of a category, each code that the column has and the place of its text in the legend, in the
+    /// order of the codes: more than one code can have a text.
     kinds: Vec<(u32, u8)>,
 }
 
@@ -141,6 +145,7 @@ impl Known {
         request: &Request<'_, S>,
         place: usize,
     ) -> Result<Result<Self, &'static str>, BuildError> {
+        go_on(request.stop)?;
         let layer = &request.layers[place];
         let (values, _) = open(request, layer)?;
         let Some(ty) = type_of(values.ty()) else {
@@ -153,13 +158,11 @@ impl Known {
             kinds: Vec::new(),
         };
         if matches!(ty, LayerType::Category(_)) {
-            let Some(kinds) = Kinds::of(&values, index(request.lists.nodes().into()))? else {
-                return Ok(Err(KINDS));
-            };
-            if kinds.0.iter().any(|kind| kind.text.len() > MAX_TEXT) {
-                return Ok(Err(LONG));
+            let read = |code| values.text_within(code, MAX_TEXT);
+            match Kinds::of(values.rows(), |row| values.kind(row), read, request.stop)? {
+                Ok(kinds) => known.kinds = kinds.legend(),
+                Err(why) => return Ok(Err(why)),
             }
-            known.kinds = kinds.legend();
         } else if values.form() == Some(Form::Float) {
             let floats = values.floats();
             if floats.infinite {
@@ -180,12 +183,13 @@ impl Known {
         let (values, names) = open(request, layer)?;
         let mut ty = type_of(values.ty()).ok_or_else(|| invalid(NO_LAYER))?;
         if let LayerType::Category(legend) = &mut ty {
-            let text = |place| {
-                let of = self.kinds.iter().find(|kind| usize::from(kind.1) == place);
-                let text = of.map_or(Ok(""), |kind| values.text(kind.0));
-                text.map(str::to_owned)
-            };
-            *legend = (0..self.kinds.len()).map(text).collect::<Result<_, _>>()?;
+            let mut codes = [0; MAX_BINS];
+            for &(code, place) in &self.kinds {
+                codes[usize::from(place)] = code;
+            }
+            let codes = codes[..self.legend()].iter();
+            let texts = codes.map(|&code| values.text(code).map(str::to_owned));
+            *legend = texts.collect::<Result<_, _>>()?;
         }
         Ok(KnownLayer {
             title: layer.title.to_owned(),
@@ -215,16 +219,16 @@ impl Known {
         widen(size_of::<Self>() + size_of::<&Self>() + size_of_val(&self.kinds[..]))
     }
 
-    /// The place in the legend of the code `code` of `values`, the column of this layer.
-    fn place(&self, values: &Column<'_>, code: u32) -> Option<u8> {
-        if let Ok(at) = self.kinds.binary_search_by_key(&code, |kind| kind.0) {
-            return Some(self.kinds[at].1);
-        }
-        let text = values.text(code).ok()?;
-        let mut kinds = self.kinds.iter();
-        kinds
-            .find(|kind| values.text(kind.0).is_ok_and(|own| own == text))
-            .map(|kind| kind.1)
+    /// The kinds of its legend.
+    fn legend(&self) -> usize {
+        let last = self.kinds.iter().map(|kind| kind.1).max();
+        last.map_or(0, |last| usize::from(last) + 1)
+    }
+
+    /// The place in the legend of the code `code` of its column.
+    fn place(&self, code: u32) -> Option<u8> {
+        let at = self.kinds.binary_search_by_key(&code, |kind| kind.0);
+        at.ok().map(|at| self.kinds[at].1)
     }
 
     /// The bytes that its arrays take while they are made, for `nodes` nodes and `regions`
@@ -244,81 +248,90 @@ impl Known {
     }
 }
 
-/// A text of a column of text or booleans, under a code that it has there, and its rows.
-struct Kind<'f> {
-    code: u32,
-    text: &'f str,
-    rows: u64,
+/// The texts of a column of text or booleans.
+#[derive(Debug, Default)]
+struct Kinds<'f> {
+    /// Each code that the column has and the place of its text, in the order of the codes.
+    codes: Vec<(u32, u8)>,
+    /// Each text and its rows, in the order in which they were met.
+    texts: Vec<(&'f str, u64)>,
 }
 
-/// Some kinds of a column, in the order of their codes: no two have one text.
-struct Kinds<'f>(Vec<Kind<'f>>);
-
 impl<'f> Kinds<'f> {
-    /// Those of the `rows` rows of `values`; `None` where there are more than a legend has.
-    fn of(values: &Column<'f>, rows: usize) -> Result<Option<Self>, BuildError> {
-        let grain = NonZeroUsize::new(ROWS.max(rows.div_ceil(TASKS)));
-        let parts = par::map_ranges(rows, grain.unwrap_or(NODES), |range| {
-            let mut some = Self(Vec::new());
-            for code in range.filter_map(|row| values.kind(widen(row))) {
-                if !some.add(values, code, 1)? {
-                    return Ok(None);
-                }
-            }
-            Ok::<_, BuildError>(Some(some))
-        });
-        let mut all = Self(Vec::new());
-        for part in parts {
-            let Some(part) = part? else {
-                return Ok(None);
-            };
-            for kind in part.0 {
-                if !all.add(values, kind.code, kind.rows)? {
-                    return Ok(None);
+    /// Those of `rows` rows, or why no legend has them. `code` gives the code of a row with a
+    /// value, and `read` the text of a code, `None` for one that no legend has: it is asked once
+    /// for each code, however many rows have it.
+    fn of(
+        rows: usize,
+        code: impl Fn(u64) -> Option<u32> + Sync,
+        mut read: impl FnMut(u32) -> Result<Option<&'f str>, BuildError>,
+        stop: &Stop<'_>,
+    ) -> Result<Result<Self, &'static str>, BuildError> {
+        let mut all = Self::default();
+        for from in (0..rows).step_by(ROWS) {
+            go_on(stop)?;
+            let parts = par::map_ranges(ROWS.min(rows - from), CODES, |range| {
+                let codes = range.filter_map(|row| code(widen(from + row)));
+                let mut codes: Vec<_> = codes.collect();
+                codes.sort_unstable();
+                let same = codes.chunk_by(|a, b| a == b);
+                same.map(|same| (same[0], widen(same.len())))
+                    .collect::<Vec<_>>()
+            });
+            for (code, rows) in parts.into_iter().flatten() {
+                if let Err(why) = all.add(code, rows, &mut read)? {
+                    return Ok(Err(why));
                 }
             }
         }
-        Ok(Some(all))
+        Ok(Ok(all))
     }
 
-    /// Adds `rows` rows of the code `code`. False once there are more texts than a legend has.
-    fn add(&mut self, values: &Column<'f>, code: u32, rows: u64) -> Result<bool, BuildError> {
-        let at = match self.0.binary_search_by_key(&code, |kind| kind.code) {
-            Ok(at) => at,
-            Err(place) => {
-                let text = values.text(code)?;
-                self.0
-                    .iter()
-                    .position(|kind| kind.text == text)
-                    .unwrap_or_else(|| {
-                        self.0.insert(
-                            place,
-                            Kind {
-                                code,
-                                text,
-                                rows: 0,
-                            },
-                        );
-                        place
-                    })
+    /// Adds `rows` rows of the code `code`.
+    fn add(
+        &mut self,
+        code: u32,
+        rows: u64,
+        mut read: impl FnMut(u32) -> Result<Option<&'f str>, BuildError>,
+    ) -> Result<Result<(), &'static str>, BuildError> {
+        let place = match self.codes.binary_search_by_key(&code, |code| code.0) {
+            Ok(at) => self.codes[at].1,
+            Err(at) => {
+                let Some(text) = read(code)? else {
+                    return Ok(Err(LONG));
+                };
+                let known = self.texts.iter().position(|known| known.0 == text);
+                let place = known.unwrap_or(self.texts.len());
+                let Ok(place) = u8::try_from(place) else {
+                    return Ok(Err(KINDS));
+                };
+                if self.codes.len() == MAX_CODES {
+                    return Ok(Err(REPEATED));
+                }
+                if known.is_none() {
+                    self.texts.push((text, 0));
+                }
+                self.codes.insert(at, (code, place));
+                place
             }
         };
-        self.0[at].rows += rows;
-        Ok(self.0.len() <= MAX_BINS)
+        self.texts[usize::from(place)].1 += rows;
+        Ok(Ok(()))
     }
 
-    /// The code of each and its place in the legend: the text of the most rows first, and of equals
-    /// the first in byte order.
+    /// The codes with the places of their texts in the legend: the text of the most rows first, and
+    /// of equals the first in byte order.
     fn legend(self) -> Vec<(u32, u8)> {
-        let mut kinds = self.0;
-        kinds.sort_unstable_by_key(|kind| (Reverse(kind.rows), kind.text));
-        let mut places: Vec<_> = kinds
-            .iter()
-            .map(|kind| kind.code)
-            .zip(0..=u8::MAX)
-            .collect();
-        places.sort_unstable();
-        places
+        let mut order: Vec<_> = (0..=u8::MAX).zip(&self.texts).collect();
+        order.sort_unstable_by_key(|&(_, &(text, rows))| (Reverse(rows), text));
+        let mut places = [0; MAX_BINS];
+        for (place, (met, _)) in (0..=u8::MAX).zip(order) {
+            places[usize::from(met)] = place;
+        }
+        let codes = self.codes.iter();
+        codes
+            .map(|&(code, met)| (code, places[usize::from(met)]))
+            .collect()
     }
 }
 
@@ -387,12 +400,12 @@ impl<S: ByteSource + Sync> Layers<'_, S> {
         } else {
             let bar = |p: usize| {
                 let code = values.kind(self.order[p].into())?;
-                layer.place(&values, code)
+                layer.place(code)
             };
             let bars = self.bars(layer, bar)?;
             let nodes = Values::U8(whole(&bars.of));
             write(writer, &format!("layers.{name}.node"), nodes)?;
-            (bars, layer.kinds.len())
+            (bars, layer.legend())
         };
         if let Some(valid) = &bars.valid {
             write(
@@ -625,5 +638,56 @@ impl<S: ByteSource + Sync> Numbers<'_, S> {
             bins.extend(low.filter(|low| bins.last().is_some_and(|last| above(low, last))));
         }
         bins
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use everygraph_core::index;
+
+    use super::*;
+
+    /// A text is read once for each code that has it, so what a row costs does not depend on how
+    /// long the texts are; and one that no legend has ends the pass.
+    #[test]
+    fn a_text_is_read_once_for_each_code() {
+        let rows = 3 * ROWS + 1;
+        // Codes 0, 2 and 4 are one text, and 1 and 3 another.
+        let code = |row: u64| (row % 7 < 5).then(|| u32::try_from(row % 7).unwrap());
+        let mut asked = Vec::new();
+        let read = |code: u32| {
+            asked.push(code);
+            Ok(Some(["even", "odd"][index((code % 2).into())]))
+        };
+        let kinds = Kinds::of(rows, code, read, &|| false).unwrap().unwrap();
+        let of = |even: bool| {
+            (0..widen(rows)).filter(move |row| row % 7 < 5 && (row % 7 % 2 == 0) == even)
+        };
+        let expected = [
+            ("even", widen(of(true).count())),
+            ("odd", widen(of(false).count())),
+        ];
+        assert_eq!(kinds.texts, expected);
+        assert_eq!(kinds.legend(), [(0, 0), (1, 1), (2, 0), (3, 1), (4, 0)]);
+        assert_eq!(asked, [0, 1, 2, 3, 4]);
+
+        let mut asked = 0;
+        let read = |_| {
+            asked += 1;
+            Ok(None)
+        };
+        assert_eq!(
+            Kinds::of(rows, code, read, &|| false).unwrap().err(),
+            Some(LONG)
+        );
+        assert_eq!(asked, 1);
+        let read = |_| Ok(Some("a"));
+        let stopped = Kinds::of(rows, code, read, &|| true);
+        assert!(matches!(stopped, Err(BuildError::Stopped)));
+        // A text under each code: as many codes as there may be, and one more.
+        for (codes, why) in [(MAX_CODES, None), (MAX_CODES + 1, Some(REPEATED))] {
+            let code = |row: u64| u32::try_from(row).ok();
+            assert_eq!(Kinds::of(codes, code, read, &|| false).unwrap().err(), why);
+        }
     }
 }

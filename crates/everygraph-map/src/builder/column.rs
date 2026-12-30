@@ -130,6 +130,10 @@ impl<'f> Column<'f> {
         invalid(format!("the column {} {what}", self.name))
     }
 
+    pub(super) fn rows(&self) -> usize {
+        index(self.layout.rows())
+    }
+
     pub(super) fn ty(&self) -> ColumnType {
         self.layout.ty()
     }
@@ -204,8 +208,18 @@ impl<'f> Column<'f> {
 
     /// The text of the kind `kind`.
     pub(super) fn text(&self, kind: u32) -> Result<&'f str, BuildError> {
+        Ok(self.text_within(kind, usize::MAX)?.unwrap_or_default())
+    }
+
+    /// The text of the kind `kind`; `None`, and nothing of it is read, where it has more than
+    /// `most` bytes.
+    pub(super) fn text_within(
+        &self,
+        kind: u32,
+        most: usize,
+    ) -> Result<Option<&'f str>, BuildError> {
         if self.ty() == ColumnType::Bool {
-            return Ok(if kind == 0 { "false" } else { "true" });
+            return Ok(Some(if kind == 0 { "false" } else { "true" }));
         }
         let broken = || self.wrong("is damaged: its dictionary has not a text for each code");
         let dictionary = self.layout.dictionary();
@@ -219,8 +233,11 @@ impl<'f> Column<'f> {
         let data = &self.bytes[index(dictionary.data.start)..index(dictionary.data.end)];
         let text = usize::try_from(from).ok().zip(usize::try_from(to).ok());
         let text = text.and_then(|(from, to)| data.get(from..to));
-        text.and_then(|text| std::str::from_utf8(text).ok())
-            .ok_or_else(broken)
+        let text = text.ok_or_else(broken)?;
+        if text.len() > most {
+            return Ok(None);
+        }
+        std::str::from_utf8(text).map(Some).map_err(|_| broken())
     }
 
     /// What a pass over a column of floats finds. A null row is 0.
@@ -238,7 +255,7 @@ impl<'f> Column<'f> {
             nan: a.nan || b.nan,
             infinite: a.infinite || b.infinite,
         };
-        let parts = par::map_ranges(index(self.layout.rows()), ROWS, |rows| {
+        let parts = par::map_ranges(self.rows(), ROWS, |rows| {
             let each = rows.map(|row| {
                 let x = self.float(widen(row));
                 let exponent = split(x).1;
