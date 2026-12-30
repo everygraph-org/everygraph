@@ -1086,16 +1086,22 @@ fn call(
 }
 
 /// The command as it was typed for `asked`, with `named` for the node `text`: not where an option
-/// has that value, as `--top 1` has.
+/// has that value, as `--top 1` has, nor the graph file, the first word that no option has.
 fn with_node(asked: &ParsedCall, text: &str, named: &str) -> String {
     let mut words = stop::arguments();
     let mut flags = operations::options(asked);
     flags.extend(["--", "--json", "--dry-run", "--overwrite"].map(str::to_owned));
+    let mut is_graph = true;
     // After the verb and the name of the operation.
     for at in 2..words.len() {
         let before = &words[at - 1];
         let is_value = before.starts_with('-') && !before.contains('=') && !flags.contains(before);
-        if words[at] == text && !is_value {
+        if is_value {
+            continue;
+        }
+        if is_graph && !words[at].starts_with('-') {
+            is_graph = false;
+        } else if words[at] == text {
             named.clone_into(&mut words[at]);
         }
     }

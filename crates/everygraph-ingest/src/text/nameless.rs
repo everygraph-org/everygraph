@@ -32,9 +32,7 @@ pub enum Nameless {
     Rows,
     /// The last: a mark ends each row, or its name is missing.
     Last,
-    /// None, since the first line is a title and no header.
-    Title,
-    /// The last, or none: the graph is the same.
+    /// The last, or none, since the first line is a title and no header: the graph is the same.
     LastOrTitle,
     /// Of the columns whose cell of the header is blank, those `with` nodes are ends of an edge,
     /// and those `without` are none: all that are before the last end and have a value. An answer
@@ -78,6 +76,15 @@ pub struct Reading {
     pub types: Option<[usize; 2]>,
 }
 
+impl Reading {
+    /// Whether each column has the role that it has in `other`: the graphs then differ at most in
+    /// what the names say of the direction.
+    pub(super) fn has_the_columns_of(&self, other: &Self) -> bool {
+        let columns = |of: &Self| (of.source, of.target, of.weight, of.time, of.types);
+        columns(self) == columns(other)
+    }
+}
+
 /// A column of a table that is one of its first two, and that no name and no option calls an end:
 /// what it has, or its name, is seldom that of a node.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,8 +104,22 @@ pub struct Doubt {
 pub enum NoEnd {
     /// Its name, such as `id`, `rating` or `date`.
     Name,
-    /// Its values are numbers with a fraction, or dates: the first of them.
+    /// Its values are numbers with a fraction, dates, or marks alone: the first of them.
     Value(String),
+    /// Each row has this arrow in it, which may be between the two nodes of an edge.
+    Between {
+        /// The arrow.
+        arrow: String,
+        /// The marks that make a table with the two nodes in their columns when they take the place
+        /// of the arrow, each with these columns: that of the fields, and a blank where the arrow is
+        /// in a word. Empty where the arrow is a column between two others, or where more than two
+        /// names are around it.
+        instead: Vec<(u8, [usize; 2])>,
+        /// Whether that table is directed; `None` where neither the arrow nor a comment says it.
+        directed: Option<bool>,
+        /// Whether the first line of the text has it too, and so names no column.
+        is_in_first_line: bool,
+    },
     /// No identifier has its type in Parquet, which is this one.
     Type(String),
 }
@@ -109,8 +130,6 @@ enum Kind {
     /// There is none.
     Empty,
     Integers,
-    /// Numbers, some with a fraction, or dates: no end of an edge.
-    Measures,
     Texts,
 }
 
@@ -124,6 +143,19 @@ pub(super) struct Column {
     is_unique: bool,
     /// Whether each is between quotes.
     is_quoted: bool,
+}
+
+/// An arrow that every row has.
+pub(super) struct Arrow {
+    /// Its column in the first row.
+    pub(super) at: usize,
+    pub(super) text: String,
+    /// Whether it is the whole column in each row, between two others.
+    pub(super) is_alone: bool,
+    /// Whether it points from the first of its nodes to the second in each row.
+    pub(super) is_to_second: bool,
+    /// [`NoEnd::Between`].
+    pub(super) instead: Vec<(u8, [usize; 2])>,
 }
 
 impl Column {
@@ -160,6 +192,35 @@ impl Column {
             RowNames::Words
         }
     }
+}
+
+/// Whether `value` is text without a letter and without a digit: `->`, `--`, `:`.
+pub(super) fn is_mark(value: &[u8]) -> bool {
+    let text = str::from_utf8(value);
+    text.is_ok_and(|text| !text.is_empty() && !text.contains(char::is_alphanumeric))
+}
+
+/// Whether `value` is a mark with a head: `->`, `<=>`, `>`.
+fn is_arrow(value: &[u8]) -> bool {
+    const HEADS: [char; 5] = ['<', '>', '\u{2190}', '\u{2192}', '\u{2194}'];
+    is_mark(value) && str::from_utf8(value).is_ok_and(|mark| mark.contains(HEADS))
+}
+
+/// What `text` has before and after `arrow`; `None` where that is not both.
+fn sides_of<'t>(text: &'t str, arrow: &str) -> Option<[&'t str; 2]> {
+    let (before, after) = text.split_once(arrow)?;
+    let is_end = |c: char| c.is_whitespace() || "<-=".contains(c);
+    let sides = [before, after].map(|side| side.trim_matches(is_end));
+    (!sides.contains(&"")).then_some(sides)
+}
+
+/// The arrow that `text` has in it, with a head to the right and a shaft.
+fn arrow_in(text: &[u8]) -> Option<&'static str> {
+    let has = |arrow: &&str| {
+        text.windows(arrow.len())
+            .any(|part| part == arrow.as_bytes())
+    };
+    ["->", "=>", "\u{2192}"].into_iter().find(has)
 }
 
 /// The first line of a text and its first rows.
@@ -199,32 +260,119 @@ impl<'a> Head<'a> {
         self.gather(columns, |at| Some(at).filter(|&at| at < columns))
     }
 
-    /// The first value of a column that says how much or when, which a node seldom does: a number
-    /// that is no whole one, or a date, as the readers of the weights and of the times take them.
-    /// One is enough, whatever the others are, but for a whole amount, `EUR 5`, which may be a name,
-    /// `BUS 5`: it is one where every value is a number. What stands for no value is neither.
-    pub(super) fn measure(self, at: usize) -> Option<&'a [u8]> {
-        let mut values = Vec::with_capacity(self.rows.len());
-        for Line { text: row, .. } in self.rows {
-            let mut found = 0;
-            let _ = each_field(row, self.delimiter, |field| {
-                if found == at && !is_none(field.value(row)) {
-                    values.push(field.value(row));
-                }
-                found += 1;
-            });
-        }
-        let is_measure = |value: &&&[u8]| {
-            !is_integer(value)
-                && (float(value).is_ok()
-                    || Numbers::is_one(value)
-                    || written(value) == Some(Written::Date)
-                    || !TimeFormat::that_read(&[value]).is_empty())
+    /// The value of the field `at` of `row`, if it has one.
+    fn value(self, row: &'a [u8], at: usize) -> Option<&'a [u8]> {
+        let (mut found, mut place) = (None, 0);
+        let _ = each_field(row, self.delimiter, |field| {
+            if place == at {
+                found = Some(field.value(row));
+            }
+            place += 1;
+        });
+        found
+    }
+
+    /// The arrow that every row has, between two of its columns or in its text between two names.
+    pub(super) fn arrow(self) -> Option<Arrow> {
+        let first = self.rows.first()?.text;
+        let (mut alone, mut within, mut columns) = (None, None, 0);
+        let _ = each_field(first, self.delimiter, |field| {
+            let value = field.value(first);
+            if columns > 0 && alone.is_none() && is_arrow(value) {
+                alone = str::from_utf8(value).ok().map(|arrow| (columns, arrow));
+            }
+            if within.is_none() {
+                within = arrow_in(value).map(|arrow| (columns, arrow));
+            }
+            columns += 1;
+        });
+        let rows = || self.rows.iter().map(|row| row.text);
+        let is_column = |at, arrow: &str| {
+            at + 1 < columns && rows().all(|row| self.value(row, at) == Some(arrow.as_bytes()))
         };
-        let are_numbers = || (values.iter()).all(|v| is_integer(v) || Numbers::is_amount(v));
-        let is_amount = |value: &&&[u8]| Numbers::is_amount(value);
-        let first = (values.iter().find(is_measure))
-            .or_else(|| values.iter().find(is_amount).filter(|_| are_numbers()));
+        let alone = alone.filter(|&(at, arrow)| is_column(at, arrow));
+        let (at, arrow) = alone.or(within)?;
+        // Nothing tells a name of two words from two columns between blanks.
+        let around = |text| sides_of(str::from_utf8(text).ok()?, arrow);
+        let in_field = |row| around(self.value(row, at)?);
+        let sides = rows().map(|row| match self.delimiter {
+            None => around(row),
+            Some(_) => in_field(row),
+        });
+        let sides: Option<Vec<[&str; 2]>> = sides.collect();
+        if alone.is_none() && sides.is_none() {
+            return None;
+        }
+        let sides = sides.unwrap_or_default().concat();
+        // `10:30 anna` and `1 5` are more than a name.
+        let is_name = |side: &&str| {
+            let mut words = side.split_whitespace();
+            words.clone().count() == 1 || words.all(|word| word.contains(char::is_alphabetic))
+        };
+        let is_one = sides.iter().all(|side| arrow_in(side.as_bytes()).is_none());
+        let are_names = !sides.is_empty() && is_one && sides.iter().all(is_name);
+        let has_blank = sides.iter().any(|side| side.contains(char::is_whitespace));
+        // The fields before that of the arrow stay; a comma between blanks makes two of the line.
+        let here = [at, at + 1];
+        let mark = (are_names && (has_blank || alone.is_none()))
+            .then(|| self.delimiter.map_or((b',', [0, 1]), |mark| (mark, here)));
+        let is_in_words = alone.is_none() && is_one && rows().all(|row| in_field(row).is_some());
+        let blank = (self.delimiter.is_none() && is_in_words).then_some((b' ', here));
+        // `a<->b` has a head on both sides.
+        let is_back = |row| {
+            let has = |head| str::from_utf8(row).is_ok_and(|row| row.contains(head));
+            ["<-", "<=", "\u{2190}"].into_iter().any(has)
+        };
+        let is_there = |mark: &&str| str::from_utf8(first).is_ok_and(|row| row.contains(mark));
+        let whole = ["<->", "<=>"].into_iter().find(is_there);
+        Some(Arrow {
+            at,
+            text: whole.unwrap_or(arrow).to_owned(),
+            is_alone: alone.is_some(),
+            is_to_second: arrow.ends_with(['>', '\u{2192}'])
+                && match alone {
+                    Some(_) => !arrow.starts_with(['<', '\u{2190}']),
+                    None => !rows().any(is_back),
+                },
+            instead: mark.into_iter().chain(blank).collect(),
+        })
+    }
+
+    /// The first value of a column that is seldom a node.
+    ///
+    /// It says how much or when: a number that is no whole one, an amount of money, or a date, as the
+    /// readers of the weights and of the times take them. One is enough, whatever the others are, but
+    /// for a number of letters and digits alone, which may be a name: the hash `12e4567`. It counts
+    /// where every value says how much or when. What stands for no value is neither.
+    ///
+    /// Or it is a mark, and so is every value: none has a letter or a digit, as the `->` of
+    /// `0 -> 1`.
+    pub(super) fn no_node(self, at: usize) -> Option<&'a [u8]> {
+        let values = self.rows.iter().filter_map(|row| self.value(row.text, at));
+        let mut values: Vec<_> = values.filter(|value| !value.is_empty()).collect();
+        if values.iter().all(|value| is_mark(value)) {
+            return values.first().copied();
+        }
+        values.retain(|value| !is_none(value));
+        let is_date = |value: &[u8]| {
+            written(value) == Some(Written::Date) || !TimeFormat::that_read(&[value]).is_empty()
+        };
+        let is_number = |value: &[u8]| {
+            float(value).is_ok() || Numbers::is_one(value) || Numbers::is_amount(value)
+        };
+        let may_be_a_name = |value: &[u8]| {
+            let has = |of: fn(&u8) -> bool| value.iter().any(of);
+            value.iter().all(u8::is_ascii_alphanumeric)
+                && has(u8::is_ascii_alphabetic)
+                && has(u8::is_ascii_digit)
+                && !is_date(value)
+        };
+        let is_measure =
+            |value: &&&[u8]| !is_integer(value) && (is_number(value) || is_date(value));
+        let are_all = || values.iter().all(|v| is_integer(v) || is_measure(&v));
+        let first = (values.iter())
+            .find(|value| is_measure(value) && !may_be_a_name(value))
+            .or_else(|| values.iter().find(is_measure).filter(|_| are_all()));
         first.copied()
     }
 
@@ -264,23 +412,18 @@ impl<'a> Head<'a> {
         self.delimiter.is_some() && self.rows.iter().all(is_mark)
     }
 
-    /// Whether two ends of these kinds are alike, both of integers or both of text; `None` where
-    /// that is not asked.
-    fn are_alike(self, kinds: [Kind; 2]) -> Option<bool> {
-        let are_alike = matches!(
-            kinds,
-            [Kind::Integers, Kind::Integers] | [Kind::Texts, Kind::Texts]
-        );
-        (!self.two_types).then_some(are_alike)
-    }
-
     /// What two columns are as the ends of an edge.
     fn ends(self, [source, target]: [usize; 2]) -> Ends {
         let kinds = [source, target].map(|at| self.column(at).kind);
+        let are_of_no_nodes = [source, target]
+            .iter()
+            .any(|&at| self.no_node(at).is_some());
+        let are_empty = kinds.contains(&Kind::Empty);
+        let are_alike = kinds[0] == kinds[1] && !are_empty && !are_of_no_nodes;
         Ends {
-            are_alike: self.are_alike(kinds),
-            are_measures: kinds.contains(&Kind::Measures),
-            are_empty: kinds.contains(&Kind::Empty),
+            are_alike: (!self.two_types).then_some(are_alike),
+            are_of_no_nodes,
+            are_empty,
         }
     }
 
@@ -300,10 +443,11 @@ impl<'a> Head<'a> {
 /// Two columns, as the ends of an edge.
 #[derive(Clone, Copy)]
 struct Ends {
-    /// Whether both have integers, or both have texts; `None` where that is not asked.
+    /// Whether both have integers, or both have texts, that may be nodes; `None` where that is not
+    /// asked.
     are_alike: Option<bool>,
-    /// Whether one of them has numbers with a fraction, or dates.
-    are_measures: bool,
+    /// Whether one of them is [of no node](Head::no_node).
+    are_of_no_nodes: bool,
     /// Whether one of them has no value.
     are_empty: bool,
 }
@@ -315,22 +459,14 @@ fn is_integer(value: &[u8]) -> bool {
 
 impl Kind {
     fn of(values: &[&[u8]]) -> Self {
-        let measure = |v: &[u8]| {
-            Numbers::is_one(v) || matches!(written(v), Some(Written::Date | Written::Fraction))
-        };
-        let mut kind = Self::Empty;
-        for value in values.iter().filter(|value| !value.is_empty()) {
-            kind = match kind {
-                Self::Empty | Self::Integers if is_integer(value) => Self::Integers,
-                Self::Empty | Self::Integers | Self::Measures
-                    if is_integer(value) || measure(value) =>
-                {
-                    Self::Measures
-                }
-                _ => return Self::Texts,
-            };
+        let mut values = values.iter().filter(|value| !value.is_empty());
+        match values.next() {
+            None => Self::Empty,
+            Some(first) if is_integer(first) && values.all(|value| is_integer(value)) => {
+                Self::Integers
+            }
+            Some(_) => Self::Texts,
         }
-        kind
     }
 }
 
@@ -524,22 +660,26 @@ pub(crate) fn of_doubtful<T, E>(
     Err(tables.into_iter().map(answer).collect())
 }
 
-/// The answers that may be true of a first line with one name fewer than each row has fields.
-/// `ends` are the two ends when the first column has no name, and when the last has none or the
-/// line is a title; `None` where the columns asked for are not there. `is_header` where its words, or
-/// the caller, say that it is no title. One answer alone is true, unless it is the last column and
-/// this has values: a weight would be left out with nothing said.
+/// The answers that may be true of a first line with one name fewer than each row has fields, the
+/// first of them the most common, and whether the table is read by it. `ends` are the two ends when
+/// the first column has no name, and when the last has none or the line is a title; `None` where the
+/// columns asked for are not there. `is_header` where its words, or the caller, say that it is no
+/// title. The table is read where one answer alone is true, unless it is the last column and this
+/// has values: a weight would be left out with nothing said. And it is read where the rows count and
+/// their name, or that of the last column, is missing, but nothing tells which: R writes numbered
+/// rows so (`write.table(quote=FALSE)`), and a last name is seldom missing. The caller then says
+/// both.
 ///
 /// - `Rows`: the first fields may name the rows. They count from 0 or 1, no two are the same, or a
 ///   program wrote the names: each is in quotes, and so is each first field, or the columns are
-///   aligned. No end is then a measure. None is without a value either, but where they count.
-/// - `Last`: a mark ends each row. Or its name is missing: it is not so that the rows count and
-///   the ends after their numbers are alike, nor that a program wrote the names of the rows too.
-///   It did where the first fields count, or the two ends after them are alike; and, for names in
-///   quotes, no two first fields are the same, as R has them.
-/// - `Title`: no program wrote the names, no word is a name, and no mark ends each row, which would
-///   be the same graph as `Last`. Where the rows count, and the ends after their numbers are alike,
-///   those of a title are too: `who whom` over `1 anna bruno` is no title.
+///   aligned. Where that program did not write the names of the rows too, no end is then
+///   [of no node](Head::no_node), and none is without a value either, but where they count.
+/// - `Last`: a mark ends each row, or its name is missing: it is not so that a program wrote the
+///   names of the rows too. It did where the first fields count, or the two ends after them are
+///   alike; and, for names in quotes, no two first fields are the same, as R has them.
+/// - `LastOrTitle`: beside that, no program wrote the names, no word is a name, and no mark ends each
+///   row. Where the rows count, and the ends after their numbers are alike, those of a title are too:
+///   `who whom` over `1 anna bruno` is no title.
 pub(super) fn of_short(
     head: Head<'_>,
     is_header: bool,
@@ -558,30 +698,31 @@ pub(super) fn of_short(
     // Row numbers that start again, as those of two tables that were put together.
     let are_repeated =
         first.kind == Kind::Integers && alike_after == Some(true) && alike_before != Some(true);
-    let rows = after.is_some_and(|ends| {
-        (counts || first.is_unique || of_program || are_repeated)
-            && !ends.are_measures
-            && (counts || !ends.are_empty)
-    });
     // `"from","to"` over `"anna","bruno",5` may lack the name of a weight. So may names in quotes
     // over first fields that repeat: R has no two rows of one name.
     let names_rows =
         (is_aligned || is_quoted && first.is_unique) && (counts || alike_after == Some(true));
-    let last = before.is_some() && (is_marked || !names_rows && !numbers_edges);
-    let title = before.is_some()
-        && !of_program
-        && !is_marked
-        && !is_header
-        && !(numbers_edges && alike_before == Some(false));
-    let of_last = match (last, title) {
-        (true, true) => Some(Nameless::LastOrTitle),
-        (true, false) => Some(Nameless::Last),
-        (false, true) => Some(Nameless::Title),
-        (false, false) => None,
-    };
+    let rows = after.is_some_and(|ends| {
+        names_rows
+            || (counts || first.is_unique || of_program || are_repeated)
+                && !ends.are_of_no_nodes
+                && (counts || !ends.are_empty)
+    });
+    let last = before.is_some() && (is_marked || !names_rows);
+    let title =
+        !of_program && !is_marked && !is_header && !(numbers_edges && alike_before == Some(false));
+    let of_last = last.then_some(match title {
+        true => Nameless::LastOrTitle,
+        false => Nameless::Last,
+    });
     let left: Vec<_> = (rows.then_some(Nameless::Rows).into_iter())
         .chain(of_last)
         .collect();
-    let is_read = left == [Nameless::Rows] || left == [Nameless::Last] && is_marked;
+    let is_read = match left[..] {
+        [Nameless::Rows] => true,
+        [Nameless::Last] => is_marked,
+        [Nameless::Rows, Nameless::Last] => numbers_edges && !is_marked,
+        _ => false,
+    };
     (left, is_read)
 }

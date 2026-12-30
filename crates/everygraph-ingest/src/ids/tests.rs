@@ -1211,6 +1211,24 @@ fn damaged_sections_are_refused() {
         }),
         Err(DictionaryError::Corrupt(_))
     ));
+    // A form in lowercase is of text alone: that of UUIDs, and a column of bytes.
+    let with_form = |is_text: bool| {
+        let form = KeyKind::Uuid.encode();
+        let column = match is_text {
+            true => IdColumnType::Utf8,
+            false => IdColumnType::Binary,
+        };
+        let edited = open(&|b| {
+            let header = b.get_mut("ids.header").unwrap();
+            header[48..52].copy_from_slice(&form);
+            header[12..16].copy_from_slice(&KeyKind::Bytes.encode());
+            header[16..18].copy_from_slice(&column.encode());
+        });
+        edited.err().map(|e| e.to_string())
+    };
+    let is_refused =
+        |said: Option<String>| said.is_some_and(|said| said.contains("a form in lowercase"));
+    assert!(!is_refused(with_form(true)) && is_refused(with_form(false)));
     assert!(matches!(
         open(&|b| {
             b.insert("ids.order", vec![0; 4]);

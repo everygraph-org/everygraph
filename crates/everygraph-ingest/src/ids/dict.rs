@@ -118,7 +118,7 @@ pub enum Found {
     Unknown,
     /// This one.
     Node(NodeId),
-    /// One of each of these types, by their names.
+    /// One of each of these types, by their names: the text needs one of them before it.
     Several(Vec<String>),
 }
 
@@ -647,7 +647,8 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
 
     /// The nodes that `text` names on a command line and in a file of identifiers: in a graph
     /// with types, `type:identifier` where what is before the first `:` is one of them; else an
-    /// identifier, of any type.
+    /// identifier, of any type. One such as `user:7`, where that is of another type and no user is
+    /// 7, needs its own type: `film:user:7`.
     ///
     /// # Errors
     ///
@@ -662,7 +663,16 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
             self.of_type(name).map(|_| (name, &text[at + 1..]))
         });
         let (of_type, id) = of_type.map_or((None, text), |(name, id)| (Some(name), id));
-        self.find_in(of_type, Key::Bytes(id))
+        let found = self.find_in(of_type, Key::Bytes(id))?;
+        if of_type.is_none() || found != Found::Unknown {
+            return Ok(found);
+        }
+        Ok(match self.find(Key::Bytes(text))? {
+            Found::Node(id) => {
+                Found::Several(self.type_of(id)?.into_iter().map(str::to_owned).collect())
+            }
+            found => found,
+        })
     }
 
     /// The sections to store, by name.
