@@ -188,206 +188,16 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         mut self,
         passed: &(dyn Fn(u64) + Sync),
     ) -> Result<Set<'a, Sc::Source>, DictionaryError> {
-        let width = self.kind.width();
-        let sampled = widen(self.sample.items.len());
-        let estimate = sampled << SAMPLE_BITS;
-        let part_bits = part_bits_for(estimate);
-        let unit_bits = part_bits.min(FINE_BITS);
-        let units = 1_usize << unit_bits;
-        let fine_per_unit = FINE >> unit_bits;
-        // On the stack: nothing is reserved yet.
-        let mut unit_sampled = [0_u64; FINE];
-        for (h, ..) in &self.sample.items {
-            unit_sampled[top_bits(h.hi, unit_bits)] += 1 << SAMPLE_BITS;
-        }
-        // A unit's keys follow their hashes, and the budget is planned for each unit's
-        // share four standard deviations above its mean: a sample that puts a unit four
-        // standard deviations above its share of the sample (a binomial count), as
-        // crafted keys can, is hashed again with the next seed, before anything is made
-        // for the phases.
-        let mean = sampled.div_ceil(widen(units));
-        let share = (mean + 4 * ceil_sqrt(mean - mean / widen(units)) + 4) << SAMPLE_BITS;
-        if unit_sampled[..units].iter().any(|&keys| keys > share) {
-            return Err(DictionaryError::Uneven);
-        }
-        // Every phase splits its work into tasks of about this many bytes; the split
-        // follows the budget and never changes the result.
-        let task_bytes = task_bytes(self.accountant.available());
-        let avg_key = sampled_key(sampled, widen(self.sample.arena.len()));
-
-        // Phase C's buckets: ranges of the order value, cut at quantiles of the sample.
-        let buckets = order_buckets(sampled, avg_key, task_bytes);
-        // Each bucket's write buffer, and its entries in the vectors of the phases.
-        let per_bucket = WRITE_BUFFER
-            + size_of::<Spill<Sc::Writer>>()
-            + size_of::<Sc::Source>()
-            + size_of::<Splitter<'_>>()
-            + 3 * 8;
-        debug_assert!(per_bucket <= WRITE_BUFFER + BUCKET_SMALL);
-        let mut bucket_buffers = Reservation::new(
-            self.accountant,
-            "id dictionary write buffers",
-            buckets * widen(per_bucket),
-        )?;
+        let cut = Cut::of(&self.sample, self.accountant.available())?;
         self.sample.sort(self.order);
-        let splitters = self.sample.splitters(index(buckets));
-        let bucket_count = splitters.len() + 1;
-
-        // Phase B: per unit, dedupe across runs, solve the unit's parts, and send each
-        // key to its phase-C bucket.
-        // The hash function stays in memory with the dictionary: each task reserves
-        // what its parts hold and hands the reservation over with them. Its lists are
-        // reserved here: the parts and the start of each part's slots, and the first id
-        // of each unit until phase C ends.
-        let parts = 1_usize << part_bits;
-        let unit_bases = widen(size_of::<u32>() * (units + 1));
-        let mut resident = Reservation::new(
-            self.accountant,
-            HASH_FUNCTION,
-            hash_function_lists(widen(parts)) + unit_bases,
-        )?;
-        let mut mphf = Mphf::with_parts(part_bits, parts);
-        let mut unit_base: Vec<u32> = Vec::with_capacity(units + 1);
-        let mut total = 0_u64;
-        let mut bucket_spills = Vec::with_capacity(bucket_count);
-        for _ in 0..bucket_count {
-            bucket_spills.push(Spill::new(self.scratch, "id dictionary order bucket")?);
-        }
-        let mut bucket_counts = vec![0_u64; bucket_count];
-        in_rounds(
-            self.accountant,
-            HASH_FUNCTION,
-            units,
-            // A guess, the task reserves what it really needs as it goes: the unit's
-            // share of the sampled keys, at the memory per key the task needs, and no
-            // more than the budget has left, so that a lone task needs only what it uses.
-            |u| {
-                (unit_sampled[u] * (100 + 2 * avg_key) + (1 << 16)).min(self.accountant.available())
-            },
-            |u, grant| self.unit_task(u, fine_per_unit, part_bits, unit_bits, &splitters, grant),
-            |_, out: UnitOut<'a>| {
-                unit_base.push(u32::try_from(total).map_err(|_| super::too_many_nodes(total))?);
-                total += u64::from(out.n);
-                check_node_count(total)?;
-                for p in out.parts {
-                    mphf.push(p);
-                }
-                resident.absorb(out.resident);
-                for (r, bytes) in out.buckets.iter().enumerate() {
-                    bucket_spills[r].write(bytes)?;
-                    bucket_counts[r] += out.counts[r];
-                }
-                passed(out.n.into());
-                Ok(())
-            },
-        )?;
-        drop(self.runs);
-        unit_base.push(u32::try_from(total).map_err(|_| super::too_many_nodes(total))?);
-        let n = total;
-
-        // The buffers of the buckets are given back before those of phase C are taken.
-        let mut bucket_sources = Vec::with_capacity(bucket_count);
-        for spill in bucket_spills {
-            bucket_sources.push(spill.seal(self.scratch)?);
-        }
-        bucket_buffers.shrink_to(buckets * widen(per_bucket - WRITE_BUFFER));
-
-        // Phase C: per bucket, sort by order value and assign ids; write the arrays that
-        // are in id order, and send each (slot, …) to phase D's scatter.
-        let mut scatter = Scatter::new(
-            self.scratch,
-            self.accountant,
-            n,
-            Some(ID),
-            8 + avg_key,
-            task_bytes / 3,
-        )?;
-        let mut out = SectionWriters::new(self.scratch, self.accountant, width)?;
-        let mut bucket_base = Vec::with_capacity(bucket_count);
-        let mut acc = 0_u64;
-        for c in &bucket_counts {
-            bucket_base.push(acc);
-            acc += c;
-        }
-        debug_assert_eq!(acc, n);
-        let order = self.order;
-        let pages = self.accountant.pages();
-        let (range_len, range_count) = (scatter.range_len(), scatter.range_count());
-        let phase_c_bytes = |r: usize| -> u64 {
-            let (bytes, count) = (bucket_sources[r].len(), bucket_counts[r]);
-            let keys = bytes.saturating_sub(count * widen(located_header(order, width)));
-            let lens = if width.is_none() { count } else { 0 };
-            let ranges = widen(range_count);
-            bucket_bytes([bytes, count, keys, lens], ranges, pages.rounding())
-        };
-        let mut key_offset = 0_u64;
-        in_rounds(
-            self.accountant,
-            "id dictionary order bucket",
-            bucket_count,
-            phase_c_bytes,
-            |r, grant| {
-                let count = index(bucket_counts[r]);
-                let bytes = read_all(&bucket_sources[r], pages)?;
-                let mut items = parse_located(&bytes, order, width, count, pages)?;
-                match order {
-                    IdOrder::SortedKey => items.sort_unstable_by(|a, b| a.key.cmp(b.key)),
-                    _ => items.sort_unstable_by(|a, b| (a.pos, a.key).cmp(&(b.pos, b.key))),
-                }
-                let slot_of = |it: &Located<'_>| unit_base[index(u64::from(it.unit))] + it.local;
-                // Exact sizes of every output.
-                let key_bytes: usize = items.iter().map(|it| it.key.len()).sum();
-                let mut range_sizes = vec![0_usize; range_count];
-                for it in &items {
-                    range_sizes[index(u64::from(slot_of(it)) / range_len)] += 4 + ID;
-                }
-                let mut ranges = range_sizes
-                    .iter()
-                    .map(|&s| buf(pages, s))
-                    .collect::<Result<Vec<Buf<u8>>, _>>()?;
-                let mut keys = buf(pages, key_bytes)?;
-                let mut lens = buf(pages, if width.is_some() { 0 } else { count })?;
-                for (i, it) in items.iter().enumerate() {
-                    let id = u32::try_from(bucket_base[r] + widen(i)).expect("checked below 2^32");
-                    let slot = slot_of(it);
-                    keys.extend_from_slice(it.key);
-                    if width.is_none() {
-                        lens.push(widen(it.key.len()));
-                    }
-                    let range = index(u64::from(slot) / range_len);
-                    Scatter::<'_, Sc>::encode(
-                        Some(ID),
-                        slot,
-                        &id.to_le_bytes(),
-                        &mut ranges[range],
-                    );
-                }
-                Ok(((keys, lens, ranges), grant))
-            },
-            |r, (keys, lens, ranges)| {
-                if let Some(w) = out.keys.as_mut() {
-                    w.write(&keys)?;
-                }
-                if let Some(offsets) = out.key_offsets.as_mut() {
-                    for l in lens {
-                        key_offset += l;
-                        offsets.write(&key_offset.to_le_bytes())?;
-                    }
-                }
-                for (range, bytes) in ranges.iter().enumerate() {
-                    scatter.append(range, bytes)?;
-                }
-                passed(bucket_counts[r]);
-                Ok(())
-            },
-        )?;
-        drop((bucket_sources, unit_base));
-        resident.shrink_to(resident.bytes() - unit_bases);
-
-        // Phase D: arrays in slot order.
+        let solved = self.solve(&cut, passed)?;
+        drop(std::mem::take(&mut self.runs));
+        let (scatter, mut out) = self.number(&cut, &solved, passed)?;
+        let n = solved.n;
+        let (mphf, resident) = solved.into_hash_function();
+        // Phase D: the array in slot order.
         let slot_to_id = out.slot_to_id.as_mut().expect("a hashed form");
         scatter.finish(self.scratch, self.accountant, slot_to_id, None)?;
-
         let header = Header {
             kind: self.kind,
             column: self.column,
@@ -396,7 +206,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
             renumbered: false,
             n,
             hash_seed: self.seed,
-            part_bits,
+            part_bits: cut.part_bits,
             parts: u32::try_from(mphf.parts.len()).expect("at most 2^16 parts"),
             lowercase: self.lowercase,
         };
@@ -410,6 +220,192 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         )
     }
 
+    /// Phase B: per unit, dedupes the keys across the runs, solves the unit's parts, and sends
+    /// each key to its bucket of phase C. The buckets are ranges of the order value, cut at
+    /// quantiles of the sample; their buffers are given back.
+    fn solve(
+        &self,
+        cut: &Cut,
+        passed: &(dyn Fn(u64) + Sync),
+    ) -> Result<Solved<'a, Sc::Source>, DictionaryError> {
+        let buckets = order_buckets(widen(self.sample.items.len()), cut.key, cut.task);
+        // Each bucket's write buffer, and its entries in the vectors of the phases.
+        let per_bucket = WRITE_BUFFER
+            + size_of::<Spill<Sc::Writer>>()
+            + size_of::<Sc::Source>()
+            + size_of::<Splitter<'_>>()
+            + 3 * 8;
+        debug_assert!(per_bucket <= WRITE_BUFFER + BUCKET_SMALL);
+        let mut lists = Reservation::new(
+            self.accountant,
+            "id dictionary write buffers",
+            buckets * widen(per_bucket),
+        )?;
+        let splitters = self.sample.splitters(index(buckets));
+        // The hash function stays in memory with the dictionary: each task reserves
+        // what its parts hold and hands the reservation over with them. Its lists are
+        // reserved here: the parts and the start of each part's slots, and the first slot
+        // of each unit.
+        let (units, parts) = (cut.units(), 1_usize << cut.part_bits);
+        let mut resident = Reservation::new(
+            self.accountant,
+            HASH_FUNCTION,
+            hash_function_lists(widen(parts)) + widen(size_of::<u32>() * (units + 1)),
+        )?;
+        let mut mphf = Mphf::with_parts(cut.part_bits, parts);
+        let mut unit_base: Vec<u32> = Vec::with_capacity(units + 1);
+        let mut n = 0_u64;
+        let mut spills = Vec::with_capacity(splitters.len() + 1);
+        for _ in 0..=splitters.len() {
+            spills.push(Spill::new(self.scratch, "id dictionary order bucket")?);
+        }
+        let mut counts = vec![0_u64; spills.len()];
+        in_rounds(
+            self.accountant,
+            HASH_FUNCTION,
+            units,
+            // A guess, the task reserves what it really needs as it goes: the unit's
+            // share of the sampled keys, at the memory per key the task needs, and no
+            // more than the budget has left, so that a lone task needs only what it uses.
+            |u| {
+                (cut.of_units[u] * (100 + 2 * cut.key) + (1 << 16)).min(self.accountant.available())
+            },
+            |u, grant| self.unit_task(u, cut, &splitters, grant),
+            |_, out: UnitOut<'a>| {
+                unit_base.push(u32::try_from(n).map_err(|_| super::too_many_nodes(n))?);
+                n += u64::from(out.n);
+                check_node_count(n)?;
+                for p in out.parts {
+                    mphf.push(p);
+                }
+                resident.absorb(out.resident);
+                for (r, bytes) in out.buckets.iter().enumerate() {
+                    spills[r].write(bytes)?;
+                    counts[r] += out.counts[r];
+                }
+                passed(out.n.into());
+                Ok(())
+            },
+        )?;
+        unit_base.push(u32::try_from(n).map_err(|_| super::too_many_nodes(n))?);
+        let mut sealed = Vec::with_capacity(spills.len());
+        for spill in spills {
+            sealed.push(spill.seal(self.scratch)?);
+        }
+        lists.shrink_to(buckets * widen(per_bucket - WRITE_BUFFER));
+        Ok(Solved {
+            n,
+            mphf,
+            unit_base,
+            resident,
+            buckets: sealed,
+            counts,
+            _lists: lists,
+        })
+    }
+
+    /// Phase C: per bucket, sorts the keys by order value and gives them their ids. Returns
+    /// the arrays that are in id order, and the id of each slot in phase D's scatter.
+    fn number(
+        &self,
+        cut: &Cut,
+        solved: &Solved<'a, Sc::Source>,
+        passed: &(dyn Fn(u64) + Sync),
+    ) -> Result<(Scatter<'a, Sc>, SectionWriters<'a, Sc::Writer>), DictionaryError> {
+        let width = self.kind.width();
+        let mut scatter = Scatter::new(
+            self.scratch,
+            self.accountant,
+            solved.n,
+            Some(ID),
+            8 + cut.key,
+            cut.task / 3,
+        )?;
+        let mut out = SectionWriters::new(self.scratch, self.accountant, width)?;
+        let mut first_ids = Vec::with_capacity(solved.counts.len());
+        let mut before = 0_u64;
+        for count in &solved.counts {
+            first_ids.push(before);
+            before += count;
+        }
+        debug_assert_eq!(before, solved.n);
+        let ranges = (scatter.range_len(), scatter.range_count());
+        let mut key_offset = 0_u64;
+        in_rounds(
+            self.accountant,
+            "id dictionary order bucket",
+            solved.buckets.len(),
+            |r| {
+                let (bytes, count) = (solved.buckets[r].len(), solved.counts[r]);
+                let keys = bytes.saturating_sub(count * widen(located_header(self.order, width)));
+                let lens = if width.is_none() { count } else { 0 };
+                let rounding = self.accountant.pages().rounding();
+                bucket_bytes([bytes, count, keys, lens], widen(ranges.1), rounding)
+            },
+            |r, grant| Ok((self.bucket_task(solved, r, first_ids[r], ranges)?, grant)),
+            |r, bucket: BucketOut| {
+                if let Some(w) = out.keys.as_mut() {
+                    w.write(&bucket.keys)?;
+                }
+                if let Some(offsets) = out.key_offsets.as_mut() {
+                    for l in bucket.lens {
+                        key_offset += l;
+                        offsets.write(&key_offset.to_le_bytes())?;
+                    }
+                }
+                for (range, bytes) in bucket.ranges.iter().enumerate() {
+                    scatter.append(range, bytes)?;
+                }
+                passed(solved.counts[r]);
+                Ok(())
+            },
+        )?;
+        Ok((scatter, out))
+    }
+
+    /// Sorts the keys of bucket `bucket`, whose ids start at `first`, and encodes the id of the
+    /// slot of each for its range of phase D, of `range_count` that take `range_len` slots each.
+    fn bucket_task(
+        &self,
+        solved: &Solved<'a, Sc::Source>,
+        bucket: usize,
+        first: u64,
+        (range_len, range_count): (u64, usize),
+    ) -> Result<BucketOut, DictionaryError> {
+        let (width, pages) = (self.kind.width(), self.accountant.pages());
+        let count = index(solved.counts[bucket]);
+        let bytes = read_all(&solved.buckets[bucket], pages)?;
+        let mut items = parse_located(&bytes, self.order, width, count, pages)?;
+        match self.order {
+            IdOrder::SortedKey => items.sort_unstable_by(|a, b| a.key.cmp(b.key)),
+            _ => items.sort_unstable_by(|a, b| (a.pos, a.key).cmp(&(b.pos, b.key))),
+        }
+        let slot_of = |it: &Located<'_>| solved.unit_base[index(u64::from(it.unit))] + it.local;
+        // Exact sizes of every output.
+        let key_bytes: usize = items.iter().map(|it| it.key.len()).sum();
+        let mut range_sizes = vec![0_usize; range_count];
+        for it in &items {
+            range_sizes[index(u64::from(slot_of(it)) / range_len)] += 4 + ID;
+        }
+        let mut ranges = range_sizes
+            .iter()
+            .map(|&s| buf(pages, s))
+            .collect::<Result<Vec<Buf<u8>>, _>>()?;
+        let mut keys = buf(pages, key_bytes)?;
+        let mut lens = buf(pages, if width.is_some() { 0 } else { count })?;
+        for (i, it) in items.iter().enumerate() {
+            let id = u32::try_from(first + widen(i)).expect("checked below 2^32");
+            let slot = slot_of(it);
+            keys.extend_from_slice(it.key);
+            if width.is_none() {
+                lens.push(widen(it.key.len()));
+            }
+            let range = index(u64::from(slot) / range_len);
+            Scatter::<'_, Sc>::encode(Some(ID), slot, &id.to_le_bytes(), &mut ranges[range]);
+        }
+        Ok(BucketOut { keys, lens, ranges })
+    }
+
     fn bucket_of(splitters: &[Splitter<'_>], order: IdOrder, pos: u64, key: &[u8]) -> usize {
         match order {
             IdOrder::SortedKey => splitters.partition_point(|s| s.key <= key),
@@ -420,13 +416,13 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
     fn unit_task(
         &self,
         unit: usize,
-        fine_per_unit: usize,
-        part_bits: u32,
-        unit_bits: u32,
+        cut: &Cut,
         splitters: &[Splitter<'_>],
         grant: Reservation<'a>,
     ) -> Result<(UnitOut<'a>, Reservation<'a>), DictionaryError> {
         let fixed = self.kind.width();
+        let (part_bits, unit_bits) = (cut.part_bits, cut.unit_bits);
+        let fine_per_unit = FINE >> unit_bits;
         let (a, b) = (unit * fine_per_unit, (unit + 1) * fine_per_unit);
         // Memory beyond the round's estimate is taken as the task goes; a refusal
         // defers the task to a smaller round (`in_rounds`).
@@ -627,6 +623,78 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
     }
 }
 
+/// How the phases of a hashed form cut its keys.
+struct Cut {
+    /// The parts of the hash function and the units that they are solved in, each as the bits
+    /// of a hash that name one.
+    part_bits: u32,
+    unit_bits: u32,
+    /// The keys of each unit that the sample shows. On the stack: nothing is reserved yet.
+    of_units: [u64; FINE],
+    /// The bytes of a key, on average.
+    key: u64,
+    /// About the bytes of a task of a phase. They follow the budget, and never change the result.
+    task: u64,
+}
+
+impl Cut {
+    /// The cut of the keys that `sample` shows, with `available` bytes of the budget free.
+    fn of(sample: &Sample, available: u64) -> Result<Self, DictionaryError> {
+        let sampled = widen(sample.items.len());
+        let part_bits = part_bits_for(sampled << SAMPLE_BITS);
+        let mut cut = Self {
+            part_bits,
+            unit_bits: part_bits.min(FINE_BITS),
+            of_units: [0; FINE],
+            key: sampled_key(sampled, widen(sample.arena.len())),
+            task: task_bytes(available),
+        };
+        for (h, ..) in &sample.items {
+            cut.of_units[top_bits(h.hi, cut.unit_bits)] += 1 << SAMPLE_BITS;
+        }
+        // A unit's keys follow their hashes, and the budget is planned for each unit's
+        // share four standard deviations above its mean: a sample that puts a unit four
+        // standard deviations above its share of the sample (a binomial count), as
+        // crafted keys can, is hashed again with the next seed, before anything is made
+        // for the phases.
+        let units = cut.units();
+        let mean = sampled.div_ceil(widen(units));
+        let share = (mean + 4 * ceil_sqrt(mean - mean / widen(units)) + 4) << SAMPLE_BITS;
+        if cut.of_units[..units].iter().any(|&keys| keys > share) {
+            return Err(DictionaryError::Uneven);
+        }
+        Ok(cut)
+    }
+
+    fn units(&self) -> usize {
+        1 << self.unit_bits
+    }
+}
+
+/// What phase B leaves of `n` distinct keys: the hash function, and the buckets of phase C.
+struct Solved<'a, S> {
+    n: u64,
+    mphf: Mphf,
+    /// The first slot of each unit, and the end of the last.
+    unit_base: Vec<u32>,
+    /// What the hash function and `unit_base` hold.
+    resident: Reservation<'a>,
+    /// The records of each bucket ([`Located`]), and how many there are.
+    buckets: Vec<S>,
+    counts: Vec<u64>,
+    /// The entries of the buckets in the vectors of the phases.
+    _lists: Reservation<'a>,
+}
+
+impl<'a, S> Solved<'a, S> {
+    /// The hash function and what it holds, once the buckets have been read.
+    fn into_hash_function(self) -> (Mphf, Reservation<'a>) {
+        let mut resident = self.resident;
+        resident.shrink_to(resident.bytes() - widen(size_of_val(&self.unit_base[..])));
+        (self.mphf, resident)
+    }
+}
+
 /// How many keys of `bits`, normalized from `base`, the sample of their hashed form with
 /// `seed` holds ([`SAMPLE_BITS`]).
 fn sampled(bits: &Settled<'_>, base: u64, seed: u64) -> u64 {
@@ -689,6 +757,14 @@ struct UnitOut<'a> {
     buckets: Vec<Buf<u8>>,
     counts: Vec<u64>,
     resident: Reservation<'a>,
+}
+
+/// What a phase-C task writes: the keys in the order of their ids, their lengths where they are
+/// of any, and the records for each range of phase D.
+struct BucketOut {
+    keys: Buf<u8>,
+    lens: Buf<u64>,
+    ranges: Vec<Buf<u8>>,
 }
 
 fn parse_located(
