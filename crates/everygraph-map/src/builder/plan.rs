@@ -527,6 +527,7 @@ fn layers<S: ByteSource>(
         let what = Asked::Layer(place);
         left_out.push(LeftOut { what, why });
     }
+    all.shrink_to_fit();
     Ok((all, left_out, DESCRIBED * widen(len - bare)))
 }
 

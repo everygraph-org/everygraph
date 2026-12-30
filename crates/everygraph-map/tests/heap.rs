@@ -425,6 +425,18 @@ fn a_build_holds_no_more_than_its_ledger() {
                 layers: &layers[..layers.len() - left.len()],
                 ..*request
             };
+            // What a plan knows of the layers, and a reference to each for the build, is in a stage.
+            let held = |layers| {
+                let request = &Request { layers, ..*request };
+                let before = counting::live();
+                let plan = Plan::new(request, &memory, 1).unwrap();
+                [
+                    (counting::live() - before) as u64,
+                    plan.stages[2].state - 8 * layers.len() as u64,
+                ]
+            };
+            let ([heap, said], [none, bare]) = (held(request.layers), held(&[]));
+            assert_eq!(heap - none, said - bare);
             let bytes = sink.into_inner().len();
             for (threads, tight) in [(1, true), (4, true), (4, false)] {
                 let budget = tight.then(|| least(request, threads));
