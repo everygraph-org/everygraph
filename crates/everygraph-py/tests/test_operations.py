@@ -161,7 +161,7 @@ def test_communities_runs_leiden_from_its_entry(tmp_path):
     assert got[0] != got[6]
     assert t.meta["iterations"] >= 1 and t.meta["parameters"]["resolution"] == 1.0
     # Its parameters are checked as the entry declares them.
-    with pytest.raises(ValueError, match="\"best\" is not one of"):
+    with pytest.raises(ValueError, match="quality takes 'low' or 'normal' or 'high', not 'best'"):
         g.communities(quality="best")
     with pytest.raises(ValueError, match="resolution=9000: a number, between 0 and 8191"):
         g.communities(resolution=9000)
