@@ -77,11 +77,13 @@ impl<'f> Given<'f> {
         }
         let found = Summary::find(request.file, &key(request, kept)?, memory)?;
         let found = found.ok_or_else(missing)?;
-        let k = found.k as usize;
         let [(_, valued), (_, category), (_, count)] = &found.parts[..] else {
             return Err(missing());
         };
-        if valued.len() != regions.count() || k == 0 {
+        // No summary keeps 0 values.
+        let k = kept.k.max(1) as usize;
+        let len = regions.count();
+        if [valued, category, count].map(|part| part.len()) != [len, len * k, len * k] {
             return Err(missing());
         }
         let nodes = array(memory, "map names given", regions.count(), |g| {

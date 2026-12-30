@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex};
 use everygraph_community::map::measure::Counted;
 use everygraph_community::map::{MapOptions, SuperLevel};
 use everygraph_core::{
-    Budget, ByteSource, InsufficientBudget, Memory, MemoryAccountant, MemoryKind, MemorySource, par,
+    Budget, ByteSource, InsufficientBudget, Memory, MemoryAccountant, MemoryKind, MemorySource,
+    Pages, par,
 };
 use everygraph_format::columns::ColumnType;
 use everygraph_io::faults::{FaultPlan, Faults, Faulty};
@@ -961,7 +962,11 @@ fn colourful(m: Mapped, k: u32) -> Mapped {
 /// each purpose in: the state, the threads, what the budget cuts, and the directory of the tiles.
 /// A stage starts with an array of its own.
 #[derive(Default)]
-struct Stages(Mutex<(usize, [u64; 4], [[u64; 4]; 7])>);
+struct Stages {
+    held: Mutex<(usize, [u64; 4], [[u64; 4]; 7])>,
+    /// Whether its arrays are of whole pages.
+    paged: bool,
+}
 
 fn counted_in(purpose: &str) -> usize {
     match purpose {
@@ -986,7 +991,7 @@ impl MemoryAccountant for Stages {
         _: MemoryKind,
         bytes: u64,
     ) -> Result<(), InsufficientBudget> {
-        let (stage, held, peaks) = &mut *self.0.lock().unwrap();
+        let (stage, held, peaks) = &mut *self.held.lock().unwrap();
         *stage = match purpose {
             "map layer regions" | "map layer bars" => 1,
             "map events" | "map degrees" => 2,
@@ -1004,11 +1009,19 @@ impl MemoryAccountant for Stages {
     }
 
     fn release(&self, purpose: &'static str, _: MemoryKind, bytes: u64) {
-        self.0.lock().unwrap().1[counted_in(purpose)] -= bytes;
+        self.held.lock().unwrap().1[counted_in(purpose)] -= bytes;
     }
 
     fn available(&self) -> u64 {
         u64::MAX
+    }
+
+    fn pages(&self) -> Pages {
+        if self.paged {
+            everygraph_io::PAGES
+        } else {
+            Pages::HEAP
+        }
     }
 }
 
@@ -1019,6 +1032,7 @@ impl MemoryAccountant for Stages {
 /// the matrix, which is more than the table of the tree only under a parent of thousands of
 /// children. What the plan has for the stored sibling graph is there up to two bytes a region more
 /// than its index takes.
+/// Where each array is of whole pages, the plan has room for these.
 #[test]
 fn each_stage_holds_what_the_plan_says() {
     let n = 4_100;
@@ -1033,42 +1047,48 @@ fn each_stage_holds_what_the_plan_says() {
             let label = by("word", if directed { 1 } else { 20 });
             let m = colourful(m, label.k);
             let layers = ["count", "word"].map(of_column);
-            let ledger = Arc::new(Stages::default());
-            let (plan, map) = m.asked(which, |request| {
-                let request = &Request {
-                    layers: &layers,
-                    label: Some(&label),
-                    ..*request
-                };
-                let memory = Memory::new(ledger.clone());
-                let plan = Plan::new(request, &memory, 1).unwrap();
-                let mut sink = Mem::new(Vec::new());
-                build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
-                (plan, sink.into_inner())
-            });
-            let map = open(map).unwrap();
-            let regions = map.info().regions;
-            // Three bytes for a length, and one for each 7 bits of the step to an id, of which
-            // the zooms have a third of 4^17; and one segment and a half.
-            let steps = (0..9).map(|k| plan.tiles.min(((1_u64 << 34) / 3) >> (7 * k)));
-            let directory = 3 * plan.tiles + steps.sum::<u64>() + (3 << 19);
-            assert!(map.tile_count() <= plan.tiles, "{} tiles", plan.tiles);
-            // The plan takes each region for a leaf, of which there is a list of 4 bytes each.
-            let parents = read_array(&map, "regions.parent");
-            let parents: BTreeSet<&[u8; 4]> = parents.as_chunks().0.iter().collect();
-            let no_leaves = 4 * parents.len() as u64;
-            let peaks = ledger.0.lock().unwrap().2;
-            for (stage, held) in plan.stages.iter().zip(peaks) {
-                let what = format!("{regions} regions, directed {directed}: {held:?}, {stage:?}");
-                let has_tiles = ["tiles", "metadata"].contains(&stage.name);
-                let of_tiles = if has_tiles { directory } else { 0 };
-                let state = stage.state - of_tiles;
-                let planned = [state, stage.workers, stage.part, of_tiles];
-                assert!(held.iter().zip(planned).all(|(&h, p)| h <= p), "{what}");
-                // A byte a region, or an eighth of one a node, too many or too few fails in one of
-                // the two trees.
-                let spare = held[0] + no_leaves..held[0] + no_leaves + u64::from(n / 8);
-                assert!(spare.contains(&planned[0]), "{what}: {spare:?}");
+            for paged in [false, true] {
+                let ledger = Arc::new(Stages {
+                    paged,
+                    ..Stages::default()
+                });
+                let (plan, map) = m.asked(which, |request| {
+                    let request = &Request {
+                        layers: &layers,
+                        label: Some(&label),
+                        ..*request
+                    };
+                    let memory = Memory::new(ledger.clone());
+                    let plan = Plan::new(request, &memory, 3).unwrap();
+                    let mut sink = Mem::new(Vec::new());
+                    build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
+                    (plan, sink.into_inner())
+                });
+                let map = open(map).unwrap();
+                let regions = map.info().regions;
+                // Three bytes for a length, and one for each 7 bits of the step to an id, of which
+                // the zooms have a third of 4^17; and one segment and a half.
+                let steps = (0..9).map(|k| plan.tiles.min(((1_u64 << 34) / 3) >> (7 * k)));
+                let directory = 3 * plan.tiles + steps.sum::<u64>() + (3 << 19);
+                assert!(map.tile_count() <= plan.tiles, "{} tiles", plan.tiles);
+                // The plan takes each region for a leaf, of which there is a list of 4 bytes each.
+                let parents = read_array(&map, "regions.parent");
+                let parents: BTreeSet<&[u8; 4]> = parents.as_chunks().0.iter().collect();
+                let no_leaves = 4 * parents.len() as u64;
+                let peaks = ledger.held.lock().unwrap().2;
+                for (stage, held) in plan.stages.iter().zip(peaks) {
+                    let what =
+                        format!("{regions} regions, directed {directed}: {held:?}, {stage:?}");
+                    let has_tiles = ["tiles", "metadata"].contains(&stage.name);
+                    let of_tiles = if has_tiles { directory } else { 0 };
+                    let state = stage.state - of_tiles;
+                    let planned = [state, stage.workers, stage.part, of_tiles];
+                    assert!(held.iter().zip(planned).all(|(&h, p)| h <= p), "{what}");
+                    // A byte a region, or an eighth of one a node, too many or too few fails in one of
+                    // the two trees.
+                    let spare = held[0] + no_leaves..held[0] + no_leaves + u64::from(n / 8);
+                    assert!(paged || spare.contains(&planned[0]), "{what}: {spare:?}");
+                }
             }
         }
     }

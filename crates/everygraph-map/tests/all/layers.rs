@@ -469,6 +469,7 @@ fn what_is_not_there_is_an_error() {
     };
     for (label, says) in [
         (by("text", 3), "are not stored for this map tree"),
+        (by("text", 0), "are not stored for this map tree"),
         (by("bool", 2), "are not stored for this map tree"),
         (score, "from categories"),
     ] {
@@ -615,7 +616,7 @@ fn the_metadata_holds_as_many_layers_as_have_room() {
     let (file, left) = made(&m, &of_columns(&names), None);
     let no_room = |at| LeftOut {
         what: Asked::Layer(at),
-        why: "what the map says of its layers would be larger than 1 MiB",
+        why: "a map has room for 1 MiB about its layers, and for 1,820 of them",
     };
     assert_eq!(left, [0, 4, 5].map(no_room));
     let map = open(file).unwrap();
@@ -661,6 +662,31 @@ fn the_metadata_holds_as_many_layers_as_have_room() {
     assert!(!fits(high).unwrap().0);
     let error = fits(1 << 20).unwrap_err().to_string();
     assert!(error.contains("longer than 1 MiB"), "{error}");
+}
+
+/// The table of the arrays of the layers has 16,384 places, and each layer takes nine at most: the
+/// map has as many as surely have one.
+#[test]
+fn a_map_has_as_many_layers_as_its_table_has_room_for() {
+    let m = Mapped::new(Graph::new(2, false, &[(0, 1, 1)]), None, &small());
+    let one = |v: u32| (v > 0).then_some(1);
+    let one = |w: &mut Writer<Mem>| {
+        Rows::U8((0..2).map(one).collect()).of_nodes(w, "one", ColumnType::UInt8)
+    };
+    let (file, left) = made(&m.with(one), &of_columns(&["one"; 1_821]), None);
+    let what = left.iter().map(|l| (&l.what, l.why));
+    let why = "a map has room for 1 MiB about its layers, and for 1,820 of them";
+    assert_eq!(what.collect::<Vec<_>>(), [(&Asked::Layer(1_820), why)]);
+    let map = open(file).unwrap();
+    map.verify(&bounded()).unwrap();
+    let arrays = map
+        .sections()
+        .iter()
+        .filter(|s| s.name.starts_with("layers."));
+    assert_eq!(
+        (map.metadata().layers.len(), arrays.count()),
+        (1_820, 9 * 1_820)
+    );
 }
 
 /// One map, whatever the threads and the budget, within the bytes that its plan says.

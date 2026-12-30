@@ -44,7 +44,7 @@ const NO_LAYER: &str = "a map has colours for numbers, texts and booleans only";
 const INFINITE: &str = "it has an infinite value";
 const KINDS: &str = "it has more than 256 kinds";
 const LONG: &str = "one of its kinds has more than 1,024 bytes";
-pub(super) const NO_ROOM: &str = "what the map says of its layers would be larger than 1 MiB";
+pub(super) const NO_ROOM: &str = "a map has room for 1 MiB about its layers, and for 1,820 of them";
 
 /// What a map can be coloured by: one value for each node.
 #[derive(Clone, Copy, Debug)]
