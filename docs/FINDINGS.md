@@ -969,8 +969,8 @@ draw over its seeds; p is of a paired permutation test. Rows: `20261230-order-*`
 
 | Graph | What ran | Draw | Ids | Draw / ids |
 |---|---|--:|--:|--:|
-| com-friendster, level 0 of three iterations | memory map, hard limit of 8 GB, 8 threads: bytes from the disk | 398.5 GB | 258.1 GB | 1.54 |
-| com-friendster, the same | windows of 64 KiB, hard limit of 8 GB, 8 threads: bytes from the disk | 220.8 GB | 188.5 GB | 1.17 |
+| com-friendster, level 0 of three iterations | memory map, hard limit of 8 GB, 8 threads: bytes from the disk while Leiden ran | 398.5 GB | 258.1 GB | 1.54 |
+| com-friendster, the same | windows of 64 KiB, hard limit of 8 GB, 8 threads: bytes from the disk while Leiden ran | 220.5 GB | 188.3 GB | 1.17 |
 | com-friendster, one sweep | the same: times the file | 1.20 to 1.23 | 1.04 to 1.08 | 1.1 to 1.2 |
 | web-google, one sweep | windows of 64 KiB, 4 threads: times the file | 1.16 to 1.17 | 1.04 to 1.08 | 1.1 |
 | com-youtube, one sweep | the same | 1.58 to 1.65 | 1.04 to 1.08 | 1.5 to 1.6 |

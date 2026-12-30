@@ -56,7 +56,7 @@ in the order of the ids.
 | `20261230-fast` | `7` and its fast mode on europe-osm, 8 threads |
 | `20261230-reads` | What each step reads from the file, `old` and `7`: windows of 64 KiB, 4 threads |
 | `20261230-qualities-` | `low`, `normal` and `high` (`quality_asked`; `quality` is the value of the objective): `small` on 1 thread, `mid` and `large` on 8. `resolutions` has the 504 runs of `20261230-repair-resolutions` made again, on 4 threads |
-| `20261230-order-` | The blocks in the drawn order, `b`, and in that of the ids, `i`, with `bf` and `if` in the fast mode: `small` on 1 thread, `mid` on 4. `reads` has what each order (`0` drawn, `1` ids) reads from the file: `step_bytes` through windows, `read_bytes` from the disk through a memory map |
+| `20261230-order-` | The blocks in the drawn order, `b`, and in that of the ids, `i`, with `bf` and `if` in the fast mode: `small` on 1 thread, `mid` on 4. `reads` has what each order (`0` drawn, `1` ids) reads from the file: `step_bytes`, what each step asked for through windows, and `read_bytes`, from the disk while Leiden ran, for com-friendster |
 
 **A `.jsonl` of `no-oom`** has one run of the command line in each row, under a hard limit
 with no swap and with no page of the file in memory: the plan of `explain` under that limit,
