@@ -33,6 +33,16 @@ fn clique() -> Pairs {
     (n, pairs)
 }
 
+/// 1,024 nodes in pairs, then a clique of 362: a run of 2^10 entries is one block, and the pairs
+/// are the first. So one sub-round of refinement has four nodes of five, and for the nodes of a
+/// sub-round it holds the most. (With the entries of a table too wide, 2^18, the plan has room
+/// for more, which would hide what is missing.)
+fn one_round() -> Pairs {
+    let pairs = (0..512).map(|i| (2 * i, 2 * i + 1));
+    let clique = (1024..1386).flat_map(|u| (u + 1..1386).map(move |v| (u, v)));
+    (1386, pairs.chain(clique).collect())
+}
+
 /// Five cliques of 54 nodes and 251 triangles: fewer than 1,024 nodes and 2^14 entries, but
 /// more than that with the nodes, so the quotient graph is built in two tasks.
 fn two_tasks() -> Pairs {
@@ -168,7 +178,9 @@ impl Checkpoint for Watched {
 /// without communities, whose second quotient graph has most of the entries of the first; and
 /// on a path, whose iterations have the most levels: what they hold does not grow with them.
 /// Kills a second count that leaves out the first graph, a bound of an iteration that is
-/// not of the graph's while another follows, and a run that takes the most at once.
+/// not of the graph's while another follows, a run that takes the most at once, a level state of
+/// 66 bytes a node in place of 80 for refinement, and one without the communities of the
+/// iteration before.
 #[test]
 fn a_run_holds_what_its_entry_declares() {
     /// For the edge map's buffers, which are the planner's to count.
@@ -180,6 +192,7 @@ fn a_run_holds_what_its_entry_declares() {
         ("hubs", hubs()),
         ("clique", clique()),
         ("planted", sparse_planted(64, 128, 8, 2, 7)),
+        ("one round", one_round()),
         ("dense", sparse_planted(1, 1500, 100, 0, 4)),
         ("path", (30_000, (1..30_000).map(|v| (v - 1, v)).collect())),
     ];
@@ -274,7 +287,11 @@ fn a_run_holds_what_its_entry_declares() {
                 said = now;
                 match ran {
                     Ok(()) => break room,
-                    Err(Error::Memory(_)) => {}
+                    // It names more than it had, or the next try would be the same.
+                    Err(Error::Memory(e)) => {
+                        let least = said.last().unwrap().0.least;
+                        assert!(least > room, "{what}, with room for {room} bytes: {e}");
+                    }
                     Err(e) => panic!("{what}, with room for {room} bytes: {e}"),
                 }
             };
