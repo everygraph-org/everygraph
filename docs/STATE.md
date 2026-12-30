@@ -56,7 +56,7 @@ at the end (#100).
     refused with `give each column a name`. The rule is not opened again: one check of the difference, then the merge. Fable
     writes it, because Opus missed the same finding twice. #1191 is approved at 364cf55a6 (the types of
     node, the sets of the dictionary, format 0.3); it takes the final #1190 and enters after it. The third is #1207 (a draft): a column that gives the type of each row, the headers of
-    `neo4j-admin`, `--top N --node-type T` (approved from `design/preview/node-types.md`), lines
+    `neo4j-admin`, `--top N --node-type T` (approved, in `design/DECISIONS.md`), lines
     such as `0 -> 1`, and the ends that are a guess (`user,score,item`), with the boxes of the verdicts. The files of `data/` are built again once, after #839.
   - *Results and options* is done (#1024, #1178).
   - *The trial on three systems*: the default budget is in (#852). #450 is last.
