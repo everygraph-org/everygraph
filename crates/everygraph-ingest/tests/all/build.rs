@@ -1473,15 +1473,25 @@ fn the_plan_of_a_sample_counts_the_hubs_of_each_type() {
 }
 
 /// Of a row that is left out for one of its ends, the other is no node, whichever it is, though it
-/// has a type of its own.
+/// has a type of its own. A weight that is no `f64` is told of a row that is kept.
 #[test]
 fn a_row_left_out_for_one_end_has_no_node() {
     let long = "x".repeat(everygraph_ingest::ids::MAX_KEY_BYTES + 1);
-    let rows = "user\tanna\tfilm\talien\n";
-    let text =
-        format!("{TYPED}{rows}user\tbruno\tfilm\t{long}\nuser\t{long}\tfilm\tbrazil\n{rows}");
+    let known = format!("0x{:040x}", 7);
+    let row = |source: &str, target: &str, weight: &str| {
+        format!("user\t{source}\taccount\t{target}\t{weight}\n")
+    };
+    let text = [
+        "source_type\tsource\ttarget_type\ttarget\tweight\n",
+        &row("anna", &known, "9007199254740993"),
+        &row("bruno", &long, "1"),
+        &row(&long, &format!("0x{:040x}", 9), "1"),
+        &row("anna", &known, "1"),
+    ]
+    .concat();
     let options = TextOptions {
         on_invalid: everygraph_ingest::text::OnInvalid::Skip,
+        weight: Some("weight".into()),
         ..TextOptions::default()
     };
     // The text reads each line: the build leaves the rows out.
@@ -1497,6 +1507,7 @@ fn a_row_left_out_for_one_end_has_no_node() {
     );
     let report = built.unwrap().commit(Provenance::default()).unwrap().1;
     assert_eq!((report.nodes, report.rows, report.rejected), (2, 4, 2));
+    assert_eq!(report.remarks.rounded_weights, 1);
 }
 
 /// Invalid rows and identifiers that do not fit their kind are refused before anything
