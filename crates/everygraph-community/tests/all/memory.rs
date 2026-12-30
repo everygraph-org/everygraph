@@ -184,8 +184,8 @@ fn a_run_holds_what_its_entry_declares() {
         ("path", (30_000, (1..30_000).map(|v| (v - 1, v)).collect())),
     ];
     let calls = entry.variants(0).into_iter().flat_map(|call| {
-        let iterations = |n| (n, call.with("iterations", Value::Count(n)).unwrap());
-        [1, 3].map(iterations)
+        let quality = |(name, n)| (n, call.with("quality", Value::Choice(name)).unwrap());
+        [("low", 1), ("normal", 3)].map(quality)
     });
     let calls: Vec<_> = calls.collect();
     let (mut late, mut early, mut third) = (0, 0, 0);
@@ -324,8 +324,8 @@ fn only_the_tables_grow_with_the_threads() {
         workers,
     };
     for call in entry.variants(0) {
-        for iterations in [1, 3] {
-            let call = call.with("iterations", Value::Count(iterations)).unwrap();
+        for quality in ["low", "normal"] {
+            let call = call.with("quality", Value::Choice(quality)).unwrap();
             let holders = |workers| -> Vec<(&str, u64, Option<u64>)> {
                 let (counts, work) = (counts(workers), call.work(&counts(workers)));
                 let of = |h: &Holder| (h.name, h.least(&counts), h.most(&counts));

@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::iter::once_with;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 
 use everygraph_core::{Memory, par};
 use everygraph_kernels::edge_map::{Raw, Settings};
@@ -25,7 +25,7 @@ use everygraph_oracle::rng::SplitMix64;
 
 use crate::array::Whole;
 use crate::tests::{lists, quotient_of, wide};
-use crate::{EdgeWeights, Objective, Options, leiden_weighted};
+use crate::{EdgeWeights, Objective, Options, Quality, leiden_weighted};
 
 /// Offsets and targets.
 type Csr = (Vec<u64>, Vec<u32>);
@@ -155,7 +155,7 @@ fn the_results_have_the_same_bits_as_the_recorded_ones() {
         ..Options::default()
     };
     let one = Options {
-        iterations: NonZeroU32::MIN,
+        quality: Quality::Low,
         ..Options::default()
     };
     let variants = [

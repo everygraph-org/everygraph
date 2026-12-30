@@ -4,7 +4,6 @@
 //! work.
 
 use std::cell::Cell;
-use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use everygraph_core::{Memory, MemoryKind, Reservation, par};
@@ -16,7 +15,7 @@ use everygraph_kernels::operation::{
 };
 
 use crate::leiden::{
-    Communities as Found, ITERATIONS, Ledger, MAX_RESOLUTION, Mode, Objective, Options, leiden_with,
+    Communities as Found, Ledger, MAX_RESOLUTION, Mode, Objective, Options, Quality, leiden_with,
 };
 use crate::level::{MAX_SWEEPS, Weights};
 use crate::room::Room;
@@ -38,12 +37,17 @@ static PARAMS: [Param; 7] = [
         "modularity",
         "what is maximized: modularity, or the Constant Potts Model",
     ),
-    Param::count(
-        "iterations",
-        ITERATIONS.get(),
-        "the most iterations of Leiden: 1 is sooner, with communities a little less good",
-    )
-    .range(Range::at_least(1)),
+    Param::choice(
+        "quality",
+        &[
+            Quality::Low.name(),
+            Quality::Normal.name(),
+            Quality::High.name(),
+        ],
+        Quality::Normal.name(),
+        "how good the communities are: low takes about half the time of normal and is a little \
+         less good, high takes about three times as long and is a little better",
+    ),
     Param::weight("a column of the edges, whose sum over a connected pair is its weight"),
     Param::flag(
         DETERMINISTIC,
@@ -61,7 +65,7 @@ static PARAMS: [Param; 7] = [
 
 const RESOLUTION: Arg<kind::Real> = Arg::new(&PARAMS, "resolution");
 const OBJECTIVE: Arg<kind::Choice> = Arg::new(&PARAMS, "objective");
-const MOST_ITERATIONS: Arg<kind::Count> = Arg::new(&PARAMS, "iterations");
+const QUALITY: Arg<kind::Choice> = Arg::new(&PARAMS, "quality");
 const WEIGHT: Arg<kind::Weight> = Arg::new(&PARAMS, "weight");
 const REPEATABLE: Arg<kind::Flag> = Arg::new(&PARAMS, DETERMINISTIC);
 const SEED: Arg<kind::Int> = Arg::new(&PARAMS, "seed");
@@ -126,7 +130,7 @@ pub(crate) static ENTRY: Entry = Entry {
     .params(&PARAMS)
     .checkpoint(|args| Counting {
         first: "the first quotient graph",
-        then: Some(if args.get(MOST_ITERATIONS) > 1 {
+        then: Some(if quality(args) != Quality::Low {
             "the next ones"
         } else {
             "the second"
@@ -137,6 +141,12 @@ pub(crate) static ENTRY: Entry = Entry {
         Ok(args.get(WEIGHT).needs(needs))
     })
 };
+
+fn quality(args: &Args) -> Quality {
+    let name = args.get(QUALITY);
+    let found = Quality::ALL.into_iter().find(|q| q.name() == name);
+    found.expect("a choice of `quality`")
+}
 
 fn cpm(args: &Args) -> bool {
     args.get(OBJECTIVE) == "cpm"
@@ -252,7 +262,7 @@ fn narrow(c: &Counts) -> bool {
 /// in refinement, and six times more to build the quotient graph.
 fn work(args: &Args, c: &Counts) -> Work {
     let (deterministic, cpm) = (args.get(REPEATABLE), cpm(args));
-    let iterations = u64::from(args.get(MOST_ITERATIONS));
+    let iterations = u64::from(quality(args).iterations());
     let strengths = 8 + 4 * u64::from(c.weighted) + 8 * u64::from(cpm);
     let tables = table::bytes_for(c.nodes.into(), c.entries, c.workers);
     let narrow = narrow(c);
@@ -349,8 +359,7 @@ fn leiden_in<S: Source>(
         } else {
             Mode::Fast
         },
-        // The range of `iterations` starts at 1.
-        iterations: NonZeroU32::new(args.get(MOST_ITERATIONS)).unwrap_or(NonZeroU32::MIN),
+        quality: quality(args),
         objective: if cpm(args) {
             Objective::Cpm
         } else {
@@ -396,7 +405,7 @@ fn leiden_in<S: Source>(
         pages.most(arrays)
     };
     let room = Arc::new(Room::new(memory, held, QUOTIENTS, most + rounded(&counts)));
-    let iterations = args.get(MOST_ITERATIONS);
+    let iterations = options.quality.iterations();
     let state = |c: &Counts| level_state(args.get(REPEATABLE), iterations > 1, c).of(c);
     // The bytes of a quotient graph; none for the one that a last level does not make.
     let graph = |c: &Counts| match c.nodes {

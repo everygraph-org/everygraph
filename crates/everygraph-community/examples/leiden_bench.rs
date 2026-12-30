@@ -9,7 +9,7 @@
 //! leiden_bench arcs --text FILE --out DIR
 //! leiden_bench run --graph DIR [--store STORE]
 //!     [--source raw|compressed|mmap|streamed|eg]
-//!     [--threads T] [--reps R] [--mode det|fast] [--iterations K]
+//!     [--threads T] [--reps R] [--mode det|fast] [--quality low|normal|high]
 //!     [--seed S] [--gamma X] [--objective modularity|cpm]
 //!     [--weights ones|wide|f32|file]
 //!     [--chunk ENTRIES] [--budget-gib G | --budget-mib M] [--pages heap|io]
@@ -82,7 +82,8 @@ use std::time::Instant;
 
 use everygraph_community::hierarchy::{self, Hierarchy, PairWeight};
 use everygraph_community::{
-    Communities, EdgeWeights, Mode, Objective, Options, STEPS, leiden_weighted, weighted_table,
+    Communities, EdgeWeights, Mode, Objective, Options, Quality, STEPS, leiden_weighted,
+    weighted_table,
 };
 use everygraph_core::{AccessHint, Budget, ByteSource, Memory, MemorySource, ReadError, par};
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, ListWriter};
@@ -122,8 +123,13 @@ fn options(a: &Args) -> Options {
     if a.get("mode").is_some_and(|m| m == "fast") {
         o.mode = Mode::Fast;
     }
-    if let Some(k) = a.get("iterations") {
-        o.iterations = k.parse().expect("--iterations");
+    if let Some(q) = a.get("quality") {
+        o.quality = match q.as_str() {
+            "low" => Quality::Low,
+            "normal" => Quality::Normal,
+            "high" => Quality::High,
+            other => panic!("--quality {other}: low, normal or high"),
+        };
     }
     if let Some(s) = a.get("seed") {
         o.seed = s.parse().expect("--seed");
@@ -395,14 +401,14 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
     }
     let small = nodes.iter().filter(|&&n| n < 10).count();
     let row = format!(
-        "\"mode\": \"{:?}\", \"iterations\": \"{}\", \"iterations_run\": {}, \"seed\": {}, \
+        "\"mode\": \"{:?}\", \"quality\": \"{:?}\", \"iterations_run\": {}, \"seed\": {}, \
          \"seconds_all\": [{}], \"modularity\": {}, \"quality\": {}, \"weight_scale\": {}, \
          \"communities\": {}, \"small\": {}, \"level_sizes\": [{}], \
          \"hash_levels\": \"{levels:016x}\", \"hash_levels_low53\": {}, \"hash_membership\": \
          \"{flat:016x}\", \"read_bytes\": {read}, \"peak_reserved\": {}, \"rss_peak\": {}, \
          \"stats\": [{}]{check}{hier}",
         c.mode,
-        o.iterations,
+        o.quality,
         c.iterations,
         o.seed,
         all.join(", "),

@@ -32,12 +32,12 @@
 )]
 
 use std::collections::HashMap;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_community::{
-    Communities, EdgeWeights, LevelStats, Mode, Objective, Options, leiden, leiden_weighted,
-    modularity, weighted_table,
+    Communities, EdgeWeights, LevelStats, Mode, Objective, Options, Quality, leiden,
+    leiden_weighted, modularity, weighted_table,
 };
 use everygraph_core::{Budget, Memory, NodeArray, par};
 use everygraph_format::adjacency::{Adjacency, encode};
@@ -707,7 +707,7 @@ fn call_on<S: everygraph_kernels::operation::KernelSource>(
 fn communities_of_the_registry(
     g: &everygraph_oracle::graph::Graph,
     resolution: f64,
-    iterations: u32,
+    quality: &'static str,
     seed: i64,
 ) -> Result<(), String> {
     use everygraph_kernels::operation::{Fact, Representation, Value};
@@ -725,7 +725,7 @@ fn communities_of_the_registry(
     for call in entry.variants(0) {
         let call = call
             .with("resolution", Value::Real(resolution))
-            .and_then(|c| c.with("iterations", Value::Count(iterations)))
+            .and_then(|c| c.with("quality", Value::Choice(quality)))
             .and_then(|c| c.with("seed", Value::Int(seed)))
             .unwrap();
         let what = format!("{:?}", call.parameters());
@@ -818,10 +818,10 @@ proptest::proptest! {
             proptest::strategy::Just(1.0),
             0.05..4.0_f64,
         ],
-        iterations in 1..=3_u32,
+        quality in proptest::sample::select(vec!["low", "normal", "high"]),
         seed in 0..1000_i64,
     ) {
-        if let Err(e) = communities_of_the_registry(&g, resolution, iterations, seed) {
+        if let Err(e) = communities_of_the_registry(&g, resolution, quality, seed) {
             proptest::prop_assert!(false, "{} ({} nodes, directed {}): {}", g.name, g.n, g.directed, e);
         }
     }
@@ -892,10 +892,10 @@ fn a_run_never_ends_below_where_it_began() {
                     .flat_map(|mode| (0..3).map(move |seed| (mode, seed)))
                 {
                     let mut before = first;
-                    for iterations in 1..=3 {
+                    for quality in [Quality::Low, Quality::Normal, Quality::High] {
                         let options = Options {
                             mode,
-                            iterations: NonZeroU32::new(iterations).unwrap(),
+                            quality,
                             objective,
                             resolution,
                             use_direction,
@@ -908,7 +908,7 @@ fn a_run_never_ends_below_where_it_began() {
                         assert!(
                             !below(now, before),
                             "{name}, {of} at {resolution}, {mode:?}, seed {seed}: \
-                             {now} after {iterations} iterations, {before} before"
+                             {now} with {quality:?}, {before} before"
                         );
                         before = now;
                     }

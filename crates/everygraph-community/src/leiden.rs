@@ -28,7 +28,6 @@
 //!
 //! [`MAX_SWEEPS`]: crate::level::MAX_SWEEPS
 
-use std::num::NonZeroU32;
 use std::sync::atomic::AtomicU32;
 #[cfg(feature = "arms")]
 use std::sync::atomic::AtomicUsize;
@@ -47,8 +46,6 @@ use crate::quality::{CommunityTable, Worth, tally};
 use crate::table::Tables;
 use crate::weights::{EdgeWeights, Scaled, power_of_two, scaled};
 
-/// The iterations of a run, unless its options say others (ADR 0015).
-pub(crate) const ITERATIONS: NonZeroU32 = NonZeroU32::new(3).expect("non-zero");
 /// The largest resolution: see `check`.
 pub(crate) const MAX_RESOLUTION: f64 = 8191.0;
 /// Local moving stops when a sweep gains at most this share of what the first one of its level
@@ -71,6 +68,42 @@ pub enum Mode {
     /// which one thread visits after each sweep: faster, and its result changes
     /// from run to run. Opt-in, and labelled in the output.
     Fast,
+}
+
+/// How good the communities are, for how much work: the most iterations of a run (ADR 0015). A
+/// run whose communities no edge leaves ends before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Quality {
+    /// One iteration: sooner, with communities a little less good.
+    Low,
+    /// Three. The default.
+    #[default]
+    Normal,
+    /// Ten: whatever raises it, for about three times the work of `Normal`.
+    High,
+}
+
+impl Quality {
+    /// Each one.
+    pub(crate) const ALL: [Self; 3] = [Self::Low, Self::Normal, Self::High];
+
+    /// The name that a person types, and that a result's key has.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+        }
+    }
+
+    /// The most iterations.
+    pub(crate) const fn iterations(self) -> u32 {
+        match self {
+            Self::Low => 1,
+            Self::Normal => 3,
+            Self::High => 10,
+        }
+    }
 }
 
 /// What Leiden maximizes (`docs/spec/graph-semantics.md` § 5.5).
@@ -123,9 +156,8 @@ pub(crate) fn step() {
 pub struct Options {
     /// Deterministic (the default) or fast.
     pub mode: Mode,
-    /// The most iterations: three by default (ADR 0015). Fewer are sooner, and find a little
-    /// less; a run whose communities no edge leaves ends before.
-    pub iterations: NonZeroU32,
+    /// How good the communities are, for how much work.
+    pub quality: Quality,
     /// Modularity by default.
     pub objective: Objective,
     /// The resolution `γ` of the objective; 1 by default.
@@ -144,7 +176,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             mode: Mode::Deterministic,
-            iterations: ITERATIONS,
+            quality: Quality::Normal,
             objective: Objective::Modularity,
             resolution: 1.0,
             use_direction: false,
@@ -541,7 +573,7 @@ pub(crate) fn leiden_with<S: Source>(
         stats: Vec::new(),
     };
     if total == 0 {
-        (ledger.counted)(options.iterations.get() - 1, 0, 0, 0)?;
+        (ledger.counted)(options.quality.iterations() - 1, 0, 0, 0)?;
         result.membership = membership;
         return Ok(result);
     }
@@ -552,7 +584,7 @@ pub(crate) fn leiden_with<S: Source>(
     };
     let tables = Tables::new(memory, n, entries)?;
     let mut worth = None;
-    for iteration in 0..options.iterations.get() {
+    for iteration in 0..options.quality.iterations() {
         result.iterations += 1;
         result.levels.clear();
         // A later iteration starts from the communities of the one before.
