@@ -188,7 +188,8 @@ pub fn digest(file: Vec<u8>) -> u64 {
 #[test]
 fn a_map_of_the_same_format_holds_the_same() {
     let maps = [full(), directed(), summary(grouped(), 5)];
-    let format = maps[0].metadata.to_json()["version"].clone();
+    let text: serde_json::Value = serde_json::from_str(&maps[0].metadata.to_text()).unwrap();
+    let format = text["version"].clone();
     let expected = [
         0x8252_A846_B568_DFE2,
         0xD75C_6BE6_4316_72F9,
@@ -204,9 +205,9 @@ fn a_map_of_the_same_format_holds_the_same() {
 #[test]
 fn a_map_at_the_limits_of_its_tables_reads_back() {
     let mut map = small();
-    let room = (1 << 20) - map.metadata.to_json().to_string().len();
+    let room = (1 << 20) - map.metadata.to_text().len();
     map.metadata.description += &"a".repeat(room);
-    assert_eq!(map.metadata.to_json().to_string().len(), 1 << 20);
+    assert_eq!(map.metadata.to_text().len(), 1 << 20);
     let others = map.arrays.len();
     for i in 0..16_384 {
         map.set(&format!("attributes.a{i}"), Vec::<u8>::new());

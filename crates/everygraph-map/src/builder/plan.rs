@@ -500,7 +500,7 @@ fn layers<S: ByteSource>(
             measures.clone(),
             layers,
         )?;
-        Ok::<_, BuildError>(made.to_json().to_string().len())
+        Ok::<_, BuildError>(made.to_text().len())
     };
     let bare = text_of(Vec::new())?;
     if bare > MAX_DECODED_BYTES {

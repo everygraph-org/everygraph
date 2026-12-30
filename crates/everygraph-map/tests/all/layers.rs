@@ -687,7 +687,7 @@ fn the_metadata_holds_as_many_layers_as_have_room() {
     let map = open(file).unwrap();
     map.verify(&bounded()).unwrap();
     let mut metadata = map.metadata().clone();
-    let len = |metadata: &Metadata| metadata.to_json().to_string().len();
+    let len = |metadata: &Metadata| metadata.to_text().len();
     let of_each = 256 * 1027;
     assert!((3 * of_each..1 << 20).contains(&len(&metadata)));
     let titles: Vec<_> = metadata

@@ -454,10 +454,34 @@ fn object(value: Value) -> Object {
     }
 }
 
+/// Appends the JSON object of `entries`, one or more, of which `write` appends each value.
+fn write_object<K: AsRef<str>>(
+    text: &mut String,
+    entries: impl IntoIterator<Item = (K, Value)>,
+    write: impl Fn(&mut String, &str, Value),
+) {
+    let mut before = '{';
+    for (key, value) in entries {
+        text.push(before);
+        before = ',';
+        write_value(text, key.as_ref().into());
+        text.push(':');
+        write(text, key.as_ref(), value);
+    }
+    text.push('}');
+}
+
+/// Appends `value`, with the keys of each object in it in byte order.
+fn write_value(text: &mut String, mut value: Value) {
+    value.sort_all_objects();
+    text.push_str(&value.to_string());
+}
+
 impl Metadata {
-    /// The JSON object of § 2.2, its keys in byte order.
+    /// The text of the JSON object of § 2.2, its keys in byte order. The layers can be most of
+    /// it: it holds the tree of one of them at a time, which takes many times its text.
     #[must_use]
-    pub fn to_json(&self) -> Value {
+    pub fn to_text(&self) -> String {
         let z = &self.zoom;
         let levels: Vec<Value> = self
             .levels
@@ -481,19 +505,23 @@ impl Metadata {
             "measures": self.measures.iter().map(Measure::to_json).collect::<Vec<_>>(),
             "levels": levels,
         }));
+        let layers = "layers";
         if !self.layers.is_empty() {
-            let layers: Object = self
-                .layers
-                .iter()
-                .map(|(name, l)| (name.clone(), l.to_json()))
-                .collect();
-            o.insert("layers".into(), layers.into());
+            o.insert(layers.into(), Value::Null);
         }
-        let mut all = Value::from(o);
         // Another crate of a build can make `serde_json` keep the order of insertion: the
         // bytes of a map do not follow from what it is built with.
-        all.sort_all_objects();
-        all
+        o.sort_keys();
+        let mut text = String::new();
+        write_object(&mut text, o, |text, key, value| {
+            if key == layers {
+                let layers = self.layers.iter().map(|(name, l)| (name, l.to_json()));
+                write_object(text, layers, |text, _, layer| write_value(text, layer));
+            } else {
+                write_value(text, value);
+            }
+        });
+        text
     }
 
     /// The names that this version does not know, for the user (§ 2.2): each what it is
