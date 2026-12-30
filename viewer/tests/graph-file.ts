@@ -5,9 +5,10 @@
 import assert from "node:assert/strict";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { Values } from "../src/format/arrays.ts";
+import { short } from "../src/words.ts";
 import { withArray, withEntry, withMadeTiles, withMetadata, type MadeNode, type MadeRegion } from "./made.ts";
 import { mapBytes } from "./server.ts";
-import { graphSource, type Graph } from "./unit/graph.ts";
+import { drawnIn, graphSource, type Graph } from "./unit/graph.ts";
 
 const CODES = new Map<unknown, number>([[Uint8Array, 1], [Uint32Array, 3], [BigUint64Array, 4], [Float32Array, 5], [Float64Array, 8]]);
 /** Decimals of 128 bits, as the file has them. */
@@ -50,6 +51,7 @@ export async function graphFile(graph: Graph, shown: Iterable<number> = Array(gr
   for (const [i, { from, to }] of regions.entries()) homes.fill(i + 1, from, to);
   const degrees = new Uint32Array(nodes);
   for (const [a, b] of links) for (const end of [a, b]) degrees[end]!++;
+  const nameOf = (id: number): string => names.node?.(id) ?? String(id);
   read.set("regions.partner", new Uint32Array(counts));
 
   let map = mapBytes("meeting.egmap");
@@ -90,14 +92,15 @@ export async function graphFile(graph: Graph, shown: Iterable<number> = Array(gr
   });
   map = withArray(map, "measures", Math.max(entries.length, 16), entries.length, [gzipSync(Buffer.concat(entries))]);
 
-  const depths = [0];
-  for (const { parent } of regions) depths.push(depths[parent]! + 1);
-  return withMadeTiles(map, maxZoom, {
-    regions: regions.map(({ parent, x, y, r, from, to, kind = 0 }, i): MadeRegion =>
-      ({ id: i + 1, x, y, r, nodes: to - from, kind, depth: depths[i + 1]!, parent, name: kind === 2 ? "" : String(from), zOn: 0 })),
+  map = withMadeTiles(map, maxZoom, {
+    regions: drawnIn(regions).map(({ id, depth, parent, x, y, r, from, to, kind = 0 }): MadeRegion =>
+      ({ id, x, y, r, nodes: to - from, kind, depth, parent, name: kind === 2 ? "" : short(nameOf(from)), zOn: 0 })),
     nodes: Array.from(shown, (id): MadeNode => {
       const [x, y] = place(id);
-      return { id, region: homes[id]!, x, y, r: 1e-3, degree: degrees[id]!, name: names.node?.(id) ?? String(id) };
+      return { id, region: homes[id]!, x, y, r: 1e-3, degree: degrees[id]!, name: nameOf(id) };
     }),
   });
+  // The tile knows nothing of a region that is never drawn.
+  const parents = read.get("regions.parent")!;
+  return withArray(map, "regions.parent", sizeOf(parents), counts, chunks(parents));
 }

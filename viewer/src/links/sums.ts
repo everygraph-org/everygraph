@@ -57,7 +57,7 @@ export interface Counted {
 
 /** Whether what joins some members of a region has no row: these are in two regions of one parent that are never drawn. */
 export const isPartial = ({ holders }: Inside): boolean =>
-  holders.some(({ from, to }) => holders.filter(({ id }) => from <= id && id < to).length > 1);
+  holders.some(({ first, last }) => holders.filter(({ id }) => first <= id && id < last).length > 1);
 
 /** Whether a part of the map has something of a disc, or a point. */
 export const isInBox = ([left, top, right, bottom]: Area) => ({ x, y, r }: { readonly x: number; readonly y: number; readonly r: number | null }): boolean => {

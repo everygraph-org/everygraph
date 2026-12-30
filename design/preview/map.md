@@ -143,22 +143,7 @@ beside it. So `viewer.html` then shows one sentence and a button to choose the f
 
 **A port in use:** `open` takes the next free one and prints it. There is no option for it.
 
-## M6. The embed
-
-`<everygraph-map src="shared.egmap">` shows a map in another page: the name of the product and
-the thing shown. Its attributes are the state in the viewer's address, so a link and an embed
-are written the same way. The look is in
-[`../system/pages/export.html`](../system/pages/export.html). Issue #1032.
-
-```html
-<script type="module" src="viewer.js"></script>
-<everygraph-map src="shared.egmap" select="5" style="height: 520px">
-</everygraph-map>
-```
-
-- Not `<eg-map>`: `eg` is only the short name of the Python import.
-
-## M7. The map in Python, after an export
+## M6. The map in Python, after an export
 
 The text form of `Map` (`docs/api-sketch.md` § 3.8) has one line more for the layers and one for
 each export, and no line for what does not exist. Issue #1033.

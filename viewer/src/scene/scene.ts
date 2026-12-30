@@ -5,7 +5,7 @@
 
 import { NEVER, type Regions, type Tile } from "../format/tile.ts";
 import { ABOVE, type Drawn, type End, type Line, type Mark } from "../links/line.ts";
-import type { Disc, Entity, Pointed } from "../view/view.ts";
+import type { Disc, Entity } from "../view/view.ts";
 import { GROUPS, NODES, short, SMALL, written } from "../words.ts";
 
 /** The figures of a map that its drawing needs. */
@@ -75,6 +75,8 @@ export interface Label extends Entity, Disc {
   readonly looks: readonly Look[];
   /** From this quarter on it is not there. */
   readonly off: number;
+  /** Whether it has a name, and not only how many nodes or groups it stands for. */
+  readonly hasName: boolean;
 }
 
 /** One draw call for each kind of thing: the discs of a depth, then the lines above them. */
@@ -147,7 +149,7 @@ export function sceneOf(
     ], 4 * i);
     if (tile.regions.zOn[row] === NEVER) continue;
     const name = tile.strings[tile.regions.name[row]!]!;
-    labels.push({ kind: "region", id, x, y, r, looks: looksOf(tile.regions, row, name), off: tile.regions.zOff[row]! });
+    labels.push({ kind: "region", id, x, y, r, looks: looksOf(tile.regions, row, name), off: tile.regions.zOff[row]!, hasName: name !== "" && tile.regions.merged[row] === 0 });
   }
 
   const order = nodes.map((_, i) => i).sort((a, b) => {
@@ -169,7 +171,7 @@ export function sceneOf(
       const [name, below] = [short(tile.strings[from.name[row]!]!), from.zBelow[row]!];
       const looks: Look[] = [{ from: on, stand: below <= on ? "below" : "middle", name, count: null }];
       if (below > on && below !== NEVER) looks.push({ from: below, stand: "below", name, count: null });
-      labels.push({ kind: "node", id, x, y, r, looks, off: NEVER });
+      labels.push({ kind: "node", id, x, y, r, looks, off: NEVER, hasName: true });
     }
   }
   return { regions: discs, nodes: dots, lines: linesFor(lines, inkOf), loops, layers: layersOf(discs, lines), labels };
@@ -293,31 +295,34 @@ export function linesFor(list: readonly Line[], inkOf: InkOf = (ink) => ink, isL
 /** From the edge of what is selected to the middle of each ring. */
 const SELECTED_PX = [3, 7] as const;
 
-export function ringsFor({ regions, nodes, loops }: Scene, pointer: Pointed | null, lit: readonly Line[], selected: End | null): Rings {
+/** What has a ring, also when no tile has it. */
+export type Ringed = Entity & Disc & { readonly isNode: boolean; readonly isDashed: boolean };
+
+export function ringsFor({ regions, loops }: Scene, pointer: Ringed | null, lit: readonly Line[], selected: readonly Ringed[]): Rings {
   const [place, form]: [number[], number[]] = [[], []];
   for (const { node: { x, y, r }, first } of loops) {
     place.push(x, y, r);
     form.push(1, 0, first, -1);
   }
-  const ring = ({ place: places, look }: Discs, i: number, from: number): void => {
-    place.push(...places.subarray(3 * i, 3 * i + 3));
-    form.push(Number(places === nodes.place), look[4 * i + 1]! & DASHED, from, 0);
-  };
-  if (pointer !== null && pointer.kind !== "line" && !(selected?.kind === pointer.kind && selected.id === pointer.id)) {
-    const discs = pointer.kind === "node" ? nodes : regions;
-    const at = discs.id.indexOf(pointer.id);
-    if (at >= 0) ring(discs, at, 0);
+  const isDashed = (i: number): number => regions.look[4 * i + 1]! & DASHED;
+  if (pointer !== null && !selected.some(({ kind, id }) => kind === pointer.kind && id === pointer.id)) {
+    const at = pointer.kind === "node" ? -1 : regions.id.indexOf(pointer.id);
+    place.push(pointer.x, pointer.y, pointer.r);
+    form.push(Number(pointer.isNode), at < 0 ? 0 : isDashed(at), 0, 0);
   }
-  if (selected !== null) {
+  for (const { x, y, r, isNode, isDashed } of selected) {
     for (const aside of SELECTED_PX) {
-      place.push(selected.x, selected.y, selected.r);
-      form.push(Number(selected.isNode), 0, 0, aside);
+      place.push(x, y, r);
+      form.push(Number(isNode), Number(isDashed), 0, aside);
     }
   }
   const ends = new Set(lit.flatMap((line) => line.ends.filter(({ isNode }) => !isNode).map(({ id }) => id)));
   for (const [i, id] of regions.id.entries()) {
     const gone = regions.zooms[4 * i + 2]!;
-    if (gone < NEVER && ends.has(id) && !(pointer?.kind === "region" && pointer.id === id)) ring(regions, i, gone);
+    if (gone < NEVER && ends.has(id) && !(pointer?.kind === "region" && pointer.id === id)) {
+      place.push(...regions.place.subarray(3 * i, 3 * i + 3));
+      form.push(0, isDashed(i), gone, 0);
+    }
   }
   return { count: form.length / 4, place: new Float32Array(place), form: new Float32Array(form) };
 }

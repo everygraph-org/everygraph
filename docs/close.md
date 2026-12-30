@@ -44,7 +44,7 @@ the agents (`CLAUDE.md` § 6).
    A test that misses a seeded wrong result is a box of the close.
 
    **Full mutants,** only at the close that a version follows (`docs/checks.md`, "How strict"):
-   core, io, format, ingest and engine, by `mutants crate` in the queue, on the baseline commit and
+   core, io, format, ingest, engine and map, by `mutants crate` in the queue, on the baseline commit and
    on the closing one, the large crates in shards. Compare the two sets of caught mutants. Kill or
    explain each missed one. The kernels, community and query crates are the oracle's
    (`docs/checks.md`, "Mutation testing").
