@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use everygraph_core::{InsufficientBudget, ReadError};
 
+use super::header::CrossedType;
 use super::parse::EXCERPT;
 use super::{
     Comments, Compression, Delimiter, Format, Ids, Layout, Reading, Strings, TimeFormat, Unclear,
@@ -93,10 +94,6 @@ pub enum ProblemKind {
     /// The field is a decimal integer that starts with a zero (`00100`, `-01`, not `0` or
     /// `-0`), in a column of integers: `100` is another identifier.
     LeadingZero,
-    /// In a file of two kinds of node, the field has digits only and those of its column
-    /// in the first lines do not, or the other way round: it may name a node of the other
-    /// kind.
-    OtherKind,
     /// The field has a value, in a column without a name that had none in the first lines
     /// ([`Layout::empty`]): that column may be an end of an edge.
     NoName,
@@ -112,7 +109,7 @@ pub enum ProblemKind {
     /// its mark is of the decimals ([`Numbers`](super::Numbers)).
     Unclear,
     /// The identifier is an integer from 2^53 that a program wrote as a decimal: its last digits
-    /// are lost ([`Layout::decimal_id`]).
+    /// are lost ([`IdsRead::decimal`](super::IdsRead)).
     LostDigits,
     /// The field is no time of its column: no number, no ISO 8601 date or time, or none of the
     /// format that the caller gave.
@@ -185,11 +182,6 @@ impl fmt::Display for Problem {
                 let id = self.span.clone().and_then(|span| self.excerpt.get(span));
                 f.write_str(&leading_zero(id))
             }
-            ProblemKind::OtherKind => write!(
-                f,
-                "{column} is not written as in the first lines, which tell the two kinds of node \
-                 apart"
-            ),
             ProblemKind::NoName => write!(
                 f,
                 "{column} has a value, and it has no name and is empty in the first lines"
@@ -505,6 +497,8 @@ pub enum TextError {
     /// One column was asked for as the source and as the target: every row would be a
     /// self-loop.
     SameColumn(String),
+    /// A type of node has the name of the column of the other end.
+    CrossedType(CrossedType),
     /// Rows were invalid and [`OnInvalid::Refuse`] was in force.
     InvalidRows(Box<Summary>),
     /// The budget does not hold the sample the layout is settled from
@@ -580,6 +574,7 @@ impl fmt::Display for TextError {
             Self::Nameless { names, layout, .. } => f.write_str(&nameless(*names, layout.columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
+            Self::CrossedType(crossed) => crossed.fmt(f),
             Self::InvalidRows(summary) => match summary.invalid_rows {
                 1 => f.write_str("1 line is not a valid row"),
                 n => write!(f, "{n} lines are not valid rows"),

@@ -2477,7 +2477,7 @@ fn keyed_graph(
     use everygraph_format::identity;
     use everygraph_ingest::ids::{
         Batches, BuildOptions, DictionaryError, IdColumnType, Key, KeySource, Keys, MemoryScratch,
-        build_dictionary,
+        build_set,
     };
     struct Three(IdColumnType, [Key<'static>; 3]);
     impl KeySource for Three {
@@ -2540,17 +2540,17 @@ fn keyed_graph(
         w.set_provenance(name, Some("provenance/ingest")).unwrap();
     }
     let budget = Budget::unlimited();
-    let built = build_dictionary(
+    let built = build_set(
         &Three(column, keys),
         &BuildOptions::default(),
         &budget,
         &MemoryScratch,
     )
     .unwrap();
-    for (name, section) in built.dictionary.sections() {
+    for (name, section) in built.set.sections() {
         let mut bytes = vec![0; usize::try_from(section.len()).unwrap()];
         section.read_at(0, &mut bytes).unwrap();
-        w.add_section(name, Kind::ID_DICTIONARY, &bytes, None)
+        w.add_section(name.as_ref(), Kind::ID_DICTIONARY, &bytes, None)
             .unwrap();
     }
     w.commit().unwrap();

@@ -5,6 +5,9 @@
 //! is blank, has the name that pandas gives it, or is missing, and it has values of each kind. The
 //! programs are rows of the same space, each with the forms that it writes.
 //!
+//! One table of three has two types of node, and an edge is then of a node of each: whether its two
+//! ends are alike says nothing. The types have the names of its columns, or others.
+//!
 //! The source of truth is the list of the edges that each table is written from, and what its maker
 //! meant each column to be. A read gives that graph, with its direction, or a refusal. Of the
 //! options of a refusal that say a condition, one is true of the table, and it gives that graph. An
@@ -26,10 +29,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory};
+use everygraph_fixtures::command::words;
 use everygraph_host::build::{Asked, PrepareError, Reader, prepare};
 use everygraph_host::message::invalid_input;
 use everygraph_ingest::build::BuildError;
-use everygraph_ingest::text::{Batch, Delimiter, FirstLine, Header, IdType, Ids, OnInvalid};
+use everygraph_ingest::text::{
+    Batch, Delimiter, FirstLine, Header, IdType, Ids, OnInvalid, TextError,
+};
 use everygraph_oracle::rng::SplitMix64;
 
 /// What an option for a column without a name says of the table.
@@ -61,8 +67,50 @@ impl Rng {
     }
 }
 
-/// Its source, its target, and its weight or its time where one is asked for.
+/// Its source, its target, and its weight or its time where one is asked for. In a table of two
+/// types of node each end is `type:identifier`.
 type Edge = [String; 3];
+
+/// The two types of node that a call gives, in one of three: names that no column has, those of the
+/// two columns `names`, or one of each, in either order.
+fn types(rng: &mut Rng, names: [&'static str; 2]) -> Option<[&'static str; 2]> {
+    if !rng.once_in(3) {
+        return None;
+    }
+    let [source, target] = names;
+    let [first, second] = rng.one_of(&[
+        ["reader", "book"],
+        ["reader", "book"],
+        [source, target],
+        [source, "book"],
+        ["reader", target],
+    ]);
+    Some(match rng.once_in(3) {
+        true => [second, first],
+        false => [first, second],
+    })
+}
+
+/// An edge between two nodes of these types.
+fn typed([source, target, third]: Edge, types: Option<[&str; 2]>) -> Edge {
+    match types {
+        Some([of_source, of_target]) => [
+            format!("{of_source}:{source}"),
+            format!("{of_target}:{target}"),
+            third,
+        ],
+        None => [source, target, third],
+    }
+}
+
+/// The same edge without the types of its ends.
+fn untyped([source, target, third]: Edge) -> Edge {
+    let id = |end: String| {
+        end.split_once(':')
+            .map_or(end.clone(), |(_, id)| id.to_owned())
+    };
+    [id(source), id(target), third]
+}
 
 /// A cell of a table.
 #[derive(Clone, Debug, PartialEq)]
@@ -206,13 +254,15 @@ impl Column {
 /// A table of edges, and what its maker meant.
 struct Table {
     columns: Vec<Column>,
+    /// The types of node that the call gives.
+    types: Option<[&'static str; 2]>,
     directed: bool,
     /// Whether the third column is asked for, by its name, as what it holds.
     is_asked: bool,
     /// Whether a title is in the place of the names.
     is_title: bool,
     /// Whether the rule promises to read it: each column has a name, or the one without counts from
-    /// 0 or 1 before all the names.
+    /// 0 or 1 before all the names; and no type has the name of the column of the other end alone.
     is_usual: bool,
     /// The form, for the report of a failure.
     form: String,
@@ -323,6 +373,7 @@ impl Table {
             third.name != Name::Word("note") && !third.cells.contains(&Cell::Empty)
         }) && rng.once_in(2);
         Self {
+            types: types(rng, names),
             columns,
             directed,
             is_asked,
@@ -403,18 +454,35 @@ impl Table {
         }
     }
 
+    /// Whether each type of node, in the order of the call, has the name of the column of the other
+    /// end. It is then of the nodes of that column: where one alone has, the call is refused.
+    fn of_the_other_end(&self) -> [bool; 2] {
+        let named =
+            |role, name| !self.is_title && self.column(role).unwrap().name == Name::Word(name);
+        self.types.map_or([false; 2], |[first, second]| {
+            [named(Role::Target, first), named(Role::Source, second)]
+        })
+    }
+
     /// Its edges, those of an undirected one from the smaller name.
     fn edges(&self) -> Vec<Edge> {
         let [sources, targets] =
             [Role::Source, Role::Target].map(|role| self.column(role).unwrap());
         let third = self.column(Role::Third).filter(|_| self.is_asked);
+        let types = self
+            .types
+            .map(|[source, target]| match self.of_the_other_end() {
+                [false, false] => [source, target],
+                _ => [target, source],
+            });
         let edge = |at: usize| {
             let third = third.map(|third| third.cells[at].text());
-            [
+            let edge = [
                 sources.cells[at].text(),
                 targets.cells[at].text(),
                 third.unwrap_or_default(),
-            ]
+            ];
+            typed(edge, types)
         };
         sorted((0..self.rows()).map(edge), self.directed)
     }
@@ -769,6 +837,8 @@ enum Outcome {
         is_row: bool,
         /// The places of the source and of the target.
         ends: [usize; 2],
+        /// Their types.
+        types: Option<[String; 2]>,
     },
     Refused(BuildError),
 }
@@ -807,6 +877,8 @@ fn read(asked: &Asked) -> Outcome {
                 .collect(),
         }
     };
+    let types = text.layout().node_types.as_ref();
+    let types = types.map(|types| types.names.each_ref().map(String::as_str));
     let edges = |batch: Batch| -> Vec<Edge> {
         let weights = batch
             .weight
@@ -820,7 +892,7 @@ fn read(asked: &Asked) -> Outcome {
             .into_iter()
             .zip(ids(&batch.target))
             .zip(third))
-        .map(|((source, target), third)| [source, target, third])
+        .map(|((source, target), third)| typed([source, target, third], types))
         .collect()
     };
     match text.read(edges) {
@@ -830,6 +902,7 @@ fn read(asked: &Asked) -> Outcome {
             is_row: text.layout().first_line == FirstLine::Guessed
                 && text.layout().header.is_none(),
             ends: [text.layout().source, text.layout().target],
+            types: types.map(|types| types.map(str::to_owned)),
         },
         Err(e) => Outcome::Refused(e.into()),
     }
@@ -853,16 +926,22 @@ fn read_as_said(asked: &Asked, says: &dyn Fn(&str) -> Option<bool>) -> Outcome {
 /// What `asked` is with the options `command`; `None` where it is a phrase.
 fn with(asked: &Asked, command: &str) -> Option<Asked> {
     let mut asked = asked.clone();
-    let mut words = command.split(' ').peekable();
+    let words = words(command);
+    let mut words = words.iter().map(String::as_str).peekable();
     words.peek().filter(|word| word.starts_with("--"))?;
     while let Some(option) = words.next() {
-        let mut value = || words.next().unwrap().trim_matches('\'').to_owned();
+        let mut value = || words.next().unwrap().to_owned();
         let text = &mut asked.text;
         match option {
             "--source" => text.source = Some(value()),
             "--target" => text.target = Some(value()),
             "--weight" => text.weight = Some(value()),
             "--time" => text.time = Some(value()),
+            "--node-types" => {
+                let types = value();
+                let (source, target) = types.split_once(',').unwrap();
+                text.node_types = Some([source, target].map(str::to_owned));
+            }
             "--separator" => text.delimiter = Delimiter::named(&value()).unwrap(),
             "--skip-lines" => text.skip_lines = value().parse().unwrap(),
             "--header" => {
@@ -896,7 +975,13 @@ fn follow(asked: &Asked, meant: &Meant<'_>, said: &str) -> Result<bool, String> 
             is_row,
             ..
         } => {
+            let mut expected = meant.edges.clone();
             if is_row {
+                // Its types are in the order of the columns, whose names nothing says.
+                for edges in [&mut edges, &mut expected] {
+                    let untyped = edges.drain(..).map(untyped).collect::<Vec<_>>();
+                    *edges = sorted(untyped.into_iter(), directed || meant.directed);
+                }
                 // Words between blanks are taken for a row, and the summary says that it is a guess.
                 let [source, target] = meant.names.clone();
                 let names = sorted([[source, target, String::new()]].into_iter(), directed);
@@ -917,13 +1002,13 @@ fn follow(asked: &Asked, meant: &Meant<'_>, said: &str) -> Result<bool, String> 
                     first.join(" ")
                 )
             };
-            if found.0 == (meant.directed || is_row) && found.1 == meant.edges {
+            if found.0 == (meant.directed || is_row) && found.1 == expected {
                 Ok(true)
             } else {
                 Err(format!(
                     "{said}another graph: {}\n     and not: {}\n",
                     show(found.0, &found.1),
-                    show(meant.directed, &meant.edges)
+                    show(meant.directed, &expected)
                 ))
             }
         }
@@ -1010,14 +1095,20 @@ fn a_table_gives_its_graph_or_a_refusal_whatever_its_column_without_a_name_is() 
                 _ => asked.text.time = asked_for,
             }
         }
+        asked.text.node_types = table.types.map(|types| types.map(str::to_owned));
         let start: String = text
             .lines()
             .take(9)
             .map(|line| format!("{line}\n"))
             .collect();
-        let said = format!("{case}, {}, {}:\n{start}", SPACE[row], table.form);
+        let types = table.types;
+        let said = format!(
+            "{case}, {}, {}, {types:?}:\n{start}",
+            SPACE[row], table.form
+        );
+        let is_usual = table.is_usual && matches!(table.of_the_other_end(), [a, b] if a == b);
         let found = match follow(&asked, &table.meant(), &said) {
-            Ok(is_read) if is_read || !table.is_usual => {
+            Ok(is_read) if is_read || !is_usual => {
                 read[row].0 += usize::from(is_read);
                 read[row].1 += 1;
                 continue;
@@ -1172,6 +1263,8 @@ struct Put {
     quote: bool,
     /// The column that is asked for as the weight, by its name.
     weight: Option<&'static str>,
+    /// The types of node that the call gives.
+    types: Option<[&'static str; 2]>,
     short: Short,
 }
 
@@ -1260,7 +1353,8 @@ fn of_names(rng: &mut Rng) -> Put {
         name: Name::Word(name),
         cells,
     };
-    let mut columns: Vec<Column> = (rng.one_of(&ENDS).into_iter())
+    let ends = rng.one_of(&ENDS);
+    let mut columns: Vec<Column> = (ends.into_iter())
         .map(|name| column(name, rng.one_of(&Nodes::ALL).cells(rng, rows)))
         .collect();
     let others = rng.below(4);
@@ -1301,6 +1395,7 @@ fn of_names(rng: &mut Rng) -> Put {
         columns,
         quote: rng.once_in(3),
         weight: weight.then_some("amount"),
+        types: types(rng, ends),
         short,
     }
 }
@@ -1351,6 +1446,7 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
             ..Asked::default()
         };
         asked.text.weight = table.weight.map(str::to_owned);
+        asked.text.node_types = table.types.map(|types| types.map(str::to_owned));
         let lines = |columns: &[Column], short: &Short| {
             short.of(&written(columns, sep, table.quote), sep, table.quote)
         };
@@ -1365,7 +1461,12 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
             Short::Marks => "a mark at the end of each row".to_owned(),
             Short::RowNames(_) => "names of rows".to_owned(),
         }];
-        if let Outcome::Graph { mut ends, .. } = outcome(&named, &Short::Whole)
+        // Where the names have the types in another order than the columns are, the table without
+        // them has other nodes.
+        if let Outcome::Graph {
+            mut ends, types, ..
+        } = outcome(&named, &Short::Whole)
+            && (types.is_none() || ends == [0, 1] && types == asked.text.node_types)
             && rows <= 20
             && rng.once_in(3)
         {
@@ -1443,7 +1544,7 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
             .collect();
         forms.sort();
         let form = forms.join(", ");
-        let said = format!("{case}, {form}:\n{start}");
+        let said = format!("{case}, {form}, {:?}:\n{start}", table.types);
         let is_meant = ends.len() > by_form.len();
         fs::write(&path, lines(&without, &table.short)).unwrap();
         let found = match read_as_said(&asked, &|note| table.says(note)) {
@@ -1476,6 +1577,9 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
             Outcome::Refused(_) if without.len() < 2 + usize::from(table.weight.is_some()) => {
                 continue;
             }
+            // A type has the name of the other end of that table, where an end of that name is passed
+            // over by a sign.
+            Outcome::Refused(BuildError::Text(TextError::CrossedType(_))) => continue,
             // No graph without them, and none with them.
             Outcome::Refused(_) => {
                 fs::write(&path, &text).unwrap();

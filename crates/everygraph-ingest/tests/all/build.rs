@@ -808,7 +808,7 @@ fn a_first_row_longer_than_the_layout_sample_builds() {
                 1 << 22,
             )
             .unwrap();
-            assert_eq!(reader.layout().ids, IdType::String, "{kind:?}");
+            assert_eq!(reader.layout().all_ids(), IdType::String, "{kind:?}");
             let mut options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
             options.ids.kind = kind;
             let (sink, _) = build(
@@ -1317,7 +1317,7 @@ fn planned_once_read(text: &str, graph: GraphOptions, samples: &[Sample]) -> Vec
     impl Progress for Read<'_> {
         fn identifiers(
             &self,
-            read: &Identifiers,
+            read: &Identifiers<'_>,
         ) -> Result<NonZeroUsize, everygraph_core::InsufficientBudget> {
             let plan = |sample| read.needs(sample, &self.options, 0);
             *self.plans.lock().unwrap() = self.samples.iter().map(plan).collect();
@@ -1418,7 +1418,7 @@ fn a_build_goes_on_with_the_threads_its_checkpoints_leave() {
     let threads = |n| NonZeroUsize::new(n).unwrap();
     struct Fewer;
     impl Progress for Fewer {
-        fn identifiers(&self, read: &Identifiers) -> Result<NonZeroUsize, InsufficientBudget> {
+        fn identifiers(&self, read: &Identifiers<'_>) -> Result<NonZeroUsize, InsufficientBudget> {
             assert_eq!(read.threads().get(), 4);
             Ok(NonZeroUsize::new(3).unwrap())
         }
@@ -2120,14 +2120,14 @@ fn the_sample_of_one_block_counts_its_identifiers() {
     };
     let integers = sample(&rows(300_000, &|i| (3 * i).to_string()));
     assert_eq!((integers.rows, integers.blocks), (300_000, 1));
-    assert_eq!((integers.distinct, integers.nodes), (300_000, 300_000));
-    assert_eq!(integers.largest, Some(3 * 299_999));
+    assert_eq!((integers.distinct(), integers.nodes()), (300_000, 300_000));
+    assert_eq!(integers.sets[0].largest, Some(3 * 299_999));
     // 14 ranges of bitmaps, 8 KiB each, beside a worker.
     let few = sample(&rows(300, &|i| (3 * i).to_string()));
     assert!(identifiers(&integers) > identifiers(&few) + 13 * 8_192);
     let short = sample(&rows(50_000, &|i| format!("k{i}")));
     assert_eq!(
-        (short.distinct, short.nodes, short.largest),
+        (short.distinct(), short.nodes(), short.sets[0].largest),
         (50_000, 50_000, None)
     );
     let long = sample(&rows(50_000, &|i| format!("k{i:0>300}")));
@@ -2153,7 +2153,7 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
     impl Progress for Seen {
         fn identifiers(
             &self,
-            read: &Identifiers,
+            read: &Identifiers<'_>,
         ) -> Result<NonZeroUsize, everygraph_core::InsufficientBudget> {
             // The plan once the identifiers are read counts the rows and the
             // identifiers read, not the sample's.
@@ -2197,7 +2197,7 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
             .unwrap();
         let mut more = sample;
         more.rows += 1_000;
-        more.nodes += 1_000;
+        more.sets[0].nodes += 1_000;
         let mut options = BuildOptions::new(graph, NonZeroUsize::new(run.threads).unwrap());
         options.in_adjacency = in_adjacency;
         let seen = Seen {
@@ -2325,9 +2325,7 @@ fn the_cut_counts_what_the_ledger_held_before_it() {
 /// `keys`, which then begins no phase.
 #[test]
 fn widths_the_header_cannot_store_are_refused_before_a_key_is_read() {
-    use everygraph_ingest::ids::{
-        self, Batches, Collector, DictionaryError, KeySource, build_dictionary,
-    };
+    use everygraph_ingest::ids::{self, Batches, Collector, DictionaryError, KeySource, build_set};
     struct Unread(IdColumnType);
     impl KeySource for Unread {
         fn column(&self) -> IdColumnType {
@@ -2383,7 +2381,7 @@ fn widths_the_header_cannot_store_are_refused_before_a_key_is_read() {
     for (column, kind) in refused {
         let mut options = ids::BuildOptions::default();
         options.kind = Some(kind);
-        let built = build_dictionary(&Unread(column), &options, &budget, &MemoryScratch);
+        let built = build_set(&Unread(column), &options, &budget, &MemoryScratch);
         assert!(unsupported(built.map(|_| ())), "{kind:?}");
         let collector = Collector::new(column, kind, &options, &budget, &MemoryScratch);
         assert!(unsupported(collector.map(|_| ())), "{kind:?}");
@@ -2404,7 +2402,7 @@ fn widths_the_header_cannot_store_are_refused_before_a_key_is_read() {
         } else {
             // Refused before the sample is read to detect the kind.
             let options = ids::BuildOptions::default();
-            let built = build_dictionary(&Unread(column), &options, &budget, &MemoryScratch);
+            let built = build_set(&Unread(column), &options, &budget, &MemoryScratch);
             assert!(unsupported(built.map(|_| ())), "{column:?}");
         }
     }
