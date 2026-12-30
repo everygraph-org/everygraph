@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The questions on nodes (#840): whether the compressed lists answer them fast enough, or a
+# flat index of 16 bytes a node is built (ADR 0004, condition 6).
+#
+# - `reader`: neighbours, common neighbours of the hub and of small nodes, and three hops
+#   with a limit of 100,000 nodes, on the compressed lists and on plain arrays, inside one
+#   process that asks each form in turn (the example `query_bench`). The plain arrays are the
+#   most that an index can give. `common` has the merge of the two lists beside the search.
+# - `python`: the same questions through the Python call, beside NumPy on the plain arrays
+#   (`bench/runners/questions.py`).
+# - `first`: from the start of a process to the first neighbours of a node of
+#   com-friendster, whose file is larger than the memory of the case, from the command line and
+#   from Python, with a cold and with a warm page cache. Its number is `wall_seconds`.
+#
+# Run: everygraph-bench run queries --official --data "$EVERYGRAPH_DATA"
+
+schema = 1
+name = "queries"
+description = "The questions on nodes on compressed lists, on plain arrays and from a new process"
+reference = "#840; docs/adr/0004-compressed-adjacency-default.md"
+interleave = true
+
+[defaults]
+memory_limit = "40G"
+repetitions = 3
+warmup = 0
+threads = [1, 16]
+timeout = "60m"
+
+[vars]
+bench = "{repo}/target/release/examples/query_bench"
+everygraph = "{repo}/target/release/everygraph"
+py = "{work}/python/bin/python"
+
+[[prepare]]
+name = "exports"
+# The raw CSR inputs, written from the graph files (bench/README.md, "Inputs").
+memory_limit = "16G"
+command = ["{everygraph_bench}", "--data", "{data}", "export", "orkut", "twitter-sym", "twitter-dir", "friendster", "sk-2005-sym", "web-google", "roadnet-ca"]
+needed_by = ["reader", "hub-of-a-web", "python"]
+
+[[prepare]]
+name = "build"
+cwd = "{repo}"
+shell = "cargo build --release --offline --locked -p everygraph-query --example query_bench && cargo build --release --offline --locked -p everygraph-cli"
+
+[[prepare]]
+name = "python"
+cwd = "{repo}"
+# The package of this commit, in an environment of its own.
+shell = "uv venv -q --clear {work}/python && export VIRTUAL_ENV={work}/python && uv pip install -q maturin==1.16.0 numpy==2.5.5 pyarrow==26.0.1 && {work}/python/bin/maturin develop --uv -q --release -m crates/everygraph-py/Cargo.toml"
+needed_by = ["python", "first"]
+
+[[benchmark]]
+name = "reader"
+group = "reader"
+description = "the time of a question on compressed lists and on plain arrays, each on all threads together"
+dataset_path = "export/{graph}"
+matrix = { graph = ["orkut", "twitter-sym", "twitter-dir", "friendster", "web-google", "roadnet-ca"], query = ["neighbors", "common", "khop"] }
+# Its lists have one side: two nodes share by the lists of `twitter-sym`.
+exclude = [{ graph = "twitter-dir", query = "common" }]
+command = ["{bench}", "--graph", "{dataset}", "--query", "{query}", "--threads", "{threads}", "--nodes", "2000"]
+conditions = { graph = "{graph}", query = "{query}", code = "everygraph-query", storage = "in the heap", level = "in process, 5 rounds, the forms in turn" }
+record_json = { hub_neighbors = "/hub_neighbors", hub_bytes = "/hub_bytes" }
+metric = [
+  { name = "compressed", json = "/ns/compressed", reduce = "median", unit = "ns" },
+  { name = "raw", json = "/ns/raw", reduce = "median", unit = "ns" },
+  { name = "compressed_merge", json = "/ns/compressed-merge", reduce = "median", unit = "ns", optional = true },
+  { name = "raw_merge", json = "/ns/raw-merge", reduce = "median", unit = "ns", optional = true },
+]
+
+[[benchmark]]
+name = "hub-of-a-web"
+group = "reader"
+description = "what the hub of a web and small nodes share: the search beside the merge"
+dataset_path = "export/sk-2005-sym"
+command = ["{bench}", "--graph", "{dataset}", "--query", "common", "--threads", "{threads}", "--nodes", "2000"]
+conditions = { graph = "sk-2005-sym", query = "common", code = "everygraph-query", storage = "in the heap", level = "in process, 5 rounds, the forms in turn" }
+record_json = { hub_neighbors = "/hub_neighbors", hub_bytes = "/hub_bytes" }
+metric = [
+  { name = "compressed", json = "/ns/compressed", reduce = "median", unit = "ns" },
+  { name = "raw", json = "/ns/raw", reduce = "median", unit = "ns" },
+  { name = "compressed_merge", json = "/ns/compressed-merge", reduce = "median", unit = "ns" },
+  { name = "raw_merge", json = "/ns/raw-merge", reduce = "median", unit = "ns" },
+]
+
+[[benchmark]]
+name = "python"
+group = "python"
+description = "the time of a question through the Python call and on NumPy arrays"
+dataset_path = "export/{graph}"
+matrix = { graph = ["orkut", "twitter-sym", "twitter-dir", "friendster", "web-google", "roadnet-ca"], query = ["neighbors", "common", "khop"] }
+exclude = [{ graph = "twitter-dir", query = "common" }]
+command = ["{py}", "{repo}/bench/runners/questions.py", "--graph", "{dataset}", "--data", "{data}", "--query", "{query}", "--threads", "{threads}", "--nodes", "500"]
+conditions = { graph = "{graph}", query = "{query}", code = "the everygraph package; NumPy", storage = "the graph file, mapped; arrays in the heap", level = "in-process call from Python, 5 rounds, the forms in turn" }
+metric = [
+  { name = "call", json = "/ns/call", reduce = "median", unit = "ns" },
+  { name = "arrays", json = "/ns/arrays", reduce = "median", unit = "ns" },
+]
+
+[[benchmark]]
+name = "first"
+group = "first"
+description = "from a new process to the first neighbours of a node, on a file larger than the memory"
+dataset_path = "com-friendster/com-friendster.eg"
+memory_limit = "4G"
+threads = [1]
+cache = "cold"
+repetitions = 6
+matrix = { from = ["command", "python"] }
+shell = "if [ {from} = command ]; then exec {everygraph} query neighbors {dataset} 101; else exec {py} -c 'import sys, everygraph as eg; print(eg.open(sys.argv[1]).neighbors(101).head(10))' {dataset}; fi"
+conditions = { graph = "com-friendster", surface = "{from}", level = "per process" }
+
+[[benchmark]]
+name = "first-warm"
+group = "first"
+description = "the same, with the pages that the question reads in memory"
+dataset_path = "com-friendster/com-friendster.eg"
+memory_limit = "4G"
+threads = [1]
+warmup = 1
+warm_ok = "a question reads a few pages, which stay in memory"
+repetitions = 6
+matrix = { from = ["command", "python"] }
+shell = "if [ {from} = command ]; then exec {everygraph} query neighbors {dataset} 101; else exec {py} -c 'import sys, everygraph as eg; print(eg.open(sys.argv[1]).neighbors(101).head(10))' {dataset}; fi"
+conditions = { graph = "com-friendster", surface = "{from}", level = "per process" }

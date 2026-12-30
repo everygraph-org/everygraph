@@ -17,8 +17,6 @@ everygraph-format = { path = "../everygraph-format" }
 everygraph-kernels = { path = "../everygraph-kernels" }
 
 [dev-dependencies]
-# The graph files that the example `query_bench` measures.
-everygraph-ingest = { path = "../everygraph-ingest" }
 # Tests run queries on threads (`par::with_threads`).
 everygraph-core = { path = "../everygraph-core" }
 # Files for the mapped and streamed sources.

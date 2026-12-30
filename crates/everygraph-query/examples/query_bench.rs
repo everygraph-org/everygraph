@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The queries on nodes, on the lists of a graph file and on plain arrays (#840, ADR 0004):
-//! neighbours, common neighbours of a hub and of small nodes, and three hops with a limit. The
-//! columns of the pairs are left out: they are read in the same way beside either form.
+//! The queries on nodes on compressed lists and on plain arrays (`bench/specs/queries.toml`,
+//! ADR 0004): neighbours, common neighbours of a hub and of small nodes, and three hops with a
+//! limit, on an export of the harness (`offsets.u64`, `targets.u32`). The columns of the pairs
+//! are left out: they are read in the same way beside either form.
 //!
 //! ```text
-//! query_bench --graph FILE.eg --query neighbors|common|khop
+//! query_bench --graph DIR --query neighbors|common|khop
 //!     [--threads T] [--rounds R] [--nodes N] [--limit L]
 //! ```
 //!
-//! The forms are `file`, the compressed lists of the file through its memory map, and `raw`,
-//! plain arrays decoded from it. `common` has each a second time as `file-merge` and
-//! `raw-merge`: both lists are read whole and merged, with no search. Every round asks the same
-//! `N` questions of each form in turn, in an order that turns by one place a round, so that the
-//! load of the machine falls on all alike; the round before the first is not counted. All forms
-//! must give the same answers.
+//! The forms are `compressed` and `raw`, both in the heap. `common` has each a second time as
+//! `compressed-merge` and `raw-merge`: both lists are read whole and merged, with no search. Every
+//! round asks the same `N` questions of each form in turn, in an order that turns by one place a
+//! round, so that the load of the machine falls on all alike; the round before the first is not
+//! counted. All forms must give the same answers.
 //!
 //! The nodes are drawn from those with a neighbour, by a fixed generator. For `common` they have
 //! at most 64 neighbours, and each is asked with the node of the longest list, the hub.
 //!
-//! One JSON line: the counts of the graph, the hub's neighbours and the bytes of its lists, and
+//! One JSON line: the counts of the graph, the hub's neighbours and the bytes of its list, and
 //! of each form the nanoseconds a question took in each round, on all threads together.
 
 #![forbid(unsafe_code)]
@@ -33,17 +33,37 @@
 )]
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::num::NonZeroUsize;
+use std::path::Path;
 use std::time::Instant;
 
 use everygraph_core::Memory;
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex};
-use everygraph_format::container::Section;
-use everygraph_ingest::graph::Graph;
-use everygraph_io::MmapSource;
+use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_kernels::edge_map::{Compressed, Raw, Source};
 use everygraph_kernels::operation::{Asked, PairValues};
 use everygraph_query::{Direction, QueryGraph, Reader};
+
+/// A little-endian array file of `W`-byte words.
+fn read_words<const W: usize, T>(path: &Path, from: fn([u8; W]) -> T) -> Vec<T> {
+    let mut words = Vec::new();
+    let mut file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut bytes = vec![0; W << 20];
+    loop {
+        let mut had = 0;
+        while had < bytes.len() {
+            match file.read(&mut bytes[had..]).expect("a file that can be read") {
+                0 => break,
+                more => had += more,
+            }
+        }
+        let read = bytes[..had].chunks_exact(W);
+        words.extend(read.map(|c| from(c.try_into().expect("W bytes"))));
+        if had < bytes.len() {
+            return words;
+        }
+    }
+}
 
 /// What is asked: of one node, or of one with the hub.
 #[derive(Clone, Copy)]
@@ -74,7 +94,7 @@ fn answer<S: Source>(r: &mut Reader<'_, '_, S>, ask: Ask, v: u32, limit: u64) ->
         }
         Ask::Merge(hub) => {
             let mut list = |v| {
-                let rows = r.neighbors(Asked::One(v), Direction::Both, u64::MAX, &never);
+                let rows = r.neighbors(Asked::One(v), Direction::Out, u64::MAX, &never);
                 rows.expect("rows").target
             };
             let (long, short) = (list(hub), list(v));
@@ -119,11 +139,6 @@ fn time<S: Source>(
     (seconds * 1e9 / nodes.len() as f64, sum)
 }
 
-fn graph<'a, S: Source>(out: &'a S, inn: Option<&'a S>, directed: bool) -> QueryGraph<'a, S> {
-    let of = |lists| (lists, PairValues::default());
-    QueryGraph::new(of(out), inn.map(of), directed).expect("two adjacencies")
-}
-
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut given = HashMap::new();
@@ -139,30 +154,24 @@ fn main() {
     let (rounds, asked) = (count("rounds", 5), count("nodes", 10_000));
     let limit = count("limit", 100_000) as u64;
 
-    let memory = Memory::unlimited();
-    let source = MmapSource::open(&given["graph"]).expect("a graph file");
-    let file = Graph::open(source, &memory).expect("a graph file");
-    let (data, in_data) = (file.data().expect("lists"), file.in_index());
-    let in_data = in_data.map(|index| (index, file.in_data().expect("in-lists")));
-    let directed = file.directed();
-    let out = Compressed::mapped(file.index(), &data).expect("lists");
-    let inn = in_data.as_ref();
-    let inn = inn.map(|(index, data)| Compressed::mapped(index, data).expect("in-lists"));
-    let copy = |index: &AdjacencyIndex, data: &Section<'_, MmapSource>| {
-        let lists = Adjacency::of(index, data.into()).expect("lists");
-        Raw::decode(&lists, &memory).expect("plain arrays")
-    };
-    let raw_out = copy(file.index(), &data);
-    let raw_inn = in_data.as_ref().map(|(index, data)| copy(index, data));
-    let on_file = graph(&out, inn.as_ref(), directed);
-    let on_raw = graph(&raw_out, raw_inn.as_ref(), directed);
+    let dir = Path::new(&given["graph"]);
+    let offsets: Vec<u64> = read_words(&dir.join("offsets.u64"), u64::from_le_bytes);
+    let targets: Vec<u32> = read_words(&dir.join("targets.u32"), u32::from_le_bytes);
+    let encoded = encode(&offsets, &targets).expect("a CSR directory");
+    let lists = Adjacency::of(&encoded.index, (&encoded.data).into()).expect("lists");
+    let compressed = Compressed::new(lists);
+    let raw = Raw::new(&offsets, &targets).expect("a CSR directory");
+    // The lists stand for those of an undirected graph: the exports have one side.
+    let whole = "one adjacency";
+    let of = PairValues::default();
+    let on_compressed = QueryGraph::new((&compressed, of), None, false).expect(whole);
+    let on_raw = QueryGraph::new((&raw, of), None, false).expect(whole);
 
-    let n = raw_out.nodes();
-    let all = |v: u32| raw_out.degree(v) + raw_inn.as_ref().map_or(0, |inn| inn.degree(v));
-    let hub = (0..n).max_by_key(|&v| all(v)).expect("a node");
+    let n = raw.nodes();
+    let hub = (0..n).max_by_key(|&v| raw.degree(v)).expect("a node");
     let fits = |v: u32| match query {
-        "common" => v != hub && (1..=64).contains(&all(v)),
-        _ => raw_out.degree(v) > 0,
+        "common" => v != hub && (1..=64).contains(&raw.degree(v)),
+        _ => raw.degree(v) > 0,
     };
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;
     let draws = std::iter::repeat_with(|| {
@@ -175,14 +184,14 @@ fn main() {
 
     let forms: Vec<(&str, Ask, bool)> = match query {
         "neighbors" => vec![
-            ("file", Ask::Neighbors, false),
+            ("compressed", Ask::Neighbors, false),
             ("raw", Ask::Neighbors, true),
         ],
-        "khop" => vec![("file", Ask::Khop, false), ("raw", Ask::Khop, true)],
+        "khop" => vec![("compressed", Ask::Khop, false), ("raw", Ask::Khop, true)],
         "common" => vec![
-            ("file", Ask::Common(hub), false),
+            ("compressed", Ask::Common(hub), false),
             ("raw", Ask::Common(hub), true),
-            ("file-merge", Ask::Merge(hub), false),
+            ("compressed-merge", Ask::Merge(hub), false),
             ("raw-merge", Ask::Merge(hub), true),
         ],
         other => panic!("unknown query {other}"),
@@ -192,11 +201,11 @@ fn main() {
     for round in 0..=rounds {
         for i in 0..forms.len() {
             let i = (i + round) % forms.len();
-            let (name, ask, raw) = forms[i];
-            let (ns, sum) = if raw {
+            let (name, ask, plain) = forms[i];
+            let (ns, sum) = if plain {
                 time(&on_raw, ask, &nodes, threads.get(), limit)
             } else {
-                time(&on_file, ask, &nodes, threads.get(), limit)
+                time(&on_compressed, ask, &nodes, threads.get(), limit)
             };
             assert_eq!(*same.get_or_insert(sum), sum, "{name} gives other answers");
             if round > 0 {
@@ -204,14 +213,8 @@ fn main() {
             }
         }
     }
-    let hub_bytes: u64 = [Some(file.index()), file.in_index()]
-        .into_iter()
-        .flatten()
-        .map(|index| {
-            let ranges = index.data_ranges(hub..hub + 1);
-            ranges.iter().map(|r| r.end - r.start).sum::<u64>()
-        })
-        .sum();
+    let ranges = encoded.index.data_ranges(hub..hub + 1);
+    let hub_bytes: u64 = ranges.iter().map(|r| r.end - r.start).sum();
     let forms: Vec<String> = (forms.iter().zip(&times))
         .map(|((name, ..), ns)| format!("\"{name}\": {ns:.1?}"))
         .collect();
@@ -219,8 +222,8 @@ fn main() {
         "{{\"query\": \"{query}\", \"threads\": {threads}, \"nodes\": {n}, \"entries\": {}, \
          \"hub_neighbors\": {}, \"hub_bytes\": {hub_bytes}, \"asked\": {asked}, \
          \"ns\": {{{}}}}}",
-        raw_out.entries(),
-        all(hub),
+        raw.entries(),
+        raw.degree(hub),
         forms.join(", ")
     );
 }

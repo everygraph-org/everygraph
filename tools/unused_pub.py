@@ -40,9 +40,6 @@ KEPT = {
     # What #451 deletes, makes private or gives a caller.
     "zip_pieces": "#451", "BlockWriter": "#451", "NUMERICS": "#451",
     "LIBM_VERSION": "#451",
-    # The point queries, which no command and no Python call reaches yet.
-    "with_columns": "#840", "has_edge": "#840", "common_neighbors": "#840",
-    "edges_between": "#840",
     # The views, which none reaches yet, and the planner's rule for their form.
     "with_events": "#1037", "build_directed": "#1037", "pair_values": "#1037",
     "multiplicity": "#1037", "event_sums": "#1037", "view_form": "#1037",
