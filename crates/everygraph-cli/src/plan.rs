@@ -12,11 +12,8 @@ use everygraph_core::Storage;
 use everygraph_engine::planner::{self, BuildPlan, BuildSite, Origin, Request};
 use everygraph_host::budget;
 use everygraph_host::build::{self, Prepared};
-use everygraph_host::disks::Disks;
-use everygraph_host::message::{PythonCall, Warning};
 use everygraph_host::render::{Event, Input, Surface, render};
 use everygraph_ingest::build::Sample;
-use everygraph_ingest::native::Spec;
 use serde_json::Value;
 
 use crate::failure::Failure;
@@ -117,7 +114,7 @@ impl IngestPlan {
     /// Whether the plan block is printed without being asked (P-3), as for every
     /// operation (`everygraph_host::render::long`).
     pub(crate) fn long(&self, args: &Args, input: &Prepared) -> bool {
-        everygraph_host::render::long(&self.document(args, input))
+        everygraph_host::render::long(&self.document(args, input, &self.build))
     }
 
     /// The machine's memory in all, if known.
@@ -131,28 +128,11 @@ impl IngestPlan {
         crate::ingest::refused(args, refusal)
     }
 
-    /// Whether `disks` have room for the files of the job `spec`: the refusal where they do not,
-    /// what it warns of where they may not.
-    pub(crate) fn check(
-        &self,
-        disks: &Disks<'_>,
-        args: &Args,
-        spec: &Spec,
-    ) -> Result<Vec<Warning>, Failure> {
-        let python = args.asked().again();
-        (disks.check(
-            &self.build.room_on_disk(),
-            spec,
-            PythonCall::Written(&python),
-        ))
-        .map_err(|message| Failure::of_class(*message))
-    }
-
     /// The headline, the summary and, with `block`, the plan block (§ 3.4).
     pub(crate) fn text(&self, args: &Args, input: &Prepared, style: Style, block: bool) -> String {
         let rows = (self.sample.0.rows, self.sample.1);
         let summary = Input::of(&args.asked(), input, rows);
-        let document = self.document(args, input);
+        let document = self.document(args, input, &self.build);
         let warning = input.reading.warning();
         let mut events: Vec<_> = warning.iter().map(Event::Warning).collect();
         events.push(Event::Input(&summary));
@@ -165,9 +145,10 @@ impl IngestPlan {
         render(&events, Surface::Command, style, WIDTH)
     }
 
-    /// The plan document (§ 3.6): the engine's, with the input, the scratch and the
-    /// output of `args`, and its words.
-    pub(crate) fn document(&self, args: &Args, input: &Prepared) -> Value {
+    /// The plan document (§ 3.6) of `build`, the plan of this ingest or of the same one
+    /// [again](Self::again): the engine's, with the input, the scratch and the output of `args`,
+    /// and its words.
+    pub(crate) fn document(&self, args: &Args, input: &Prepared, build: &BuildPlan) -> Value {
         let call = crate::ingest::call(args);
         let site = BuildSite {
             python: &call.python,
@@ -191,7 +172,7 @@ impl IngestPlan {
             output_storage: self.output_disk,
             one_disk: everygraph_io::same_disk(&self.scratch_root, build::directory(&self.output)),
         };
-        everygraph_host::document::build(&self.build, &site, &input.reading, &args.asked().again())
+        everygraph_host::document::build(build, &site, &input.reading, &args.asked().again())
     }
 }
 

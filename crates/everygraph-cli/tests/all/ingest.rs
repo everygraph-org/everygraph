@@ -769,7 +769,7 @@ fn a_dry_run_prints_the_plan_and_writes_nothing() {
     let args = ["ingest", "edges.txt", "--dry-run", "--memory", &least];
     let text = stdout(&run(&dir, &args));
     assert!(text.contains("  needs     peak "), "{text}");
-    assert!(!text.contains("about"), "{text}");
+    assert!(!text.contains("peak about"), "{text}");
 
     // A plan that does not fit is returned, with its refusal, and exits with 4.
     let out = run(
@@ -864,8 +864,7 @@ fn a_compressed_input_gives_the_same_graph() {
     schema::check("plan", &plan).unwrap_or_else(|e| panic!("{e}: {plan}"));
     assert_eq!(plan["input"]["compression"], "gzip");
     // What rests on the rows claims no range: a figure of the input not read is the
-    // model's, from 0 to no bound (P-7). The scratch has the plain copy, which is at least as long
-    // as what it was compressed to.
+    // model's, from 0 to no bound (P-7).
     let least = |e: &serde_json::Value| {
         assert_eq!(e["basis"], "model", "{plan}");
         assert_eq!(e["high"].as_f64(), Some(u64::MAX as f64), "{plan}");
@@ -875,12 +874,10 @@ fn a_compressed_input_gives_the_same_graph() {
         &plan["input"]["rows"],
         &plan["detected"]["ids"]["distinct"],
         &plan["estimate"]["output_bytes"],
+        &plan["estimate"]["scratch_bytes"],
     ] {
         assert_eq!(least(figure), 0, "{plan}");
     }
-    let copy = least(&plan["estimate"]["scratch_bytes"]);
-    let packed = plan["input"]["bytes"].as_u64().unwrap();
-    assert!((packed - 64..=text.len() as u64).contains(&copy), "{plan}");
     let distinct = plan["detected"]["ids"]["distinct"]["value"]
         .as_f64()
         .unwrap();
@@ -919,6 +916,58 @@ pub(crate) fn zstd(text: &[u8], blank: usize) -> Vec<u8> {
     // The last block of the frame, which holds nothing.
     frame.extend_from_slice(&[1, 0, 0]);
     frame
+}
+
+/// A long ingest of a compressed input says that what it needs is a guess, and what it needs once
+/// its plain copy is there (P-7). The source of truth is the plan of the same rows in a plain file:
+/// its peak and its result, with more scratch, for the copy. It fails when the first line claims
+/// its figures, when the second is left out, or when it is the first again.
+#[test]
+fn a_long_ingest_of_a_compressed_input_says_twice_what_it_needs() {
+    use std::io::Seek as _;
+
+    let dir = dir("ingest", "needs-twice");
+    std::fs::write(dir.join("e.txt"), edges(5_000)).unwrap();
+    // A frame that a reader skips makes the file long: 300 MB that hold nothing (RFC 8878, §
+    // 3.1.2).
+    let long = 300_000_000_u32;
+    let mut packed = std::fs::File::create(dir.join("p.txt.zst")).unwrap();
+    packed.write_all(&zstd(edges(5_000).as_bytes(), 0)).unwrap();
+    packed.write_all(&0x184D_2A50_u32.to_le_bytes()).unwrap();
+    packed.write_all(&long.to_le_bytes()).unwrap();
+    let end = packed.stream_position().unwrap();
+    packed.set_len(end + u64::from(long)).unwrap();
+    // Each line of what is needed, by its parts, with the line after it.
+    let needs = |text: &str| -> Vec<(Vec<String>, String)> {
+        let lines: Vec<_> = text.lines().collect();
+        (lines
+            .windows(2)
+            .filter(|two| two[0].starts_with("  needs ")))
+        .map(|two| {
+            (
+                two[0].split(" | ").map(str::to_owned).collect(),
+                two[1].into(),
+            )
+        })
+        .collect()
+    };
+    let plain = stdout(&run(&dir, &["ingest", "e.txt", "--dry-run"]));
+    let [(plain, _)] = &needs(&plain)[..] else {
+        panic!("{plain}");
+    };
+    let out = run(&dir, &["ingest", "p.txt.zst"]);
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let [(guess, says_so), (known, next)] = &needs(&said)[..] else {
+        panic!("{said}");
+    };
+    assert_eq!(
+        says_so,
+        "            a guess until the input is decompressed"
+    );
+    assert!(next.starts_with("  reading "), "{said}");
+    assert_eq!([&known[0], &known[2]], [&plain[0], &plain[2]], "{said}");
+    assert!(known[1] != plain[1] && known[1] != guess[1], "{said}");
 }
 
 /// The ways of a refused read are those of the same rows with a small window: each is tried

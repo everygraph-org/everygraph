@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Whether the disks of a build have room for what it writes (`docs/ux-contract.md` P-5).
+//! Whether the disks of a step have room for what it writes (`docs/ux-contract.md` P-5). What was
+//! counted of its files refuses it, and what is estimated of them warns.
 
-use std::io;
 use std::path::Path;
 
+use everygraph_core::Sure;
 use everygraph_ingest::build::{Files, Room};
 use everygraph_ingest::native::{self, Spec};
+use everygraph_io::table::FileSize;
 
 use crate::build::directory;
-use crate::message::{Known, Message, PythonCall, Shortage, Warning};
-
-const INGEST: &str = "ingest";
+use crate::message::{Estimate, NoRoom, Places, Shortage, Warning};
 
 /// Where a build writes: the folder of its scratch, and its graph file.
 #[derive(Clone, Copy, Debug)]
@@ -22,95 +22,114 @@ pub struct Disks<'a> {
     pub output: Option<&'a Path>,
 }
 
+/// When a build checks its disks.
+#[derive(Clone, Copy, Debug)]
+pub enum When<'a> {
+    /// Before the work of this job.
+    Before(&'a Spec),
+    /// Once this job has its plain text.
+    Copied(&'a Spec),
+    /// At its cut, for the files that it writes from there on.
+    Counted,
+}
+
 impl Disks<'_> {
-    /// Checks the disks before the work of the job `spec`, whose files take `room`: the refusal
-    /// where even the least does not fit, a warning where what is likely does not. What a run of
-    /// the same job left there is room for its files. Where the system does not say what is free,
-    /// nothing is said. `asked` is the call in Python, which the ways of the refusal write again.
+    /// Checks the disks for the files of a build, which take `room`: the refusal where even their
+    /// least does not fit, a warning where what is likely does not. What a stopped run of the job
+    /// left there is room for its files, and one that kept its identifiers is checked at its cut
+    /// alone. Where the system does not say what is free, nothing is said.
     ///
     /// # Errors
     ///
     /// The refusal.
-    pub fn check(
-        &self,
-        room: &Room,
-        spec: &Spec,
-        asked: PythonCall<'_>,
-    ) -> Result<Vec<Warning>, Box<Message>> {
-        let left = native::left(self.scratch, spec, self.output);
-        if let Some(short) = self.short(room.least, left, Known::AtLeast).first() {
-            return Err(Box::new(short.refusal(INGEST, Some((asked, "out")))));
-        }
-        let next = "It counts again once its input is read, and stops there if it does not fit.";
-        let may_be_short = self.short(room.likely, left, Known::About);
-        Ok((may_be_short.iter())
-            .map(|short| short.warning(INGEST, next))
+    pub fn check(&self, room: &Room, when: When<'_>) -> Result<Vec<Warning>, NoRoom> {
+        let left = match when {
+            When::Before(spec) | When::Copied(spec) => {
+                match native::left(self.scratch, spec, self.output) {
+                    Some(left) => left,
+                    None => return Ok(Vec::new()),
+                }
+            }
+            When::Counted => Files::default(),
+        };
+        refused(room.least.map(|files| self.short(files.beside(left))))?;
+        let still = !matches!(when, When::Before(_));
+        let short = self.short(room.likely.beside(left));
+        Ok((short.iter())
+            .map(|short| short.warning("ingest", Estimate::About, still))
             .collect())
     }
 
-    /// Checks the disks again once the job `spec` has its plain text, of whose sample `room` is.
-    ///
-    /// # Errors
-    ///
-    /// One whose cause is the [`Shortage`], where even the least does not fit.
-    pub fn check_copied(&self, room: &Room, spec: &Spec) -> io::Result<()> {
-        let left = native::left(self.scratch, spec, self.output);
-        full(self.short(room.least, left, Known::AtLeast))
-    }
-
-    /// Checks the disks at the cut of a build, for the files that it still writes, `room`.
-    ///
-    /// # Errors
-    ///
-    /// As [`check_copied`](Self::check_copied).
-    pub fn check_counted(&self, room: &Room) -> io::Result<()> {
-        full(self.short(room.least, Files::default(), Known::Counted))
-    }
-
-    /// The disks that `files` do not fit, beside `left` of them that are there.
-    fn short(&self, files: Files, left: Files, known: Known) -> Vec<Shortage> {
-        let files = files.beside(left);
-        let of_scratch = free(self.scratch)
-            .and_then(|free| Shortage::of_scratch(self.scratch, files.scratch, free, known));
-        let of_file = self
-            .output
-            .and_then(|path| short_of_file(path, files.output, known));
-        let short: Vec<_> = of_scratch.into_iter().chain(of_file).collect();
-        if !short.is_empty() {
-            return short;
-        }
-        let both = || {
-            let path = self.output?;
-            let free = free(self.scratch)?;
-            let one = everygraph_io::same_disk(self.scratch, directory(path));
-            (one && files.both > free).then(|| Shortage {
-                scratch: Some((self.scratch.to_path_buf(), files.scratch)),
-                file: Some((path.to_path_buf(), files.output)),
-                needs: files.both,
-                free,
-                known,
-            })
+    /// The disks that `files` do not fit.
+    fn short(&self, files: Files) -> Vec<Shortage> {
+        let scratch = || self.scratch.to_path_buf();
+        let short = match self.output {
+            Some(output) if everygraph_io::same_disk(self.scratch, directory(output)) => {
+                let both = Places::Both {
+                    scratch: (scratch(), files.scratch),
+                    file: (output.to_path_buf(), files.output),
+                };
+                [short(both, self.scratch, files.both), None]
+            }
+            output => [
+                short(Places::Scratch(scratch()), self.scratch, files.scratch),
+                output.and_then(|output| short_of_file(output, files.output)),
+            ],
         };
-        both().into_iter().collect()
+        short.into_iter().flatten().collect()
     }
 }
 
-/// The bytes free on the disk of the folder `at`, where the system says it.
-fn free(at: &Path) -> Option<u64> {
-    everygraph_io::storage(at)?.free_bytes
+/// Checks, before the work of `step`, that the disk of the file at `path` has room for it: the
+/// refusal where it has less than the `least` that the file takes, a warning where it has less than
+/// the `most`.
+///
+/// # Errors
+///
+/// The refusal.
+pub fn check_file(
+    step: &str,
+    path: &Path,
+    (least, most): FileSize,
+) -> Result<Option<Warning>, NoRoom> {
+    refused(least.map(|least| short_of_file(path, least)))?;
+    Ok(may_fill(step, path, most, false))
 }
 
-/// What the file at `path`, of so many `bytes`, lacks on its disk; `None` where it fits, or where
-/// the system does not say what is free.
+/// The warning that the disk of the file at `path`, which `step` is about to write, or `still`
+/// writes, may have no room for it: it takes `most` bytes at the most.
 #[must_use]
-pub fn short_of_file(path: &Path, bytes: u64, known: Known) -> Option<Shortage> {
-    Shortage::of_file(path, bytes, free(directory(path))?, known)
+pub fn may_fill(step: &str, path: &Path, most: u64, still: bool) -> Option<Warning> {
+    Some(short_of_file(path, most)?.warning(step, Estimate::UpTo, still))
 }
 
-/// The error of the first of `short`, as of a disk that is full: what the job finished is kept.
-fn full(short: Vec<Shortage>) -> io::Result<()> {
-    match short.into_iter().next() {
-        Some(short) => Err(io::Error::new(io::ErrorKind::StorageFull, short)),
-        None => Ok(()),
-    }
+/// What `files`, of so many `bytes`, lack on the disk of the folder `at`; `None` where they fit, or
+/// where the system does not say what is free.
+fn short(files: Places, at: &Path, bytes: u64) -> Option<Shortage> {
+    let free = everygraph_io::storage(at)?.free_bytes?;
+    (bytes > free).then_some(Shortage {
+        files,
+        needs: bytes,
+        free,
+    })
+}
+
+/// [`short`] of the file at `path`.
+fn short_of_file(path: &Path, bytes: u64) -> Option<Shortage> {
+    short(Places::File(path.to_path_buf()), directory(path), bytes)
+}
+
+/// The refusal of the first of `short`. A file system that compresses its files may hold them in
+/// fewer bytes: there nothing is refused.
+fn refused(short: Sure<impl IntoIterator<Item = Shortage>>) -> Result<(), NoRoom> {
+    let as_they_are = |short: &Shortage| {
+        let folders = match &short.files {
+            Places::Scratch(folder) => [Some(&**folder), None],
+            Places::File(file) => [Some(directory(file)), None],
+            Places::Both { scratch, file } => [Some(&*scratch.0), Some(directory(&file.0))],
+        };
+        !folders.into_iter().flatten().any(everygraph_io::compresses)
+    };
+    let sure = short.map(|short| short.into_iter().filter(as_they_are));
+    NoRoom::of(sure).map_or(Ok(()), Err)
 }

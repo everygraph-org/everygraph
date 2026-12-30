@@ -21,8 +21,8 @@ use everygraph_engine::weights::Total;
 use everygraph_format::container::{Container, Provenance};
 use everygraph_host::Opens;
 use everygraph_host::build::{self, Admitted, Asked, AskedRun, PrepareError, Prepared, shown};
-use everygraph_host::disks::Disks;
-use everygraph_host::message::{self, Message, PythonCall};
+use everygraph_host::disks::{Disks, When};
+use everygraph_host::message::{self, Message, NoRoom, PythonCall};
 use everygraph_host::reading::weight_document;
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
 use everygraph_host::text::python_string;
@@ -337,7 +337,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     }
     failure::can_create("ingest", &output)?;
     let root = build::scratch_root(args.temp_dir.as_deref(), &output);
-    failure::can_scratch("ingest", &root)?;
+    build::can_scratch(&root).map_err(|e| failure::unwritten("ingest", &root, &e))?;
     let ran_on = RanOn::now(&prepared.beside, Some(&root), machine.pages.page);
     let plan = opening.plan(&prepared, (&output, &root))?;
     let spec = prepared.spec(native::canonical(&output).display().to_string());
@@ -384,6 +384,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let run = Run {
         args,
         plan: &plan,
+        long,
         disks,
         spec: &spec,
         untracked,
@@ -482,9 +483,15 @@ fn checked(args: &Args, plan: &IngestPlan, disks: &Disks<'_>, spec: &Spec) -> Re
     if !plan.fits() {
         return Err(plan.refusal(args));
     }
-    for warning in plan.check(disks, args, spec)? {
-        failure::warning(&warning);
-    }
+    let python = args.asked().again();
+    let asked = (PythonCall::Written(&python), "out");
+    room(disks, &plan.build.room_on_disk(), When::Before(spec))
+        .map_err(|no_room| failure::refused_room("ingest", Some(asked), &no_room))
+}
+
+/// Whether `disks` have room for the files of a build, which take `room`; warns where they may not.
+fn room(disks: &Disks<'_>, room: &Room, when: When<'_>) -> Result<(), NoRoom> {
+    disks.check(room, when)?.iter().for_each(failure::warning);
     Ok(())
 }
 
@@ -662,7 +669,7 @@ fn dry_run(
     refusal: Option<Failure>,
 ) -> Result<u8, Failure> {
     if args.common.json {
-        let mut document = plan.document(args, input);
+        let mut document = plan.document(args, input, &plan.build);
         if let Some(refusal) = refusal.as_ref().filter(|_| plan.fits()) {
             document["fits"] = false.into();
             document["refusal"] = refusal.document();
@@ -701,8 +708,9 @@ fn in_pool<T: Send>(
 /// What a run needs once its plan fits and its job is open.
 struct Run<'a> {
     args: &'a Args,
-    /// The plan the run was first admitted with.
+    /// The plan the run was first admitted with, and whether it was printed (P-3).
     plan: &'a IngestPlan,
+    long: bool,
     /// Where it writes.
     disks: Disks<'a>,
     /// What names its job.
@@ -765,8 +773,15 @@ impl Run<'_> {
         let again = self.plan.again(self.args, prepared, sample)?;
         let admitted = (prepared.admit(&again, ledger))
             .map_err(|refused| self.refused(prepared, refused.refusal))?;
-        (self.disks.check_copied(&again.room_on_disk(), self.spec))
-            .map_err(|e| self.end(WriteError::Build(e.into()), again.budget()))?;
+        let when = When::Copied(self.spec);
+        room(&self.disks, &again.room_on_disk(), when).map_err(|no_room| {
+            let e = io::Error::from(no_room);
+            self.end(WriteError::Build(e.into()), again.budget())
+        })?;
+        if self.long {
+            let document = self.plan.document(self.args, prepared, &again);
+            crate::progress::print(self.style, Event::Needs(&document));
+        }
         Ok(admitted)
     }
 
@@ -847,7 +862,7 @@ impl Run<'_> {
             inputs: vec![prepared.identity.clone()],
             ..Provenance::default()
         };
-        let disks = |room: &Room| self.disks.check_counted(room);
+        let disks = |files: &Room| Ok(room(&self.disks, files, When::Counted)?);
         let checkpoint = planner::Checkpoint::new(&plan, &budget, &self.lines).with_disks(&disks);
         // The build makes a pool for each part of it, on the threads it has there.
         let written = in_pool(NonZeroUsize::MIN, || {

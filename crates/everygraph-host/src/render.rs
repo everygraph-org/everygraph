@@ -299,6 +299,9 @@ pub enum Event<'a> {
         /// The operation is long: its plan block is shown.
         long: bool,
     },
+    /// The plan document of a build planned again on the plain copy of its input: what it needs, in
+    /// the place of the guess that its plan block said.
+    Needs(&'a Value),
     /// A phase that ended (§ 4.2): done in `seconds`, or kept when `None` (G-3).
     Phase {
         /// The phase.
@@ -490,6 +493,7 @@ pub fn render(events: &[Event<'_>], surface: Surface, style: Style, width: usize
             Event::Plan { document, long } => {
                 plan_text(&mut out, document, long, surface, style, width);
             }
+            Event::Needs(document) => needs_text(&mut out, document, style),
             Event::Phase {
                 name,
                 detail,
@@ -779,32 +783,39 @@ fn plan_text(
     // counted.
     let lines = wrap_clauses("  plan      ", 12, &plan, width);
     let _ = writeln!(out, "  {}{}", style.dim("plan"), &lines[6..]);
-    let estimate = |key: &str| bytes(&doc["estimate"][key]["value"]);
-    let scratch = match estimate("scratch_bytes") {
-        0 => "no scratch".to_owned(),
-        b => format!("{} scratch", rough_size(b)),
+    needs_text(out, doc, style);
+}
+
+/// The `needs` line of the plan document `doc`. What a build shows by its sample is `about` so
+/// much, and a guess where its input was not read.
+fn needs_text(out: &mut String, doc: &Value, style: Style) {
+    let bytes = |v: &Value| v.as_u64().unwrap_or(0);
+    let (dot, output) = (style.dot(), &doc["output"]);
+    let build = doc["operation"] == "ingest";
+    let of = |key: &str| {
+        let estimate = &doc["estimate"][key];
+        let shown = build && (estimate["basis"] == "sampled" || estimate["basis"] == "model");
+        (bytes(&estimate["value"]), if shown { "about " } else { "" })
     };
-    // A build may pass what its sample shows, and never its budget.
-    let basis = &doc["estimate"]["peak_memory_bytes"]["basis"];
-    let about = if doc["operation"] == "ingest" && (basis == "sampled" || basis == "model") {
-        "about "
-    } else {
-        ""
+    let (peak, known) = of("peak_memory_bytes");
+    let mut needs = format!("peak {known}{}", rough_size(peak));
+    let _ = match of("scratch_bytes") {
+        (0, _) => write!(needs, "{dot}no scratch"),
+        (scratch, known) => write!(needs, "{dot}{known}{} scratch", rough_size(scratch)),
     };
-    let mut needs = format!(
-        "peak {about}{}{dot}{scratch}",
-        rough_size(estimate("peak_memory_bytes"))
-    );
-    let result = estimate("output_bytes");
     if let Some(unkept) = output["unkept"]["needs_bytes"].as_u64() {
         let _ = write!(needs, "{dot}result {}, not kept", rough_size(unkept));
-    } else if result > 0 {
-        let _ = write!(needs, "{dot}result {}", rough_size(result));
+    } else if let (result @ 1.., known) = of("output_bytes") {
+        let _ = write!(needs, "{dot}result {known}{}", rough_size(result));
         if output["kind"].as_str() == Some("result") {
-            let _ = write!(needs, " in {name}");
+            let file = base_name(doc["graph"]["path"].as_str().unwrap_or_default());
+            let _ = write!(needs, " in {file}");
         }
     }
     let _ = writeln!(out, "  {}     {needs}", style.dim("needs"));
+    if build && doc["estimate"]["scratch_bytes"]["basis"] == "model" {
+        let _ = writeln!(out, "            a guess until the input is decompressed");
+    }
 }
 
 /// The last part of a path, whatever its separators.

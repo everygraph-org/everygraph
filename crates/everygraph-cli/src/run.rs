@@ -31,7 +31,7 @@ use everygraph_format::container::{Container, Section};
 use everygraph_host::budget;
 use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
-use everygraph_host::message::{self, AtCounts, Kept, Known, Warning, Way};
+use everygraph_host::message::{self, AtCounts, Kept, Warning, Way};
 use everygraph_host::render::{Event, MadeReport, Surface};
 use everygraph_host::table::{IdForm, Nodes};
 use everygraph_host::text::printable;
@@ -39,6 +39,7 @@ use everygraph_host::{DataParts, GraphFile, Opens, PlanError};
 use everygraph_ingest::graph::Recorded;
 use everygraph_ingest::ids::{DictionaryError, Found};
 use everygraph_ingest::native;
+use everygraph_io::table::FileSize;
 use everygraph_io::{CallClock, MmapSource};
 use everygraph_kernels::edge_map::Error;
 use everygraph_kernels::operation::{
@@ -386,7 +387,7 @@ fn refused_ahead(
 /// `nodes` and `edges` and of this `shape`, whose identifiers have the form `ids` and whose edges
 /// have these `names`: with the rows that
 /// it holds once the run is done, and the bytes of its `--out` on the disk of the graph's file. Then
-/// the most bytes that the file of `--out` takes, and what ranks the rows printed.
+/// the least and the most bytes that the file of `--out` takes, and what ranks the rows printed.
 ///
 /// # Errors
 ///
@@ -397,7 +398,7 @@ fn request(
     (ids, names): (&IdForm, &EdgeNames),
     (nodes, edges, shape): (u32, u64, Shape),
     asked: Option<(u64, Origin)>,
-) -> Result<(Request, Option<u64>, Option<First>), Failure> {
+) -> Result<(Request, Option<FileSize>, Option<First>), Failure> {
     // What the rows hold while they are printed or written, once the run is done: the
     // plan counts it in a stage after the run. `--out` writes every row, a batch at a
     // time; else a batch holds the rows shown.
@@ -423,7 +424,7 @@ fn request(
         memory: asked,
         threads: args.on.threads.map(|t| (t, Origin::Argument)),
         after: table::rows_bytes(ids, op, (rows, shape), shown, to),
-        output: out.filter(|_| shared).unwrap_or(0),
+        output: out.filter(|_| shared).map_or(0, |(_, most)| most),
         keep: args.asked.keep,
         ..Request::default()
     };
@@ -546,8 +547,8 @@ struct Opened<'a, 'g> {
     of_type: Option<Range<usize>>,
     parts: &'a DataParts<'g, MmapSource>,
     plan: Plan,
-    /// The most bytes that the file of `--out` takes.
-    out: Option<u64>,
+    /// The bytes that the file of `--out` takes.
+    out: Option<FileSize>,
     /// What the graph calls the weight of its edges, and the type of their times.
     names: &'a EdgeNames,
     /// Which of the nodes that a query is given are not in the graph.
@@ -686,10 +687,12 @@ fn carry_out(
     let corrupt = |e: DictionaryError| graph::unread(&args.graph, limits, e);
     let names = Names::of(nodes.dictionary());
     lock(&at.at).names = names.clone();
-    let no_room = (common.out.as_deref().zip(out_bytes))
-        .and_then(|(out, needs)| failure::no_room(op.name(), out, needs, Known::UpTo));
+    let room = match common.out.as_deref().zip(out_bytes) {
+        Some((out, bytes)) if plan.refusal().is_none() => failure::room(op.name(), out, bytes),
+        _ => Ok(()),
+    };
     if args.dry_run {
-        return dry_run(&plan, args, &names, no_room);
+        return dry_run(&plan, args, &names, room.err());
     }
     // The refusal is that of the refused plan, also when another call took memory since
     // the plan was made.
@@ -700,9 +703,7 @@ fn carry_out(
             &args.graph,
         )
     })?;
-    if let Some(no_room) = no_room {
-        return Err(no_room);
-    }
+    room?;
     let plan = grant.plan();
     let style = crate::render::stderr();
     let document = everygraph_host::document::plan(plan);

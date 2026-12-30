@@ -7,6 +7,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
+use everygraph_core::Sure;
 use serde_json::Value;
 
 use super::engine::{PythonCall, apart, figure};
@@ -14,146 +15,153 @@ use super::{Message, Warning, Way};
 use crate::render::base_name;
 use crate::text::{rough_size, size, size_up};
 
-/// How well a figure of a [`Shortage`] is known.
+/// How an estimate is said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Known {
-    /// No fewer bytes.
-    AtLeast,
-    /// No more bytes.
-    UpTo,
+pub enum Estimate {
     /// About so many bytes: a guess.
     About,
-    /// So many bytes of scratch, counted, and no fewer of a file.
-    Counted,
+    /// No more bytes.
+    UpTo,
 }
 
-impl Known {
-    fn words(self) -> &'static str {
-        match self {
-            Self::AtLeast | Self::Counted => "at least",
-            Self::UpTo => "up to",
-            Self::About => "about",
-        }
-    }
+/// Where a step writes on a disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Places {
+    /// Its scratch, in this folder.
+    Scratch(PathBuf),
+    /// The file that it makes, at this path.
+    File(PathBuf),
+    /// The two on one disk, each with its own bytes.
+    Both {
+        /// The folder of the scratch.
+        scratch: (PathBuf, u64),
+        /// The file.
+        file: (PathBuf, u64),
+    },
 }
 
-/// Files that a step writes, on one disk that has no room for them (P-5): scratch, a file that it
-/// makes, or both.
+/// Files that a step writes, and the free bytes of their disk, which are fewer (P-5). It is a
+/// warning; only of what was counted it is a refusal ([`NoRoom`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shortage {
-    /// The folder of the scratch, and its bytes.
-    pub scratch: Option<(PathBuf, u64)>,
-    /// The file that is made, and its bytes.
-    pub file: Option<(PathBuf, u64)>,
+    /// The files.
+    pub files: Places,
     /// The most bytes that they have at once.
     pub needs: u64,
     /// The free bytes of the disk.
     pub free: u64,
-    /// How well their bytes are known.
-    pub known: Known,
 }
 
 impl Shortage {
-    /// Of the file at `path`, of `needs` bytes, on a disk with `free` bytes; `None` where it fits.
-    #[must_use]
-    pub fn of_file(path: &Path, needs: u64, free: u64, known: Known) -> Option<Self> {
-        (needs > free).then(|| Self {
-            scratch: None,
-            file: Some((path.to_path_buf(), needs)),
-            needs,
-            free,
-            known,
-        })
-    }
-
-    /// Of `needs` bytes of scratch in `folder`, on a disk with `free` bytes; `None` where they fit.
-    #[must_use]
-    pub fn of_scratch(folder: &Path, needs: u64, free: u64, known: Known) -> Option<Self> {
-        (needs > free).then(|| Self {
-            scratch: Some((folder.to_path_buf(), needs)),
-            file: None,
-            needs,
-            free,
-            known,
-        })
-    }
-
-    /// What the files of `step` take, and what their disk has: before the work, or, for a step
-    /// that goes `on`, from there.
-    fn why(&self, step: &str, on: bool) -> String {
-        let how = self.known.words();
-        let words = |&(_, bytes): &(PathBuf, u64)| needed_and_free(bytes, self.free);
-        let of_file = |file: &(PathBuf, u64), needed: &str| {
-            let name = base_name(&file.0.display().to_string()).to_owned();
-            format!("{name} takes {how} {needed}")
-        };
-        let of_scratch = |needed: &str| match (on, self.known) {
-            (false, _) => format!("{step} writes {how} {needed} of scratch"),
-            (true, Known::Counted) => {
-                format!("{step} needs {needed} more of scratch, now counted exactly")
-            }
-            (true, _) => format!("{step} needs {how} {needed} more of scratch"),
-        };
-        match (&self.scratch, &self.file) {
-            (Some(scratch), Some(file)) => {
-                let (of_scratch, of_file) =
-                    (of_scratch(&words(scratch).0), of_file(file, &words(file).0));
-                let free = size(self.free);
-                format!("{of_scratch}, and {of_file}. They are on one disk, with {free} free.")
-            }
-            (Some(scratch), None) => {
-                let ((needed, free), folder) = (words(scratch), scratch.0.display());
-                match on {
-                    true => format!("{}, and {free} are free in {folder}.", of_scratch(&needed)),
-                    false => format!(
-                        "{} in {folder}, and {free} are free there.",
-                        of_scratch(&needed)
-                    ),
-                }
-            }
-            (None, Some(file)) => {
-                let (needed, free) = words(file);
-                format!(
-                    "{}, and {free} are free on its disk.",
-                    of_file(file, &needed)
-                )
-            }
-            (None, None) => String::new(),
+    /// What the files of `step` take, `how` many bytes, and what their disk has; a step that has
+    /// begun `still` writes them.
+    fn why(&self, step: &str, how: &str, still: bool) -> String {
+        let (needed, free) = needed_and_free(self.needs, self.free);
+        let writes = if still { "still writes" } else { "writes" };
+        let name = |file: &Path| base_name(&file.display().to_string()).to_owned();
+        match &self.files {
+            Places::Scratch(folder) => format!(
+                "{step} {writes} {how} {needed} of scratch in {}, and {free} are free there.",
+                folder.display()
+            ),
+            Places::File(file) => format!(
+                "{} takes {how} {needed}, and {free} are free on its disk.",
+                name(file)
+            ),
+            Places::Both { file, .. } => format!(
+                "{step} {writes} {how} {needed} of scratch and {} together, and {free} are free \
+                 on their disk.",
+                name(&file.0)
+            ),
         }
     }
 
-    /// The error of `step`, with `ways`.
-    fn message(&self, headline: &str, step: &str, on: bool, ways: Vec<Way>) -> Message {
-        let place = self.scratch.as_ref().or(self.file.as_ref());
-        let path = place.map(|(path, _)| path.display().to_string());
+    /// The warning that the files of `step`, of which `known` says how their bytes are known, may
+    /// have no room; a step that has begun `still` writes them.
+    #[must_use]
+    pub fn warning(&self, step: &str, known: Estimate, still: bool) -> Warning {
+        let how = match known {
+            Estimate::About => "about",
+            Estimate::UpTo => "up to",
+        };
+        let goes = if still { "goes on" } else { "starts" };
+        Warning {
+            code: "low-disk",
+            message: self.why(step, how, still),
+            continuing: format!("The work {goes}, and stops if the disk fills."),
+            ..Warning::default()
+        }
+    }
+}
+
+/// Files that surely have no room on their disk: made of what was counted alone, never of an
+/// estimate. It refuses the step that writes them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoRoom(Shortage);
+
+impl NoRoom {
+    /// The first of `short`.
+    #[must_use]
+    pub fn of(short: Sure<impl IntoIterator<Item = Shortage>>) -> Option<Self> {
+        short.get().into_iter().next().map(Self)
+    }
+
+    /// The error of `step`, which has begun or not, with `ways`.
+    fn message(&self, headline: &str, step: &str, begun: bool, ways: Vec<Way>) -> Message {
+        let short = &self.0;
+        let (Places::Scratch(path)
+        | Places::File(path)
+        | Places::Both {
+            scratch: (path, _), ..
+        }) = &short.files;
         Message::new("InsufficientDisk", headline)
-            .why(vec![self.why(step, on)])
+            .why(vec![short.why(step, "at least", begun)])
             .ways(ways)
             .key("step", step)
-            .key("needs_bytes", self.needs)
-            .key("available_bytes", self.free)
-            .key("path", path)
+            .key("needs_bytes", short.needs)
+            .key("available_bytes", short.free)
+            .key("path", path.display().to_string())
     }
 
     /// The refusal of `step` before its work. `asked` is its call in Python, where it has one, with
     /// the argument that names the file.
     #[must_use]
     pub fn refusal(&self, step: &str, asked: Option<(PythonCall<'_>, &str)>) -> Message {
-        let other = match (&self.scratch, &self.file) {
-            (Some(_), Some(_)) => "another disk,",
-            _ => "a disk",
-        };
         let named = asked.map_or("out", |(_, file)| file);
-        let way = |(option, argument, place): (&str, &str, &str), what: &str, bytes| {
-            let python = asked.map(|(call, _)| call.with(&[format!("{argument}=\"{place}\"")]));
-            let note = format!("{what} on {other} with {} free", size_up(bytes));
-            Way::new(option, &python.unwrap_or_default(), &note)
+        let temp_dir = ("--temp-dir DIR", "temp_dir=\"DIR\"".to_owned());
+        let out = ("--out FILE", format!("{named}=\"FILE\""));
+        let way = |options: &[&(&str, String)], what: &str, bytes| {
+            let (commands, arguments): (Vec<_>, Vec<_>) =
+                options.iter().map(|(a, b)| (*a, b.clone())).unzip();
+            let python = asked.map(|(call, _)| call.with(&arguments));
+            let note = format!("{what} with at least {} free", size_up(bytes));
+            Way::new(&commands.join(" "), &python.unwrap_or_default(), &note)
         };
-        let scratch = (self.scratch.as_ref())
-            .map(|&(_, bytes)| way(("--temp-dir DIR", "temp_dir", "DIR"), "a directory", bytes));
-        let file = (self.file.as_ref())
-            .map(|&(_, bytes)| way(("--out FILE", named, "FILE"), "a file", bytes));
-        let ways = scratch.into_iter().chain(file).collect();
+        let &Shortage {
+            ref files,
+            needs,
+            free,
+        } = &self.0;
+        let ways = match files {
+            Places::Scratch(_) => vec![way(&[&temp_dir], "a directory on a disk", needs)],
+            Places::File(_) => vec![way(&[&out], "a file on a disk", needs)],
+            // One of them goes where the other has room without it.
+            &Places::Both {
+                scratch: (_, scratch),
+                file: (_, file),
+            } => {
+                let one = [
+                    (file <= free)
+                        .then(|| way(&[&temp_dir], "a directory on another disk,", scratch)),
+                    (scratch <= free).then(|| way(&[&out], "a file on another disk,", file)),
+                ];
+                let one: Vec<_> = one.into_iter().flatten().collect();
+                match one.is_empty() {
+                    true => vec![way(&[&temp_dir, &out], "both on another disk,", needs)],
+                    false => one,
+                }
+            }
+        };
         self.message("Not enough disk space for this step.", step, false, ways)
     }
 
@@ -161,39 +169,28 @@ impl Shortage {
     /// has no room.
     #[must_use]
     pub fn to_go_on(&self, step: &str) -> Message {
-        let more = size_up(self.needs - self.free);
-        let ways = vec![Way::phrase(
-            &format!("free {more} there"),
-            "to go on from here",
-        )];
-        (self.message("Not enough disk space to go on.", step, true, ways))
+        let more = size_up(self.0.needs - self.0.free);
+        let way = Way::phrase(&format!("free at least {more} there"), "to go on from here");
+        (self.message("Not enough disk space to go on.", step, true, vec![way]))
             .key("when", "checkpoint")
     }
-
-    /// The warning, before the work of `step`, that its files may have no room; `next` says what
-    /// it does then.
-    #[must_use]
-    pub fn warning(&self, step: &str, next: &str) -> Warning {
-        Warning {
-            code: "low-disk",
-            message: self.why(step, false),
-            continuing: next.to_owned(),
-            ..Warning::default()
-        }
-    }
 }
 
-impl fmt::Display for Shortage {
+impl fmt::Display for NoRoom {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} bytes are free, and {} are needed",
-            self.free, self.needs
-        )
+        let Shortage { needs, free, .. } = self.0;
+        write!(f, "{free} bytes are free, and {needs} are needed")
     }
 }
 
-impl Error for Shortage {}
+impl Error for NoRoom {}
+
+/// What a step that has begun ends with: its disk is full, and what it finished is kept.
+impl From<NoRoom> for io::Error {
+    fn from(no_room: NoRoom) -> Self {
+        Self::new(io::ErrorKind::StorageFull, no_room)
+    }
+}
 
 /// The bytes `needs` and `free` in words that differ.
 fn needed_and_free(needs: u64, free: u64) -> (String, String) {
@@ -221,13 +218,13 @@ fn of_job(path: &Path) -> Option<&Path> {
 }
 
 /// The refusal of a disk that filled while `step` wrote `what`, of a quota there that is used
-/// up, or of a [`Shortage`] that `step` found on its way; `None` when `e`, which failed the write,
+/// up, or of the [`NoRoom`] that `step` found on its way; `None` when `e`, which failed the write,
 /// says none of them.
 #[must_use]
 pub fn disk_full(step: &str, what: Written<'_>, e: &(dyn Error + 'static)) -> Option<Message> {
     let e = system(e)?;
-    if let Some(short) = e.get_ref().and_then(|e| e.downcast_ref::<Shortage>()) {
-        return Some(short.to_go_on(step));
+    if let Some(no_room) = e.get_ref().and_then(|e| e.downcast_ref::<NoRoom>()) {
+        return Some(no_room.to_go_on(step));
     }
     let why = match e.kind() {
         io::ErrorKind::StorageFull => "its disk is full",
@@ -294,115 +291,158 @@ mod tests {
 
     use super::*;
 
-    /// The files of a step that writes `scratch` bytes in `/data/tmp` and `file` bytes of
-    /// `/data/graph.eg`, which have `needs` at once on a disk with `free` bytes.
-    fn shortage(files: [u64; 2], needs: u64, free: u64, known: Known) -> Shortage {
-        let named = |path: &str, bytes| (bytes > 0).then(|| (PathBuf::from(path), bytes));
-        Shortage {
-            scratch: named("/data/tmp", files[0]),
-            file: named("/data/graph.eg", files[1]),
-            needs,
-            free,
-            known,
-        }
+    /// The files of a step that writes `files[0]` bytes in `/data/tmp` and `files[1]` bytes of
+    /// `/data/graph.eg`, `needs` at once, on a disk with `free` bytes.
+    fn shortage(files: [u64; 2], needs: u64, free: u64) -> Shortage {
+        let [tmp, graph] = ["/data/tmp", "/data/graph.eg"].map(PathBuf::from);
+        let files = match files {
+            [_, 0] => Places::Scratch(tmp),
+            [0, _] => Places::File(graph),
+            [scratch, file] => Places::Both {
+                scratch: (tmp, scratch),
+                file: (graph, file),
+            },
+        };
+        Shortage { files, needs, free }
     }
 
-    /// What a step says of a disk with too little room: its bytes, by how well they are known, the
-    /// place and what is free there; and as ways, for each file that the disk has no room for,
-    /// another place with room for that file alone. The source of truth is the figures given,
-    /// rounded by hand, up where they are needed and down where they are free. It fails when both
-    /// figures come out as the same words, when the two files of one disk are told as one, or when
-    /// a way asks for the room of the two.
+    /// The refusal of a step for a disk with too little room: the bytes that it takes at the least,
+    /// the place and what is free there; and as ways, other places with room enough, one file alone
+    /// where the other then fits, else the two. The source of truth is the figures given, rounded
+    /// by hand, up where they are needed and down where they are free. It fails when both figures
+    /// come out as the same words, when the two files of one disk have a figure each, or when a way
+    /// leaves on the disk what does not fit there.
     #[test]
     fn a_step_says_what_its_disk_has_no_room_for_and_where_there_would_be() {
         const GB: u64 = 1_000_000_000;
         let read = PythonCall::Written("eg.read(\"a.csv\")");
         let temp = "--temp-dir DIR | eg.read(\"a.csv\", temp_dir=\"DIR\") | a directory on";
         let out = "--out FILE | eg.read(\"a.csv\", out=\"FILE\") | a file on";
-        for (files, needs, free, known, why, ways) in [
+        let both = "--temp-dir DIR --out FILE | eg.read(\"a.csv\", temp_dir=\"DIR\", out=\"FILE\") \
+                    | both on";
+        let together = "ingest writes at least 5.0 GB of scratch and graph.eg together, and";
+        for (files, needs, free, why, ways) in [
             (
                 [32_400_000_001, 0],
                 32_400_000_001,
                 20 * GB,
-                Known::AtLeast,
-                "ingest writes at least 32.5 GB of scratch in /data/tmp, and 20.0 GB are free there.",
-                vec![format!("{temp} a disk with 32.5 GB free")],
+                "ingest writes at least 32.5 GB of scratch in /data/tmp, and 20.0 GB are free there."
+                    .to_owned(),
+                vec![format!("{temp} a disk with at least 32.5 GB free")],
             ),
             (
                 [0, 4_050_000_000],
                 4_050_000_000,
                 GB,
-                Known::AtLeast,
-                "graph.eg takes at least 4.1 GB, and 1.0 GB are free on its disk.",
-                vec![format!("{out} a disk with 4.1 GB free")],
+                "graph.eg takes at least 4.1 GB, and 1.0 GB are free on its disk.".to_owned(),
+                vec![format!("{out} a disk with at least 4.1 GB free")],
             ),
             (
                 [4 * GB, 2 * GB],
                 5 * GB,
                 4_500_000_000,
-                Known::AtLeast,
-                "ingest writes at least 4.0 GB of scratch, and graph.eg takes at least 2.0 GB. \
-                 They are on one disk, with 4.5 GB free.",
+                format!("{together} 4.5 GB are free on their disk."),
                 vec![
-                    format!("{temp} another disk, with 4.0 GB free"),
-                    format!("{out} another disk, with 2.0 GB free"),
+                    format!("{temp} another disk, with at least 4.0 GB free"),
+                    format!("{out} another disk, with at least 2.0 GB free"),
                 ],
+            ),
+            (
+                [4 * GB, 2 * GB],
+                5 * GB,
+                3 * GB,
+                format!("{together} 3.0 GB are free on their disk."),
+                vec![format!("{temp} another disk, with at least 4.0 GB free")],
+            ),
+            (
+                [4 * GB, 2 * GB],
+                5 * GB,
+                GB,
+                format!("{together} 1.0 GB are free on their disk."),
+                vec![format!("{both} another disk, with at least 5.0 GB free")],
             ),
             (
                 [1_090_000_000, 0],
                 1_090_000_000,
                 1_060_000_000,
-                Known::AtLeast,
-                "ingest writes at least 1.09 GB of scratch in /data/tmp, and 1.06 GB are free there.",
-                vec![format!("{temp} a disk with 1.1 GB free")],
+                "ingest writes at least 1.09 GB of scratch in /data/tmp, and 1.06 GB are free there."
+                    .to_owned(),
+                vec![format!("{temp} a disk with at least 1.1 GB free")],
             ),
         ] {
-            let short = shortage(files, needs, free, known);
-            let refusal = short.refusal("ingest", Some((read, "out")));
+            let refusal =
+                NoRoom(shortage(files, needs, free)).refusal("ingest", Some((read, "out")));
             assert_eq!(refusal.why, [why]);
             let said = |way: &Way| format!("{} | {} | {}", way.command, way.python, way.note);
             assert_eq!(refusal.ways.iter().map(said).collect::<Vec<_>>(), ways);
         }
-        // What is not sure is a warning, and one that is a guess says so.
-        for (known, how) in [(Known::UpTo, "up to"), (Known::About, "about")] {
-            let warning =
-                shortage([60 * GB, 0], 60 * GB, 40 * GB, known).warning("ingest", "Next.");
-            let said = format!(
-                "ingest writes {how} 60.0 GB of scratch in /data/tmp, and 40.0 GB are free there."
-            );
-            assert_eq!((warning.code, warning.message), ("low-disk", said));
-            assert_eq!(warning.continuing, "Next.");
-        }
         // Once the step has begun, what is missing: the bytes to free, not those to have.
-        for (files, needs, known, why, way) in [
+        for (files, needs, why, way) in [
             (
                 [8_100_000_000, 0],
                 8_100_000_000,
-                Known::Counted,
-                "ingest needs 8.1 GB more of scratch, now counted exactly, and 3.0 GB are free in \
-                 /data/tmp.",
-                "free 5.1 GB there",
+                "ingest still writes at least 8.1 GB of scratch in /data/tmp, and 3.0 GB are free \
+                 there.",
+                "free at least 5.1 GB there",
             ),
             (
                 [0, 4 * GB],
                 4 * GB,
-                Known::Counted,
                 "graph.eg takes at least 4.0 GB, and 3.0 GB are free on its disk.",
-                "free 1.0 GB there",
+                "free at least 1.0 GB there",
             ),
             (
                 [2 * GB, 2 * GB],
                 4 * GB,
-                Known::AtLeast,
-                "ingest needs at least 2.0 GB more of scratch, and graph.eg takes at least 2.0 GB. \
-                 They are on one disk, with 3.0 GB free.",
-                "free 1.0 GB there",
+                "ingest still writes at least 4.0 GB of scratch and graph.eg together, and 3.0 GB \
+                 are free on their disk.",
+                "free at least 1.0 GB there",
             ),
         ] {
-            let refusal = shortage(files, needs, 3 * GB, known).to_go_on("ingest");
+            let refusal = NoRoom(shortage(files, needs, 3 * GB)).to_go_on("ingest");
             assert_eq!(refusal.why, [why]);
             let ways: Vec<_> = refusal.ways.iter().map(|way| &way.command[..]).collect();
             assert_eq!(ways, [way]);
+        }
+    }
+
+    /// The warning of files that may have no room says how their bytes are known, and what the step
+    /// does. The source of truth is the words of `docs/ux-contract.md` § 6.2. It fails when an
+    /// estimate is said as a least, or when a step that has begun is told as one that starts.
+    #[test]
+    fn a_warning_of_a_disk_says_that_its_figure_is_an_estimate() {
+        const GB: u64 = 1_000_000_000;
+        let scratch = shortage([60 * GB, 0], 60 * GB, 40 * GB);
+        let file = shortage([0, 60 * GB], 60 * GB, 40 * GB);
+        for (short, known, still, said, next) in [
+            (
+                &scratch,
+                Estimate::About,
+                false,
+                "ingest writes about 60.0 GB of scratch in /data/tmp, and 40.0 GB are free there.",
+                "The work starts, and stops if the disk fills.",
+            ),
+            (
+                &scratch,
+                Estimate::About,
+                true,
+                "ingest still writes about 60.0 GB of scratch in /data/tmp, and 40.0 GB are free \
+                 there.",
+                "The work goes on, and stops if the disk fills.",
+            ),
+            (
+                &file,
+                Estimate::UpTo,
+                false,
+                "graph.eg takes up to 60.0 GB, and 40.0 GB are free on its disk.",
+                "The work starts, and stops if the disk fills.",
+            ),
+        ] {
+            let warning = short.warning("ingest", known, still);
+            assert_eq!(
+                (warning.code, &*warning.message, &*warning.continuing),
+                ("low-disk", said, next)
+            );
         }
     }
 

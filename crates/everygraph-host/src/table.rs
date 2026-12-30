@@ -18,7 +18,9 @@ use everygraph_engine::run::{self, Validity};
 use everygraph_format::columns::TimeUnit;
 use everygraph_format::container::Container;
 use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, KeyKind, Named};
-use everygraph_io::table::{self, Format, TableError, TableWriter, TimeForm, Type, Values};
+use everygraph_io::table::{
+    self, FileSize, Format, TableError, TableWriter, TimeForm, Type, Values,
+};
 use everygraph_kernels::result::{ColumnSpec, Domain, EdgeNames, ResultColumnType, is_valid};
 use serde_json::Value;
 
@@ -525,14 +527,14 @@ pub fn written_from<S: ByteSource>(
     Ok([("batch of rows", batch), ("buffers of the file", file)])
 }
 
-/// The bytes that a file of `format` takes with `rows` rows, as the format estimates them before
-/// any value is written ([`Format::file_bytes`]). `columns` gives each column as what it is in the
+/// The least and the most bytes that a file of `format` takes with `rows` rows, before any value is
+/// known ([`Format::file_bytes`]). `columns` gives each column as what it is in the
 /// file, and the characters of a value of it as text.
 pub fn file_bytes(
     format: Format,
     columns: impl Iterator<Item = (Vec<(String, Type)>, u64)>,
     rows: u64,
-) -> u64 {
+) -> FileSize {
     let columns: Vec<_> = columns
         .flat_map(|(columns, characters)| {
             (columns.into_iter()).map(move |(name, ty)| (name, ty, characters))
@@ -541,13 +543,13 @@ pub fn file_bytes(
     format.file_bytes(&columns, rows, BATCH as u64)
 }
 
-/// [`file_bytes`] of what [`write_rows`] writes, where that is text with the digits of the integers
-/// that it has: they are read once.
+/// The most bytes of the file of what [`write_rows`] writes, where that is text by the digits of
+/// the integers that it has: they are read once.
 ///
 /// # Errors
 ///
 /// As [`Nodes::form`].
-pub fn written_bytes<S: ByteSource>(
+pub fn most_bytes<S: ByteSource>(
     format: Format,
     nodes: &Nodes<'_, S>,
     (columns, rows): (&[Column<'_>], usize),
@@ -573,7 +575,8 @@ pub fn written_bytes<S: ByteSource>(
             Ok((cells.columns((name, *nullable), nodes), characters))
         })
         .collect::<Result<Vec<_>, DictionaryError>>()?;
-    Ok(file_bytes(format, columns.into_iter(), rows as u64))
+    let (_, most) = file_bytes(format, columns.into_iter(), rows as u64);
+    Ok(most)
 }
 
 /// The key of what a file says of its result: that of its schema in Arrow (`docs/api-sketch.md`

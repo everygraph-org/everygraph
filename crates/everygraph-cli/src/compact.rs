@@ -15,10 +15,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use everygraph_core::{ByteSink, ByteSource, ReadError, WriteError};
+use everygraph_core::{ByteSink, ByteSource, ReadError, Sure, WriteError};
 use everygraph_format::container::{Container, ContainerError, Entry, RESULTS, compact};
 use everygraph_format::verify::Lost;
-use everygraph_host::message::Known;
 use everygraph_host::render::MadeReport;
 use everygraph_io::{FileSink, MmapSource};
 use serde_json::{Value, json};
@@ -170,12 +169,12 @@ fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
     let unsettled = unsettled(path, args.drop_lost, held.as_ref())?;
     let kept = Kept::of(&file, args.drop_results).map_err(|e| graph::container_error(path, &e))?;
     let destination = out.unwrap_or(path);
-    if let Some(refused) = failure::no_room("compact", destination, kept.bytes, Known::AtLeast) {
-        return Err(match out {
-            Some(_) => refused,
-            None => refused.on_existing_file(),
-        });
-    }
+    // What it copies is counted: no part of it is an estimate.
+    let bytes = (Sure::counted(kept.bytes), kept.bytes);
+    failure::room("compact", destination, bytes).map_err(|refused| match out {
+        Some(_) => refused,
+        None => refused.on_existing_file(),
+    })?;
     let before = file.source().len();
     let bytes = copy(file, (path, destination), &kept, common)?;
     drop(held);

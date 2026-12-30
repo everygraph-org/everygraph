@@ -27,7 +27,7 @@ use everygraph_host::text::{command, option};
 use everygraph_ingest::graph::{Graph, OpenError, Recorded, stated};
 use everygraph_ingest::ids::{Dictionary, IdColumnType, KeyKind, Named};
 use everygraph_ingest::text::{IdType, TextOptions, TextReader};
-use everygraph_io::table::{Format, TableError, TableWriter, Type};
+use everygraph_io::table::{FileSize, Format, TableError, TableWriter, Type};
 use everygraph_io::{FileSource, MmapSource};
 use serde_json::{Value, json};
 
@@ -140,8 +140,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         true => pairs_of(&graph, &memory),
         false => graph.edges(),
     };
-    let (least, most) = lists.file_bytes(total, batch.lists);
-    failure::room("export", out, least, most)?;
+    failure::room("export", out, lists.file_bytes(total, batch.lists))?;
     // All that the export holds beside its open graph is counted before a row is written.
     let needs = lists.needs(budget.used(), graph.container());
     if let Some(refused) = asked.refusal(&needs, path) {
@@ -591,23 +590,14 @@ impl Lists {
         sizes(lists)
     }
 
-    /// The bytes that the file of their `rows` takes, written in batches of so many: the least,
-    /// where a row has some for each identifier, and about the most. Parquet writes an identifier
-    /// that repeats in next to nothing.
-    fn file_bytes(&self, rows: u64, batch: usize) -> (u64, u64) {
-        let of = |characters| {
-            let ends = ends(&self.ids);
-            let columns: Vec<_> = (ends.iter())
-                .map(|(name, ty)| (name.as_str(), *ty, characters))
-                .collect();
-            self.format.file_bytes(&columns, rows, widen(batch))
-        };
-        let least = if self.format == Format::Parquet {
-            0
-        } else {
-            of(1)
-        };
-        (least, of(self.ids.average))
+    /// The least and about the most bytes that the file of their `rows` takes, written in batches
+    /// of so many.
+    fn file_bytes(&self, rows: u64, batch: usize) -> FileSize {
+        let ends = ends(&self.ids);
+        let columns: Vec<_> = (ends.iter())
+            .map(|(name, ty)| (name.as_str(), *ty, self.ids.average))
+            .collect();
+        self.format.file_bytes(&columns, rows, widen(batch))
     }
 
     /// The least that an export of them holds, on the open graph of `file` that takes `graph`

@@ -215,30 +215,29 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
   2. the scratch directory has room for the scratch;
   3. the output directory has room for the output, and the output can be created there.
 
-  Of the output of `run` and of `Table.write`, whose rows are counted, the upper estimate has to
-  fit. The rows of a `query` are counted once it has its answer: their file is compared then, and
-  none of it is written where it has no room. What `ingest`, `export` and `compact` write is known
-  only as a range before the work, so they refuse when its low end does not fit (`compact`, the
-  bytes of the sections that it copies).
-  An ingest warns when its likely size does not, and an `export` when its high end does not
-  (`low-disk`, § 6.2).
+  **A refusal for the disk needs a certain least:** bytes that are written whatever the rest of the
+  input is, by the rows that were read, the fewest bytes that each file can have, and nothing for
+  what a buffer may hold. Every other figure is an estimate. Where that does not fit, the command
+  warns and goes on (`low-disk`, § 6.2), and stops if the disk fills. An estimate is the likely size
+  for an ingest, whose high end can be many times what it writes and is in the plan document alone,
+  and the upper one for a table. `run --out`, `export` and `compact` compare their file before the
+  work. An answer that is there is always written: the file of a `query`, that of a run which has
+  ended, and that of `Table.write` only warn. On a file system that compresses what it holds
+  (btrfs, ZFS, bcachefs, F2FS, or a directory of Windows that is set so) a file may take fewer
+  bytes than it has: there every check warns, and none refuses.
 
   An ingest writes scratch and a graph file, and compares each with its own disk. On one disk it
-  compares the most that the two have at once, which is less than their sum: scratch is given back
-  while the graph grows. It checks three times:
-  - before it reads its input, in a dry run too, by the sample. The warning is for its likely size:
-    its high end can be many times what it writes, and is in the plan document alone. A compressed
-    input that was not read has none;
+  compares one figure, the most that the two have at once, which is less than their sum: scratch is
+  given back while the graph grows. It checks three times, each time in the same way:
+  - before it reads its input, in a dry run too, by the rows of its sample;
   - once the plain copy of a compressed input is written, by a sample of the copy;
   - at its cut (P-22), where it has counted its rows and its identifiers, for what it still writes.
-    The figure of the scratch is then exact, but for the blocks that its files do not fill and the
-    manifest of the job; that of the graph is its low end, for the bytes of its lists are known
-    only once they are written.
 
   At the last two a disk with too little room ends the ingest with the headline `Not enough disk
   space to go on.` and what is missing as the way, and its finished work is kept for the same
   command (C-8). What a stopped run of the same job left on the disk counts as room for the files
-  that take its place. Where the system does not say what is free, nothing is checked.
+  that take its place, and one that kept its identifiers is checked at its cut alone. Where the
+  system does not say what is free, nothing is checked.
 
   ```text
   error: Not enough disk space for this step.
@@ -246,7 +245,7 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
     ingest writes at least 9.2 GB of scratch in /tmp, and 8.0 GB are free there.
 
     Ways forward:
-      --temp-dir DIR          a directory on a disk with 9.2 GB free
+      --temp-dir DIR          a directory on a disk with at least 9.2 GB free
 
   Nothing was written.
   ```
@@ -254,20 +253,22 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
   ```text
   error: Not enough disk space to go on.
 
-    ingest needs 8.1 GB more of scratch, now counted exactly, and 3.0 GB are
-    free in /tmp.
+    ingest still writes at least 8.1 GB of scratch in /tmp, and 3.0 GB are free
+    there.
 
     Ways forward:
-      free 5.1 GB there       to go on from here
+      free at least 5.1 GB there
+                              to go on from here
 
   Kept reading, identifiers in /tmp/.everygraph-31a0: once there is room, run
   the same command again.
   ```
 
   Not `--temp-dir` at the second: another directory has none of the files that are kept. Both
-  files on one disk are said together, and each has its way to another disk: `ingest writes at least
-  32.4 GB of scratch, and friendster.eg takes at least 10.2 GB. They are on one disk, with 35.0 GB
-  free.`
+  files on one disk are one figure: `ingest writes at least 38.4 GB of scratch and friendster.eg
+  together, and 35.0 GB are free on their disk.` The way is another disk for one of them, where the
+  other then has room, else for the two: `--temp-dir DIR --out FILE`, `both on another disk, with at
+  least 38.4 GB free`.
 
   A disk that fills during the work, or a quota that is used up, gives the same exception and
   exit status, with the headline `Not enough disk space to go on.`: it is never an error of the
@@ -493,7 +494,7 @@ transfers.csv · 240 GB · ~1.83 B rows
   machine   16 cores · 61 GB RAM (16 GB free) · 1.4 TB free on disk
   budget    8.0 GB memory (--memory)
   plan      build on disk — the graph is 4.6× the memory budget
-  needs     peak 8.0 GB · 61 GB scratch · result 9.3 GB
+  needs     peak 8.0 GB · about 61 GB scratch · result about 9.3 GB
 ```
 
 | Line | Content, in order | Variants |
@@ -510,7 +511,7 @@ transfers.csv · 240 GB · ~1.83 B rows
 | `budget` | size `memory` (where it came from) | `(default)`, `(--memory)`, `(memory=)`, `(EVERYGRAPH_MEMORY)`, `(set when the graph was opened)`. A second line, aligned with the value: `more than the 16 GB free now: the system may swap` (P-17); `the smallest that fits: the system reports no memory figure`, for an ingest `what it is found to need: the system reports no memory figure`; `the 30 MB free now is less than the process's reserve` (P-11) |
 | `threads` | `12 of 16 · all 16 need 118 MB` | only when an ingest takes fewer than asked for (P-14) |
 | `plan` | regime `—` reason | § 3.2 |
-| `needs` | `peak` memory · scratch · `result` size; never a time (P-19) | `peak about 720 MB` for a build that takes less than its budget, as far as its sample shows; `no scratch` when none; `result 1.7 GB in transfers.eg` when the graph file keeps the result; `result 1.7 GB, not kept` when it cannot (P-5) |
+| `needs` | `peak` memory · scratch · `result` size; never a time (P-19) | of a build `peak about 720 MB` where it takes less than its budget, as far as its sample shows, and always `about 61 GB scratch` and `result about 9.3 GB`; of a compressed input, which a plan does not read, with a second line, `a guess until the input is decompressed`, and once its plain copy is written the line again, with what a sample of that shows; `no scratch` when none; `result 1.7 GB in transfers.eg` when the graph file keeps the result; `result 1.7 GB, not kept` when it cannot (P-5) |
 
 In Python an option is spelled as an argument: `time_unit="ms"`, `source="NAME"`,
 `comments=False`. The label of the origin names where the budget came from, not the rule
@@ -655,7 +656,7 @@ transfers.csv · 240 GB · ~1.83 B rows
   machine   16 cores · 61 GB RAM (16 GB free) · 1.4 TB free on disk
   budget    8.0 GB memory (--memory)
   plan      build on disk — the graph is 4.6× the memory budget
-  needs     peak 8.0 GB · 61 GB scratch · result 9.3 GB
+  needs     peak 8.0 GB · about 61 GB scratch · result about 9.3 GB
 
   phases    reading → identifiers → building → checking
   result    transfers.eg
@@ -2094,7 +2095,7 @@ transfers.csv | 240 GB | ~1.83 B rows
   machine   16 cores | 61 GB RAM (16 GB free) | 1.4 TB free on disk
   budget    8.0 GB memory (--memory)
   plan      build on disk - the graph is 4.6x the memory budget
-  needs     peak 8.0 GB | 61 GB scratch | result 9.3 GB
+  needs     peak 8.0 GB | about 61 GB scratch | result about 9.3 GB
 
   reading      1,830,402,118 rows                 1 min 41 s
   identifiers  212,418,907 identifiers                  38 s
@@ -2138,8 +2139,9 @@ with `--events`, are `planned #247`.
   - The plan is the one that the run was admitted with, or the one that is refused: the
     event and `meta["plan"]` are one document.
   - A compressed input is admitted on the model's guess of its plain text, and that plan is
-    its `plan` event. The plan made again on the copy (P-22) has no event of its own; a
-    refusal there ends the events with `error`, and its `when` is `checkpoint`.
+    its `plan` event. The plan made again on the copy (P-22) has no event of its own, and
+    `progress=True` prints its `needs` line; a refusal there ends the events with `error`, and its
+    `when` is `checkpoint`.
   - A read that its graph file serves emits the plan of the build with every phase kept,
     each phase as `kept`, and its `result`.
   - An operation that fails before it has a plan (an argument that the engine refuses, an
@@ -3567,7 +3569,7 @@ Nothing was written.
 | Code in the `warning` event | When | Where |
 |---|---|---|
 | `read-only` | A result cannot be kept in the graph file, for its disk or because it cannot be written: said before the work when the plan knows it (P-5), else after it. The result is returned, and computed again next time. In Python it is a `RuntimeWarning`. | both |
-| `low-disk` | An output, or the scratch of an ingest, may take more than its disk has free: `rows.csv takes up to 12 GB, and 8.0 GB are free on its disk.` The work starts, and stops if the disk fills (P-5). An ingest says what is likely, `ingest writes about 9.2 GB of scratch in /tmp, and 8.0 GB are free there.`, and then: `It counts again once its input is read, and stops there if it does not fit.` | the command line's `export`; an ingest on both |
+| `low-disk` | An output, or the scratch of an ingest, may take more than its disk has free: `rows.csv takes up to 12 GB, and 8.0 GB are free on its disk.` An ingest says what is likely: `ingest writes about 9.2 GB of scratch in /tmp, and 8.0 GB are free there.`, and once its work has begun `ingest still writes about …`. Then `The work starts, and stops if the disk fills.`, or `The work goes on, …` (P-5). | the command line's `run --out`, `query --out`, `export` and `compact`; an ingest on both; `Table.write` |
 | `old-scratch` | Another stopped run left scratch in the same place (R-10). | the command line's `ingest` |
 | `slow-gzip`: `planned #1112` | A gzip input is read on one core of several. | — |
 | `read-again` | The edges do not fit in the memory that is free beside a run on the memory map, so it reads the file again and again (P-23). Said before the work, or at a count that makes it so. | both |

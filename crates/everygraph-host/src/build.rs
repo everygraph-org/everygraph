@@ -734,9 +734,7 @@ impl Prepared {
         let block = u64::try_from(text.block_bytes()).unwrap_or(u64::MAX);
         let (bytes, rows) = self.guess();
         let sample = Sample::new(&**text, rows, bytes.div_ceil(block));
-        // Compression adds a few bytes for each 32 KiB of a text that it cannot make shorter.
-        let least = self.identity.bytes - self.identity.bytes / 1024;
-        Ok((sample.compressed([least, bytes]), false))
+        Ok((sample.compressed(bytes), false))
     }
 
     /// Takes the budget of `plan` from `ledger` in one reservation (ADR 0031, "The guarantee of
@@ -954,6 +952,16 @@ pub fn directory(path: &Path) -> &Path {
 #[must_use]
 pub fn scratch_root(temp_dir: Option<&Path>, output: &Path) -> PathBuf {
     temp_dir.unwrap_or_else(|| directory(output)).to_path_buf()
+}
+
+/// Checks, before the work, that a build can write its scratch files in the folder `root`
+/// ([`everygraph_io::can_create`]).
+///
+/// # Errors
+///
+/// That of the write.
+pub fn can_scratch(root: &Path) -> io::Result<()> {
+    everygraph_io::can_create(&root.join(".everygraph"))
 }
 
 /// `sample`, of a build whose scratch root is `root`: on a file system held in memory, its

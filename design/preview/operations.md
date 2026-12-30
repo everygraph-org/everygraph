@@ -299,7 +299,7 @@ g.top("in_edges", 3)
 - `in_strength`: the word of the papers, which no user of a table of payments knows.
 - `payments`: the graph does not know what an edge is.
 
-## O10. The dry run of a compressed input
+## O10. The plan of a compressed input
 
 A dry run does not decompress its input: it counts four bytes of text for each compressed one, and
 15 for each row. The dry run of com-orkut fits in 60 MB, and the run is refused there. It ends with
@@ -313,6 +313,26 @@ Dry run: nothing was written.
 ```
 
 `--json` says it as today: the `basis` of the figures is `model`.
+
+A plan that is printed says it too, under its figures, and the scratch and the result have their
+`about`, as the peak has:
+
+```text
+  needs     peak about 1.2 GB · about 61 GB scratch · result about 9.3 GB
+            a guess until the input is decompressed
+```
+
+Once the plain copy is written, the build is planned again on a sample of it. The line comes again,
+with those figures, in the place of the guess:
+
+```text
+  needs     peak about 1.4 GB · about 48 GB scratch · result about 7.1 GB
+  reading      1,830,402,118 rows                 1 min 41 s
+```
+
+- Not the whole plan block again: the machine, the budget and the input are the same.
+- Not two figures, from the least to the most: of a table of names the most is many times what is
+  written. They are in the plan document.
 
 ## O11. The pages of the graph file, beside the budget
 

@@ -15,13 +15,14 @@ use std::path::Path;
 
 use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, NodeArray, Reservation};
 use everygraph_engine::run::{Column, Table, Validity};
-use everygraph_host::message::{self, Known};
+use everygraph_host::disks::may_fill;
+use everygraph_host::message;
 use everygraph_host::table::{
-    BATCH, IdForm, Ids, Nodes, WriteError, time_form, write_rows, written_bytes,
+    BATCH, IdForm, Ids, Nodes, WriteError, most_bytes, time_form, write_rows,
 };
 use everygraph_host::text::separated;
 use everygraph_ingest::ids::DictionaryError;
-use everygraph_io::table::{Format, TableError, TimeForm, Type};
+use everygraph_io::table::{FileSize, Format, TableError, TimeForm, Type};
 use everygraph_kernels::operation::{Call, Shape};
 use everygraph_kernels::result::{
     ColumnSpec, Domain, EdgeNames, First, Ranked, ResultColumnType, is_valid,
@@ -636,17 +637,17 @@ pub(crate) fn rows_bytes(
     printing_bytes(shown, text_of_row(ids, named), aligned) + writer + rows as u64 * order
 }
 
-/// The bytes that `out` takes with the result of `call` on a graph of `rows` nodes and
-/// `edges` edges, of this `shape`, as its format estimates them before any value is known
-/// (`Format::file_bytes`): an integer has no more digits than the number of edges.
+/// The least and the most bytes that `out` takes with the result of `call` on a graph of `rows`
+/// nodes and `edges` edges, of this `shape`, before any value is known (`Format::file_bytes`): an
+/// integer has no more digits than the number of edges.
 pub(crate) fn file_bytes(
     out: &Path,
     ids: &IdForm,
     call: &Call,
     (rows, edges, shape): (u64, u64, Shape),
-) -> u64 {
+) -> FileSize {
     let Some(format) = Format::of(out) else {
-        return 0;
+        return Default::default();
     };
     let of_nodes = ids.characters();
     let digits = u64::from(rows.max(edges).max(1).ilog10()) + 1;
@@ -724,13 +725,13 @@ fn past_rows(limits: Limits, e: &InsufficientBudget) -> Failure {
 
 /// Writes the whole result `table` of `operation`, whose edges have these `names`, to `path`, held
 /// in `memory`, within `limits`, with `meta`, what it says of itself; `lines` hears of the rows as
-/// they are written. Returns the bytes written.
+/// they are written. Where their disk may have no room it says so, and writes them all the same:
+/// the answer is there. Returns the bytes written.
 ///
 /// # Errors
 ///
 /// `UsageError` for an extension that names no format; `IoError`; `InsufficientBudget`;
-/// `InsufficientDisk`, before anything is written where its disk has no room; `CorruptFile` when an
-/// identifier cannot be read.
+/// `InsufficientDisk`; `CorruptFile` when an identifier cannot be read.
 pub(crate) fn write_result<S: ByteSource>(
     (operation, path): (&str, &Path),
     nodes: &Nodes<'_, S>,
@@ -744,10 +745,8 @@ pub(crate) fn write_result<S: ByteSource>(
     let format = format_of(path)?;
     let rows = (&columns[..], table.rows());
     // The rows of a query are counted only now, and a long run leaves time for its disk to fill.
-    let bytes = written_bytes(format, nodes, rows).map_err(corrupt)?;
-    if let Some(refused) = failure::no_room(operation, path, bytes, Known::UpTo) {
-        return Err(refused);
-    }
+    let most = most_bytes(format, nodes, rows).map_err(corrupt)?;
+    (may_fill(operation, path, most, true).iter()).for_each(failure::warning);
     let written = write_rows((path, format, meta), nodes, memory, rows, |rows| {
         lines.advance(rows);
         true
