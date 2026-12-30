@@ -75,14 +75,14 @@ pub(in crate::text) fn count(line: &[u8], mark: Option<u8>) -> Option<usize> {
 
 /// A cell of a row.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Cell<'a> {
-    pub(super) value: &'a [u8],
+pub(in crate::text) struct Cell<'a> {
+    pub(in crate::text) value: &'a [u8],
     /// Whether it is between quotes.
-    pub(super) is_quoted: bool,
+    pub(in crate::text) is_quoted: bool,
 }
 
 impl<'a> Cell<'a> {
-    fn of(field: Field, line: &'a [u8]) -> Self {
+    pub(in crate::text) fn of(field: Field, line: &'a [u8]) -> Self {
         Self {
             value: field.value(line),
             is_quoted: field.is_cell(line),
@@ -99,20 +99,29 @@ pub(super) struct Row<'g, 'a> {
     /// Those that are kept.
     cells: &'g [Field],
     mark: Option<u8>,
+    missing: Option<&'g [u8]>,
 }
 
 impl<'a> Row<'_, 'a> {
+    /// The cell of `field`, empty where its value is the one that is asked to stand for none.
+    fn cell_of(&self, field: Field) -> Cell<'a> {
+        let cell = Cell::of(field, self.record.text);
+        match self.missing == Some(cell.value) {
+            true => Cell { value: b"", ..cell },
+            false => cell,
+        }
+    }
+
     /// The cell at `at`, if the row has one.
     pub(super) fn cell(&self, at: usize) -> Option<Cell<'a>> {
-        let line = self.record.text;
         if at < self.cells.len().max(COLUMNS) {
-            return (self.cells.get(at)).map(|&field| Cell::of(field, line));
+            return (self.cells.get(at)).map(|&field| self.cell_of(field));
         }
         let (mut found, mut place) = (None, 0);
         // The cells before the fault of a malformed line are there.
-        let _ = each_field(line, self.mark, |field| {
+        let _ = each_field(self.record.text, self.mark, |field| {
             if place == at {
-                found = Some(Cell::of(field, line));
+                found = Some(self.cell_of(field));
             }
             place += 1;
         });
@@ -125,8 +134,7 @@ impl<'a> Row<'_, 'a> {
 
     /// The values of the cells that are kept: the first [`COLUMNS`], or all of the first line.
     pub(super) fn values(&self) -> impl ExactSizeIterator<Item = &'a [u8]> + Clone {
-        let line = self.record.text;
-        self.cells.iter().map(move |field| field.value(line))
+        self.cells.iter().map(|&field| self.cell_of(field).value)
     }
 
     /// The places in the line after each of the first cells.
@@ -137,8 +145,8 @@ impl<'a> Row<'_, 'a> {
 
     /// Whether it ends with a mark that no value is after, not even `""`.
     pub(super) fn ends_with_mark(&self) -> bool {
-        let last = self.fields.and_then(|fields| self.cell(fields - 1));
-        last.is_some_and(|cell| cell.value.is_empty() && !cell.is_quoted)
+        let is_mark = |last: &u8| self.mark == Some(*last);
+        self.fields.is_some() && self.record.text.last().is_some_and(is_mark)
     }
 
     /// Whether each of its cells is between quotes, also after the first [`COLUMNS`].
@@ -148,10 +156,9 @@ impl<'a> Row<'_, 'a> {
 
     /// Whether `is` holds for every cell, also after the first [`COLUMNS`].
     pub(super) fn every(&self, is: impl Fn(usize, Cell<'a>) -> bool) -> bool {
-        let line = self.record.text;
         let (mut at, mut all) = (0, true);
-        let _ = each_field(line, self.mark, |field| {
-            all = all && is(at, Cell::of(field, line));
+        let _ = each_field(self.record.text, self.mark, |field| {
+            all = all && is(at, self.cell_of(field));
             at += 1;
         });
         all
@@ -162,6 +169,8 @@ impl<'a> Row<'_, 'a> {
 #[derive(Debug)]
 pub(super) struct Grid<'a> {
     pub(super) mark: Option<u8>,
+    /// The value that is asked to stand for none: its cells are empty.
+    missing: Option<Vec<u8>>,
     records: Vec<Cut<'a>>,
     cells: Vec<Field>,
 }
@@ -170,8 +179,8 @@ pub(super) struct Grid<'a> {
 type Cut<'a> = (Record<'a>, Option<usize>, usize);
 
 impl<'a> Grid<'a> {
-    /// The `records`, cut by `mark`. They and their cells are reserved before they are there: one
-    /// cell more than the marks of each line, at the most.
+    /// The `records`, cut by `mark`, whose cells that are `missing` are empty. They and their cells
+    /// are reserved before they are there: one cell more than the marks of each line, at the most.
     ///
     /// # Errors
     ///
@@ -179,6 +188,7 @@ impl<'a> Grid<'a> {
     pub(super) fn of(
         records: Vec<Record<'a>>,
         mark: Option<u8>,
+        missing: Option<&[u8]>,
         held: &mut Held<'_>,
     ) -> Result<Self, TextError> {
         let is_mark = |b: &&u8| mark.map_or_else(|| is_blank(**b), |mark| **b == mark);
@@ -193,6 +203,7 @@ impl<'a> Grid<'a> {
         ))?;
         let mut grid = Self {
             mark,
+            missing: missing.map(<[u8]>::to_vec),
             records: Vec::with_capacity(records.len()),
             cells: Vec::with_capacity(most),
         };
@@ -227,6 +238,7 @@ impl<'a> Grid<'a> {
             fields,
             cells: &self.cells[start..end],
             mark: self.mark,
+            missing: self.missing.as_deref(),
         })
     }
 
@@ -274,8 +286,13 @@ impl<'g, 'a> Body<'g, 'a> {
             .filter_map(move |row| Some((row.record.line, row.value(at)?)))
     }
 
+    /// The cells of the column `at`.
+    pub(super) fn cells(self, at: usize) -> impl Iterator<Item = Cell<'a>> {
+        self.rows().filter_map(move |row| row.cell(at))
+    }
+
     pub(super) fn column(self, at: usize) -> Column<'a> {
-        Column::of(self.rows().filter_map(|row| row.cell(at)))
+        Column::of(self.cells(at))
     }
 
     /// Whether each row ends with a mark that no value is after.

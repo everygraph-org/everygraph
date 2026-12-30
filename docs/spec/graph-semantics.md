@@ -96,7 +96,8 @@ Each row goes through these steps, in this order, and lands in exactly one outco
 1. **Read.** A row that cannot be read (another number of fields than the header or the
    first row, a value not of its column's type) is **rejected**. The input is read to its
    end, and then the ingest stops with `InvalidInput` (exit status 3); with
-   `skip_invalid=True` / `--skip-invalid` the rejected rows are left out and counted.
+   `skip_invalid=True` / `--skip-invalid` the rejected rows are left out and counted. Where
+   every row is rejected it stops all the same: no graph is made of none of the rows.
 2. **Self-loops.** A row whose source equals its target is a loop row. With
    `self_loops="drop"` it is dropped and counted; with `"keep"` it goes on to step 3
    like any row. Loops are treated before duplicates: a dropped loop row is never also
@@ -267,7 +268,7 @@ first 100 lines is a number that is no whole one or a date, where it is the type
 `rating`, `amount`, `price`, `quantity`, `count`, `time`, `timestamp`, `date`, `datetime`, `year`. What
 is such a number or a date is what the readers of the weights and of the times take: `0.5`, `1e-05`,
 `inf`, `1/2/2020`, `3 Jan 2020`; and a time of the day (`10:30`), a share (`5%`) and a bound (`<2e-16`) are
-as they are. A column whose every value is a mark alone, or such a mark and no value, has the same sign.
+as they are. A column whose every value is a mark alone or stands for no value has the same sign.
 A cell that stands for no value, empty or `NA`, says nothing beside another value. A number of letters
 and digits alone may be a name, as the hash `12e4567` is: it counts only where every value of the column
 is a number or a date. One with a point, a comma, a sign or a blank counts whatever is beside it, as
@@ -478,7 +479,27 @@ A value after the first lines that does not fit the chosen type is an invalid ro
 `00100` does not fit an integer type: `00100` and `100` are two identifiers, and one would
 disappear. A Parquet column has a type: its integers have no zeros to lose, and its text
 stays text. An empty identifier makes its row one that cannot be read, in a text and in a
-table. The columns of the two ends, and that of a table of nodes, have one type: else 1 and `1`
+table.
+
+**A word for no value at an end.** `NA`, `N/A`, `n.a.`, `n.d.`, `NaN`, `null` and `none` (small letters
+or capitals; `Na` is sodium, and `Nan` a name), `-`, `?`, `\N` and `#N/A` are what programs and people
+write for a value that is missing. In a text only the other values of the column tell one from a name:
+
+- **It is a node among codes of its form,** those of countries (`ZA`, `BW`, `NA`), of currencies, of
+  shares: where every other value of the first 100 lines is of one to five capitals, or of up to three
+  small letters, and where all have one number of letters, up to three, the word has it too. Where all
+  those are between quotes, one without them is none, as R writes it. The nodes made so are counted, and
+  the end of the ingest says how many and how to leave them out: `--missing NA --skip-invalid`.
+- **Else its row cannot be read:** among numbers, among names, or alone in its column. It says nothing of
+  the type of its column. The refusal has the two ways: `--ids string`, by which each word is a node, and
+  `--skip-invalid`. Where a column of such words alone is one of the first two of three or more, the
+  question is which columns have the nodes, and the option for it as an end has `--ids string` too.
+
+The first lines settle this for the whole file: a word that comes only later is treated in the same
+way, and the count at the end is of all the rows. `missing=` / `--missing VALUE` says that a cell with
+`VALUE`, in any column, is an empty one. A Parquet file has its own missing values, so `NA` is text there.
+
+The columns of the two ends, and that of a table of nodes, have one type: else 1 and `1`
 would be two nodes, or one. The caller cannot ask for another. A UUID column, of 16 bytes, is
 read as the text of its UUIDs, and is refused beside one of bytes that nothing says to be UUIDs or text.
 
@@ -657,9 +678,10 @@ document (`docs/ux-contract.md` § 4.4, rules G-11 and G-12, and § 4.7):
 | `not_utf8` | identifiers that are not UTF-8, one for each time it is in a row | `counts.not_utf8` |
 | `rounded_weights` | weights that are integers a `float64` does not hold, stored as the nearest one | `counts.rounded_weights` |
 | `truncated_times` | times with a digit beyond a microsecond, or beyond a nanosecond where these are kept, stored without it (§ 2.6) | `counts.truncated_times` |
+| `missing_as_nodes` | words for no value, `NA`, read as nodes among codes of that form (§ 2.3); one for each time it is in a row | `counts.missing_as_nodes`, left out when 0 |
 
-`comments` counts lines, and the last four are of the rows that were read: not of a rejected
-row, also of one dropped as a loop or as a duplicate, or merged. None of the five is in the sum
+`comments` counts lines, and the last five are of the rows that were read: not of a rejected
+row, also of one dropped as a loop or as a duplicate, or merged. None of the six is in the sum
 below.
 
 **The report adds up exactly:**

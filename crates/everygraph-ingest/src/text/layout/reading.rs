@@ -4,7 +4,7 @@
 //! true of the file then. A note, a refusal and an option all come from it, and a surface only puts
 //! it into words.
 
-use crate::text::{ColumnNames, Delimiter, FirstLine, Header, TextOptions};
+use crate::text::{ColumnNames, Delimiter, FirstLine, Header, IdType, TextOptions};
 
 /// How a first column without a name names the rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +37,9 @@ pub struct Call {
     pub types: Option<[String; 2]>,
     /// The types of node of the two ends, in their order.
     pub node_types: Option<[String; 2]>,
+    /// The type of the identifiers: text, where an end has only words for no value, which are its
+    /// nodes then.
+    pub ids: Option<IdType>,
     /// The direction, where the input does not say it when it is read so.
     pub directed: Option<bool>,
 }
@@ -67,6 +70,7 @@ impl Call {
         options.skip_lines = self.skip_lines.unwrap_or(given.skip_lines);
         options.delimiter = self.delimiter.unwrap_or(given.delimiter);
         options.comments = self.comments.unwrap_or(given.comments);
+        options.ids = self.ids.unwrap_or(given.ids);
         options.header = match self.header {
             None => given.header,
             Some(true) => Header::Present,
@@ -93,6 +97,7 @@ impl Call {
             time: self.time.or_else(|| other.time.clone()),
             types: self.types.or_else(|| other.types.clone()),
             node_types: self.node_types.or_else(|| other.node_types.clone()),
+            ids: self.ids.or(other.ids),
             directed: self.directed.or(other.directed),
         }
     }

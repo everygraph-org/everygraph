@@ -784,6 +784,7 @@ def read(
     skip_lines: int = 0,
     separator: str | None = None,
     decimal: Literal[".", ","] | None = None,
+    missing: str | None = None,
     directed: bool | None = None,
     self_loops: Literal["drop", "keep"] = "drop",
     duplicates: Literal["events", "collapse", "sum"] = "events",
@@ -845,12 +846,13 @@ understood, and the plan and the progress when the read is long.
 | `skip_lines` | The lines above the table that are passed over: a title. |
 | `separator` | The character between the columns, or `"tab"` or `"space"`. `None`: tab, comma, semicolon or `\|`, whichever makes a table, else blanks; where two may, the file is refused with each of them. |
 | `decimal` | The mark before the decimals of the weight, `"."` or `","`. `None`: as its numbers say; where they do not, `1.500`, the file is refused with both readings. |
+| `missing` | The word of a cell that has no value, `"NA"`: such a cell is an empty one, so its row is invalid where it is an end. `None`: at an end `NA` or `null` is no value, but among codes of its form (`ZA`, `BW`), where it is a node and the summary counts it (`docs/spec/graph-semantics.md` § 2.3). |
 | `directed` | `None`: what a comment at the head says (`# Directed graph`, KONECT's `% asym`), else directed when the columns are named like a direction (the names above), else undirected. The summary and the graph say which, why, and the option for the opposite. |
 | `self_loops` | `"drop"` leaves out the edges from a node to itself and counts them. `"keep"` keeps them. |
 | `duplicates` | What to do with several edges between one pair (on an undirected graph `a,b` and `b,a` are one pair). `"events"` keeps each one, and the algorithms read the pair once with its weight. `"collapse"` keeps the first in input order, with its columns, and counts the others as dropped. `"sum"` keeps one edge with the sum of the weights, the number of edges (`edges`) and the first and last time. |
 | `ids` | How identifiers are read. `"auto"` chooses from the first rows (§ 2.2); a value that does not fit is an invalid row, reported with its line. `"uint64"` and `"int64"` read decimal integers, and count those that lose a zero at the start. `"string"` keeps each one as it is written. |
 | `comments` | `True` passes over the lines at the head that start with `#` or `%`, and says so. `False` reads them as rows. Parquet has no such lines, so it changes nothing there. |
-| `skip_invalid` | `False` refuses a file with an invalid row and shows the rows. `True` leaves them out and counts them. |
+| `skip_invalid` | `False` refuses a file with an invalid row and shows the rows. `True` leaves them out and counts them; a file with no valid row is refused all the same. |
 | `out` | Where the `.eg` goes. Left out: beside the input when it has 100 MB or more, else the graph stays in memory (§ 2.8). An existing file: § 2.7. |
 
 `memory`, `threads` and `temp_dir` given here, or to `eg.open`, become the defaults of
@@ -1797,7 +1799,7 @@ An option means on every command what § 2.4 says of its parameter.
 
 | Command | Its own options |
 |---|---|
-| `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--time-format FORMAT`, `--node-types NAME,NAME`, `--source-type COLUMN`, `--target-type COLUMN`, `--no-types`, `--header yes\|no`, `--skip-lines N`, `--separator C`, `--decimal .\|,`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
+| `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--time-format FORMAT`, `--node-types NAME,NAME`, `--source-type COLUMN`, `--target-type COLUMN`, `--no-types`, `--header yes\|no`, `--skip-lines N`, `--separator C`, `--decimal .\|,`, `--missing VALUE`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
 | `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, a set of nodes (§ 2.2) |
 | `run components` | `--strong` |
 | `run bfs` | `--direction out\|in\|both`, `--max-hops N` |
@@ -2430,7 +2432,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `overwrite=`, `--overwrite` | yes | — |
 | `out=`, `--out` | yes | 1, 6 |
 | `source=`, `target=`, `time=`, `time_unit=`, `directed=`, `comments=`, `skip_invalid=`; `--source`, `--target`, `--time`, `--time-unit`, `--directed`, `--undirected`, `--no-comments`, `--skip-invalid` | yes | 2 |
-| `time_format=`, `header=`, `skip_lines=`, `separator=`, `decimal=`; `--time-format`, `--header`, `--skip-lines`, `--separator`, `--decimal` | yes | — |
+| `time_format=`, `header=`, `skip_lines=`, `separator=`, `decimal=`, `missing=`; `--time-format`, `--header`, `--skip-lines`, `--separator`, `--decimal`, `--missing` | yes | — |
 | `self_loops=`, `duplicates=`, `ids=`; `--self-loops`, `--duplicates`, `--ids` | yes | — |
 | `weight=`, `--weight`, `--no-weight` | yes | 2 |
 | `node_types=`, `source_type=`, `target_type=`, `types=`; `--node-types`, `--source-type`, `--target-type`, `--no-types` | yes | — |

@@ -8,9 +8,10 @@
 use super::arrow::Arrow;
 use super::grid::{Body, COLUMNS, Row};
 use super::lists::parts;
-use super::value::{is_figure, is_mark, is_none, is_word};
+use super::value::{is_figure, is_mark, is_word};
 use crate::text::FirstLine;
 use crate::text::header::{is_known, says_pair, says_role};
+use crate::text::missing::is_none;
 use crate::text::options::has_no_name;
 
 /// What the caller says of the columns, for a line that may name them.

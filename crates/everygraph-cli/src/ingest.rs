@@ -40,7 +40,7 @@ use everygraph_kernels::result::RunFacts;
 use serde_json::{Map, Value, json};
 
 use clap::ArgAction;
-use clap::builder::{PossibleValuesParser, TypedValueParser};
+use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 
 use crate::args::{Common, Threads};
 use crate::failure::{self, EXIT_STATUSES, Failure};
@@ -109,6 +109,8 @@ pub(crate) struct Args {
     #[arg(long, value_parser = PossibleValuesParser::new([".", ","])
         .map(|s| Decimal::named(&s).expect("each value names a mark")))]
     decimal: Option<Decimal>,
+    #[arg(long, value_name = "VALUE", value_parser = NonEmptyStringValueParser::new())]
+    missing: Option<String>,
     #[arg(long)]
     no_comments: bool,
     #[arg(long)]
@@ -205,6 +207,7 @@ impl Args {
                 delimiter: self.separator.unwrap_or_default(),
                 decimal: self.decimal,
                 ids: self.ids,
+                missing: self.missing.clone(),
                 node_types: self.node_types.clone(),
                 types: (self.source_type.clone().zip(self.target_type.clone())).map(Into::into),
                 one_set: self.no_types,
@@ -314,6 +317,8 @@ Options
   --skip-lines N        pass over the first N lines, as a title above the table
   --separator MARK      what is between two columns: a mark, as ;, or the word tab
                         or space (default: as the first lines say)
+  --missing VALUE       a cell with VALUE, as NA, is empty (default: such a word is no
+                        node, but among codes of its form)
   --no-comments         read the lines at the head that start with # or % as rows
   --skip-invalid        leave out the rows that are not valid, and count them
   --out FILE            where the graph goes (default: NAME.eg beside FILE)
@@ -783,7 +788,7 @@ impl Run<'_> {
         let weights = (weights.ok().and_then(Result::ok))
             .and_then(|file| Total::of(&file, &memory).ok().flatten());
         let layout = prepared.reader.layout();
-        let changed = changes(&report, layout, &args.input)(weights.as_ref());
+        let changed = changes(&report, layout, &args.input, Surface::Command)(weights.as_ref());
         result_block(output, bytes, &report, changed, elapsed, self.style);
         let last = checkpoint.last();
         let (on, asked) = (last.threads(), last.threads_asked());

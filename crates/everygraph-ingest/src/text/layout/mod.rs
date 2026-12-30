@@ -54,7 +54,7 @@ use table::Table;
 use value::is_word;
 
 pub(crate) use ends::{Answer, Answers, Has, Passed, answers, is_of_no_nodes};
-pub(super) use grid::count;
+pub(super) use grid::{Cell, count};
 pub(super) use mark::MARKS;
 pub use others::Failed;
 pub(super) use others::others;
@@ -232,7 +232,7 @@ impl<'a> Text<'a> {
     /// Its first records by `mark`: a header and [`ROWS`] rows.
     fn grid(&self, mark: Option<u8>, held: &mut Held<'_>) -> Result<Grid<'a>, TextError> {
         let records = records(self.sample, self.complete, mark, ROWS + 1, self.tuning);
-        Grid::of(records, mark, held)
+        Grid::of(records, mark, self.head.missing.as_deref(), held)
     }
 }
 

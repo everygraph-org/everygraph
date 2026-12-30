@@ -1102,8 +1102,11 @@ impl<'a> Read<'a> {
             ways.push(Way::phrase(&format!("or, {NEIGHBOURS}"), ""));
         } else {
             ways.extend(self.other_reading(summary));
-            // Where almost no row is valid, what is left is no table of edges.
-            if summary.rows.saturating_mul(9) >= invalid {
+            // Where almost no row is valid, what is left is no table of edges, but where the others
+            // are rows of it without a value.
+            let is_table = summary.rows.saturating_mul(9) >= invalid
+                || (summary.problems.iter()).all(|p| p.kind == ProblemKind::NoValue);
+            if summary.rows > 0 && is_table {
                 let rows = counted(invalid, "row", "rows");
                 let what = if invalid == 1 { "it" } else { "them" };
                 let note = format!("leave {what} out: the graph has {rows} fewer");
@@ -1145,7 +1148,16 @@ impl<'a> Read<'a> {
             ProblemKind::TooLarge,
             ProblemKind::OutsideI64,
         ];
-        if summary.leading_zeros.rows > 0 || has(&no_integers) {
+        let of_none = |p: &&Problem| p.kind == ProblemKind::NoValue;
+        if let Some(problem) = summary.problems.iter().find(of_none) {
+            let value = problem
+                .span
+                .clone()
+                .and_then(|span| problem.excerpt.get(span));
+            let value = String::from_utf8_lossy(value.unwrap_or(b"such a word"));
+            let note = format!("read them as text: {value} is then a node");
+            ways.extend(self.ids_with(IdType::String, &note));
+        } else if summary.leading_zeros.rows > 0 || has(&no_integers) {
             ways.extend(self.as_text(summary));
         } else if has(&[ProblemKind::LostDigits]) {
             let mut lost = summary

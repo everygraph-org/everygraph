@@ -436,7 +436,8 @@ impl<F: Files> ParquetTable<F> {
     ///
     /// # Errors
     ///
-    /// [`ParquetError::InvalidRows`] under [`OnInvalid::Refuse`] if any row is invalid.
+    /// [`ParquetError::InvalidRows`] under [`OnInvalid::Refuse`] if any row is invalid, and always
+    /// if every edge is.
     pub fn summary(
         &self,
         tallies: impl IntoIterator<Item = Tally>,
@@ -460,7 +461,8 @@ impl<F: Files> ParquetTable<F> {
                 .problems
                 .extend(tally.problems.into_iter().take(room));
         }
-        if summary.invalid_rows > 0 && self.on_invalid == OnInvalid::Refuse {
+        let has_no_edge = summary.rows == 0 && summary.invalid_rows > summary.invalid_nodes;
+        if has_no_edge || summary.invalid_rows > 0 && self.on_invalid == OnInvalid::Refuse {
             if self.kept.len() > 1 {
                 let mut files: Vec<usize> = summary.problems.iter().map(|p| p.file).collect();
                 files.dedup();

@@ -410,6 +410,10 @@ TABLES = {
                          {"ids": "int64", "skip_invalid": True, "duplicates": "collapse"}, True),
     "many columns": (",".join(f"c{i}" for i in range(30)) + "\n" + ",".join("1" * 30) + "\n", {}, True),
     "invalid rows": ("a,b,v\n1,2,3\n-1,2,3\n1,2,x\x1b[2J\n1,2\n", {"weight": "v", "ids": "uint64"}, False),
+    "words for no value": ("from,to\nZA,NA\nBW,ZA\nNA,ZM\n", {}, True),
+    "words for no value among names": ("from,to\nanna,bruno\ncarla,NA\n", {}, False),
+    "a missing value": ("from,to\n1,999\n2,1\n", {"missing": "999", "skip_invalid": True}, True),
+    "no row left": ("from,to\nanna,x\nbruno,x\n", {"missing": "x", "skip_invalid": True}, False),
     "a header alone": ("from,to\n", {}, True),
     "neighbours of many lengths": ("0 1 2 3\n" + "".join(f"{i} {i + 1}\n" for i in range(12)), {}, False),
     "neighbours": ("0 1 2 3\n1 2\n2 3\n", {}, False),
@@ -450,6 +454,7 @@ def same_words(command: str, python: str) -> None:
                             ("--no-types", "types=False"),
                             ("--directed", "directed=True"), ("--undirected", "directed=False"),
                             ("--header yes", "header=True"), ("--header no", "header=False"),
+                            ("--missing NA --skip-invalid", 'missing="NA", skip_invalid=True'),
                             ("--source NAME --target NAME", 'source="NAME", target="NAME"')):
         command = command.replace(option, keyword)
     # A shell needs quotes around some names, such as `#ai`.

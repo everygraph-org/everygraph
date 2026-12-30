@@ -92,6 +92,7 @@ pub(crate) struct Arguments {
     skip_lines: u64,
     separator: Option<String>,
     decimal: Option<String>,
+    missing: Option<String>,
     comments: bool,
     skip_invalid: bool,
     threads: Option<NonZeroUsize>,
@@ -128,6 +129,7 @@ impl Arguments {
                 node_types: self.node_types.map(Into::into),
                 types: self.source_type.zip(self.target_type).map(Into::into),
                 one_set: !self.types,
+                missing: self.missing,
                 comments: self.comments,
                 on_invalid: match self.skip_invalid {
                     true => OnInvalid::Skip,
@@ -633,7 +635,12 @@ fn make(
     let phases = native::written(&job.wrote(), report.edges).to_string();
     drop(job);
     // The reader gives back what it holds before the graph is opened.
-    let changes = render::changes(&report, input.reader.layout(), &ask.read.path);
+    let changes = render::changes(
+        &report,
+        input.reader.layout(),
+        &ask.read.path,
+        Surface::Python,
+    );
     drop(opened);
     let opener = run.opener(&ask.again, RefusedAt::Checkpoint);
     let graph = match written {

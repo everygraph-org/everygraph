@@ -381,6 +381,7 @@ fn layout(edges: &mut Opened, options: &ParquetOptions) -> Result<Layout, Parque
         extra: Vec::new(),
         ids: picked.plan.roles.map(|role| role.ids().into()),
         ids_asked: options.ids == IdType::String,
+        codes: [None; 2],
         node_types,
         may_be_two_types: false,
         on_invalid: options.on_invalid,

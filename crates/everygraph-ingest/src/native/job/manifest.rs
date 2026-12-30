@@ -16,7 +16,7 @@ use super::{
     Call, Done, JobError, KeptFile, Leftover, Manifest, PLAIN, Restart, Spec, Store, VERSIONS,
 };
 use crate::build::{BuildPhase, Progress, Regime, Report};
-use crate::text::Remarks;
+use crate::text::{Remarks, Word};
 
 /// The name of this computer, as the manifest's `owner` records it.
 fn host() -> String {
@@ -369,7 +369,8 @@ pub(super) fn remarks_json(r: &Remarks) -> Value {
     json!({
         "comments": r.comments, "leading_zeros": r.leading_zeros, "not_utf8": r.not_utf8,
         "not_utf8_line": r.not_utf8_line, "rounded_weights": r.rounded_weights,
-        "truncated_times": r.truncated_times, "lowered": r.lowered,
+        "truncated_times": r.truncated_times, "missing_as_nodes": r.missing_as_nodes,
+        "first_missing": r.first_missing.map(|word| word.as_str().to_owned()), "lowered": r.lowered,
     })
 }
 
@@ -377,6 +378,9 @@ pub(super) fn remarks_json(r: &Remarks) -> Value {
 pub(super) fn remarks_of(detail: &Map<String, Value>) -> Remarks {
     let count = |key: &str| detail.get("remarks").and_then(|r| r[key].as_u64());
     let n = |key: &str| count(key).unwrap_or(0);
+    let first_missing = detail
+        .get("remarks")
+        .and_then(|r| r["first_missing"].as_str());
     Remarks {
         comments: n("comments"),
         leading_zeros: n("leading_zeros"),
@@ -384,6 +388,8 @@ pub(super) fn remarks_of(detail: &Map<String, Value>) -> Remarks {
         not_utf8_line: count("not_utf8_line"),
         rounded_weights: n("rounded_weights"),
         truncated_times: n("truncated_times"),
+        missing_as_nodes: n("missing_as_nodes"),
+        first_missing: first_missing.map(|word| Word::of(word.as_bytes())),
         lowered: (detail.get("remarks")).is_some_and(|r| r["lowered"] == json!(true)),
     }
 }
@@ -439,6 +445,8 @@ mod tests {
             not_utf8_line: Some(4),
             rounded_weights: 5,
             truncated_times: 6,
+            missing_as_nodes: 7,
+            first_missing: Some(Word::of(b"NULL")),
             lowered: true,
         };
         for remarks in [remarks, Remarks::default()] {

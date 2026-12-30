@@ -15,7 +15,7 @@ use everygraph_ingest::parquet::Place;
 use everygraph_ingest::text::{Comments, IdType, Layout, RowNames, TimeUnit, Times, TypesFrom};
 use serde_json::Value;
 
-use crate::build::{Asked, Prepared, types_option};
+use crate::build::{Asked, Prepared, text_option, types_option};
 use crate::message::{LastLine, Warning, Way};
 use crate::progress::Reached;
 use crate::reading::{Reading, weight_text};
@@ -418,6 +418,7 @@ pub fn changes(
     report: &Report,
     layout: &Layout,
     input: &Path,
+    surface: Surface,
 ) -> impl FnOnce(Option<&Total>) -> (Vec<String>, Vec<String>) + use<> {
     let dropped = dropped(
         report.rejected,
@@ -437,7 +438,21 @@ pub fn changes(
         Some(Times::Since1970(TimeUnit::Nanoseconds)) => "nanosecond",
         _ => "microsecond",
     };
+    let missing = remarks
+        .first_missing
+        .map_or_else(String::new, |word| word.as_str().to_owned());
+    let (python, command) = text_option("missing", &missing);
+    let left_out = match surface {
+        Surface::Command => format!("{command} --skip-invalid"),
+        Surface::Python => format!("{python}, skip_invalid=True"),
+    };
+    let left_out = format!("; if {missing} means that there is no value: {left_out}");
     let notes = [
+        (
+            remarks.missing_as_nodes,
+            format!("ids: 1 is {missing} and was read as a node{left_out}"),
+            format!("ids: N such as {missing} were read as nodes{left_out}"),
+        ),
         (
             remarks.leading_zeros,
             "ids: 1 starts with a zero and was read as the integer without it".to_owned(),

@@ -235,6 +235,29 @@ def test_integers_no_64_bit_type_holds_are_text_and_the_summary_says_why(tmp_pat
     assert t["node"].to_pylist() == ["-1", str(2**64 - 1), "6"]
 
 
+def test_a_word_for_no_value_is_a_node_among_codes_and_the_summary_has_the_option(tmp_path, capsys):
+    path = write_edges(tmp_path / "e.csv", [("ZA", "NA"), ("BW", "ZA"), ("NA", "ZM")], header="from,to")
+    assert eg.read(path).num_nodes == 4
+    said = " ".join(capsys.readouterr().err.split())
+    way = 'missing="NA", skip_invalid=True'
+    assert f"ids: 2 such as NA were read as nodes; if NA means that there is no value: {way}" in said
+    g = eg.read(path, missing="NA", skip_invalid=True, progress=False)
+    assert sorted(pa.table(g.nodes())["node"].to_pylist()) == ["BW", "ZA"]
+    # Among names it is none, and the refusal has a way for each meaning.
+    path = write_edges(tmp_path / "f.csv", [("anna", "bruno"), ("carla", "NA")], header="from,to")
+    with pytest.raises(eg.EverygraphError, match="to is NA, which stands for no value"):
+        eg.read(path, progress=False)
+    assert eg.read(path, ids="string", progress=False).num_nodes == 4
+    assert eg.read(path, skip_invalid=True, progress=False).num_nodes == 2
+    # No graph is made of no row.
+    with pytest.raises(eg.EverygraphError, match="2 lines are not valid rows"):
+        eg.read(write_edges(tmp_path / "g.csv", [(1, "x"), (2, "x")], header="from,to"), missing="x",
+                skip_invalid=True, progress=False)
+    for wrong in ("", 9):
+        with pytest.raises(ValueError, match="missing takes the word of a cell that has no value"):
+            eg.read(path, missing=wrong)
+
+
 @pytest.mark.parametrize("form", ["address", "UUID"])
 def test_an_address_or_a_uuid_in_two_cases_is_one_node(tmp_path, capsys, form):
     import pyarrow.parquet as pq

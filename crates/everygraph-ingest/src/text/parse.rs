@@ -9,6 +9,8 @@ use everygraph_core::widen;
 use memchr::{memchr, memchr_iter, memrchr};
 
 use super::fast::FastRow;
+use super::layout::Cell;
+use super::missing::{Codes, Word, is_none};
 use super::output::type_of_node;
 use super::records::{End, Quote, Records};
 use super::tuning::Tuning;
@@ -176,6 +178,17 @@ impl Field {
     /// The bytes of the field; `""` stands for `"` in one that is [`escaped`](Self::escaped).
     pub(super) fn value(self, line: &[u8]) -> &[u8] {
         &line[self.start..self.end]
+    }
+
+    /// It, or an empty one in its place where its value is the one that is `missing`.
+    pub(super) fn unless(self, missing: Option<&[u8]>, line: &[u8]) -> Self {
+        match missing.is_some_and(|value| value == self.value(line)) {
+            true => Self {
+                end: self.start,
+                ..self
+            },
+            false => self,
+        }
     }
 
     /// Whether it is quoted with `""` inside.
@@ -565,6 +578,8 @@ pub(super) struct Counts {
     pub(super) lines: u64,
     pub(super) invalid: u64,
     pub(super) leading_zeros: LeadingZeros,
+    /// The invalid rows that have a word for no value at an end ([`ProblemKind::NoValue`]).
+    pub(super) without_value: u64,
     pub(super) remarks: Remarks,
     pub(super) problems: Vec<Problem>,
 }
@@ -618,6 +633,12 @@ pub(super) struct CompiledLayout {
     header: bool,
     /// How the identifiers of the source and of the target are read.
     ids: [IdType; 2],
+    /// The value that is asked to stand for none.
+    missing: Option<Vec<u8>>,
+    /// Whether every word is an identifier, `NA` too: the caller asked for text.
+    has_every_word: bool,
+    /// [`Layout::codes`].
+    codes: [Option<Codes>; 2],
     /// [`Layout::reads_zeros`].
     zeros: bool,
     /// Whether there may be something to say of a valid row ([`remark`](Self::remark)).
@@ -669,6 +690,12 @@ impl CompiledLayout {
             fields: layout.columns,
             header: layout.header.is_some(),
             ids,
+            missing: options
+                .missing
+                .as_ref()
+                .map(|value| value.clone().into_bytes()),
+            has_every_word: layout.ids_asked,
+            codes: layout.codes,
             zeros: layout.reads_zeros(),
             remarks: layout.weight.is_some()
                 || layout.times.is_some_and(|times| times != Times::Numbers)
@@ -687,7 +714,7 @@ impl CompiledLayout {
             kept: highest + 1,
             names: used.map(|i| (i, layout.column_name(i))).collect(),
             max_problems: options.max_problems,
-            fast: FastRow::new(layout),
+            fast: FastRow::new(layout).filter(|_| options.missing.is_none()),
         }
     }
 
@@ -908,6 +935,7 @@ impl CompiledLayout {
         let (kind, column, span) = reject;
         let counts = &mut part.counts;
         counts.invalid += 1;
+        counts.without_value += u64::from(kind == ProblemKind::NoValue);
         let most = part.say.problems(self.max_problems);
         if counts.problems.len() < most {
             super::grow_within(&mut counts.problems, 1, most);
@@ -970,6 +998,15 @@ impl CompiledLayout {
         if self.zeros {
             remarks.leading_zeros += self.leading_zeros(line, fields);
         }
+        if !self.has_every_word && self.codes != [None; 2] {
+            for column in [self.source, self.target] {
+                let id = fields[column].value(line);
+                if is_none(id) {
+                    remarks.missing_as_nodes += 1;
+                    remarks.first_missing.get_or_insert(Word::of(id));
+                }
+            }
+        }
         if self.text_ends() > 0 && !line.is_ascii() {
             let not_utf8 =
                 |ids, id: &[u8]| ids == IdType::String && std::str::from_utf8(id).is_err();
@@ -995,7 +1032,7 @@ impl CompiledLayout {
         let mut found = 0;
         let split = each_field(line, self.delimiter, |field| {
             if found < self.kept {
-                fields.push(field);
+                fields.push(field.unless(self.missing.as_deref(), line));
             }
             found += 1;
         });
@@ -1033,8 +1070,8 @@ impl CompiledLayout {
                 true => fields[column].integer(line),
                 false => Ok(fields[column]),
             };
-            (field.and_then(|field| self.id(line, field, self.ids[end], ids)))
-                .map_err(|k| at(column, k))?;
+            (field.and_then(|field| self.id(line, field, end, ids)))
+                .map_err(|kind| at(column, kind))?;
         }
         if let (Some(c), Some(out)) = (self.weight, batch.weight.as_mut()) {
             let number = self.numbers.plain(fields[c].value(line));
@@ -1075,36 +1112,38 @@ impl CompiledLayout {
         )
     }
 
-    /// Appends the identifier in `field`, read as `read`, to `out`.
+    /// Appends the identifier in `field`, of the source or the target by `end`, to `out`.
     #[inline(always)]
-    fn id(
-        &self,
-        line: &[u8],
-        field: Field,
-        read: IdType,
-        out: &mut Ids,
-    ) -> Result<(), ProblemKind> {
+    fn id(&self, line: &[u8], field: Field, end: usize, out: &mut Ids) -> Result<(), ProblemKind> {
+        let id = field.value(line);
+        let no_value = |kind| match !id.is_empty() && is_none(id) {
+            true => ProblemKind::NoValue,
+            false => kind,
+        };
         match out {
-            Ids::Integer(ids) => ids.push(match read {
-                IdType::Hex => hex(field.value(line))?,
-                _ => {
-                    let id = field.value(line);
-                    unsigned(id, self.zeros).map_err(|e| match signed(id, self.zeros) {
-                        Ok(_) => ProblemKind::Negative,
-                        Err(ProblemKind::LeadingZero) => ProblemKind::LeadingZero,
-                        Err(_) => e,
-                    })?
-                }
+            Ids::Integer(ids) => ids.push(match self.ids[end] {
+                IdType::Hex => hex(id).map_err(no_value)?,
+                _ => unsigned(id, self.zeros).map_err(|e| match signed(id, self.zeros) {
+                    Ok(_) => ProblemKind::Negative,
+                    Err(ProblemKind::LeadingZero) => ProblemKind::LeadingZero,
+                    Err(_) => no_value(e),
+                })?,
             }),
-            Ids::Signed(ids) => ids.push(signed(field.value(line), self.zeros)?),
+            Ids::Signed(ids) => ids.push(signed(id, self.zeros).map_err(no_value)?),
             Ids::String(ids) => {
-                if field.start == field.end {
-                    return Err(ProblemKind::Empty);
+                if is_none(id) && !self.is_a_node(end, Cell::of(field, line)) {
+                    return Err(no_value(ProblemKind::Empty));
                 }
                 ids.push(line, field);
             }
         }
         Ok(())
+    }
+
+    /// Whether `cell`, a word for no value at the source or the target by `end`, is a node.
+    fn is_a_node(&self, end: usize, cell: Cell<'_>) -> bool {
+        let is_code = || self.codes[end].is_some_and(|codes| codes.has(cell));
+        !cell.value.is_empty() && (self.has_every_word || is_code())
     }
 }
 

@@ -673,6 +673,44 @@ pub const TABLES: &[Table] = &[
         edges: &[("anna", "bruno", "1.5", ""), ("bruno", "carla", "2", "")],
     },
     Table {
+        name: "R, write.csv: a friend that nobody wrote down",
+        text: b"\"from\",\"to\",\"since\"\n\"anna\",\"bruno\",2019\n\"carla\",NA,2021\n\
+            \"dario\",\"elena\",2020\n",
+        asked: &["--weight", "since"],
+        ways: &[&["--skip-invalid"]],
+        directed: true,
+        edges: &[
+            ("anna", "bruno", "2019", ""),
+            ("dario", "elena", "2020", ""),
+        ],
+    },
+    Table {
+        name: "A person, codes of countries: Namibia is NA",
+        text: b"from,to,visitors\nZA,NA,120\nBW,ZA,33\nNA,ZM,8\nZM,NA,19\n",
+        asked: &["--weight", "visitors"],
+        ways: &[],
+        directed: true,
+        edges: &[
+            ("ZA", "NA", "120", ""),
+            ("BW", "ZA", "33", ""),
+            ("NA", "ZM", "8", ""),
+            ("ZM", "NA", "19", ""),
+        ],
+    },
+    Table {
+        name: "A person, tickers of shares: one of them is NAN",
+        text: b"ticker,fund,shares\nAAPL,VTI,10\nNAN,MUNI,5\nF,VTI,7\nMSFT,VOO,3\n",
+        asked: &["--weight", "shares"],
+        ways: &[],
+        directed: false,
+        edges: &[
+            ("AAPL", "VTI", "10", ""),
+            ("NAN", "MUNI", "5", ""),
+            ("F", "VTI", "7", ""),
+            ("MSFT", "VOO", "3", ""),
+        ],
+    },
+    Table {
         name: "R, write.csv of columns without names of their own",
         text: b"\"\",\"V1\",\"V2\"\n\"1\",7,3\n\"2\",3,5\n",
         asked: &[],

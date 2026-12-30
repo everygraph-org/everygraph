@@ -83,10 +83,10 @@ pub struct Report {
 
 impl Report {
     /// The counts under the keys of `docs/spec/graph-semantics.md` § 2.8, as stored in
-    /// the provenance.
+    /// the provenance; that of the words for no value only where there are some.
     #[must_use]
-    pub fn counts(&self) -> [(&'static str, u64); 16] {
-        [
+    pub fn counts(&self) -> Vec<(&'static str, u64)> {
+        let mut counts = vec![
             ("counts.rows", self.rows),
             ("dropped.rejected", self.rejected),
             ("dropped.self_loops", self.dropped_self_loops),
@@ -103,7 +103,11 @@ impl Report {
             ("counts.not_utf8", self.remarks.not_utf8),
             ("counts.rounded_weights", self.remarks.rounded_weights),
             ("counts.truncated_times", self.remarks.truncated_times),
-        ]
+        ];
+        if self.remarks.missing_as_nodes > 0 {
+            counts.push(("counts.missing_as_nodes", self.remarks.missing_as_nodes));
+        }
+        counts
     }
 }
 

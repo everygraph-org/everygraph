@@ -5,6 +5,7 @@
 
 use super::grid::Cell;
 use crate::text::RowNames;
+use crate::text::missing::is_none;
 use crate::text::number::Numbers;
 use crate::text::parse::{decimal_id, float, signed, unsigned};
 use crate::text::time::{Written, written};
@@ -79,14 +80,6 @@ pub(super) fn is_word(value: &[u8]) -> bool {
     !is_none(value) && !is_figure(value)
 }
 
-/// Whether a value stands for none: it is empty, or what a program writes for that.
-pub(super) fn is_none(value: &[u8]) -> bool {
-    const NONE: [&str; 12] = [
-        "", "-", "?", "na", "n/a", "#n/a", "n.a.", "n.d.", "nan", "null", "none", "\\n",
-    ];
-    value.len() <= 4 && (NONE.iter()).any(|none| value.eq_ignore_ascii_case(none.as_bytes()))
-}
-
 /// Whether `value` is text without a letter, a digit or a picture: `->`, `--`, `:`. A name of
 /// emoji alone is a name.
 pub(super) fn is_mark(value: &[u8]) -> bool {
@@ -155,7 +148,7 @@ fn is_hex(value: &[u8]) -> bool {
     digits.is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_hexdigit))
 }
 
-/// What every value of a column is, but for the empty ones.
+/// What every value of a column is, but for those that stand for none, where another is there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Values {
     /// There is none.
@@ -178,8 +171,7 @@ pub(super) struct Column<'a> {
     ///
     /// It [says how much or when](Kind::Measure). One is enough, whatever the others are, but for a
     /// [`Kind::Code`]: it counts where every value says how much or when. What stands for no value
-    /// is neither. Or it is a mark, and every value is one or stands for none, as the `->` of
-    /// `0 -> 1`.
+    /// is neither. Or every value is a mark or stands for none, as the `->` of `0 -> 1`.
     pub(super) no_node: Option<&'a [u8]>,
 }
 
@@ -188,18 +180,13 @@ impl<'a> Column<'a> {
         let mut is_quoted = true;
         let cells = cells.inspect(|cell| is_quoted &= cell.is_quoted);
         let mut values: Vec<&[u8]> = cells.map(|cell| cell.value).collect();
-        let is_there = |value: &&&[u8]| !value.is_empty();
-        let all = match values.iter().find(is_there) {
-            None => Values::Empty,
-            Some(_)
-                if values
-                    .iter()
-                    .filter(is_there)
-                    .all(|value| is_integer(value)) =>
-            {
-                Values::Integers
-            }
-            Some(_) => Values::Texts,
+        let mut there = values.iter().filter(|value| !is_none(value)).peekable();
+        let all = if values.iter().all(|value| value.is_empty()) {
+            Values::Empty
+        } else if there.peek().is_some() && there.all(|value| is_integer(value)) {
+            Values::Integers
+        } else {
+            Values::Texts
         };
         let no_node = match all {
             Values::Texts => no_node(&values),
@@ -247,7 +234,7 @@ fn counts(values: &[&[u8]]) -> bool {
 /// [`Column::no_node`].
 fn no_node<'a>(values: &[&'a [u8]]) -> Option<&'a [u8]> {
     let there = || values.iter().copied().filter(|value| !value.is_empty());
-    if there().any(is_mark) && there().all(|value| is_mark(value) || is_none(value)) {
+    if there().all(|value| is_mark(value) || is_none(value)) {
         return there().next();
     }
     let kinds = || there().map(|value| (value, Kind::of(value)));

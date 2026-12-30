@@ -9,7 +9,7 @@ use super::value::is_word;
 use super::{Held, Tell, Text, Verdict, settle};
 use crate::text::head::Head;
 use crate::text::parse::lines_of;
-use crate::text::{Delimiter, TextError, TextOptions, widen};
+use crate::text::{Delimiter, IdType, TextError, TextOptions, widen};
 
 /// What an opening must settle for a call to be right.
 #[derive(Clone, Copy, Debug)]
@@ -37,7 +37,8 @@ impl Expected {
 }
 
 /// `call` with what it must say so that `text` is what is `wanted`: nothing more where that is
-/// enough, else whether there is a header, else the mark, else that a `#` starts a row.
+/// enough, else whether there is a header, else the mark, else that a `#` starts a row. Where no row
+/// has a value at both ends, their words for none are nodes: it asks for text.
 pub(super) fn pinned(
     text: &Text<'_>,
     options: &TextOptions,
@@ -58,7 +59,17 @@ pub(super) fn pinned(
             continue;
         };
         if wanted.is(&then) {
-            let rows = then.check(&text.below(&options), &options, held)?;
+            let below = text.below(&options);
+            let mut rows = then.check(&below, &options, held)?;
+            if then.has_no_value {
+                call.ids = Some(IdType::String);
+                let options = call.on(&options);
+                let Some(as_text) = tried(text, &options, held)? else {
+                    return Ok(None);
+                };
+                then = as_text;
+                rows = then.check(&below, &options, held)?;
+            }
             return Ok(has_rows(rows).then_some((call, then)));
         }
     }

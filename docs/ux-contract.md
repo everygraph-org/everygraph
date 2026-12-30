@@ -1984,6 +1984,7 @@ When the last phase finishes, the result block follows after one empty line:
   | `ids: read in lowercase: one address in two cases is one node` (some address or UUID has an uppercase letter) | `ids_lowered` |
   | `weights: 1,204 of value are above 2^53 in size and were rounded to the nearest number` | `counts.rounded_weights` |
   | `times: 12 of when have a digit beyond a microsecond, which was not kept` (a nanosecond with `--time-unit ns`) | `counts.truncated_times` |
+  | `ids: 12 such as NA were read as nodes; if NA means that there is no value: --missing NA --skip-invalid` (in Python `missing="NA", skip_invalid=True`) | `counts.missing_as_nodes` |
   | `names: 12 are not UTF-8, the first at line 48; to convert: iconv -f CP1252 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c < FILE \| iconv -f CP1252 -t UTF-8 > NEW`, `zstd -d -c < FILE \| …`: its first bytes say so, not its name). Of Parquet, `names: 12 are not UTF-8` | `counts.not_utf8` |
 
 - **G-13** At most two hints follow, each a label and something that can be run, the
@@ -3430,7 +3431,8 @@ Nothing was written.
 
   | What is wrong | The way |
   |---|---|
-  | Any row that is not valid | `--skip-invalid`, which leaves the invalid rows out and counts them (G-12). It is not a way where fewer than 1 row in 10 is valid, nor in a file without a header whose rows differ in length: what is left would be another graph. |
+  | Any row that is not valid | `--skip-invalid`, which leaves the invalid rows out and counts them (G-12). It is not a way where fewer than 1 row in 10 is valid, nor in a file without a header whose rows differ in length: what is left would be another graph. Where no row is valid the file is refused with it too. |
+  | An end that is `NA`, `null` or another word for no value | `--ids string`: `read them as text: NA is then a node`; and `--skip-invalid`, however many they are |
   | A file without a header whose rows differ in length | `or, if each line is a node and its neighbours: write one edge in each row` |
   | A type of node that is missing, or that cannot be a name | `--no-types`: `one set: a name that two types have is then one node` |
   | Every invalid row has an identifier that starts with a zero | `--ids string`: the file is right, and its column is not of integers |

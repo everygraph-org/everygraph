@@ -20,6 +20,7 @@ mod faults;
 mod golden;
 mod graph;
 mod header;
+mod missing;
 mod native;
 mod parquet;
 mod read_back;

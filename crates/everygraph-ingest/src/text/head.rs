@@ -19,6 +19,8 @@ pub(super) struct Head {
     /// The separator: the one asked for, else the one that the first line says, of Excel or of
     /// KONECT.
     pub(super) delimiter: Delimiter,
+    /// The value that is asked to stand for none.
+    pub(super) missing: Option<Vec<u8>>,
     /// Whether the start of the text is inside a comment, longer than all that is looked at.
     within: bool,
     /// Whether a comment has no end but has a `\r` in it: the lines of the text end so.
@@ -41,6 +43,10 @@ impl Head {
             skip: options.skip_lines,
             comments: options.comments,
             delimiter: options.delimiter,
+            missing: options
+                .missing
+                .as_ref()
+                .map(|value| value.clone().into_bytes()),
             within: false,
             carriage_returns: false,
             lines: 0,

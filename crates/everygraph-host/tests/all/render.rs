@@ -343,6 +343,7 @@ fn refused_inputs() -> Vec<BuildError> {
         Kind::NotANumber,
         Kind::NotATime,
         Kind::FractionOfTime,
+        Kind::NoValue,
         Kind::TimeOutOfRange,
         Kind::LineTooLong { limit: 1 << 20 },
     ];
@@ -556,6 +557,7 @@ fn open(name: &str) -> Vec<Open> {
         time: None,
         types: Some(["1".to_owned(), "2".to_owned()]),
         node_types: Some([column(), "it's".to_owned()]),
+        ids: Some(IdType::String),
         directed: Some(true),
     };
     let readings: Vec<Reading> = claims

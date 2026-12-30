@@ -9,14 +9,15 @@ use std::ops::Range;
 use everygraph_core::{InsufficientBudget, ReadError};
 
 use super::header::CrossedType;
+use super::missing::Word;
 use super::names::UnknownColumn;
 use super::parse::EXCERPT;
 use super::{
-    Comments, Compression, Format, Ids, Layout, NoEnd, Open, Question, Reading, Strings,
+    Comments, Compression, Format, Ids, Layout, NoEnd, OnInvalid, Open, Question, Reading, Strings,
     TimeFormat, Unclear, digits,
 };
 #[cfg(doc)]
-use super::{IdType, OnInvalid, TextOptions, TextReader};
+use super::{IdType, TextOptions, TextReader};
 use crate::ids::is_type_name;
 use crate::table::{Edges, Passed};
 
@@ -92,6 +93,9 @@ pub enum ProblemKind {
     },
     /// The field is empty.
     Empty,
+    /// The field stands for no value, `NA` or `null`, and the column has no codes of its form
+    /// ([`Layout::codes`](super::Layout::codes)): it may be a node all the same.
+    NoValue,
     /// The field cannot name a type of node ([`is_type_name`]).
     NotAType,
     /// The field is not a decimal integer.
@@ -182,6 +186,11 @@ impl fmt::Display for Problem {
                 write!(f, "{} where the first row has {first}", fields(found))
             }
             ProblemKind::Empty => write!(f, "{column} is empty"),
+            ProblemKind::NoValue => {
+                let value = self.span.clone().and_then(|span| self.excerpt.get(span));
+                let value = String::from_utf8_lossy(value.unwrap_or(b"a word"));
+                write!(f, "{column} is {value}, which stands for no value")
+            }
             ProblemKind::NotAType => write!(f, "{column} {NOT_A_TYPE}"),
             ProblemKind::NotAnInteger => write!(f, "{column} is not an integer"),
             ProblemKind::Negative => {
@@ -381,6 +390,11 @@ pub struct Remarks {
     /// Times with a digit beyond a microsecond, or beyond a nanosecond in the unit of
     /// these, given without it.
     pub truncated_times: u64,
+    /// Words for no value, `NA`, read as nodes since the other values of their column are codes of
+    /// that form, each time one is in a row.
+    pub missing_as_nodes: u64,
+    /// The first of those.
+    pub first_missing: Option<Word>,
     /// Whether some identifier, a hexadecimal one or a UUID, had an uppercase letter: these are
     /// kept in lowercase, so that one address in two cases is one node.
     pub lowered: bool,
@@ -396,6 +410,8 @@ impl Remarks {
         self.not_utf8_line = self.not_utf8_line.or(first);
         self.rounded_weights += part.rounded_weights;
         self.truncated_times += part.truncated_times;
+        self.missing_as_nodes += part.missing_as_nodes;
+        self.first_missing = self.first_missing.or(part.first_missing);
         self.lowered |= part.lowered;
     }
 }
@@ -415,6 +431,18 @@ pub struct Summary {
     pub remarks: Remarks,
     /// The first [`TextOptions::max_problems`] problems, in line order.
     pub problems: Vec<Problem>,
+}
+
+impl Summary {
+    /// It, unless a row is not valid and `on_invalid` refuses that, or none is valid: a graph of none
+    /// of the rows of a file is no graph of it.
+    pub(super) fn checked(self, on_invalid: OnInvalid) -> Result<Self, TextError> {
+        let refuses = on_invalid == OnInvalid::Refuse || self.rows == 0;
+        match refuses && self.invalid_rows > 0 {
+            true => Err(TextError::InvalidRows(Box::new(self))),
+            false => Ok(self),
+        }
+    }
 }
 
 /// The result of [`TextReader::read`].

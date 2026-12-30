@@ -132,11 +132,18 @@ fn read(
     )?;
     assert_eq!(table.block_sizes().batch_rows, widen(step));
     let mut most = 0;
-    read_blocks(&table, &Memory::unlimited(), |_, edges| {
+    let whole = read_blocks(&table, &Memory::unlimited(), |_, edges| {
         most = most.max(edges.len());
-    })?;
+    });
     assert!(most <= step, "{most} rows in a step of {step}");
-    rows_of_blocks(&table)
+    match whole.and_then(|_| rows_of_blocks(&table)) {
+        Err(ParquetError::InvalidRows(summary))
+            if options.on_invalid == OnInvalid::Skip && summary.rows == 0 =>
+        {
+            Ok((Vec::new(), *summary))
+        }
+        found => found,
+    }
 }
 
 /// The names of the types in the tables.
@@ -284,14 +291,17 @@ pub(crate) fn text_options(table: &Table) -> TextOptions {
 }
 
 /// The rows of `table` as the text reader gives them; `None` when too few of the first are
-/// valid for a table of edges.
+/// valid for a table of edges, or none is.
 fn text_rows(table: &Table) -> Option<(Vec<Row>, Summary)> {
     let source = MemorySource::new(csv(table));
     let reader = match TextReader::open_within(source, &text_options(table), &Memory::unlimited()) {
         Err(TextError::NotATable { .. }) => return None,
         opened => opened.unwrap(),
     };
-    let out = reader.read(|b| rows_of(&b)).unwrap();
+    let out = match reader.read(|b| rows_of(&b)) {
+        Err(TextError::InvalidRows(rows)) if rows.rows == 0 => return None,
+        out => out.unwrap(),
+    };
     let s = out.summary;
     Some((
         out.batches.concat(),

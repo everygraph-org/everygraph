@@ -108,6 +108,7 @@ mod format;
 mod head;
 mod header;
 mod layout;
+mod missing;
 mod names;
 mod number;
 mod options;
@@ -143,6 +144,7 @@ pub(crate) use layout::{Answer, Answers, Has, Passed, SHOWN, answers, is_of_no_n
 pub use layout::{
     Call, Claim, Edit, Failed, NoEnd, Open, Question, Reading, RowNames, Tables, Top,
 };
+pub use missing::{Codes, Word};
 pub use names::{ColumnNames, UnknownColumn};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{
@@ -740,8 +742,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
     ///
     /// [`TextError::Read`] or [`TextError::Damaged`] if the bytes cannot be read,
     /// [`TextError::Budget`] if the budget does not hold what decompresses them, and
-    /// [`TextError::InvalidRows`] under [`OnInvalid::Refuse`] if any row is invalid
-    /// (the whole input is read first, so that the count is exact).
+    /// [`TextError::InvalidRows`] under [`OnInvalid::Refuse`] if any row is invalid, and always
+    /// if every one is (the whole input is read first, so that the count is exact).
     pub fn read<T, F>(&self, f: F) -> Result<TextOutput<T>, TextError>
     where
         T: Send,
@@ -757,9 +759,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             }
         }
         let (batches, summary) = out.finish();
-        if summary.invalid_rows > 0 && self.on_invalid() == OnInvalid::Refuse {
-            return Err(TextError::InvalidRows(Box::new(summary)));
-        }
+        let summary = summary.checked(self.on_invalid())?;
         Ok(TextOutput { batches, summary })
     }
 
@@ -993,7 +993,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
     ///
     /// # Errors
     ///
-    /// [`TextError::InvalidRows`] under [`OnInvalid::Refuse`] if any row is invalid.
+    /// [`TextError::InvalidRows`] under [`OnInvalid::Refuse`] if any row is invalid, and always
+    /// if every one is.
     pub fn summarize(
         &self,
         tallies: impl IntoIterator<Item = Tally>,
@@ -1003,10 +1004,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             out.push(tally.0);
         }
         let (_, summary) = out.finish();
-        if summary.invalid_rows > 0 && self.on_invalid() == OnInvalid::Refuse {
-            return Err(TextError::InvalidRows(Box::new(summary)));
-        }
-        Ok(summary)
+        summary.checked(self.on_invalid())
     }
 
     /// The decompressed bytes of the source, read within `memory`, `group` compressed bytes

@@ -87,10 +87,21 @@ fn read_by<'a>(
     let reader =
         open_tuned(MemorySource::new(bytes), options, tuning).map_err(|e| e.to_string())?;
     let reader = parser(reader);
-    let out = reader.read(|b| b).map_err(|e| e.to_string())?;
     let mut layout = reader.layout().clone();
     layout.compression = Compression::None;
-    Ok((layout, flatten(&out.batches), out.summary))
+    match reader.read(|b| b) {
+        Ok(out) => Ok((layout, flatten(&out.batches), out.summary)),
+        Err(e) => Ok((layout, Vec::new(), of_no_row(e, options)?)),
+    }
+}
+
+/// The counts of a text that is refused only because none of its rows is valid.
+fn of_no_row(error: TextError, options: &TextOptions) -> Result<Summary, String> {
+    let skips = options.on_invalid == OnInvalid::Skip;
+    match error {
+        TextError::InvalidRows(summary) if skips && summary.rows == 0 => Ok(*summary),
+        error => Err(error.to_string()),
+    }
 }
 
 /// As [`read_with`] for plain text, block by block in one set of buffers, piece by
@@ -120,7 +131,9 @@ fn read_blocks(bytes: &[u8], options: &TextOptions, tuning: TextTuning) -> Read 
         tallies.push(pieces.tally());
         assert_eq!(held(&buffers), reader.block_memory(), "block {block}");
     }
-    let summary = reader.summarize(tallies).map_err(|e| e.to_string())?;
+    let summary = reader
+        .summarize(tallies)
+        .or_else(|e| of_no_row(e, options))?;
     Ok((reader.layout().clone(), rows, summary))
 }
 
@@ -562,7 +575,7 @@ fn signed_ids_reject_values_outside_i64() {
         [
             (2, ProblemKind::OutsideI64),
             (4, ProblemKind::OutsideI64),
-            (5, ProblemKind::NotAnInteger),
+            (5, ProblemKind::NoValue),
             (6, ProblemKind::OutsideI64)
         ]
     );

@@ -38,6 +38,7 @@ pub(super) fn options(asked: &Asked, call: &file::Call) -> Vec<Written> {
         call.node_types.as_ref().map(types_option),
         (call.comments == Some(false))
             .then(|| ("comments=False".to_owned(), "--no-comments".to_owned())),
+        (call.ids).map(|ids| text_option("ids", ids.name())),
         directed.map(|is| both(direction_option, is).into()),
     ]
     .into_iter()

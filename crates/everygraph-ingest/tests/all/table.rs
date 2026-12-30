@@ -150,7 +150,13 @@ proptest! {
         let files = vec![MemorySource::new(table.write(&writing))];
         let tuning = ParquetTuning { step, block: pages };
         let parquet = open_parquet_tuned(files, &options_for(&table), tuning, &Memory::unlimited()).unwrap();
-        let (of_parquet, report) = built(&parquet, &options, how, &Silent).unwrap();
+        let (of_parquet, report) = match built(&parquet, &options, how, &Silent) {
+            // No row is valid.
+            Err(BuildError::Parquet(ParquetError::InvalidRows(rows))) if rows.rows == 0 => {
+                return Ok(());
+            }
+            built => built.unwrap(),
+        };
 
         let arrays = arrays(&table, 0, &parquet, (block, batch));
         let (of_arrays, _) = built(&arrays, &options, how, &Silent).unwrap();
@@ -210,7 +216,13 @@ proptest! {
         let graph = all_options(true)[graph];
         let options = BuildOptions::new(graph, NonZeroUsize::new(threads).unwrap());
         let how = (if spills { &SPILLING } else { &SMALL }, 1 << 30);
-        let (of_parquet, report) = built(&parquet, &options, how, &Silent).unwrap();
+        let (of_parquet, report) = match built(&parquet, &options, how, &Silent) {
+            // No row is valid.
+            Err(BuildError::Parquet(ParquetError::InvalidRows(rows))) if rows.rows == 0 => {
+                return Ok(());
+            }
+            built => built.unwrap(),
+        };
         let arrays = arrays(&table, nodes, &parquet, (block, batch));
         let (of_arrays, valid) = built(&arrays, &options, how, &Silent).unwrap();
         prop_assert_eq!(sections(&of_parquet), sections(&of_arrays));
@@ -426,7 +438,11 @@ fn a_build_stops_inside_a_block_without_a_valid_row() {
             (result, stop.asked.map(AtomicUsize::into_inner))
         };
         let (whole, [reading, _]) = build(usize::MAX);
-        assert_eq!(whole.unwrap().1.rejected, 1 << 21);
+        let rejected = match whole {
+            Err(BuildError::Parquet(ParquetError::InvalidRows(rows))) => rows.invalid_rows,
+            whole => whole.unwrap().1.rejected,
+        };
+        assert_eq!(rejected, 1 << 21);
         assert!(reading >= 64, "{reading} questions");
         let (result, asked) = build(40);
         assert!(matches!(result, Err(BuildError::Stopped)), "{result:?}");

@@ -9,6 +9,7 @@ use everygraph_format::columns::MAX_NAME_BYTES;
 use super::header::say_direction;
 use super::integer_of;
 use super::layout::{Reading, RowNames};
+use super::missing::Codes;
 use super::number::{Decimal, Numbers};
 use super::time_format::TimeFormat;
 #[cfg(doc)]
@@ -322,6 +323,8 @@ pub struct TextOptions {
     pub extra: Vec<String>,
     /// How ids are read.
     pub ids: IdType,
+    /// The value of this text for a cell that has none, as `NA`: such a cell is an empty one.
+    pub missing: Option<String>,
     /// The types of node of the source and of the target, where they are two
     /// ([`Layout::node_types`]); the names of the types where the file declares them.
     pub node_types: Option<[String; 2]>,
@@ -348,8 +351,8 @@ impl TextOptions {
         self.types.is_none() && self.node_types.is_none() && !self.one_set
     }
 
-    /// The separator, the lines passed over and the decimal mark that the caller asks for:
-    /// with others, the same text is another table with the same columns.
+    /// The separator, the lines passed over, the decimal mark, the value for none and the text that
+    /// the caller asks for: with others, the same text is another table with the same columns.
     pub(crate) fn form(&self) -> Option<String> {
         let separator = match self.delimiter {
             Delimiter::Auto => None,
@@ -358,7 +361,10 @@ impl TextOptions {
         };
         let skipped = (self.skip_lines > 0).then(|| format!("skip {}", self.skip_lines));
         let decimal = self.decimal.map(|mark| format!("decimal {mark:?}"));
-        let said: Vec<String> = [separator, skipped, decimal]
+        let missing = (self.missing.as_ref()).map(|value| format!("missing {value:?}"));
+        // Text that is asked for has no word for a missing value.
+        let ids = (self.ids == IdType::String).then(|| "text".to_owned());
+        let said: Vec<String> = [separator, skipped, decimal, missing, ids]
             .into_iter()
             .flatten()
             .collect();
@@ -380,6 +386,7 @@ impl Default for TextOptions {
             types: None,
             extra: Vec::new(),
             ids: IdType::Auto,
+            missing: None,
             node_types: None,
             one_set: false,
             time_unit: None,
@@ -470,6 +477,9 @@ pub struct Layout {
     pub ids: [IdsRead; 2],
     /// Whether the caller asked for their type, and not for [`IdType::Auto`].
     pub ids_asked: bool,
+    /// The form of the identifiers of the source and of the target, where it is so narrow that a
+    /// word for no value, `NA`, is one of them.
+    pub codes: [Option<Codes>; 2],
     /// The types of node of the source and of the target, where they are two: then the same
     /// identifier in the two columns is two nodes.
     pub node_types: Option<NodeTypes>,

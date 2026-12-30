@@ -11,6 +11,7 @@ use super::table::{Candidate, Lie, Table};
 use super::{Held, Text};
 use crate::ids::{Detector, IdColumnType, Key, KeyKind};
 use crate::text::header::types_of_ends;
+use crate::text::missing::{Codes, is_none};
 use crate::text::number::{Numbers, Unclear};
 use crate::text::options::{column_name, has_no_name};
 use crate::text::output::leading_zero;
@@ -41,6 +42,8 @@ pub(in crate::text) struct Settled {
     rows_end: usize,
     /// Of the first rows, those that are valid and those that are not, once they are looked at.
     pub(in crate::text) first_rows: [u64; 2],
+    /// Whether none of them has a value at both ends, but a word for none, once they are looked at.
+    pub(super) has_no_value: bool,
 }
 
 impl Settled {
@@ -52,7 +55,7 @@ impl Settled {
         held: &mut Held<'_>,
     ) -> Result<[u64; 2], TextError> {
         let (valid, counts) = self.read_first(text, options, held)?;
-        Ok([valid, counts.invalid])
+        Ok(rows_of(valid, &counts))
     }
 
     /// [`check`](Self::check), where the first rows are `enough` for a table.
@@ -68,7 +71,7 @@ impl Settled {
         held: &mut Held<'_>,
     ) -> Result<[u64; 2], TextError> {
         let (valid, counts) = self.read_first(text, options, held)?;
-        let first = [valid, counts.invalid];
+        let first = rows_of(valid, &counts);
         if enough(first) {
             return Ok(first);
         }
@@ -103,8 +106,18 @@ impl Settled {
         held.take(plan.checking_bytes(rows))?;
         let read = plan.check(rows);
         held.back_to(before)?;
+        self.has_no_value = read.0 == 0 && read.1.without_value > 0;
         Ok(read)
     }
+}
+
+/// The first rows that have the form of the table, and those that have not. One without a value at an
+/// end has it.
+fn rows_of(valid: u64, counts: &Counts) -> [u64; 2] {
+    [
+        valid + counts.without_value,
+        counts.invalid - counts.without_value,
+    ]
 }
 
 /// What is known of the first line.
@@ -166,6 +179,7 @@ pub(super) fn settle(
         arrow: arrow::beside_ends(body, roles.ends).filter(|&(at, _)| !roles.is_used(at)),
         ids,
         ids_asked: options.ids != IdType::Auto,
+        codes: roles.ends.map(|at| Codes::of(body.cells(at))),
         node_types,
         may_be_two_types: false,
         on_invalid: options.on_invalid,
@@ -186,6 +200,7 @@ pub(super) fn settle(
         data: above.map_or(0, |row| row.record.end),
         lines_before: text.head.lines + lines_above,
         first_rows: [0; 2],
+        has_no_value: false,
         rows_end: body.rows().last().or(above).map_or(0, |row| row.record.end),
     })
 }
@@ -294,12 +309,12 @@ fn ids_of(
 
 /// The type of the identifiers of the columns `ids`, those that a program wrote as decimals
 /// read as integers where they `are_decimal`, and why it is text when each of them is a decimal
-/// integer or some are lists. An empty field says nothing: its row is invalid.
+/// integer or some are lists. A field that stands for no value says nothing: its row is invalid.
 fn guess_ids(body: Body<'_, '_>, ids: &[usize], are_decimal: bool) -> (IdType, Option<String>) {
     let (mut all_unsigned, mut all_signed, mut all_integers) = (true, true, true);
     let mut zero = None;
     for (_, id) in ids.iter().flat_map(|&at| body.values(at)) {
-        if id.is_empty() {
+        if is_none(id) {
             continue;
         }
         let decimal = decimal_id(id).filter(|_| are_decimal);
@@ -336,7 +351,8 @@ fn may_share_ids(body: Body<'_, '_>, ids: [usize; 2], read: IdType) -> bool {
         IdType::Hex => false,
         IdType::String => {
             let mut detector = Detector::new(IdColumnType::Utf8);
-            for (_, id) in ids.into_iter().flat_map(|at| body.values(at)) {
+            let values = ids.into_iter().flat_map(|at| body.values(at));
+            for (_, id) in values.filter(|(_, id)| !is_none(id)) {
                 detector.add(Key::Bytes(id));
             }
             detector.kind() == KeyKind::Bytes
@@ -353,7 +369,7 @@ fn may_share_ids(body: Body<'_, '_>, ids: [usize; 2], read: IdType) -> bool {
 ///
 /// The column, and the place and the value of the first of these whose last digits are lost.
 fn decimal_ids<'a>(body: Body<'_, 'a>, ids: &[usize]) -> Result<Option<String>, Found<'a, usize>> {
-    let values = |at: usize| body.values(at).filter(|(_, id)| !id.is_empty());
+    let values = |at: usize| body.values(at).filter(|(_, id)| !is_none(id));
     let is_decimal = |&at: &usize| {
         values(at).next().is_some() && values(at).all(|(_, id)| decimal_id(id).is_some())
     };

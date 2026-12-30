@@ -301,6 +301,7 @@ fn form_options(text: &TextOptions) -> Vec<(String, String)> {
         skip.map(|n| (format!("skip_lines={n}"), format!("--skip-lines {n}"))),
         (text.delimiter.name()).map(|separator| text_option("separator", &separator)),
         (text.decimal).map(|decimal| text_option("decimal", decimal.name())),
+        (text.missing.as_deref()).map(|value| text_option("missing", value)),
         text.time_unit.map(unit_option),
         format.map(|format| text_option("time_format", &format)),
     ]

@@ -15,8 +15,8 @@
 //! What is left of it picks the options, a bit each: rows that start with `#`, a weight and
 //! a time column, identifiers that are integers, invalid rows left out, integers in
 //! hexadecimal, an extra column; and the form that the next byte says: lines to pass over, the
-//! separator, whether there is a header, the decimal mark, the format of the times, and columns
-//! with the types of the ends.
+//! separator, whether there is a header, the decimal mark, the format of the times, columns with
+//! the types of the ends, and a value that stands for none.
 //!
 //! Where the text may be more than one table, each is read by the call that its refusal or its note
 //! has for it, and leaves nothing open.
@@ -131,6 +131,7 @@ fn run(bytes: &[u8], seen: &mut Outcome) {
             .then(|| TimeFormat::new("%d/%m/%Y").expect("a day, a month and a year")),
         comments: !bit(0),
         types: (form >= 162).then(|| ["1", "3"].map(str::to_owned)),
+        missing: (form >= 243).then(|| "NA".to_owned()),
         weight: bit(1).then(|| "3".to_owned()),
         time: bit(1).then(|| "4".to_owned()),
         time_unit: (bit(1) && bit(2)).then_some(TimeUnit::Milliseconds),
