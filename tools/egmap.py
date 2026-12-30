@@ -41,6 +41,7 @@ STEPS = 1.0, 1.189207115002721, 1.4142135623730951, 1.681792830507429  # 2^(q/4)
 NEVER = 255  # the zoom or the quarter of what never is (§ 4.2)
 NEUTRAL = 9  # the colour after the nine hues
 COLOURED = 256  # the children of the root that have a hue (§ 3.2)
+WHOLE = 1024  # the most bytes of a whole identifier in the search (§ 5.7)
 # The margins of two different colours, each row from colour 0 on (§ 3.2).
 MARGIN = [[], [19069], [9667, 16391], [10636, 11666, 23148], [10232, 17510, 12176, 18655],
           [9453, 16273, 11155, 9987, 9571], [14006, 9220, 10184, 10146, 18356, 12822],
@@ -67,6 +68,7 @@ COLUMN_TYPES = re.compile(
     r"u?int(8|16|32|64)|float(32|64)|bool|dictionary|timestamp\[(s|ms|us|ns)\]|"
     r"fixed_size_binary\[(?P<width>[1-9][0-9]*)\]|"
     r"decimal(?P<bits>128|256)\((?P<digits>[1-9][0-9]*), (?P<scale>0|-?[1-9][0-9]*)\)")
+LEVEL_NAME = re.compile(r"search\.(0|[1-9][0-9]*)")
 VERSION_TEXT = re.compile(r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})")
 THRESHOLDS = ("region_px", "open_px", "node_px", "label_off_px")
 
@@ -433,6 +435,12 @@ def is_name(v):
     return isinstance(v, str) and re.fullmatch(r"[a-z0-9_-]{1,12}", v) is not None
 
 
+def is_type(v):
+    """The name of a type of node (§ 2.2)."""
+    return (1 <= len(v.encode()) <= 255
+            and not any(ord(c) < 32 or 127 <= ord(c) < 160 or c in ":," for c in v))
+
+
 def is_column_type(text):
     m = COLUMN_TYPES.fullmatch(text)
     if not m:
@@ -493,6 +501,15 @@ class Metadata:
             said["layers"] = {n: self._layer(n, layers[n]) for n in sorted(layers)}
         if "time" in meta:
             get(meta, "time", "it", dict)
+        if "node_types" in meta:
+            need(not self.summary, "metadata: a summary map has no node_types")
+            types = [{"name": get(t, "name", "a type of node", str), "nodes": get(t, "nodes", "a type of node", is_count)}
+                     for t in get(meta, "node_types", "it", list)]
+            for right, what in ((types, "one type or more"), (all(is_type(t["name"]) for t in types), "names of types of nodes"),
+                                (len({t["name"] for t in types}) == len(types), "types with a name each"),
+                                (sum(t["nodes"] for t in types) == table["nodes"], "types that have the nodes of the map")):
+                need(right, f"metadata: node_types are not {what}")
+            said["node_types"] = types
 
     @staticmethod
     def _fingerprint(todo):
@@ -706,6 +723,10 @@ def expected(table, meta, counts):
             "hist": (when(bins is not None), U64, r * (bins or 0)),
         }.items():
             out[f"layers.{name}.{array}"] = rule
+    if full and n > 0:
+        out |= {name: (False, U8, None) for name in counts if LEVEL_NAME.fullmatch(name)}
+    else:
+        out["search.0"] = (None, U8, None)
     return out
 
 
@@ -867,16 +888,20 @@ class MapFile:
             a = here.get(f"layers.{name}.bins")
             need(a is None or 1 <= a.count <= 256, f"layer {name}: not 1 to 256 bins")
 
-    def _chunks(self, a):
-        """The decoded chunks of an array (§ 5.2)."""
+    def chunk_index(self, a):
+        """Where each chunk of an array starts, and where the last ends (§ 5.2)."""
         k = -(-a.count // a.chunk)
         start = a.length - 8 * (k + 1)
         idx = struct.unpack(f"<{k + 1}Q", self._read(a.offset + start, 8 * (k + 1), f"array {a.name}"))
         need(k or (idx[0] == start == 0), f"array {a.name}: bytes in an array of no value")
         need(all(p < q for p, q in zip(idx, idx[1:])), f"array {a.name}: the chunk index does not increase")
         need(idx[0] == 0 and idx[-1] == start, f"array {a.name}: the chunks do not fill it")
-        out = []
-        for i in range(k):
+        return idx
+
+    def _chunks(self, a):
+        """The decoded chunks of an array."""
+        idx, out = self.chunk_index(a), []
+        for i in range(len(idx) - 1):
             n = min(a.chunk, a.count - i * a.chunk)
             raw = inflate(self._read(a.offset + idx[i], idx[i + 1] - idx[i], f"array {a.name}"),
                           f"array {a.name} chunk {i}")
@@ -1741,6 +1766,106 @@ def check_places(tiles, vals, degrees):
                  f"node {nid}: a tile draws a node with another place or degree than the arrays have")
 
 
+def page_of(raw, names):
+    """The content of a page of names, or of the index (§ 5.7): the integers before its texts, the
+    texts, and the integers beside each."""
+    what, pos = "a page of search.*", 0
+
+    def ints(k):
+        nonlocal pos
+        out = []
+        for _ in range(k):
+            v, pos = varint(raw, pos, what)
+            out.append(v)
+        return out
+
+    head = ints(3 if names else 4)
+    [size] = ints(1)
+    count = head[1]
+    need(1 <= count <= len(raw) // 3, f"{what}: no text, or more than it has room for")
+    need(not names or head[2] <= 1, f"{what}: a text goes on or not")
+    parts, texts, last = [ints(2) for _ in range(count)], [], b""
+    need(all(length <= WHOLE + 4 and shared <= min(length, before)
+             for (length, shared), (before, _) in zip(parts, [[0, 0], *parts])),
+         f"{what}: a text is too long, or shares more than there is")
+    need(sum(length - shared for length, shared in parts) == size,
+         f"{what}: the texts do not have the bytes that it says")
+    for length, shared in parts:
+        need(pos + length - shared <= len(raw), f"{what}: the texts do not have the bytes that it says")
+        last = last[:shared] + raw[pos:pos + length - shared]
+        pos += length - shared
+        texts.append(last)
+    beside = [ints(1 if names else 2) for _ in texts]
+    need(not any(raw[pos:]), f"{what}: bytes after its content")
+    return head, texts, beside
+
+
+def in_tile(name):
+    """The name of a node as a tile has it (§ 3.3), from the bytes of its identifier."""
+    if len(name) <= 120:
+        return name.decode()
+    end = 117
+    while name[end] & 0xC0 == 0x80:
+        end -= 1
+    return name[:end].decode() + "…"
+
+
+def check_search(m, tiles):
+    """The names of the nodes in the order of the search, and what its pages say of one another
+    (§ 5.7)."""
+    numbers = sorted(int(n[7:]) for n in m.arrays if LEVEL_NAME.fullmatch(n))
+    if not numbers:
+        return None
+    need(numbers[-1] < 16, "search.* has more than 16 levels")
+    need(numbers == [*range(len(numbers))], "a level of search.* is missing")
+    levels = [m.arrays[f"search.{k}"] for k in numbers]
+    need(all(a.chunk >= 4096 for a in levels), "search.* has no pages")
+    pages = [m._chunks(a) for a in levels]
+    need(all((len(p) == 1) == (k == len(levels) - 1) for k, p in enumerate(pages)), "search.* is no level of an index")
+    names, ends, more = [], [], []
+    for raw in pages[0]:
+        (before, _, goes_on), texts, steps = page_of(raw, True)
+        need(before == len(names), "a page of search.*: other names than there are before it")
+        node = 0
+        for text, [step] in zip(texts, steps):
+            node += step >> 1 if step % 2 == 0 else -(step >> 1) - 1
+            need(0 <= node < m.table["nodes"], "a page of search.*: a node that the map does not have")
+            try:
+                own = text.decode("utf-8")
+            except UnicodeDecodeError:
+                raise EgmapError("a page of search.*: a text that is not UTF-8") from None
+            need(len(own[:-1].encode()) <= WHOLE, "a page of search.*: a beginning that is longer than the least")
+            need(not names or names[-1] < (text, node), "a page of search.*: the names are not in order")
+            names.append((text, node))
+        ends.append(len(names))
+        more.append(goes_on == 1)
+    need(sorted(node for _, node in names) == list(range(m.table["nodes"])), "a node is twice in search.0, or not in it")
+    need(more == [e < len(names) and names[e - 1][0] == names[e][0] for e in ends],
+         "a page of search.*: whether its last text goes on is wrong")
+    for a, raws in zip(levels, pages[1:]):
+        places, child, above = m.chunk_index(a), 0, []
+        for raw in raws:
+            (before, count, first, start), bounds, beside = page_of(raw, False)
+            need((before, first, start) == (ends[child - 1] if child else 0, child, places[child]),
+                 "a page of search.*: it is not about the pages below it that follow")
+            for bound, [size, held] in zip(bounds, beside):
+                need(child < len(ends), "a page of search.*: more pages than there are below it")
+                end = ends[child]
+                need(size == places[child + 1] - places[child] and held == end - (ends[child - 1] if child else 0),
+                     "a page of search.*: a page below it has another length, or other names")
+                last, after = names[end - 1][0], names[end][0] if end < len(names) else None
+                need(bound == last if after in (None, last) else last <= bound < after,
+                     "a page of search.*: a bound is not between two pages")
+                child += 1
+            above.append(ends[child - 1])
+        need(child == len(ends), "a page of search.*: fewer pages than there are below it")
+        ends = above
+    of = dict(map(reversed, names))
+    need(all(t["strings"][v[5]] == in_tile(of[v[0]]) for t in tiles for v in t["nodes"]),
+         "a tile gives a node another name than search.*")
+    return [[text.decode(), node] for text, node in names]
+
+
 def dump(path):
     m = open_map(path)
     try:
@@ -1755,6 +1880,7 @@ def dump(path):
         check_rows(vals, children, depth)
         rows = check_measures(m, vals, children)
         check_layers(m, vals, children)
+        found = check_search(m, tiles)
         meta, kinds = m.metadata, sorted({k for k in vals["regions.kind"] if k > UNGROUPED})
         shown = {I128: str, I256: lambda v: f"{v % (1 << 256):064x}"}
         return {"info": m.table, "zooms": [0, m.header["max_zoom"]],
@@ -1765,7 +1891,7 @@ def dump(path):
                              for a in m.arrays.values()],
                 "arrays": {n: [*map(shown[a.element], vals[n])] if a.element in shown else vals[n]
                            for n, a in m.arrays.items()},
-                "tiles": tiles, "absent": absent(m, tiles), "rows": rows}
+                "search": found, "tiles": tiles, "absent": absent(m, tiles), "rows": rows}
     finally:
         m.close()
 

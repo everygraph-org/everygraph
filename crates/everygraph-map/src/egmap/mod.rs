@@ -48,7 +48,7 @@ pub use metadata::{
     Amount, Extent, KnownLayer, Later, Layer, LayerType, LayoutKind, Level, Measure, MeasureKind,
     Metadata, NodeType, Origin, Source, Step, TimeUnit, Weight, Window, ZoomRule,
 };
-pub(crate) use metadata::{MAX_BINS, MAX_TEXT};
+pub(crate) use metadata::{MAX_BINS, MAX_TEXT, check_types};
 pub(crate) use pmtiles::OnCurve;
 pub use pmtiles::{tile_id, tile_of_id};
 pub use read::MapReader;

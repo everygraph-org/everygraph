@@ -64,9 +64,7 @@ impl<S: ByteSource> MapReader<S> {
         self.check_pages(&search, top, &search.root(), &mut next, &mut names)?;
         // The table has as many names as the map has nodes, and no node twice.
         if names.drawn != 0 {
-            return Err(malformed(
-                "a tile gives a node another name than search.0",
-            ));
+            return Err(malformed("a tile gives a node another name than search.0"));
         }
         Ok(())
     }
@@ -84,7 +82,7 @@ impl<S: ByteSource> MapReader<S> {
         let section = search.level(k);
         if told.number != next[k] || told.place != self.chunk_place(section, told.number)? {
             return Err(malformed(format!(
-                "{} is not what the level above says",
+                "a page of {} is not what the level above says",
                 section.name
             )));
         }
@@ -94,10 +92,14 @@ impl<S: ByteSource> MapReader<S> {
             let (nodes, mut first, mut last) = (self.info().nodes, true, String::new());
             let more = each_name(&page, told, nodes, |name, node| {
                 if first && (told.number > 0 && name == names.last) != names.more {
-                    return Err(malformed("a page of search.0 is wrong on its last name"));
+                    return Err(malformed(
+                        "a page of search.0: whether its last text goes on is wrong",
+                    ));
                 }
                 if first && !names.more && !told.starts_past(name) {
-                    return Err(malformed("a bound of search.* is the name after its page"));
+                    return Err(malformed(
+                        "a page of search.*: a bound is the name after it",
+                    ));
                 }
                 first = false;
                 last.clear();

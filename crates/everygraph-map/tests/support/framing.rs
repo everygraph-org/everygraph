@@ -249,7 +249,7 @@ fn head(file: &[u8]) -> Refused {
         f[table + 8..table + 12].copy_from_slice(&[1, 0, 0, 0]);
     });
     edited("section-table-after", OTHER, &|f| {
-        f[table + 10] = 4;
+        f[table + 10] = 5;
         f[96] = 0;
     });
     edited("reserved-bytes", "reserved", &|f| {

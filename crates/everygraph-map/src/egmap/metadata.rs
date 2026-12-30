@@ -1481,24 +1481,38 @@ fn parse_types(m: &At<'_>, nodes: u64) -> Result<Vec<NodeType>, EgmapError> {
         name: String::new(),
         nodes: 0,
     };
-    let (mut names, mut left) = (BTreeSet::new(), Some(nodes));
     let types = m.list("node_types", blank, |text| {
         let of = At::new("node_types", text)?;
-        let (name, nodes) = (of.text("name")?, of.count("nodes")?);
+        Ok(NodeType {
+            name: of.text("name")?,
+            nodes: of.count("nodes")?,
+        })
+    })?;
+    if types.is_empty() {
+        return Err(m.bad("node_types", "one type or more"));
+    }
+    check_types(&types, nodes).map_err(|what| m.bad("node_types", what))?;
+    Ok(types)
+}
+
+/// Checks that `types` can be the types of the nodes of a map of `nodes` nodes: else, what they
+/// have to be.
+pub(crate) fn check_types(types: &[NodeType], nodes: u64) -> Result<(), &'static str> {
+    let (mut names, mut left) = (BTreeSet::new(), Some(nodes));
+    for NodeType { name, nodes } in types {
         let apart = |c: char| c.is_control() || c == ':' || c == ',';
         if !(1..=MAX_TYPE).contains(&name.len()) || name.contains(apart) {
-            return Err(of.bad("name", "a name of a type of node"));
+            return Err("names of types of nodes");
         }
-        if !names.insert(name.clone()) {
-            return Err(of.bad("name", "a name that no other type has"));
+        if !names.insert(name) {
+            return Err("types with a name each");
         }
-        left = left.and_then(|left| left.checked_sub(nodes));
-        Ok(NodeType { name, nodes })
-    })?;
-    if types.is_empty() || left != Some(0) {
-        return Err(m.bad("node_types", "one type or more that have the nodes of the map"));
+        left = left.and_then(|left| left.checked_sub(*nodes));
     }
-    Ok(types)
+    match left {
+        Some(0) => Ok(()),
+        _ => Err("types that have the nodes of the map"),
+    }
 }
 
 /// Checks the rules of § 2.2 on `text` that a JSON parser does not have: no key twice in an

@@ -441,7 +441,7 @@ fn a_build_holds_no_more_than_its_ledger() {
                 let plan = Plan::new(request, &memory, 1).unwrap();
                 [
                     (counting::live() - before) as u64,
-                    plan.stages[2].state - (size_of::<&()>() * layers.len()) as u64,
+                    plan.stages[3].state - (size_of::<&()>() * layers.len()) as u64,
                 ]
             };
             let ([heap, said], [none, bare]) = (held(request.layers), held(&[]));

@@ -16,8 +16,12 @@ const HEAD: usize = 26;
 /// The bytes that a page has for one text more than those of the text, at most: its length and
 /// what it shares, and a node; or the length and the names of a page.
 pub(crate) const BESIDE: usize = 4 + 8;
-/// The most bytes that a page leaves empty when the next text has no room in it.
-pub(crate) const WASTED: usize = HEAD + LONGEST + BESIDE;
+
+/// The most bytes that a page takes for its head and a text of `longest` bytes, and so the most
+/// that it leaves empty when the next one has no room.
+pub(crate) const fn room(longest: usize) -> usize {
+    HEAD + longest + BESIDE
+}
 
 /// The error of a page that breaks a rule.
 pub(super) fn bad(what: &str) -> EgmapError {
@@ -179,18 +183,14 @@ impl Filling {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.count == 0
-    }
-
     /// Its last text.
     pub(crate) fn last(&self) -> &[u8] {
         &self.last
     }
 
     fn has_room(&self, text: &[u8]) -> bool {
-        let used = HEAD + self.lengths.len() + self.texts.len() + self.values.len();
-        used + text.len() + BESIDE <= self.size
+        let used = self.lengths.len() + self.texts.len() + self.values.len();
+        used + room(text.len()) <= self.size
     }
 
     /// Adds a name, which is after the last one; or gives false where it has no room for one of
@@ -228,8 +228,8 @@ impl Filling {
     }
 
     /// Writes the page into `out`, with zeros to its end unless it is the `last` of its array,
-    /// and empties it. Gives how many texts it had.
-    pub(crate) fn take(&mut self, before: u64, of: Of, last: bool, out: &mut Vec<u8>) -> u64 {
+    /// and empties it.
+    pub(crate) fn take(&mut self, before: u64, of: Of, last: bool, out: &mut Vec<u8>) {
         out.clear();
         let count = std::mem::take(&mut self.count);
         let (a, b) = match of {
@@ -248,7 +248,6 @@ impl Filling {
         }
         self.last.clear();
         self.node = 0;
-        count
     }
 }
 

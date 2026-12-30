@@ -16,6 +16,7 @@ use super::amounts::{Amounts, Known, repeats};
 use super::frame::Shape;
 use super::layers;
 use super::links::{BATCH, VALUES, chunk, columns, record_bytes, rows_bytes};
+use super::names::Names;
 use super::outer::Outer;
 use super::regions::{SIBLING_BATCH, StoredMeasure};
 use super::runs::{LEAST_BUFFER, PIECE, Records};
@@ -25,7 +26,9 @@ use super::{
 };
 use crate::egmap::TABLE_ENTRIES;
 use crate::egmap::write::{Spooled, array_bytes, directory_bytes};
-use crate::egmap::{Element, Ends, KnownLayer, Level, MAX_DECODED_BYTES, RegionKind, Wide};
+use crate::egmap::{
+    Element, Ends, KnownLayer, Level, MAX_DECODED_BYTES, RegionKind, Wide, check_types,
+};
 
 /// Bytes a region that every stage holds: its parent, its first child, its nodes, the first of
 /// them, its place among the leaves and the regions that it stands for (4 each), its kind (2) and
@@ -103,7 +106,8 @@ pub struct Stage {
     /// The bytes of the threads and of what waits to be written.
     pub workers: u64,
     /// The bytes for what the budget cuts into parts: the links of a range of rows, the tiles of
-    /// a zoom with what they hold. 0 for a stage without them.
+    /// a zoom with what they hold; or all names, where they do not go through the scratch space. 0
+    /// for a stage without them.
     pub part: u64,
 }
 
@@ -122,10 +126,13 @@ impl Stage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     /// The stages, in order.
-    pub stages: [Stage; 7],
-    /// The bytes of scratch space, 0 when the links fit the memory.
+    pub stages: [Stage; 8],
+    /// The bytes of the search of the nodes in the map file, at most; 0 for a map without it.
+    pub search: u64,
+    /// The bytes of scratch space, 0 when the names and the links fit the memory.
     pub scratch: u64,
-    /// The ranges of rows that the links are read back in, at most; 1 when they fit the memory.
+    /// The ranges of rows that the links are read back in from the scratch space, at most; 1 when
+    /// they fit the memory.
     pub ranges: u32,
     /// The passes over the graph's lists: one, and one before it for a directed graph. A measure
     /// whose sums are past its type takes as many again, without it.
@@ -138,15 +145,20 @@ pub struct Plan {
     /// The bytes that the metadata takes for the layers while it is made.
     pub(super) described: u64,
     pub(super) left_out: Vec<LeftOut>,
+    /// The names of the nodes, for their search.
+    pub(super) names: Option<Names>,
+    /// Whether the metadata has the types of the nodes.
+    pub(super) types: bool,
     /// The pairs of the graph, and its stored edges.
     pub(super) edges: [u64; 2],
     pub(super) shape: Shape,
     pub(super) workers: usize,
 }
 
-/// The places of the stages of the links and of the tiles.
-pub(super) const LINKS: usize = 2;
-pub(super) const TILES: usize = 5;
+/// The places of the stages of the names, the links and the tiles.
+pub(super) const NAMES: usize = 0;
+pub(super) const LINKS: usize = 3;
+pub(super) const TILES: usize = 6;
 
 impl Plan {
     /// The plan of the map of `request` within the bytes that `memory` has left, on `workers`
@@ -166,18 +178,15 @@ impl Plan {
         let mut shape = Shape::of(&stored.tree, &stored.layout)?;
         let pairs = StoredMeasure::open(request, &Counted::Pairs)?;
         shape.bound(|f| pairs.outside(f))?;
-        let (layers, described) = layers(request, &stored, (&known, edges[1]), &shape).map(
-            |(layers, left, described)| {
-                left_out.extend(left);
-                (layers, described)
-            },
-        )?;
+        let (layers, types, left, described) =
+            described(request, &stored, (&known, edges[1]), &shape)?;
+        left_out.extend(left);
         let regions = u64::from(stored.tree.regions()) + 1;
-        let (names, found) = given::bytes(request, regions)?;
+        let (given, found) = given::bytes(request, regions)?;
         let sizes = Sizes {
             nodes: stored.tree.nodes().into(),
             regions,
-            named: names + layers.iter().map(layers::Known::held).sum::<u64>(),
+            named: given + layers.iter().map(layers::Known::held).sum::<u64>(),
             workers: widen(workers),
             values: request.lists.entries().saturating_mul(2),
             rounding: memory
@@ -192,13 +201,24 @@ impl Plan {
         let of_layers = layers.iter();
         let of_layers = of_layers.map(|layer| layer.bytes(request, (sizes.nodes, regions)));
         let of_layers = of_layers.collect::<Result<Vec<_>, _>>()?;
-        let order = sizes.stage("order", REGION_ORDER, NODE_ORDER, 0, 0);
+        let mut found_by = None;
+        if request.search && sizes.nodes > 0 {
+            let nodes = index(sizes.nodes);
+            found_by = Some(Names::count(
+                request.names,
+                request.stop,
+                nodes,
+                sizes.workers,
+            )?);
+        }
+        let rounding = memory.pages().rounding();
+        let [of_runs, held, spilled] =
+            found_by.map_or([0; 3], |names| names.bytes(sizes.workers, rounding));
+        // The names that a column gives to the regions are found before.
+        let names = |state: u64| sizes.stage("names", 0, 0, state.max(found), 0);
         let mut stages = [
-            Stage {
-                // The names of the regions are found before the order.
-                state: order.state.max(sizes.stage("", 0, 0, found, 0).state),
-                ..order
-            },
+            names(spilled.min(held + of_runs)),
+            sizes.stage("order", REGION_ORDER, NODE_ORDER, 0, 0),
             sizes.stage(
                 "layers",
                 0,
@@ -256,13 +276,20 @@ impl Plan {
         }
         stages[TILES].part = (available - stages[TILES].bytes()).min(most_tiles);
         let (mut scratch, mut ranges) = (0, 1);
+        stages[NAMES] = names(held);
+        if stages[NAMES].bytes() + of_runs <= available {
+            stages[NAMES].part = of_runs;
+        } else {
+            stages[NAMES] = names(spilled);
+            scratch = found_by.map_or(0, |names| names.runs);
+        }
         let stage = &mut stages[LINKS];
         if links.held <= available {
             stage.part = links.held - stage.bytes();
         } else {
             stage.workers += links.spilled - stage.bytes();
             stage.part = (available - stage.bytes()).min(links.all);
-            scratch = links.scratch;
+            scratch = links.scratch.max(scratch);
             // Two ranges that follow one another are more than one part.
             ranges = u32::try_from(2 * links.all / stage.part.max(1) + 1).unwrap_or(u32::MAX);
         }
@@ -276,6 +303,9 @@ impl Plan {
             layers,
             described,
             left_out,
+            search: found_by.map_or(0, |names| names.file_bytes()),
+            names: found_by,
+            types,
             edges,
             shape,
             workers,
@@ -461,17 +491,18 @@ fn known<S: ByteSource>(request: &Request<'_, S>) -> Result<Counts, BuildError> 
     Ok((known.collect::<Result<_, _>>()?, left_out, [pairs, edges]))
 }
 
-type Colours = (Vec<layers::Known>, Vec<LeftOut>, u64);
+type Described = (Vec<layers::Known>, bool, Vec<LeftOut>, u64);
 
-/// The layers that the map of `request` has and those that it leaves out, and the bytes that the
-/// metadata takes for them while it is made. Its text has 1 MiB (§ 2.2): a layer with which it
-/// could be longer is left out, whatever the numbers that only the build knows.
-fn layers<S: ByteSource>(
+/// The layers that the metadata of the map of `request` describes, whether it has the types of
+/// the nodes, what it leaves out, and the bytes that it takes for them while it is made. Its text
+/// has 1 MiB (§ 2.2): what could make it longer is left out, whatever the numbers that only the
+/// build knows.
+fn described<S: ByteSource>(
     request: &Request<'_, S>,
     stored: &Stored<'_, S>,
     (known, edges): (&[Known], u64),
     shape: &Shape,
-) -> Result<Colours, BuildError> {
+) -> Result<Described, BuildError> {
     let amounts = Amounts::open(request.file, request.lists, known)?;
     // The longest texts of a number, and of an amount: that of −2^255, and of a float.
     let longest = f64::MIN_POSITIVE;
@@ -491,7 +522,7 @@ fn layers<S: ByteSource>(
         (Some(ends), Some(ends))
     });
     let measures = measures(&amounts.kinds, ends);
-    let text_of = |layers: Vec<KnownLayer>| {
+    let text_of = |layers: Vec<KnownLayer>, types: bool| {
         let of = (request, stored);
         let made = metadata(
             of,
@@ -499,22 +530,36 @@ fn layers<S: ByteSource>(
             (levels.clone(), u64::MAX),
             measures.clone(),
             layers,
+            types,
         )?;
         Ok::<_, BuildError>(made.to_text().len())
     };
-    let bare = text_of(Vec::new())?;
+    let bare = text_of(Vec::new(), false)?;
     if bare > MAX_DECODED_BYTES {
         return Err(invalid(
             "the name, the description and the columns of the map are longer than 1 MiB",
         ));
     }
     let (mut all, mut left_out, mut len) = (Vec::new(), Vec::new(), bare);
+    let mut types = !request.types.is_empty();
+    if types {
+        let right = check_types(request.types, stored.tree.nodes().into());
+        right.map_err(|what| invalid(format!("the types of the nodes are not {what}")))?;
+        let with = text_of(Vec::new(), true)?;
+        types = with <= MAX_DECODED_BYTES;
+        if types {
+            len = with;
+        } else {
+            let (what, why) = (Asked::Types, "a map has room for 1 MiB about itself");
+            left_out.push(LeftOut { what, why });
+        }
+    }
     for place in 0..request.layers.len() {
         let why = match layers::Known::of(request, place)? {
             Err(why) => why,
             Ok(layer) => {
                 // Its name is at most as long as that of the last, and a comma is before it.
-                let own = text_of(Vec::from([layer.describe(request)?]))? - bare;
+                let own = text_of(Vec::from([layer.describe(request)?]), false)? - bare;
                 let own = own + layers::name(LAYERS).len();
                 if all.len() < LAYERS && len + own <= MAX_DECODED_BYTES {
                     len += own;
@@ -528,7 +573,7 @@ fn layers<S: ByteSource>(
         left_out.push(LeftOut { what, why });
     }
     all.shrink_to_fit();
-    Ok((all, left_out, DESCRIBED * widen(len - bare)))
+    Ok((all, types, left_out, DESCRIBED * widen(len - bare)))
 }
 
 #[cfg(test)]

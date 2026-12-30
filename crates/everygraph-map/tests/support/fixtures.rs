@@ -15,6 +15,7 @@ use super::map::{
     crowd, map_of, once, pyramid, pyramid_of, set_names, summary,
 };
 use super::raw::Raw;
+use super::search::Page;
 use super::tree::{ROOT, Tree, is_new};
 use super::{Disc, RULE, framing, sort_strings};
 
@@ -135,6 +136,65 @@ pub fn alone(nodes: &[Disc], pairs: &[(usize, usize)]) -> Map {
     let regions = [(0, KIND[0], ROOT), (0, KIND[1], (0.5, 0.5, 63.0 / 128.0))];
     let tree = Tree::of(&regions, &nodes.collect::<Vec<_>>());
     map_of(&tree, &once(pairs), Shape::default())
+}
+
+/// A community that is the whole graph, and in it a node with each of `names`.
+fn named(names: &[String]) -> Map {
+    let at = |i: usize| 0.2 + 0.1 * i as f32;
+    let nodes = names.iter().enumerate();
+    let nodes = nodes.map(|(i, name)| (1, (at(i % 7), at(i / 7), 0.02), &name[..]));
+    let regions = [(0, KIND[0], ROOT), (0, KIND[1], (0.5, 0.5, 63.0 / 128.0))];
+    let tree = Tree::of(&regions, &nodes.collect::<Vec<_>>());
+    map_of(&tree, &once(&[(0, 1)]), Shape::default())
+}
+
+/// Names of every kind: of other spellings of one word, of one text for three nodes, of an address,
+/// without a letter, of characters of 2, 3 and 4 bytes, and of more bytes than the search has, two
+/// of which differ in the last.
+pub fn titles() -> Vec<String> {
+    let long = |end: &str| format!("{}{end}", "Ä long title ".repeat(150));
+    let short = [
+        "Roma",
+        "roma",
+        "ROMA",
+        "Romania",
+        "roman",
+        "",
+        "Zürich",
+        "Zu",
+        "zürich",
+        "名前",
+        "😀 smile",
+        "0x52908400098527886e0f7030069857d2e4169ee7",
+        "same",
+        "same",
+        "same",
+        "a b",
+        "a",
+        "\u{1}",
+    ];
+    let mut names: Vec<String> = short.map(str::to_owned).into();
+    names.extend(["a", "b"].map(long));
+    names.extend([1024, 1025].map(|n| "x".repeat(n)));
+    names
+}
+
+/// Of a graph with the users 1, 2, 3 and 10, no place, and the films 1 to 4.
+pub fn numbers() -> Vec<String> {
+    [1, 2, 3, 10, 1, 2, 3, 4].map(|n: u32| n.to_string()).into()
+}
+
+fn typed() -> Raw {
+    let types = json!([
+        {"name": "user", "nodes": 4}, {"name": "place", "nodes": 0}, {"name": "film", "nodes": 4}
+    ]);
+    Raw::of(&named(&numbers()), 64).json(|m| m["node_types"] = types)
+}
+
+/// The search of a map with the names of [`titles`], with what `edit` changes.
+fn searched(edit: impl FnMut(usize, usize, &mut Page)) -> Raw {
+    let names = titles();
+    Raw::of(&named(&names), 64).searched(&names, 3, edit)
 }
 
 /// A community that is the whole graph and opens at zoom 1. Its nodes are drawn from zoom 2:
@@ -554,6 +614,13 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("leaves", corners(100, 10).write(1024)),
         ("two-levels", two_levels.build()),
         ("deep", chain(255).write(100)),
+        ("searched", searched(|_, _, _| ()).build()),
+        (
+            "typed",
+            typed().searched(&numbers(), 2, |_, _, _| ()).build(),
+        ),
+        // A map may say the types of its nodes and have no search.
+        ("typed-without-search", typed().build()),
         ("empty", bare(&[(0, RegionKind::Root, 0)]).write(1)),
     ]
 }
@@ -646,6 +713,8 @@ pub fn refused() -> Refused {
     whole(&mut out, &small, &directed, &grouped);
     disagreeing(&mut out, &small, &directed, &grouped, &summary);
     outside_the_children(&mut out, &grouped);
+    typed_wrong(&mut out, &small, &summary);
+    searched_wrong(&mut out, &summary);
     out.extend(framing::refused());
     out
 }
@@ -705,7 +774,7 @@ fn sourced(out: &mut Refused, small: &Raw) {
     for (name, what, path, value) in [
         ("format-other", "format is not", "format", json!("egmap")),
         ("version-1", OTHER, "version", json!("1.0")),
-        ("version-after", OTHER, "version", json!("0.4")),
+        ("version-after", OTHER, "version", json!("0.5")),
         ("version-0x", "version is not", "version", json!("0.x")),
         (
             "undrawn-more",
@@ -861,6 +930,204 @@ fn sourced(out: &mut Refused, small: &Raw) {
         ),
     ] {
         out.push(edited(small, name, what, path, Some(value)));
+    }
+}
+
+/// Other types of the nodes.
+fn typed_wrong(out: &mut Refused, small: &Raw, summary: &Raw) {
+    let types = |types: &[(&str, u64)]| {
+        let types = types.iter();
+        types
+            .map(|(name, nodes)| json!({"name": name, "nodes": nodes}))
+            .collect()
+    };
+    let all = small.info.nodes;
+    for (name, what, value) in [
+        ("none", "one type or more", types(&[])),
+        (
+            "fewer",
+            "have the nodes of the map",
+            types(&[("user", all - 1)]),
+        ),
+        (
+            "more",
+            "have the nodes of the map",
+            types(&[("user", all), ("film", 1)]),
+        ),
+        (
+            "past-64-bits",
+            "have the nodes of the map",
+            types(&[("a", u64::MAX), ("b", all + 1)]),
+        ),
+        ("twice", "a name each", types(&[("user", all), ("user", 0)])),
+        ("colon", "names of types", types(&[("a:b", all)])),
+        ("comma", "names of types", types(&[("a,b", all)])),
+        ("control", "names of types", types(&[("a\u{85}", all)])),
+        ("empty", "names of types", types(&[("", all)])),
+        ("long", "names of types", types(&[(&"a".repeat(256), all)])),
+        ("number", "name is not", json!([{"name": 1, "nodes": all}])),
+        ("no-nodes", "nodes", json!([{"name": "user"}])),
+    ] {
+        let name = format!("types-{name}");
+        out.push(edited(small, &name, what, "node_types", Some(value)));
+    }
+    let of_summary = types(&[("user", summary.info.nodes)]);
+    out.push(edited(
+        summary,
+        "types-in-a-summary",
+        "node_types",
+        "node_types",
+        Some(of_summary),
+    ));
+}
+
+/// A search with another form, or whose pages disagree (§ 5.7).
+fn searched_wrong(out: &mut Refused, summary: &Raw) {
+    let good = searched(|_, _, _| ());
+    let mut raw = |name: &str, what: &'static str, raw: Raw| {
+        out.push((name.into(), what, raw.build()));
+    };
+    let without = |level: usize| {
+        let mut raw = good.clone();
+        raw.arrays.retain(|a| a.name != format!("search.{level}"));
+        raw
+    };
+    raw("search-without-names", "is missing", without(0));
+    raw("search-without-a-level", "is missing", without(1));
+    raw(
+        "search-without-its-root",
+        "no level of an index",
+        without(2),
+    );
+    raw(
+        "search-of-wide-values",
+        "search.0",
+        good.clone().array("search.0", |a| {
+            (a.code, a.width, a.chunk) = (2, 2, a.chunk / 2);
+            let odd = a.bytes.len() % 2;
+            a.bytes.extend(vec![0; odd]);
+        }),
+    );
+    raw(
+        "search-of-small-pages",
+        "has no pages",
+        good.clone().array("search.0", |a| a.chunk = 4095),
+    );
+    raw(
+        "search-of-an-unknown-type",
+        "is missing",
+        good.clone().array("search.1", |a| a.code = 200),
+    );
+    let mut above = good.clone();
+    let root = above.data("search.2").to_vec();
+    above = above.with("search.3", 1, None).array("search.3", |a| {
+        (a.chunk, a.bytes) = (4096, root);
+    });
+    raw("search-of-two-roots", "no level of an index", above);
+    let mut many = good.clone();
+    for k in 3..17 {
+        many = many.with(&format!("search.{k}"), 1, None);
+    }
+    raw("search-of-17-levels", "more than 16 levels", many);
+    let empty = Raw::of(&bare(&[(0, RegionKind::Root, 0)]), 4);
+    raw(
+        "search-without-nodes",
+        "search.",
+        empty.searched(&["a".into()], 1, |_, _, _| ()),
+    );
+    raw(
+        "search-in-a-summary",
+        "a summary map holds the array",
+        summary.clone().searched(&["a".into()], 1, |_, _, _| ()),
+    );
+    let short = good.data("search.1").len() - 1;
+    raw(
+        "whole-search-cut",
+        "a page of search",
+        good.clone().array("search.1", |a| a.bytes.truncate(short)),
+    );
+
+    // The readers find what is wrong with the index from its two sides.
+    const ANY: &str = "a page of search";
+    type Edit = fn(&mut Page);
+    let pages: [(&str, &'static str, (usize, usize), Edit); 31] = [
+        ("before", "other names", (0, 1), |p| p.head[0] += 1),
+        ("count", ANY, (0, 1), |p| p.head[1] -= 1),
+        ("no-name", "no text", (0, 1), |p| p.head[1] = 0),
+        ("many-names", "no text, or more", (0, 1), |p| {
+            p.head[1] = 1 << 60;
+        }),
+        ("more-is-2", "goes on or not", (0, 1), |p| p.head[2] = 2),
+        ("goes-on", "its last", (0, 1), |p| p.head[2] ^= 1),
+        ("the-end-goes-on", "goes on", (0, 7), |p| p.head[2] = 1),
+        ("bytes", "the bytes that it says", (0, 1), |p| {
+            p.head[3] += 1;
+        }),
+        ("length", "the bytes that it says", (0, 1), |p| {
+            p.parts[1][0] += 1;
+        }),
+        ("shares-more", "shares more", (0, 1), |p| {
+            p.parts[1][1] = 1 << 40;
+        }),
+        ("shares-before-it", "shares more", (0, 1), |p| {
+            p.parts[0][1] = 1;
+        }),
+        ("too-long", "too long", (0, 1), |p| p.parts[0] = [1029, 0]),
+        // One length more and the next one less: no name of the page is as it was.
+        ("lengths-shift", ANY, (0, 1), |p| {
+            p.parts[0][0] += 1;
+            p.parts[1][0] -= 1;
+        }),
+        ("not-utf-8", "not UTF-8", (0, 7), |p| {
+            *p.texts.last_mut().unwrap() = 0xFF;
+        }),
+        ("bytes-after", "after its content", (0, 1), |p| {
+            p.after = vec![0, 1];
+        }),
+        ("cut", ANY, (0, 7), |p| p.beside.clear()),
+        ("names-order", "not in order", (0, 0), |p| p.texts[0] = b'z'),
+        // Of three nodes of one name.
+        ("nodes-order", "not in order", (0, 4), |p| {
+            p.beside = vec![26, 1, 4];
+        }),
+        ("no-such-node", "does not have", (0, 1), |p| {
+            p.beside[2] = 2000;
+        }),
+        ("node-below-0", "does not have", (0, 1), |p| p.beside[0] = 1),
+        ("node-twice", "is twice in search.0", (0, 1), |p| {
+            p.beside = vec![0, 0, 6];
+        }),
+        ("name-of-another", "another name", (0, 1), |p| {
+            p.texts[1] = b'\'';
+        }),
+        ("index-before", ANY, (1, 1), |p| p.head[0] += 1),
+        ("index-child", ANY, (1, 1), |p| p.head[2] -= 1),
+        ("index-start", ANY, (1, 0), |p| p.head[3] += 1),
+        ("index-place", ANY, (1, 2), |p| p.beside[0] -= 1),
+        ("index-shifts", ANY, (1, 0), |p| {
+            p.beside[0] -= 1;
+            p.beside[2] += 1;
+        }),
+        ("index-names", ANY, (1, 0), |p| {
+            p.beside[1] += 1;
+            p.beside[3] -= 1;
+        }),
+        ("index-bound", ANY, (1, 1), |p| {
+            *p.texts.last_mut().unwrap() = 0;
+        }),
+        ("index-bounds-order", ANY, (1, 1), |p| p.texts[0] = 0xFF),
+        ("root-names", ANY, (2, 0), |p| p.beside[1] += 1),
+    ];
+    for (name, what, at, change) in pages {
+        let mut changed = false;
+        let wrong = searched(|level, page, of| {
+            if (level, page) == at {
+                changed = true;
+                change(of);
+            }
+        });
+        assert!(changed, "{name}");
+        raw(&format!("whole-search-{name}"), what, wrong);
     }
 }
 

@@ -12,7 +12,7 @@ use everygraph_core::{ByteSource, widen};
 use super::read::MapReader;
 use super::sections::Section;
 use super::write::MapInfo;
-use super::{EgmapError, Element, malformed};
+use super::{EgmapError, Element, gzip, malformed};
 use page::{Head, Of, bad, open, stepped, text};
 
 /// The most bytes of a text that is a whole identifier; and of any text, which ends with the
@@ -129,7 +129,9 @@ impl Told {
     /// Whether `text` is past the bound of the page before it, as the first name of a page is
     /// where the last one of that page does not go on.
     pub(super) fn starts_past(&self, text: &str) -> bool {
-        self.above.as_ref().is_none_or(|above| above[..] < *text.as_bytes())
+        self.above
+            .as_ref()
+            .is_none_or(|above| above[..] < *text.as_bytes())
     }
 
     fn starts_after(&self, text: &[u8]) -> bool {
@@ -152,7 +154,11 @@ pub(super) fn each_name(
         let last = node;
         node = stepped(last, rows.value()?, nodes)?;
         let ordered = order.is_gt() || order.is_eq() && node > last;
-        if !if first { told.starts_after(&rows.text) } else { ordered } {
+        if !if first {
+            told.starts_after(&rows.text)
+        } else {
+            ordered
+        } {
             return Err(bad("the names are not in order"));
         }
         first = false;
@@ -160,6 +166,9 @@ pub(super) fn each_name(
     }
     let more = head.of == Of::Names { more: true };
     let ends = told.end() == nodes;
+    if more && ends {
+        return Err(bad("its last text goes on, and no name follows"));
+    }
     let right = told.bound.as_ref().is_none_or(|bound| {
         if more || ends {
             *bound == rows.text
@@ -167,7 +176,7 @@ pub(super) fn each_name(
             *bound >= rows.text
         }
     });
-    if !right || more && ends {
+    if !right {
         return Err(bad("its last name is not the one that the index says"));
     }
     Ok(more)
@@ -201,7 +210,11 @@ pub(super) fn each_page(
     let mut names = 0_u64;
     while let Some(order) = rows.next()? {
         let first = each.bound.is_none();
-        if !if first { each.starts_after(&rows.text) } else { order.is_ge() } {
+        if !if first {
+            each.starts_after(&rows.text)
+        } else {
+            order.is_ge()
+        } {
             return Err(bad("the bounds are not in order"));
         }
         let (len, count) = (rows.value()?, rows.value()?);
@@ -455,15 +468,25 @@ impl<S: ByteSource> Search<'_, S> {
     }
 }
 
-/// The most pages of the names of a table of `names` names that have `bytes` bytes together, each
-/// with what is beside its text, and those of all its levels.
-pub(crate) fn pages(names: u64, bytes: u64) -> [u64; 2] {
-    let page = u64::from(PAGE) - widen(page::WASTED);
-    let first = (bytes / page + 1).min(names);
+/// The most pages of the names of a table of `names` names, and of all its levels, whose texts
+/// have at most `longest` bytes. `bytes` bounds the bytes of all names in one page without end.
+pub(crate) fn pages(names: u64, bytes: u64, longest: usize) -> [u64; 2] {
+    // What a page has at least when the next text has no room in it.
+    let page = u64::from(PAGE) - widen(page::room(longest));
+    // The first text of a page shares nothing.
+    let first = (bytes / (page - widen(longest)) + 1).min(names);
     let (mut last, mut all) = (first, first);
     while last > 1 {
-        last = last * widen(page::WASTED) / page + 1;
+        last = last * widen(longest + page::BESIDE) / page + 1;
         all += last;
     }
     [first, all]
+}
+
+/// The most bytes in the file of `pages` pages of all levels, with `bytes` and `longest` as for
+/// [`pages`].
+pub(crate) fn file_bytes(bytes: u64, pages: u64, longest: usize) -> u64 {
+    // The first text again, a bound above it, and what is empty.
+    let all = bytes + 3 * pages * widen(page::room(longest));
+    gzip::bound(all, pages) + widen(size_of::<u64>()) * (pages + widen(LEVELS))
 }
