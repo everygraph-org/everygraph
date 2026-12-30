@@ -86,6 +86,8 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
       row.setAttribute("aria-selected", String(i === active));
       return row;
     }));
+    // A list of nothing is none for a screen reader.
+    list.hidden = rows.length === 0;
     said.textContent = isUnread ? FIND.unread : rows.length === 0 ? FIND.nothing(input.value.trim(), map.named) : FIND.shown(rows.length, found.total);
     if (rows.length === 0) input.removeAttribute("aria-activedescendant");
     else input.setAttribute("aria-activedescendant", `hit${active}`);
