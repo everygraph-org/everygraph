@@ -754,6 +754,9 @@ fn communities_say_at_each_count_what_they_need() {
             "run",
             "communities",
             "h.eg",
+            // Each later iteration counts again.
+            "--quality",
+            "low",
             "--threads",
             "1",
             "--json",

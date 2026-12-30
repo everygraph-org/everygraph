@@ -14,7 +14,9 @@ use everygraph_map::egmap::{EgmapError, Element, MapReader, RegionKind, Tile};
 use crate::support::fixtures::{
     directed, folded, full, grid, grouped, mirror, placed, poke, small, touching, uneven,
 };
-use crate::support::map::{Data, Map, Shape, bare, crowd, map_of, once, pyramid, set_names};
+use crate::support::map::{
+    Data, Map, Shape, bare, city, crowd, map_of, once, pyramid, pyramid_of, set_names,
+};
 use crate::support::raw::Raw;
 use crate::support::tree::{ROOT, Tree, drawn_from};
 use crate::{Mem, bounded, open, read_array, refused, verify};
@@ -202,7 +204,13 @@ fn a_wrong_amount_in_any_exact_array_is_refused() {
 /// Where the children do not hold all nodes, counts add up to at most their parent's.
 #[test]
 fn pairs_above_the_parent_are_refused_where_nodes_lie_outside_the_children() {
-    let map = grouped();
+    let map = pyramid_of(Shape {
+        seed: 4,
+        groups: true,
+        measures: &[2, 1, 3],
+        names: Some(city),
+        ..Shape::default()
+    });
     verify(map.write(64)).unwrap();
     let mut wrong = map.clone();
     let (parents, nodes) = (
@@ -222,6 +230,24 @@ fn pairs_above_the_parent_are_refused_where_nodes_lie_outside_the_children() {
     let most = wrong.u64s("measures.m1.internal")[p] * 2 + 100;
     wrong.u64s("measures.m1.internal")[c] += most;
     refused(verify(wrong.write(64)), "do not add up");
+    // Amounts below 0 are of no such order: those of the children may add up to more.
+    let mut more = map;
+    let Some(Data::I128(sums)) = more.arrays.get_mut("measures.m3.internal") else {
+        panic!("the third measure is a decimal");
+    };
+    sums[c] = sums[p].abs() + 1;
+    verify(more.write(64)).unwrap();
+}
+
+/// A size of exactly one pixel is a size (§ 2.2).
+#[test]
+fn a_rule_of_one_pixel_is_accepted() {
+    let raw = Raw::of(&bare(&[(0, RegionKind::Root, 0)]), 64).json(|m| {
+        for key in ["region_px", "node_px"] {
+            m["zoom"][key] = 1.0.into();
+        }
+    });
+    verify(raw.build()).unwrap();
 }
 
 /// A source that counts the bytes read from it, and refuses to give some.

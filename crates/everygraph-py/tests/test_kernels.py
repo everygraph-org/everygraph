@@ -623,7 +623,7 @@ def test_communities_say_at_each_count_what_they_need(tmp_path, validate):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             try:
-                got = g.communities(memory=memory, threads=1, progress=events.append)
+                got = g.communities(quality="low", memory=memory, threads=1, progress=events.append)
             except eg.InsufficientBudget as refused:
                 got = refused.to_dict()
         for event in events:
@@ -643,14 +643,14 @@ def test_communities_say_at_each_count_what_they_need(tmp_path, validate):
     first, _, _ = at(least)
     assert (first["when"], first["cause"]["named"], first["smallest_budget_bytes"]) == ("checkpoint", "first_count", None)
     assert [w["note"] for w in first["ways_forward"]] == \
-        ["enough, whatever the size of the second", "at least this; it may be refused again at the second"]
+        ["enough, whatever the size of the second quotient graph", "at least this; it may be refused again at the second quotient graph"]
     safe, goes_on = (w["needs_bytes"] for w in first["ways_forward"])
     assert least < goes_on < safe <= enough
 
     second, [event], [text] = at(goes_on)
     assert event["code"] == "memory-open"
     assert event["message"] == "communities may need more than its budget, late in the run."
-    assert [w["note"] for w in event["ways_forward"]] == ["enough, whatever the size of the second"]
+    assert [w["note"] for w in event["ways_forward"]] == ["enough, whatever the size of the second quotient graph"]
     assert f"To be sure: {event['ways_forward'][0]['python']}" in text
     assert second["when"] == "checkpoint" and "now counted exactly" in second["message"]
     smallest = second["smallest_budget_bytes"]

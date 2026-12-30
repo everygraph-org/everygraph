@@ -131,9 +131,9 @@ pub(crate) static ENTRY: Entry = Entry {
     .checkpoint(|args| Counting {
         first: "the first quotient graph",
         then: Some(if quality(args) != Quality::Low {
-            "the next ones"
+            "the next quotient graphs"
         } else {
-            "the second"
+            "the second quotient graph"
         }),
     })
     .needs(|args, _| {

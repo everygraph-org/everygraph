@@ -690,8 +690,8 @@ Plan for components() on transfers.eg
   room` for a holder that takes the room there is without scratch.
 
 A plan that is decided after counting (P-22) says what counting holds and what it counts,
-then the most after; the holder counted first says so. One with a second count ends with
-`…: decided once it is counted, and again at the second`:
+then the most after; the holder counted first says so. One with more counts ends with
+`…: decided once it is counted, and again at the next quotient graphs`:
 
 ```text
   fits     2.1 GB of 7.0 GB budget (memory=) to count the forward lists,
@@ -761,14 +761,16 @@ user's files.
 
   A refusal of a run that has a count ahead:
   - says **both figures**, and never calls the second the smallest budget that works, for a
-    smaller one may do: `communities needs at least 31 GB, now its first quotient graph is
-    counted. The size of the second is known only late in the run. The budget is 24 GB.`
+    smaller one may do: `communities needs at least 31 GB, by what it has counted so
+    far. The size of the next quotient graphs is known only late in the run. The budget is
+    24 GB.`
     Before any work it is `communities needs at least 369 MB on 16 threads to count its first
     quotient graph: … Once it is counted, it needs at most 4.3 GB.`;
   - offers first the way that is enough, for who copies it comes to the end: `enough for
-    sure`, or at a count `enough, whatever the size of the second`. Then the least: `at least
-    this; it may be refused again once it has counted`, or `… at the second`. When what is
-    enough is more than the machine has, the other way stands alone;
+    sure`, or at a count `enough, whatever the size of the next quotient graphs`. What is
+    enough is enough for the whole run, however many counts are left. Then the least: `at least
+    this; it may be refused again once it has counted`, or `… at the next quotient graphs`.
+    When what is enough is more than the machine has, the other way stands alone;
   - has `smallest_budget_bytes` null: no run knows it yet. `needs_bytes` is the least and
     `cause.at_most_bytes` what is enough; at a count, `cause.named` is `first_count`.
 
@@ -777,7 +779,7 @@ user's files.
   - says what this run needed, and what is enough for any, which is what its plan said before
     the first count: `communities needs 605 MB in this run. What it counts changes from run to
     run, and 1.9 GB is enough for any. The budget is 600 MB.`, or while a count is ahead
-    `communities needs at least 440 MB in this run, now its first quotient graph is counted. …`;
+    `communities needs at least 440 MB in this run, by what it has counted so far. …`;
   - has the ways `enough for sure` and `at least this; it may be refused again once it has
     counted`, never the smallest budget: `smallest_budget_bytes` is null and `cause.named` is
     `this_run`.
@@ -3488,11 +3490,11 @@ are more than this machine has.`
 ```console
 ! communities may need more than its budget, late in the run.
 
-  It needs at least 31 GB, now its first quotient graph is counted, and at most
-  51 GB, by the size of the second. The budget is 40 GB.
+  It needs at least 31 GB, by what it has counted so far, and at most 51 GB, by
+  the size of the next quotient graphs. The budget is 40 GB.
 
   To be sure:
-    --memory 51GB           enough, whatever the size of the second
+    --memory 51GB           enough, whatever the size of the next quotient graphs
 
   The run goes on. Ctrl-C stops it safely.
 ```

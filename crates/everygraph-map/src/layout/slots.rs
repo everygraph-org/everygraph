@@ -37,12 +37,9 @@ enum Form {
     Spiral { alone: u32, start: f64 },
 }
 
-/// The least radius of a ring of `count` discs of radius 1.
+/// The least radius of a ring of `count ≥ 2` discs of radius 1.
 fn ring(count: u32) -> f64 {
-    match count {
-        0 | 1 => 0.0,
-        _ => 1.0 / sin(std::f64::consts::PI / f64::from(count)),
-    }
+    1.0 / sin(std::f64::consts::PI / f64::from(count))
 }
 
 /// The most discs of radius 1 on a ring of `radius`.
@@ -239,5 +236,8 @@ mod tests {
         // The first count of a spiral, and none after it on rings.
         let first = (1..1000).find(|&n| spiral(n)).unwrap();
         assert!((first..1000).all(spiral), "{first}");
+        // The first disc of a spiral around one is as near to it as START says.
+        let around_one = Slots::around(0.0, 1000);
+        assert!((around_one.radius(1) - 2.0 - START).abs() < 1e-9);
     }
 }

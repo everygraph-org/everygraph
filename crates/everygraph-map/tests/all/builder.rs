@@ -210,6 +210,43 @@ fn a_map_is_what_the_specification_gives() {
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
 }
 
+/// A graph file whose build added up the repeated pairs, their number a column, has the map of
+/// the one that keeps each event: only what names the graph is not the same.
+#[test]
+fn a_graph_of_summed_pairs_has_the_map_of_its_events() {
+    for directed in [false, true] {
+        let graph = || Graph::new(120, directed, &random(120, 400, 2));
+        assert!(graph().pairs.iter().any(|p| p.events > 1));
+        let m = Mapped::new(graph().summed(), None, &small());
+        for which in [&[1][..], &[3, 2, 1]] {
+            let (file, left) = m.map(which, &Memory::unlimited());
+            assert!(left.is_empty(), "{left:?}");
+            let counted = if which == [1] {
+                &[1, 2][..]
+            } else {
+                &[3, 2, 1]
+            };
+            same("summed", &file, &m.expected(&file, counted));
+        }
+    }
+}
+
+/// A map does without the number of events where no pair repeats, and names a measure that it was
+/// asked for and has not.
+#[test]
+fn a_measure_that_is_not_stored_is_asked_for_only_where_it_says_something() {
+    let path = [(0, 1, 1), (1, 2, 1), (2, 3, 1)];
+    let of = || Mapped::new(Graph::new(4, false, &path), None, &small());
+    let unlimited = Memory::unlimited();
+    let without = of().without(&Counted::Events);
+    let (whole, _) = of().map(&[1], &unlimited);
+    assert!(without.map(&[1], &unlimited) == (whole.clone(), vec![]));
+    let (file, left) = without.map(&[1, 2], &unlimited);
+    let left: Vec<_> = left.iter().map(|l| &l.counted).collect();
+    assert_eq!(left, [&Counted::Events]);
+    assert!(file == whole);
+}
+
 /// A map says which graph it is of, all of it, and which stored tree its regions are. A field of
 /// another graph, or a key that no result has, fails here.
 #[test]
@@ -278,7 +315,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0x4034_B40A_7E30_7099, 0xC198_B111_28AE_9859];
+    let expected = [0xDFBA_F376_2F5F_B6E0, 0xCE94_785D_C70E_F8BE];
     assert_eq!([false, true].map(of), expected);
 }
 
@@ -620,6 +657,17 @@ fn a_build_stays_within_its_plan_and_its_budget() {
                     let tight = budget < u64::MAX;
                     assert_eq!([plan.ranges > 1, scratch.len() > 0], [tight; 2], "{what}");
                     assert!(scratch.len() <= plan.scratch, "{}: {what}", scratch.len());
+                    // And no plan asks for much more than the build takes.
+                    assert!(
+                        2 * plan.peak() <= 3 * ledger.peak(),
+                        "{}: {what}",
+                        ledger.peak()
+                    );
+                    assert!(
+                        6 * plan.scratch <= 7 * scratch.len(),
+                        "{}: {what}",
+                        scratch.len()
+                    );
                     assert!(sink.into_inner() == whole, "{what}");
                 }
             });
@@ -634,33 +682,38 @@ fn a_build_stays_within_its_plan_and_its_budget() {
 #[test]
 fn a_leaf_of_any_size_is_built_within_the_plan() {
     let n = tier().pick(100_001, 100_001, 1_000_001);
-    let star: Vec<_> = (1..n).map(|v| (0, v, 1)).collect();
-    let m = Mapped::new(Graph::new(n, false, &star), None, &MapOptions::default());
-    let file = m.asked(&[1], |request| {
-        let ledger = Arc::new(Budget::new(least(request, 4)));
-        let memory = Memory::from(ledger.clone());
-        let plan = Plan::new(request, &memory, 4).unwrap();
-        let (mut sink, mut scratch) = (Mem::new(vec![]), Mem::new(vec![]));
-        let made = par::with_threads(NonZeroUsize::new(4).unwrap(), || {
-            build(request, &memory, &plan, &mut sink, Some(&mut scratch))
+    // On a directed graph no list is long, but the row of the hub is: no node is named so often.
+    for directed in [false, true] {
+        let star: Vec<_> = (1..n)
+            .map(|v| if directed { (v, 0, 1) } else { (0, v, 1) })
+            .collect();
+        let m = Mapped::new(Graph::new(n, directed, &star), None, &MapOptions::default());
+        let file = m.asked(&[1], |request| {
+            let ledger = Arc::new(Budget::new(least(request, 4)));
+            let memory = Memory::from(ledger.clone());
+            let plan = Plan::new(request, &memory, 4).unwrap();
+            let (mut sink, mut scratch) = (Mem::new(vec![]), Mem::new(vec![]));
+            let made = par::with_threads(NonZeroUsize::new(4).unwrap(), || {
+                build(request, &memory, &plan, &mut sink, Some(&mut scratch))
+            });
+            made.unwrap().unwrap();
+            assert!(ledger.peak() <= plan.peak(), "{}: {plan:?}", ledger.peak());
+            sink.into_inner()
         });
-        made.unwrap().unwrap();
-        assert!(ledger.peak() <= plan.peak(), "{}: {plan:?}", ledger.peak());
-        sink.into_inner()
-    });
-    let map = open(file).unwrap();
-    map.verify(&bounded()).unwrap();
-    assert_eq!((map.info().nodes, map.info().regions), (n.into(), 2));
-    assert_eq!(map.metadata().undrawn_nodes, 0);
-    let all = tiles(&map);
-    let most = all.iter().map(|t| t.encode().unwrap().len()).max();
-    assert!(most.unwrap() <= 1_021_946, "a tile of {most:?} bytes");
-    let first = &all[0];
-    let names = first
-        .regions
-        .iter()
-        .map(|g| &first.strings[g.name as usize][..]);
-    assert_eq!(names.collect::<Vec<_>>(), [short(&name(0))]);
+        let map = open(file).unwrap();
+        map.verify(&bounded()).unwrap();
+        assert_eq!((map.info().nodes, map.info().regions), (n.into(), 2));
+        assert_eq!(map.metadata().undrawn_nodes, 0);
+        let all = tiles(&map);
+        let most = all.iter().map(|t| t.encode().unwrap().len()).max();
+        assert!(most.unwrap() <= 1_021_946, "a tile of {most:?} bytes");
+        let first = &all[0];
+        let names = first
+            .regions
+            .iter()
+            .map(|g| &first.strings[g.name as usize][..]);
+        assert_eq!(names.collect::<Vec<_>>(), [short(&name(0))]);
+    }
 }
 
 /// A build through a scratch space, whose operations and those of the map `faults` counts: what

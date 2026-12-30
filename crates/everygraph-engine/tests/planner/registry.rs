@@ -897,12 +897,12 @@ fn a_view_never_needs_more_than_its_parent() {
 
 /// Leiden runs through its entry as `PageRank` does: the engine's run gives the
 /// membership of the community crate's own call, on an undirected graph and on the
-/// projection of a directed one, within its plan also with three iterations.
+/// projection of a directed one, within its plan.
 #[test]
 fn leiden_runs_through_its_entry() {
     let communities = call("communities", Vec::new());
     for s in [small(), directed(300, 900, 9)] {
-        let (plan, got, _) = planned(
+        let (plan, got, peak) = planned(
             &s,
             &communities,
             PLENTY,
@@ -927,12 +927,7 @@ fn leiden_runs_through_its_entry() {
         assert!(plan.bounded(), "{plan:?}");
         // A later iteration starts from the communities of the one before, which it
         // holds beside its own.
-        let three = call("communities", vec![("iterations", Arg::Count(3))]);
-        let (plan, got, peak) = planned(&s, &three, PLENTY, Force::default(), &mut Session::new());
-        assert!(
-            got.is_ok() && peak + s.graph().held <= plan.peak_bytes(),
-            "{plan:?}"
-        );
+        assert!(peak + s.graph().held <= plan.peak_bytes(), "{plan:?}");
     }
 }
 

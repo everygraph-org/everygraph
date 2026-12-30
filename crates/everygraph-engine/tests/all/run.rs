@@ -222,8 +222,8 @@ fn a_value_outside_its_range_is_refused_with_the_range() {
         "tol must be at least 0, not NaN"
     );
     assert_eq!(
-        refused("communities", vec![("iterations", Value::Count(0))]),
-        "iterations must be at least 1, not 0"
+        refused("communities", vec![("seed", Value::Int(-1))]),
+        "seed must be at least 0, not -1"
     );
     assert!(call("pagerank", [("damping", Value::Real(1.0))]).is_ok());
     assert!(call("components", [("strong", Value::Count(1))]).is_err());

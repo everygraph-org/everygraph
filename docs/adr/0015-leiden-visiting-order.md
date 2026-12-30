@@ -23,8 +23,10 @@ found, then a quotient graph for the next level.
 
 - **No community is disconnected.** The communities of the last level are split into their
   connected parts, in every mode.
-- **Three iterations are the default.** `iterations=1` gives an answer sooner, with communities a
-  little less good.
+- **A person asks for a quality,** and not for a number of iterations: `quality="normal"`, the
+  default, is three of them; `"low"` is one, sooner and a little less good; `"high"` is ten, a
+  little better for about three times as long. A number says nothing to who wants good groups, and
+  the count behind a word can follow what we measure.
 - **An iteration ends** when refinement joins no two nodes, or when it leaves more than 80 % of
   them alone. Nodes without a neighbour are left out of that count. A level where no node moves
   does not end it: a community can still hold several refined ones, which move as wholes on the
@@ -159,6 +161,19 @@ the instructions of one iteration before, and 31 more bytes for each node.
   twentieth and a fifth. It is taken because it has no unit: a fixed gain means another thing on
   each graph and for the other objective.
 
+**Joint moves** ([FINDINGS](../FINDINGS.md#moves-that-lose-together)). All the nodes of a sub-round
+decide on the same state, so many can join one community at once, each with a gain that is true
+only alone. At a resolution of 20 and more this gave results far below single nodes. Three things
+were tried, alone and together:
+
+- *The joint gain alone* takes the harm away, and moves the modularity at a resolution of 1 by less
+  than 0.0001 on 13 graphs of 15.
+- *A move to an empty community alone* does not: it repairs what is done, later and not always.
+  With the joint gain it raises the modularity a little on nearly every graph, for no cost that
+  shows. So the rule is both.
+- *The check at the end of a level* is what makes the rule certain, for the two others look at one
+  sub-round. It adds up what the communities are worth, once for a level.
+
 **Refinement in blocks.** It reads the file 1.1 to 1.7 times on six graphs, in place of 15 to 54
 with a draw for each node. The quality is in or above the spread between seeds of that draw in
 all of 18 cases: the best gain and the random one, one iteration and three, with and without
@@ -219,7 +234,7 @@ long on a graph with few communities.
   up to twice in each iteration, and only a count of the last names the smallest budget. The
   others name what is enough for sure, which is the plan of the start. Work is lost, more of it
   the later the count, and a run that a later count may still refuse says so at the first. With
-  `iterations=1` there are two counts.
+  `quality="low"` there are two counts.
 - Each thread above 16 adds a table of 1.3 MB. A graph of a few thousand nodes reserves the 16
   tables too.
 - On a graph with hardly any communities the quotient graph is almost as large as the graph, and

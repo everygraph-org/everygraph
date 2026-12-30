@@ -1227,6 +1227,16 @@ fn node_order(content: &Content<'_>, memory: &Memory) -> Result<NodeArray<u32>, 
 mod tests {
     use super::*;
 
+    /// The entities of a wave are held twice: as each thread finds them, and all together.
+    #[test]
+    fn a_wave_holds_its_entities_twice() {
+        for (entities, of_wave) in [(0, 0), (1000, 1000), (WAVE, WAVE), (WAVE + 1, WAVE)] {
+            let all = array(&Memory::unlimited(), "a wave", of_wave, id).unwrap();
+            let bytes = widen(size_of_val(whole(&all)));
+            assert_eq!(entity_bytes(entities), 2 * bytes, "{entities}");
+        }
+    }
+
     /// The table of § 3.4: 8 pixels are between the parts on the outline.
     #[test]
     fn a_label_is_as_wide_as_its_words() {

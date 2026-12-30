@@ -628,7 +628,7 @@ By family, the geometric mean over its graphs:
 
 - **The memory:** the state of a level takes 80 bytes a node in place of 49. It shows on graphs
   whose peak is on level 0, and not where the quotient graphs hold more.
-- **For a sooner answer,** `iterations=1` takes 0.39 to 0.52 of the instructions of the default on
+- **For a sooner answer,** `quality="low"` takes 0.39 to 0.52 of the instructions of the default on
   twelve graphs, for a Q that is lower by 0.0001 to 0.018 (`20261230-one`, seeds 31 to 33).
 - **com-friendster is missing:** it has not run with the present default.
 
