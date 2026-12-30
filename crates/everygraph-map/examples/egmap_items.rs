@@ -7,7 +7,8 @@
 //!
 //! For each it prints `{"map": NAME, "error": …}` when the open refuses the map, or else as
 //! `tiles` the payload at each place and as `arrays` the bytes of each array, all in
-//! hexadecimal digits; `null` is an item that it refuses.
+//! hexadecimal digits. `null` is an item that it refuses, and an empty text a tile that it
+//! says is not there.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -37,11 +38,13 @@ fn items(bytes: Vec<u8>, places: &[Value]) -> Result<Value, EgmapError> {
     let tile = |place: &Value| {
         let [z, x, y] = [0, 1, 2].map(|i| place[0][i].as_u64().expect("a number"));
         let tile = map.tile(z as u8, x as u32, y as u32);
-        hex(tile.and_then(|t| t.expect("a tile that a directory names").encode()))
+        hex(tile.and_then(|t| t.map_or(Ok(Vec::new()), |t| t.encode())))
     };
     let array = |s: &Section| {
         let chunks = (0..s.chunks()).map(|i| map.chunk(s, i));
-        let bytes = chunks.collect::<Result<Vec<_>, _>>().map(|all| all.concat());
+        let bytes = chunks
+            .collect::<Result<Vec<_>, _>>()
+            .map(|all| all.concat());
         (s.name.clone(), json!(hex(bytes)))
     };
     Ok(json!({

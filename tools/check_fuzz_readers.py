@@ -110,9 +110,15 @@ def by_item(rust_reader, maps, said):
         if m and not is_refused:
             opened += 1
             for place, payload in zip(places[name], rust["tiles"], strict=True):
-                tile = payload and python_egmap.decode_tile(bytes.fromhex(payload))
-                wrong += [] if tile == tried(lambda: m.tile(*place)) else [f"tile {place}"]
-            chunks = {n: tried(lambda: b"".join(m._chunks(a)).hex()) for n, a in m.arrays.items()}
+                if place[0] > m.header["max_zoom"]:
+                    # The one refuses it, and the other says that it is not there.
+                    alike = payload == ""
+                else:
+                    tile = payload and python_egmap.decode_tile(bytes.fromhex(payload))
+                    alike = tile == tried(lambda: m.tile(*place))
+                wrong += [] if alike else [f"tile {place}"]
+            # Of an array of no value the Rust reader has no chunk to read.
+            chunks = {n: "" if a.count == 0 else tried(lambda: (m.array(n), b"".join(m._chunks(a)).hex())[1]) for n, a in m.arrays.items()}
             wrong += [n for n in chunks.keys() | rust["arrays"].keys() if chunks.get(n, "") != rust["arrays"].get(n, "")]
         else:
             refused += 1
