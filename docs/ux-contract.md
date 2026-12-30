@@ -823,15 +823,16 @@ user's files.
   (`--temp-dir DIR`).
 
   *A reservation past the plan.* When the file's statistics do not match its data, the
-  operation has no bound, or its plan counts too little, the ledger refuses the reservation (P-7) and the run ends with the
-  same document, `when` set to `checkpoint`: `step` is the operation, `needs_bytes` what the
-  run held plus what it asked for, and `smallest_budget_bytes` null. The text compares what
-  the run held with what its plan counted. It names the statistics, and offers `verify --deep`,
-  only where a list of the file is longer than they say; else the plan is wrong, and the way
-  forward is a report to us. For a plan without a bound there is nothing to
-  compare, and the sentence stops after the first figure. At a checkpoint such a run gives
-  back what it does not need only when the count bounds all that it holds; else it keeps its
-  whole budget to its end (ADR 0032, "A holder without a bound"):
+  operation has no bound, or its plan counts too little, the ledger refuses the reservation
+  (P-7) and the run ends with the same document, `when` set to `checkpoint`: `step` is the
+  operation, `needs_bytes` what the run held plus what it asked for, and
+  `smallest_budget_bytes` null. The text compares what the run held with what its plan counted.
+  It names the statistics, and offers `verify --deep`, only where a list of the file is longer
+  than they say; else the plan is wrong, and the way forward is a report to us. For a plan
+  without a bound there is nothing to compare, and the sentence stops after the first figure.
+  At a checkpoint such a run gives back what it does not need only when the count bounds all
+  that it holds; else it keeps its whole budget to its end (ADR 0032, "A holder without a
+  bound"):
 
 ```console
 ✗ Not enough memory to go on.
