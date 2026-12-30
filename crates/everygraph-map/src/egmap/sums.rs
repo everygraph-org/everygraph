@@ -117,11 +117,7 @@ pub(crate) fn nearest(size: &[u64], more: bool, exponent: i64) -> Option<f64> {
 pub(crate) fn rounded(sum: &[u64], lowest: u32) -> Option<f64> {
     let (size, negative) = unsigned(sum);
     let value = nearest(&size, false, i64::from(lowest) + LEAST)?;
-    Some(if negative && value > 0.0 {
-        -value
-    } else {
-        value
-    })
+    Some(if negative { -value } else { value })
 }
 
 /// The float nearest to the sum of the squares of the distances of `count` numbers from their

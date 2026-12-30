@@ -569,6 +569,21 @@ wiki-clickstream the title of its page. Counts (`map_bench` of `everygraph-map`)
 - **The pairs of siblings with a link between them are 539,217** on com-livejournal and 399,893 on
   com-orkut, for 236,624 and 158,555 regions.
 
+### The time of a map
+
+@@TIMES@@
+
+- **Two shorter ways for the labels gave nothing.** A node that has its name, or never gets one,
+  can leave the list that each quarter of a zoom goes through; and a search can stop where a node
+  has no quarter left. On com-livejournal the first looks at 186 M nodes in place of 244 M. The
+  instructions of the build stay within 0.03 % with either (634.8, 634.9 and 634.8 G), so neither is
+  there. The work is in the search for the names around a node that may have its own: 13 % of the
+  cycles on one thread, where the gzip of the tiles takes about a third.
+- **The curve of the tiles is followed from a quarter to its quarters,** not from the top for each
+  tile: 732 to 635 G instructions on com-livejournal, for the same bytes.
+- **Nothing was tried for the check.** 27 % of its cycles are the gzip of what it reads, and no
+  other part has more than 11 %.
+
 ### Small graphs
 
 The rules of [ADR 0017](adr/0017-layout-disc-packing.md) for a leaf and for the turn of a group,
