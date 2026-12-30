@@ -14,7 +14,7 @@ use super::build::{
     HASH_FUNCTION, READ_PIECE, Sampled, Working, bitmap_least, for_each_record_chunk, hashed_least,
     hashed_resident, lock,
 };
-use super::dense::{DenseBits, RankBitmap, SetBytes};
+use super::dense::{CONTAINER_BITS, DenseBits, RankBitmap, SetBytes};
 use super::hash::{KeyHash, index};
 use super::kind::{
     IdColumnType, Key, KeyKind, LONGEST_ADDRESS, Lowercase, MAX_FIXED_WIDTH, MAX_KEY_BYTES,
@@ -421,21 +421,19 @@ pub(crate) fn bitmap_tried(sorted: &[u64]) -> SetBytes {
     }))
 }
 
-/// What building a dictionary needs at the least ([`bitmap_least`], [`hashed_least`]),
-/// for keys of `lengths`, the largest `largest` if they are integers the bitmap holds,
-/// and no other keys if `all`. Integer keys are collected in
+/// What building a dictionary of `keys` keys needs at the least ([`bitmap_least`]), whose hashed
+/// form needs `hashed` ([`hashed_least`]): the largest key is `largest` if they are integers the
+/// bitmap holds, and there are no other keys if `all`. Integer keys are collected in
 /// a set first, which holds `tried` with the keys counted: the dense form, where the
 /// dense rule keeps it; else the hashed form, built while the set is still held. When a
 /// key the set cannot hold ends it, it is given back before the hashed form is
-/// collected. The blocks of the passes are rounded as `rounding` says.
+/// collected.
 pub(crate) fn working_for(
-    lengths: &KeyLengths,
-    largest: Option<u64>,
-    tried: SetBytes,
+    keys: u64,
+    hashed: Working,
+    (largest, tried): (Option<u64>, SetBytes),
     all: bool,
-    rounding: Rounding,
 ) -> Working {
-    let hashed = hashed_least(lengths, Sampled::Unknown, false, rounding);
     let Some(max) = largest.and_then(|m| u32::try_from(m).ok()) else {
         return Working {
             collecting: hashed.collecting + tried.filled,
@@ -444,7 +442,7 @@ pub(crate) fn working_for(
     };
     let dense = bitmap_least(tried, max);
     let rehashed = hashed.after(dense.collecting, tried);
-    match (all, super::build::dense_enough(lengths.keys(), Some(max))) {
+    match (all, super::build::dense_enough(keys, Some(max))) {
         (true, true) => dense,
         (true, false) => rehashed,
         (false, _) => Working {
@@ -932,53 +930,82 @@ impl<'a, S: ByteSource> Set<'a, S> {
         })
     }
 
-    /// What building this dictionary needed at the least ([`bitmap_least`],
-    /// [`hashed_least`]). Integer keys in sorted order were collected in a bitmap first,
-    /// held while a hash function was built: at the most that their count and the
-    /// largest give it, the largest of all where it cannot be read. The blocks of the passes
-    /// are rounded as `rounding` says.
+    /// What building this dictionary needed at the least, by the rule that plans it before its
+    /// keys are read ([`working_for`]), with the keys that it has. The blocks of the passes are
+    /// rounded as `rounding` says.
     ///
     /// # Errors
     ///
-    /// The lengths of the keys could not be read ([`Set::lengths`]).
+    /// The keys, or their lengths, could not be read ([`Set::lengths`]).
     pub(crate) fn working(&self, rounding: Rounding) -> Result<Working, DictionaryError> {
-        let n = self.header.n;
         if let Some(d) = &self.dense {
             return Ok(bitmap_least(
                 DenseBits::bytes_holding(DenseBits::containers_of(d.words())),
                 d.select(d.len().saturating_sub(1)).unwrap_or(0),
             ));
         }
-        let hashed = hashed_least(
-            &self.lengths()?,
-            Sampled::Parts(self.header.part_bits),
-            false,
-            rounding,
-        );
+        let (n, parts) = (self.header.n, Sampled::Parts(self.header.part_bits));
+        let hashed = hashed_least(&self.lengths()?, parts, false, rounding);
         let sorted =
             self.header.kind == KeyKind::Integers && self.header.order == IdOrder::SortedKey;
         if !sorted || n == 0 {
             return Ok(hashed);
         }
-        let mut last = Vec::new();
-        let largest = self
-            .normalized_key(
-                NodeId::new(u32::try_from(n - 1).unwrap_or(u32::MAX)),
-                &mut last,
-            )
-            .ok()
-            .and_then(|()| {
-                dense_index(
-                    self.header.column,
-                    last.try_into().ok().map(u64::from_be_bytes)?,
-                )
+        Ok(working_for(n, hashed, self.tried()?, true))
+    }
+
+    /// Of the integer keys of a hashed set, in their order: the largest, where the bitmap that
+    /// they were collected in first holds them all; and what it holds with those that it can. It
+    /// looks for the end of each container, and reads no key between.
+    fn tried(&self) -> Result<(Option<u64>, SetBytes), DictionaryError> {
+        let (keys, n) = (self.need(Sec::Keys)?, self.header.n);
+        let key = |id: u64| {
+            let mut key = [0; 8];
+            keys.read_at(id * 8, &mut key)?;
+            Ok::<_, DictionaryError>(u64::from_be_bytes(key))
+        };
+        // The first from `start` to `end` whose key is `least` or more.
+        let first = |mut start: u64, mut end: u64, least: u64| {
+            while start < end {
+                let middle = start.midpoint(end);
+                if key(middle)? < least {
+                    start = middle + 1;
+                } else {
+                    end = middle;
+                }
+            }
+            Ok::<_, DictionaryError>(start)
+        };
+        let base = dense_base(self.header.column);
+        let from = first(0, n, base)?;
+        let mut at = from;
+        let mut largest = None;
+        let mut container = || {
+            if at == n {
+                return Ok(None);
+            }
+            let Some(bit) = dense_index(self.header.column, key(at)?) else {
+                largest = None;
+                return Ok(None);
+            };
+            let number = bit >> CONTAINER_BITS;
+            let next = base + ((u64::from(number) + 1) << CONTAINER_BITS);
+            let end = first(at + 1, n.min(at + (1 << CONTAINER_BITS)), next)?;
+            let of_it = (index(u64::from(number)), index(end - at));
+            at = end;
+            largest = Some(key(end - 1)? - base);
+            Ok::<_, DictionaryError>(Some(of_it))
+        };
+        let mut read = Ok(());
+        let containers = std::iter::from_fn(|| {
+            container().unwrap_or_else(|e| {
+                read = Err(e);
+                None
             })
-            .unwrap_or(u32::MAX);
-        let bits = DenseBits::bytes_at_most(n, largest);
-        Ok(Working {
-            collecting: hashed.collecting + bits,
-            building: hashed.building + bits,
-        })
+        });
+        let held = DenseBits::bytes_holding(containers);
+        read?;
+        Ok((largest.filter(|_| from == 0), held))
     }
 
     /// The lengths of the normalized keys. Keys of variable length are read from their

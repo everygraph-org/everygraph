@@ -20,6 +20,8 @@ runs:
       env:
         ONLY: ${{ inputs.only }}
         EVERYGRAPH_GATE_LOG: ${{ runner.temp }}/gate.log
+        # A red test hides no other: a run here is long to wait for.
+        EVERYGRAPH_GATE_EVERY_TEST: 1
       run: |
         set -euo pipefail
         status=0

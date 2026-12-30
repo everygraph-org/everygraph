@@ -263,8 +263,9 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
 
 /// A build from a Parquet file holds no heap beyond its ledger, on one thread and on more: the
 /// blocks in flight with what is found of the values of their dictionaries, the tallies with the
-/// problems of their invalid rows, and what the build makes of the rows. It fails when a buffer
-/// of rows, or what is found of a dictionary, is not reserved.
+/// problems of their invalid rows, and what the build makes of the rows; of a file of many row
+/// groups, what the table keeps of each. It fails when a buffer of rows, what is found of a
+/// dictionary, or the lists of the table are in no budget, these also while the build takes them.
 #[test]
 fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
     let _alone = alone();
@@ -304,6 +305,7 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
         ("integers", integers(20_000), false, 30_000),
         ("a large dictionary", integers(120_000), false, 200_000),
         ("strings", strings, true, 30_000),
+        ("many row groups", integers(20_000), false, 10),
     ] {
         let time = (0..n).map(|i| Some(i.cast_signed())).collect();
         let table = Table {
