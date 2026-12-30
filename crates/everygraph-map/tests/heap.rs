@@ -387,14 +387,23 @@ fn a_build_holds_no_more_than_its_ledger() {
     for (n, directed, which, layers) in [
         (20_000, false, &[1][..], &[][..]),
         (20_000, true, &[4, 1, 2], &["count", "word"]),
+        (40_000, false, &[1], &["far"]),
         (300, false, &[1], &vec!["letter"; most]),
     ] {
         let rows = random(n, 10 * n, 11);
-        let m = Mapped::new(Graph::new(n, directed, &rows), None, &MapOptions::default());
+        // Leaves of two nodes, each with a sum of floats that are far apart.
+        let pairs = (layers == ["far"]).then(|| (0..n).map(|v| v / 2).collect());
+        let m = Mapped::new(
+            Graph::new(n, directed, &rows),
+            pairs,
+            &MapOptions::default(),
+        );
         let text = |of: &dyn Fn(u32) -> String| Rows::Text((0..n).map(|v| Some(of(v))).collect());
         let m = m.with(|w| {
             let count = (0..n).map(|v| (v % 9 > 0).then(|| i64::from(v)));
             Rows::I64(count.collect()).of_nodes(w, "count", ColumnType::Int64);
+            let far = (0..n).map(|v| Some([f64::MIN_POSITIVE, 1e150][v as usize % 2]));
+            Rows::F64(far.collect()).of_nodes(w, "far", ColumnType::Float64);
             text(&|v| format!("a word {}", v % 40)).of_nodes(w, "word", TEXT);
             text(&|v| char::from_u32(0x23 + v % 256).unwrap().to_string())
                 .of_nodes(w, "letter", TEXT);

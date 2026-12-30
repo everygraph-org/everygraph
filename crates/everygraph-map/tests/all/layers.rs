@@ -520,9 +520,13 @@ fn what_is_not_there_is_an_error() {
     for count in [0, 1] {
         let of = |n| Mapped::new(Graph::new(n, false, &random(n, n, 5)), None, &small());
         let m = of(n).with(|w| columns(w, n)).summed_up_as("text", 2, |of| {
-            for (part, value) in [(0, 40), (1, 40), (2, count)] {
+            for (part, value) in [(0, 40), (1, 40), (2, 0)] {
                 of.parts[part].1.fill(value);
             }
+            // The last value that is kept.
+            let counts = &mut of.parts[2].1;
+            let last = counts.len() - 1;
+            counts[last] = count;
         });
         let made = made_by(&m, |request, memory| {
             let request = &Request {

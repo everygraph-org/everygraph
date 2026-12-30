@@ -86,13 +86,11 @@ fn unsigned(sum: &[u64]) -> (Vec<u64>, bool) {
 }
 
 /// The float nearest to the integer `size`, which has no sign, times `2^exponent`; of two as near
-/// the one whose last bit is 0. With `more`, the number is above that by less than one unit, and
-/// `size` is not 0. `None` when it is not finite.
-pub(crate) fn nearest(size: &[u64], more: bool, exponent: i64) -> Option<f64> {
+/// the one whose last bit is 0. `None` when it is not finite.
+pub(crate) fn nearest(size: &[u64], exponent: i64) -> Option<f64> {
     let place = |i: usize, bit: u32| i64::try_from(64 * widen(i)).map(|i| i + i64::from(bit));
     let some = |w: &u64| *w != 0;
     let (Some(low), Some(high)) = (size.iter().position(some), size.iter().rposition(some)) else {
-        debug_assert!(!more);
         return Some(0.0);
     };
     let lowest = place(low, size[low].trailing_zeros()).ok()?;
@@ -104,7 +102,7 @@ pub(crate) fn nearest(size: &[u64], more: bool, exponent: i64) -> Option<f64> {
     // The bits below those that the float keeps, and as many above them where there are fewer.
     let below = (bits - KEPT).max(LEAST - exponent);
     let mut kept = (0..KEPT).fold(0_u64, |kept, i| kept | u64::from(bit(below + i)) << i);
-    if bit(below - 1) && (more || lowest < below - 1 || kept & 1 == 1) {
+    if bit(below - 1) && (lowest < below - 1 || kept & 1 == 1) {
         kept += 1;
     }
     // The first bit that is kept adds 1 to the exponent, but in a float below the least normal one.
@@ -116,7 +114,7 @@ pub(crate) fn nearest(size: &[u64], more: bool, exponent: i64) -> Option<f64> {
 /// The float nearest to `sum` units of `2^(lowest − 1074)`; `None` when it is not finite.
 pub(crate) fn rounded(sum: &[u64], lowest: u32) -> Option<f64> {
     let (size, negative) = unsigned(sum);
-    let value = nearest(&size, false, i64::from(lowest) + LEAST)?;
+    let value = nearest(&size, i64::from(lowest) + LEAST)?;
     Some(if negative { -value } else { value })
 }
 
@@ -132,8 +130,10 @@ pub(crate) fn spread(count: u64, sum: &[u64], squares: &[u64], lowest: Option<u3
     let (size, _) = unsigned(sum);
     let mut square = zeros(2 * size.len());
     plus_product(&mut square, &size, &size);
-    // `count · Σx² − (Σx)²`, above two words of 0: a quotient that is not 0 has 65 bits or more.
-    let mut all = zeros(2 + square.len().max(squares.len() + 1));
+    // `count · Σx² − (Σx)²`, above two words of 0. Of a quotient that ends nowhere no 32 bits in a row
+    // are 0, for `count` has no more: so a bit below those that a float keeps says that it goes on,
+    // and what the last word leaves does not count.
+    let mut all = zeros(2 + square.len());
     plus_product(&mut all[2..], squares, &[count]);
     square.iter_mut().for_each(|w| *w = !*w);
     plus(&mut all[2..], &square, u64::MAX);
@@ -145,7 +145,7 @@ pub(crate) fn spread(count: u64, sum: &[u64], squares: &[u64], lowest: Option<u3
         [rest, _] = halves(dividend % u128::from(count));
     }
     let unit = lowest.map_or(0, |lowest| 2 * (i64::from(lowest) + LEAST));
-    nearest(&all, rest > 0, unit - 128)
+    nearest(&all, unit - 128)
 }
 
 #[cfg(test)]
@@ -160,7 +160,7 @@ mod tests {
     }
 
     /// Against the conversion of the language, which rounds as `nearest` does, for each number of
-    /// bits; and with more below the last unit, which only a tie shows.
+    /// bits.
     #[test]
     fn the_nearest_float_is_that_of_the_language() {
         let mut rng = SplitMix64::new(3);
@@ -175,45 +175,35 @@ mod tests {
                 };
                 let x = (wide & kept | 1 << 127) >> (128 - bits);
                 #[allow(clippy::cast_precision_loss)]
-                let exact = [x as f64, (x | 1) as f64];
-                assert_eq!(nearest(&halves(x), false, 0), Some(exact[0]), "{x}");
-                if bits > 60 && x & 1 == 0 {
-                    assert_eq!(nearest(&halves(x), true, 0), Some(exact[1]), "{x}");
-                }
+                let exact = x as f64;
+                assert_eq!(nearest(&halves(x), 0), Some(exact), "{x}");
             }
         }
         let tie = 1 << 53 | 1;
-        assert_eq!(nearest(&[tie], false, 0), Some(9_007_199_254_740_992.0));
-        assert_eq!(nearest(&[tie], true, 0), Some(9_007_199_254_740_994.0));
+        assert_eq!(nearest(&[tie], 0), Some(9_007_199_254_740_992.0));
+        assert_eq!(nearest(&[1, tie], -64), Some(9_007_199_254_740_994.0));
     }
 
     #[test]
     fn the_ends_of_the_floats_are_rounded_as_the_middle() {
         let tiny = |units: u64| Some(f64::from_bits(units));
-        // Halves of the least float.
-        for (halves, more, units) in [
-            (1, false, 0),
-            (1, true, 1),
-            (2, false, 1),
-            (3, false, 2),
-            (5, false, 2),
-            (5, true, 3),
-        ] {
-            assert_eq!(nearest(&[halves], more, -1075), tiny(units), "{halves}");
+        // Quarters of the least float.
+        for (quarters, units) in [(1, 0), (2, 0), (3, 1), (4, 1), (6, 2), (10, 2), (11, 3)] {
+            assert_eq!(nearest(&[quarters], -1076), tiny(units), "{quarters}");
         }
-        assert_eq!(nearest(&[1], false, -1077), tiny(0));
+        assert_eq!(nearest(&[1], -1077), tiny(0));
         // The largest float below the normal ones, and what is rounded to the first of these.
         let first = 1_u64 << 52;
-        assert_eq!(nearest(&[first - 1], false, -1074), tiny(first - 1));
-        assert_eq!(nearest(&[2 * first - 1], false, -1075), tiny(first));
-        assert_eq!(nearest(&[0, 0], false, 900), tiny(0));
+        assert_eq!(nearest(&[first - 1], -1074), tiny(first - 1));
+        assert_eq!(nearest(&[2 * first - 1], -1075), tiny(first));
+        assert_eq!(nearest(&[0, 0], 900), tiny(0));
         // The largest, and half a unit above it, which no float is nearest to.
         let most = 2 * first - 1;
-        assert_eq!(nearest(&[most], false, 971), Some(f64::MAX));
-        assert_eq!(nearest(&[4 * most + 1], true, 969), Some(f64::MAX));
-        assert_eq!(nearest(&[2 * most + 1], false, 970), None);
+        assert_eq!(nearest(&[most], 971), Some(f64::MAX));
+        assert_eq!(nearest(&[8 * most + 3], 968), Some(f64::MAX));
+        assert_eq!(nearest(&[2 * most + 1], 970), None);
         for exponent in [972, 973, 1024, 5000] {
-            assert_eq!(nearest(&[most], false, exponent), None, "{exponent}");
+            assert_eq!(nearest(&[most], exponent), None, "{exponent}");
         }
         assert_eq!(rounded(&[u64::MAX, u64::MAX], 1074), Some(-1.0));
         assert_eq!(rounded(&[0, 0], 0).map(f64::to_bits), Some(0));
