@@ -39,7 +39,7 @@ class Operations:
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """
 
-    def communities(self, *, method: Literal["leiden"] = "leiden", resolution: float = 1.0, objective: Literal["modularity", "cpm"] = "modularity", iterations: int = 1, weight: bool | str = True, deterministic: bool = True, seed: int = 0, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
+    def communities(self, *, method: Literal["leiden"] = "leiden", resolution: float = 1.0, objective: Literal["modularity", "cpm"] = "modularity", iterations: int = 3, weight: bool | str = True, deterministic: bool = True, seed: int = 0, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
         """The community of each node, by Leiden, direction ignored.
 
         Columns: `node`, `community`.
@@ -57,7 +57,7 @@ class Operations:
             method: how the communities are found
             resolution: larger gives more, smaller communities; between 0 and 8191
             objective: what is maximized: modularity, or the Constant Potts Model
-            iterations: iterations of Leiden; at least 1
+            iterations: the most iterations of Leiden: 1 is sooner, with communities a little less good; at least 1
             weight: a column of the edges, whose sum over a connected pair is its weight. True: the weight column that the graph was read with, or without one its number of edges. False: every connected pair counts 1
             deterministic: the same communities at any thread count, for the same rows in the same order where the identifiers are text; false is faster and changes from run to run
             seed: seeds the visiting order, the sub-rounds and the ties; at least 0

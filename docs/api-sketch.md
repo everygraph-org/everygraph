@@ -927,7 +927,7 @@ class Graph:
     def communities(self, *, method: Literal["leiden"] = "leiden",
                     resolution: float = 1.0,
                     objective: Literal["modularity", "cpm"] = "modularity",
-                    iterations: int = 1,
+                    iterations: int = 3,
                     weight: bool | str = True,
                     use_direction: bool = False,             # planned #1036
                     deterministic: bool = True, seed: int = 0,

@@ -78,6 +78,8 @@
 # Every cargo of the gate takes its jobs from one jobserver of $CARGO_BUILD_JOBS tokens
 # (default and most: one per core it may use), so steps at once compile on no more cores
 # than one step alone.
+# With $EVERYGRAPH_GATE_EVERY_TEST set, as .github/actions/gate sets it, the step `nextest` of
+# `merge` and `full` runs every test after one has failed.
 # The messages and the log keep the order of the list: the lines of a step come once it
 # and every step before it have ended.
 #
@@ -157,6 +159,7 @@ fi
 # `nextest` without them. At another tier than that of `changed` their tests are others.
 tested=() nextest=(--workspace)
 [ -z "$readers" ] || nextest+=(-E "$readers")
+[ -z "${EVERYGRAPH_GATE_EVERY_TEST:-}" ] || nextest+=(--no-fail-fast)
 if [ $documents = 0 ] && [ "$mode" = merge ] && [ -n "$tree" ] && [ "${EVERYGRAPH_TIER:-pr}" = pr ]; then
   mapfile -t tested < <(tools/green_tree.sh tested "$tree")
   if [ ${#tested[@]} -gt 0 ] && [[ " ${tested[*]} " != *" --workspace "* ]]; then

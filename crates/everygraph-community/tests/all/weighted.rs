@@ -767,9 +767,9 @@ fn a_tree_is_made_of_the_weights() {
             assert_eq!(of(&t), of(&plain), "{objective:?}, {weight}");
         }
         let one = map::build(&clique, &memory, s, &[0; 32], &o).unwrap();
-        // At its own density no two nodes of a clique gain by being together.
-        let whole = objective == Objective::Modularity;
-        assert_eq!(one.parent.len() == 2, whole);
+        // At its own density the nodes of a clique gain nothing by being together, and nothing by
+        // being apart: it is not cut.
+        assert_eq!(one.parent.len(), 2, "{objective:?}");
         let graph = (&clique, EdgeWeights::Pairs(&halves));
         let two = map::build_weighted(graph, &memory, s, &[0; 32], &o).unwrap();
         let leaf = values(&two.leaf);

@@ -110,6 +110,9 @@ cores, and the gates the other half.
   More than a minute here asks for a smaller size under Miri, unless only that size
   reaches its `unsafe` code. A runner takes 2 to 3 times as long, and has 65 minutes for
   all its binaries.
+- **A red test ends the run of nextest here,** and the next run shows the others. On a hosted runner,
+  where a run is long to wait for, every test runs and the end of the log has all that failed
+  (`EVERYGRAPH_GATE_EVERY_TEST`, set in `.github/actions/gate`).
 - **A test that a tool names** must exist (`tools/check_test_names.py`): rename it in both.
 
 ## The viewer

@@ -26,8 +26,9 @@ use super::{
     Tuning, copy_bytes,
 };
 use crate::ids::{
-    Collected, Detector, Key, KeyKind, KeyLengths, Keys, SAMPLE_SIZE, Set, SetBytes, Stored,
-    Working, bitmap_limit, bitmap_tried, held_by, resident_least, working_for,
+    Collected, Detector, Key, KeyKind, KeyLengths, Keys, SAMPLE_SIZE, Sampled as SampledKeys, Set,
+    SetBytes, Stored, Working, bitmap_limit, bitmap_tried, hashed_least, held_by, resident_least,
+    working_for,
 };
 use crate::table::{BlockSizes, Column, EdgeTable, Edges, SAMPLED_ROWS, Say};
 use crate::text::{IdType, ReaderBytes, SAMPLED, SCRATCH_IN_MEMORY, sampled_blocks};
@@ -1086,8 +1087,9 @@ impl Dictionary {
                     let stored = Stored::ahead(&lengths, set.largest, (keys, threads));
                     let resident = resident_least(set.nodes, set.largest, sample.whole);
                     let resident = resident + page_tables(stored.built);
-                    let (tried, all) = (set.bitmap, sample.whole);
-                    let working = working_for(&lengths, set.largest, tried, all, rounding);
+                    let hashed = hashed_least(&lengths, SampledKeys::Unknown, false, rounding);
+                    let (tried, all) = ((set.largest, set.bitmap), sample.whole);
+                    let working = working_for(lengths.keys(), hashed, tried, all);
                     (set.nodes, resident, working, stored)
                 }
             };

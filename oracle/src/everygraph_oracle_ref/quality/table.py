@@ -27,8 +27,8 @@ from .tools import Job, partitions
 
 FORMAT = "everygraph-quality"
 VERSION = 1
-# Everygraph's default, its quality mode (ADR 0015) and its fast mode; then the references.
-DEFAULT_TOOLS = ["everygraph", "everygraph:3", "everygraph-fast", "networkit-leiden", "networkit-plm", "igraph-leiden",
+# Everygraph's default (ADR 0015), one iteration of it and its fast mode; then the references.
+DEFAULT_TOOLS = ["everygraph", "everygraph:1", "everygraph-fast", "networkit-leiden", "networkit-plm", "igraph-leiden",
                  "igraph-multilevel", "leidenalg", "gve-leiden"]
 # The exact optimum takes an integer program: only for a graph this small.
 EXACT_NODES = 40
