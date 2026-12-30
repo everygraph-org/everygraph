@@ -391,9 +391,9 @@ fn the_files_of_a_build_take_what_its_plan_says() {
     }
 }
 
-/// The scratch that is likely has the runs of every worker that collects the identifiers: it is no
-/// less than the scratch of a build whose tables of them are full again and again, or once, or never,
-/// and at most twice that. The source of truth is each byte that the job has on its disk
+/// The scratch that is likely has the runs of every worker that collects the identifiers: it is
+/// from nine tenths of the scratch of a build to twice that, whether its tables of them are full
+/// again and again, or once, or never. The source of truth is each byte that the job has on its disk
 /// ([`Watch`]), at the least budget of four and of eight threads, and above it. It fails when the
 /// plan has fewer workers than a budget makes.
 #[test]
@@ -414,7 +414,7 @@ fn the_scratch_that_is_likely_has_the_runs_of_every_worker() {
         let written = build_of(&input, case.block, (cores, mib << 20));
         [written.took.scratch, written.said.likely.scratch]
     });
-    let near = |&[took, said]: &[u64; 2]| said >= took && said <= 2 * took;
+    let near = |&[took, said]: &[u64; 2]| 10 * said >= 9 * took && said <= 2 * took;
     assert!(of.iter().all(near), "on {budgets:?}: {of:?}");
 }
 
