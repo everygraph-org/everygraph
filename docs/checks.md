@@ -66,8 +66,9 @@ run. `tools/status.py` shows which job is due.
   --limit 32G --ops OP…` on the operations that it reaches. One queued job covers every merge
   before it starts.
 - **Mutants** of a whole crate run before a version ("How strict"); those of changed lines, `mutants
-  diff last`, when no other job waits: the memory accounting of the core, and the crates io, format,
-  ingest and engine, where an error is silent. They cost hours. No pull request waits for them.
+  diff last`, when no other job waits: the memory accounting of the core, the crates io, format,
+  ingest and engine, and the map file (`egmap/` of `everygraph-map`), where an error is silent. They
+  cost hours. No pull request waits for them.
 - **`fuzz`** only reproduces a find of `fuzz.yml`.
 
 A missed mutant or a broken guarantee fails its job and becomes a box that day. The next `mutants
