@@ -49,4 +49,4 @@ curve of a line, bundles, opacity, the forces of a layout.
 
 - The engine chooses wrong from a count, more than once, where the user would have known better:
   the count is changed first, and only then is an option considered.
-- Users ask again for a setting that is not offered, each with a graph that shows why.
+- A graph shows a case that neither the engine's choice nor the settings that exist can serve.

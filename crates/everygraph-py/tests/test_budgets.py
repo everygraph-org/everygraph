@@ -245,6 +245,16 @@ g, other = eg.open(sys.argv[1]), eg.open(sys.argv[1])
 kept, let_go = [], []
 
 
+# A lambda that goes with its last reference: a CPython without the GIL frees a function in a
+# collection only.
+class Call:
+    def __init__(self, run):
+        self.run = run
+
+    def __call__(self):
+        return self.run()
+
+
 def refused(call):
     let_go.append(weakref.ref(call))
     try:
@@ -258,7 +268,7 @@ def refused(call):
 for name, given in (("degrees", {"nodes": [0] * 1_000_000}),
                     ("pagerank", {"personalize": range(0, 20_000, 3), "keep": False})):
     budget, tries = 1, 0
-    call = lambda: getattr(g, name)(**given, memory=budget, threads=2, progress=False)
+    call = Call(lambda: getattr(g, name)(**given, memory=budget, threads=2, progress=False))
     while (error := refused(call)) is not None:
         tries += 1
         assert error == refused(call), error
@@ -267,7 +277,7 @@ for name, given in (("degrees", {"nodes": [0] * 1_000_000}),
             assert (planned["cause"], planned["ways_forward"]) == (error["cause"], error["ways_forward"]), planned
         budget = min(way["needs_bytes"] for way in error["ways_forward"] if "needs_bytes" in way)
     assert 1 < tries < 4, tries
-refused(lambda: g.nodes().write(sys.argv[1] + ".csv"))
+refused(Call(lambda: g.nodes().write(sys.argv[1] + ".csv")))
 kept.clear()
 del call
 print([e() for e in let_go].count(None) == len(let_go))

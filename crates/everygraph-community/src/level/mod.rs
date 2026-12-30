@@ -100,10 +100,10 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering::Relaxed;
 
 use everygraph_core::{Memory, NodeArray, par};
-use everygraph_format::adjacency::AdjacencyEvents;
 use everygraph_kernels::edge_map::{EdgeMap, Error, Node, NodeCells, Row, Source, all};
 
 use crate::array::{Whole, array};
+use crate::hierarchy::StoredWeights;
 use crate::leiden::{Mode, Options};
 use crate::weights::{power_of_two, quantize};
 
@@ -159,9 +159,9 @@ pub(crate) enum Weights<'a> {
         inn: &'a [f64],
         unit: f64,
     },
-    /// A stored quotient graph, whose entries hold their weight as events: `w(p)`
-    /// events, so `A` is that and twice that for a loop. Checked whole before use.
-    Events(&'a AdjacencyEvents<'a>),
+    /// A stored quotient graph, whose entries hold `w(p)`: `A` is that, and twice that for a
+    /// loop. Checked whole before use.
+    Stored(StoredWeights<'a>),
 }
 
 impl Weights<'_> {
@@ -208,20 +208,15 @@ impl Weights<'_> {
                     f(v, quantize(o, unit) + quantize(i, unit));
                 }
             }
-            Self::Events(events) => {
-                for (&v, e) in row.list.iter().zip(row.first_entry..) {
-                    let r = events.event_range(e).expect("the events were checked");
-                    let x = r.end - r.start;
+            Self::Stored(weights) => {
+                let weights = weights
+                    .starting_at(row.first_entry)
+                    .expect("they were checked");
+                for (&v, x) in row.list.iter().zip(weights) {
                     // A reader refuses a stored quotient of 2^62 events or more
                     // (`hierarchy::check`): its sums never reach 2^64.
-                    f(
-                        v,
-                        if v == row.node {
-                            x.saturating_mul(2)
-                        } else {
-                            x
-                        },
-                    );
+                    let twice = x.saturating_mul(2);
+                    f(v, if v == row.node { twice } else { x });
                 }
             }
         }

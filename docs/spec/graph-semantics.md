@@ -742,11 +742,21 @@ and CPM has the binomial form of Traag, Van Dooren and Nesterov (2011),
 partition is the same. Weights as in § 4.1; `weight=False` gives every pair 1.
 
 Community detection reads real weights as fixed-point integers: each weight becomes
-`round(w·2^s)`, with the scale `s` chosen once from the exact total `T` of the weights,
-the largest with `T·2^s < 2^60`. So every sum above is
+`round(w·2^s)`, with one scale `s`, the largest with `T·2^s < 2^60`. So every sum above is
 exact in any order and on any quotient. Each weight is then a multiple of `2^-s` and is
 off by at most `2^-(s+1)`; a weight below that counts as 0. Integer weights with
-`T < 2^60` are exact. The stored result does not record `s` yet (#302).
+`T < 2^60` are exact. The record of a stored result has `s` (`eg-communities.md` § 1).
+
+`T` is the exact sum of the weights of the entries that the run reads, rounded once to a
+`float64`. A pair is an entry of both its nodes, a loop of its one node:
+
+- on an undirected graph, `T` adds up `w(p)` twice for each pair and once for each loop;
+- on a directed graph with `use_direction=False`, the same over the pairs of the projection,
+  where `w(p)` is the weight of the arcs of the pair together;
+- with `use_direction=True`, each entry has the weight of its arc out and that of its arc in,
+  so `T` adds up the weight of each arc twice, and that of each loop twice.
+
+So a graph of one pair, or of one arc, of weight 1 has `T = 2` and `s = 58` in all three.
 
 **The quotient graph** of a partition (the aggregation step of Louvain and Leiden, and
 the oracle's `quotient` kernel) has one node per community, an edge between communities

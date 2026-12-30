@@ -21,8 +21,10 @@ Contents: 1 Names · 2 Numbering · 3 What a writer and a checker guarantee · 4
 The result is `results/communities/<key>` (operation `communities`, version 2). Its key
 holds every option of the run that can change the partition: `method` (`leiden`),
 `objective`, `use_direction`, `iterations`, `resolution`, `seed`, `refinement`, `prolong` and
-`split`, with the reserved `graph`, `version` and `deterministic`. Its sections, all referring to
-the result's record:
+`split`, with the reserved `graph`, `version` and `deterministic`. A run where each pair weighs 1
+has no other parameter. Any other has `weight`: `edges` or `column NAME` (`eg-container.md` § 6,
+"Other parameters"). So two columns are two results, and so are a run that reads directions and
+one that does not (`use_direction`). The sections of the result, all referring to its record:
 
 | Section | Kind, type | Values |
 |---|---|---|
@@ -31,12 +33,20 @@ the result's record:
 | `<result>/<ℓ>/nodes` | 10, `u32` | one per community of level `ℓ`: its nodes |
 | `<result>/<ℓ>/internal` | 10, `u64` | `L(c)`: the weight of the pairs inside, a kept loop once |
 | `<result>/<ℓ>/volume` | 10, `u64` | `S(c)`: the sum of its nodes' strengths, a kept loop's `2w` included |
+| `<result>/<ℓ>/skew` | 10, `u64` | `S⁺(c) − S⁻(c)`: what the arcs out of its nodes weigh more than those into them, a signed integer in two's complement; only in a run that read directions, with `weight` |
 | `<result>/<ℓ>/parent` | 10, `u32` | for `ℓ ≥ 2`: the level-`ℓ − 1` community holding it |
 | `<result>/<ℓ>/quotient.index`, `.data`, `.events` | 11, 12, 13 | the quotient graph of level `ℓ` |
 
 `ℓ` is written in decimal, from 1. The number of communities of level `ℓ` is the length of
 its `nodes`. The weight of the pairs between a community and the rest of the graph is
-`S(c) − 2·L(c)` and is not stored. On an unweighted graph every weight is a count of pairs.
+`S(c) − 2·L(c)` and is not stored. Where each pair weighs 1, every weight is a count of pairs.
+
+**The weights are the integers of the run** (`graph-semantics.md` § 5.5). In a result with
+`weight`, `internal`, `volume`, `skew` and the weights of the quotient graphs are in units of
+`2^-s`: a reader multiplies them by `2^-s`. The scale `s` is the fact `run.weight_scale` of the
+record, an integer in decimal. It is no parameter of the key: it follows from the weights, and a
+look-up would have to add them all up to name it. With `use_direction` each arc was rounded alone,
+and otherwise each pair, its two arcs together.
 
 A run with prolongation (`prolong`) stores one level, its partition. Its finer levels are the
 coarsening that the run went through before it moved nodes again, so they do not nest in the
@@ -45,8 +55,9 @@ partition that it returns.
 **The quotient graph** of level `ℓ` is an undirected adjacency (`eg-adjacency.md`) over
 the communities of the level: an entry between `a ≠ b` in both lists when some pair joins
 them, and a loop at `a` when some pair lies inside it, kept loops of the input included
-(S6). An entry's number of events is its weight: the weight of the pairs between the two
-communities, or `L(a)` for the loop. When every entry weighs 1 there is no `.events`
+(S6). The weight of an entry is that of the pairs between the two communities, or `L(a)` for
+the loop. Its number of events is its weight, or with `weight` **its weight plus 1**: a pair may
+weigh 0, and an entry has one event or more. When every entry has one event there is no `.events`
 section (`eg-adjacency.md` § 3.1). So the quotient's total weight is the graph's `W`, and
 its modularity under singletons equals that of the level (S5).
 
@@ -69,8 +80,11 @@ stored hierarchy of the file's graph again:
 2. The `internal` and `volume` of each level equal those of its quotient graph under
    singletons: the loop's weight, and the sum of the row with the loop counted twice.
 3. They also equal those of the partition that `parent` makes of the level below's
-   quotient graph, and at level `L` those of `membership` on the graph (`adjacency.out`,
-   when undirected). So at every level the volumes add up to `2W`, internal and cut
+   quotient graph, and at level `L` those of `membership` on the graph: `adjacency.out`, and
+   `adjacency.in` of a directed graph, with the weights that the record names, rounded again.
+   The scale of the record is the one that they give (`graph-semantics.md` § 5.5), and the
+   `skew` of a community is the sum of its children's, or of its nodes'. So at every level the
+   volumes add up to `2W`, internal and cut
    weights to `W`, and the modularity of the level equals that of the level below under
    the partition it represents, bit for bit (every sum is an integer).
 4. The entries of each quotient graph are those its partition makes of the level below
@@ -84,6 +98,8 @@ stored hierarchy of the file's graph again:
    from `everygraph_core::rng` with the purpose `HCHK`, counter `[community, level, 0, 0]`
    and seed 0, so the check is the same on every run, and a file crafted with the weights
    in hand can pass it. A quotient graph of `2^62` events or more is refused.
+
+A result whose column has changed is stale, and is not checked.
 
 ## 4. Versions
 
@@ -101,13 +117,33 @@ is not served.
 - **Levels numbered from the top**, so that level 1 is the partition whatever the depth.
 - **The cut is derived, not stored**: `S(c) − 2·L(c)` is exact, and a stored copy could
   only disagree.
+- **The skew is stored, not computed again from the graph.** The directed modularity needs it,
+  and nothing else in the result gives it. It takes 8 bytes a community, and only a run that read
+  directions has it. To compute it again takes a pass over the lists, and over the column of the
+  weights, for any level. On three directed graphs, every arc weighing 1, loops and repeated arcs
+  left out (exploratory: one run each of `leiden_bench run --directed 1 --hier FILE`, 8 threads,
+  within 8 GB):
+
+  | Graph | Nodes | Arcs | The result | Skews of every level | Of the rest | Skews of level 1 | The out-lists that a pass reads |
+  |---|---|---|---|---|---|---|---|
+  | web-google | 875,713 | 5,105,039 | 35.7 MB | 2.4 MB | 7.2% | 25 KB | 14.6 MB |
+  | cit-patents | 3,774,768 | 16,518,947 | 378.2 MB | 13.4 MB | 3.7% | 29 KB | 47.4 MB |
+  | sx-stackoverflow | 2,584,164 | 34,875,684 | 511.8 MB | 5.5 MB | 1.1% | 59 KB | 78.2 MB |
+
+  The reader of a table reads one level. The pass costs the same for a level of 3,000 communities,
+  needs the graph and the column where the reader has only the result, and reads them from the
+  disk when they are not in memory.
+- **The events of a weighted result are the weight plus 1**, not a second kind of section for the
+  weights and no entry left out: a pair of weight 0 is a pair (`graph-semantics.md` § 4.4), and
+  who counts pairs on the tree (§ 7) needs its entry.
 
 ## 6. The map tree
 
 The **map tree** of a partition (ADR 0016) is a tree of regions: the root is
 the graph, and the regions without children, the leaves, partition its nodes. It is
 the result `results/map/<key>` (operation `map`, version 4). Its key holds the options
-of the Leiden run that found the partition (as in § 1), and `fan_out` (the most children
+of the Leiden run that found the partition (as in § 1, `weight` and the scale of the record
+included), and `fan_out` (the most children
 of a region), `leaf` (a region of more nodes is split where Leiden finds more than one
 community in it), `region_objective`
 (`modularity` or `cpm`: what Leiden maximizes when it splits a region) and `super`
@@ -144,10 +180,10 @@ and puts the rest in its tail aggregate.
 
 **The sibling graph** is an undirected adjacency (`eg-adjacency.md`) over the `R`
 regions. It has an entry between two children `a ≠ b` of one region when some pair of
-nodes joins them, in both lists; its number of events is the weight of the pairs
-between them. A pair of nodes counts once: between the two children of its leaves'
+nodes joins them, one of weight 0 too, in both lists. Its number of events gives the weight of the
+pairs between them, as in a quotient graph (§ 1). A pair of nodes counts once: between the two children of its leaves'
 lowest common ancestor that hold its two nodes. A pair inside a leaf counts in that
-leaf's `internal` only. When every entry weighs 1 there is no `.events` section. The
+leaf's `internal` only. The
 graph between the children of any region, which the layout places, is that region's
 part of it.
 
@@ -167,7 +203,7 @@ from the root; there is exactly one.
    `p` with children: `volume(p)` is the sum of its children's, and `internal(p)` the
    sum of its children's plus half the weight of the entries between them. So the
    root's are `W` and `2W`, with integer sums that hold bit for bit.
-5. Against the graph (`adjacency.out`, when undirected and in memory): the `internal`
+5. Against the graph, as in § 3: the scale is that of its weights; the `internal`
    and `volume` of every leaf equal those of `membership`; and for every region `a`,
    the sum `Σ_b S[a][b]·h(b)` over its row equals that over the pairs
    of nodes that the tree gives to `a`, with a random 64-bit `h` per region, modulo

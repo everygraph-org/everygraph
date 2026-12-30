@@ -36,6 +36,8 @@ OTHERS = {
     "crates/everygraph-bench/src/datasets/markdown.rs": ({"README.md"}, "datasets/README.md, which is none either"),
     "tools/changed_crates.py": (None, "the lists themselves"),
     "tools/merge.sh": ({"docs/tools/"}, "it runs the document checks"),
+    "tools/programs.py":
+        ({"README.md", "RELEASE.md", "release.md"}, "what an archive and the page of a release hold: wheels.yml runs it"),
     "tools/check_columns_python.py":
         ({"docs/spec/eg-columns.md"}, "the specification that a function follows, in its docstring"),
     **dict.fromkeys(("tools/test_changed_crates.py", "tools/test_gate.sh", "tools/test_merge.sh"),

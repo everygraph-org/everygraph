@@ -4,16 +4,15 @@
 //! hierarchy and map tree (`docs/spec/eg-communities.md` § 3, § 6).
 
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64};
 
 use everygraph_core::rng::{Purpose, draw};
 use everygraph_core::{ByteSource, Memory, NodeArray, ReadError, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex};
-use everygraph_format::container::{Container, ContainerError};
+use everygraph_format::container::{Container, ContainerError, Provenance};
 use everygraph_format::verify::Report;
-use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Settings, Source, all};
+use everygraph_kernels::edge_map::{EdgeMap, Error, Settings, Source, all};
 
-use super::read::in_memory;
+use super::graph::Graph;
 use super::{Hierarchy, HierarchyError, OPERATION};
 use crate::array::{GRAIN, Whole, array, settled};
 use crate::level::Weights;
@@ -27,8 +26,9 @@ use crate::quality::{CommunityTable, tally};
 ///   level above, and communities numbered by decreasing node count, then smallest node;
 /// - the table of every level equal to that of its quotient graph under singletons, and
 ///   to that of the partition its parents make of the level below; the finest level's
-///   to that of the membership of the graph (`adjacency.out`, when undirected). So the
-///   volumes add up to `2W` and the internal and cut weights to `W` at every level;
+///   to that of the membership of the graph, with the weights that the record names and at
+///   their scale. So the volumes add up to `2W` and the internal and cut weights to `W` at
+///   every level;
 /// - the entries of every quotient graph equal those that its level's partition makes
 ///   of the level below (or of the graph), through a random weight per community: for
 ///   each community `a`, `Σ_b A[a][b]·h(b)` modulo a prime near 2^64 over the stored
@@ -95,12 +95,15 @@ pub fn check<S: ByteSource + Sync>(
             Ok(())
         };
         let outcome = match record.operation.as_str() {
-            OPERATION => root()
-                .and_then(|root| Hierarchy::of(file, root))
-                .and_then(|h| levels(file, &h, memory, report)),
+            OPERATION => against(
+                root()
+                    .and_then(|root| Hierarchy::of(file, root))
+                    .and_then(|h| levels(file, &h, record, memory)),
+                NO_GRAPH,
+            ),
             map::OPERATION => against(
                 root().and_then(|root| map::check(file, root, record, memory)),
-                "against the graph (no undirected adjacency.out)",
+                NO_GRAPH,
             ),
             measure::OPERATION => against(
                 root().and_then(|root| measure::check(file, &root, record, memory)),
@@ -124,12 +127,14 @@ pub fn check<S: ByteSource + Sync>(
     Ok(())
 }
 
+/// What is unchecked of a result of a graph whose lists are not all there: one without
+/// lists, or a directed one without its in-lists.
+const NO_GRAPH: &str = "against the graph (its lists are not in the file)";
+
 fn fail(level: u32, what: &str) -> HierarchyError {
     HierarchyError::Invalid(format!("level {level}: {what}"))
 }
 
-/// The total weight of a quotient past which its sums could overflow: Leiden's limit.
-const MAX_EVENTS: u64 = 1 << 62;
 /// The largest prime below 2^64. The random-weight sums are taken modulo it: an entry
 /// that differs by any amount below it changes a sum with probability `1 − 1/PRIME`,
 /// where modulo 2^64 a difference by a multiple of 2^k would pass with `2^(k−64)`.
@@ -137,7 +142,8 @@ pub(crate) const PRIME: u64 = u64::MAX - 58;
 
 /// The table of a partition of a level, and its random-weight sums.
 struct Sums {
-    table: CommunityTable,
+    internal: NodeArray<u64>,
+    volume: NodeArray<u64>,
     /// `Σ A[u][v]·h(map[v])` over the entries of each community's nodes, modulo
     /// [`PRIME`].
     weighted: NodeArray<AtomicU64>,
@@ -145,8 +151,8 @@ struct Sums {
 
 impl Sums {
     fn same(&self, other: &Self) -> bool {
-        self.table.internal.whole() == other.table.internal.whole()
-            && self.table.volume.whole() == other.table.volume.whole()
+        self.internal.whole() == other.internal.whole()
+            && self.volume.whole() == other.volume.whole()
             && self
                 .weighted
                 .whole()
@@ -174,6 +180,17 @@ pub(crate) fn add(a: u64, b: u64) -> u64 {
     }
 }
 
+/// `x·h` modulo [`PRIME`].
+pub(crate) fn times(x: u64, h: u64) -> u64 {
+    let product = u128::from(x) * u128::from(h) % u128::from(PRIME);
+    u64::try_from(product).unwrap_or(0)
+}
+
+/// Adds `x` to `cell`, both below [`PRIME`], modulo it.
+pub(crate) fn add_to(cell: &AtomicU64, x: u64) {
+    let _ = cell.try_update(Relaxed, Relaxed, |old| Some(add(old, x)));
+}
+
 /// The sums of the partition `map` (values below `count`) of `source`.
 fn sums<S: Source>(
     source: &S,
@@ -195,41 +212,48 @@ fn sums<S: Source>(
             plan.scan((), all, |(): &mut (), (), _, row, _| {
                 let mut sum = 0_u64;
                 w.each(&row, |v, x| {
-                    let term = u128::from(x) * u128::from(h[map[v.index()] as usize]);
-                    sum = add(sum, u64::try_from(term % u128::from(PRIME)).unwrap_or(0));
+                    sum = add(sum, times(x, h[map[v.index()] as usize]));
                 });
-                let cell = &cells[map[row.node.index()] as usize];
-                let _ = cell.try_update(Relaxed, Relaxed, |old| Some(add(old, sum)));
+                add_to(&cells[map[row.node.index()] as usize], sum);
             })?;
-            Ok::<_, Error>(Sums { table, weighted })
+            let CommunityTable {
+                internal, volume, ..
+            } = table;
+            Ok::<_, Error>(Sums {
+                internal,
+                volume,
+                weighted,
+            })
         },
     )?)
 }
 
 /// The sums of `map` over the stored quotient graph of `level`.
-fn quotient_sums<S: ByteSource>(
+fn quotient_sums<S: ByteSource + Sync>(
     h: &Hierarchy<'_, S>,
     level: u32,
     memory: &Memory,
     map: &[u32],
     weights: &[u64],
 ) -> Result<Sums, HierarchyError> {
-    let q = h.quotient(level)?;
-    let events = q.events()?;
-    if events.is_some_and(|e| e.events() >= MAX_EVENTS) {
-        return Err(fail(level, "a quotient graph of total weight 2^62 or more"));
-    }
-    let source = Compressed::new(q.adjacency()?);
-    let w = events.map_or(Weights::Unit, Weights::Events);
-    sums(&source, memory, w, map, weights)
+    // The file is in memory: its lists are read without a window.
+    h.read_quotient(level, memory, 0, |source, w| {
+        if w.too_heavy() {
+            return Err(fail(level, "a quotient graph of total weight 2^62 or more"));
+        }
+        sums(source, memory, Weights::Stored(w), map, weights)
+    })
 }
 
+/// Checks the hierarchy `h`. Returns whether the graph of the file was there to check its
+/// finest level against.
 fn levels<S: ByteSource + Sync>(
     file: &Container<S>,
     h: &Hierarchy<'_, S>,
+    record: &Provenance,
     memory: &Memory,
-    report: &mut Report,
-) -> Result<(), HierarchyError> {
+) -> Result<bool, HierarchyError> {
+    let mut with_graph = false;
     let top = h.levels();
     let membership = h.membership(top, memory)?;
     // The smallest node and the node count of every community, from the finest level up.
@@ -250,6 +274,8 @@ fn levels<S: ByteSource + Sync>(
     });
     let mut size = settled(memory, "community nodes", &counted, |x| x.load(Relaxed))?;
     drop(counted);
+    // The skew of every community, from the level below.
+    let mut skew: Option<NodeArray<i64>> = None;
     for level in (1..=top).rev() {
         let table = h.table(level, memory)?;
         let n = table.nodes.len();
@@ -274,20 +300,22 @@ fn levels<S: ByteSource + Sync>(
             u32::try_from(c).unwrap_or(u32::MAX)
         })?;
         let own = quotient_sums(h, level, memory, single.whole(), h_level.whole())?;
-        if own.table.internal.whole() != table.internal.whole()
-            || own.table.volume.whole() != table.volume.whole()
+        if own.internal.whole() != table.internal.whole()
+            || own.volume.whole() != table.volume.whole()
         {
             return Err(fail(level, "its quotient graph does not hold its table"));
         }
         let made = if level == top {
-            let made = graph(file, membership, memory, h_level.whole())?;
-            if made.is_none() {
-                report.unchecked.push(format!(
-                    "{OPERATION}: level {top} against the graph (no undirected adjacency.out \
-                     in memory)"
-                ));
-            }
-            made
+            let made = graph(file, record, membership, memory, h_level.whole())?;
+            with_graph = made.is_some();
+            made.map(|made| {
+                if made.weight_scale != table.weight_scale {
+                    return Err(fail(level, "a scale that is not that of its weights"));
+                }
+                skew = table.skew.is_some().then_some(made.skew);
+                Ok(made.sums)
+            })
+            .transpose()?
         } else {
             let parents = h.parents(level + 1, memory)?.expect("below level 1");
             Some(quotient_sums(
@@ -304,75 +332,97 @@ fn levels<S: ByteSource + Sync>(
                 "its quotient graph is not what its partition makes of the level below",
             ));
         }
+        if let (Some(made), Some(stored)) = (&skew, &table.skew)
+            && made.whole() != stored.whole()
+        {
+            return Err(fail(level, "skews that do not add up from the level below"));
+        }
         if level > 1 {
             let parents = h.parents(level, memory)?.expect("below level 1");
             let above = h.count(level - 1)? as usize;
             let mut up_first = array(memory, "first nodes", above, |_| u32::MAX)?;
             let mut up_size = array(memory, "community nodes", above, |_| 0_u64)?;
+            let skews = table.skew.as_ref().map_or(0, |_| above);
+            let mut up_skew = array(memory, "community skews", skews, |_| 0_i64)?;
             for c in 0..n {
                 let p = parents[c] as usize;
                 up_first[p] = up_first[p].min(first[c]);
                 up_size[p] = up_size[p].saturating_add(u64::from(table.nodes[c]));
+                if let Some(skew) = &table.skew {
+                    up_skew[p] = up_skew[p].saturating_add(skew[c]);
+                }
             }
             (first, size) = (up_first, up_size);
+            skew = table.skew.is_some().then_some(up_skew);
         }
     }
-    Ok(())
+    Ok(with_graph)
 }
 
-/// The sums of the membership of the finest level over the graph of the file, when it
-/// has an undirected `adjacency.out` in memory.
+/// What the graph of a file gives to check the finest level of a hierarchy against.
+struct FromGraph {
+    sums: Sums,
+    skew: NodeArray<i64>,
+    weight_scale: Option<i32>,
+}
+
+/// The sums of the membership of the finest level over the graph of the file; `None` when
+/// the file does not have its lists.
 fn graph<S: ByteSource>(
     file: &Container<S>,
+    record: &Provenance,
     membership: &[u32],
     memory: &Memory,
-    weights: &[u64],
-) -> Result<Option<Sums>, HierarchyError> {
-    let Some(lists) = undirected(file)? else {
+    h: &[u64],
+) -> Result<Option<FromGraph>, HierarchyError> {
+    let Some(graph) = Graph::of(file, record, memory)? else {
         return Ok(None);
     };
-    let source = Compressed::new(Adjacency::new(&lists.index, lists.data)?);
-    if source.nodes() as usize != membership.len() {
+    if graph.nodes() as usize != membership.len() {
         return Err(HierarchyError::Invalid(
             "a membership of another length than the graph".into(),
         ));
     }
-    sums(&source, memory, Weights::Unit, membership, weights).map(Some)
-}
-
-/// The `adjacency.out` of a file, in memory.
-pub(crate) struct OutLists<'f> {
-    pub(crate) directed: bool,
-    pub(crate) index: AdjacencyIndex,
-    pub(crate) data: &'f [u8],
-}
-
-/// The `adjacency.out` of the file, when it has one in memory.
-pub(crate) fn out_lists<S: ByteSource>(
-    file: &Container<S>,
-) -> Result<Option<OutLists<'_>>, HierarchyError> {
-    let directed = file
-        .provenance("adjacency.out.index")
-        .ok()
-        .flatten()
-        .and_then(|p| p.parameters.get("directed").map(|d| d != "false"));
-    let (Some(index), Some(data), Some(directed)) = (
-        in_memory(file, "adjacency.out.index")?,
-        in_memory(file, "adjacency.out.data")?,
-        directed,
-    ) else {
-        return Ok(None);
+    let zeros = |what| array(memory, what, h.len(), |_| AtomicU64::new(0));
+    let internal = zeros("community internal weight")?;
+    let (volume, weighted) = (zeros("community volumes")?, zeros("check sums")?);
+    let skews = array(memory, "community skews", h.len(), |_| AtomicI64::new(0))?;
+    #[derive(Default)]
+    struct Row {
+        inside: u64,
+        all: u64,
+        weighted: u64,
+        skew: i64,
+    }
+    let of = |v: u32| membership[v as usize];
+    graph.each(
+        memory,
+        |row: &mut Row, (u, v), a, skew| {
+            row.all += a;
+            row.inside += if of(u) == of(v) { a } else { 0 };
+            row.weighted = add(row.weighted, times(a, h[of(v) as usize]));
+            row.skew += skew;
+        },
+        |u, row| {
+            let c = of(u) as usize;
+            internal[c].fetch_add(row.inside, Relaxed);
+            volume[c].fetch_add(row.all, Relaxed);
+            add_to(&weighted[c], row.weighted);
+            skews[c].fetch_add(row.skew, Relaxed);
+        },
+    )?;
+    let load = |x: &AtomicU64| x.load(Relaxed);
+    let sums = Sums {
+        // Every pair inside was counted from both ends.
+        internal: settled(memory, "community internal weight", &internal, |x| {
+            load(x) / 2
+        })?,
+        volume: settled(memory, "community volumes", &volume, load)?,
+        weighted,
     };
-    Ok(Some(OutLists {
-        directed,
-        index: AdjacencyIndex::parse(index)?,
-        data,
+    Ok(Some(FromGraph {
+        sums,
+        skew: settled(memory, "community skews", &skews, |x| x.load(Relaxed))?,
+        weight_scale: graph.weight_scale,
     }))
-}
-
-/// The undirected `adjacency.out` of the file, when it has one in memory.
-pub(crate) fn undirected<S: ByteSource>(
-    file: &Container<S>,
-) -> Result<Option<OutLists<'_>>, HierarchyError> {
-    Ok(out_lists(file)?.filter(|lists| !lists.directed))
 }

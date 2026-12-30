@@ -370,6 +370,20 @@ The preview is [`preview/operations.md`](preview/operations.md) O9.
 
 ---
 
+# The page of a release
+
+`.github/release.md` is its text; [`preview/release.md`](preview/release.md) has the choices.
+
+- **An archive is named for a person: the system, then the machine** (`linux-x86_64`,
+  `macos-arm64`, `windows-x86_64`), with the version. Not the triple of the compiler
+  (`x86_64-unknown-linux-gnu`): who has no Rust does not know it.
+- **The page gives one block of lines for each system:** check, unpack, start. The workflow runs
+  those lines on a clean machine, so they work as they are written.
+- **It says what the system shows for a program that is not signed,** and how to go on, before the
+  person meets it (ADR 0045).
+
+---
+
 # How the product is checked
 
 ## Checks that need people or hardware
