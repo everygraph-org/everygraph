@@ -322,7 +322,9 @@ the opposite. The page is D11 of `preview/own-data.md`.
   date, or where its name is one such as `id` or `rating`, or `user_type` beside `user`.**
   `user,score,item` was read from the user to the score, with nothing said. The readers of the
   weights and of the times say what is a number or a date: a second list of forms would not be
-  theirs. Codes with a point are nodes in some tables, so the column is not passed over either: the
+  theirs. But a reader is asked for a column that somebody called a weight, and here nobody did: so a
+  number with a letter (`12e4567`, a hash of git) counts only beside numbers alone, and the letters of a
+  whole amount are looked up in ISO 4217. Without that list either `EUR 5` or `CSE 101` would be wrong. Codes with a point are nodes in some tables, so the column is not passed over either: the
   refusal has both options. Integers under any other name are read, for nothing tells them from nodes,
   and the summary says how to choose.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and

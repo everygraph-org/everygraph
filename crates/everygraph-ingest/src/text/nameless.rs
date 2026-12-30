@@ -237,10 +237,10 @@ impl<'a> Head<'a> {
 
     /// The first value of a column that is seldom a node.
     ///
-    /// It says how much or when: a number that is no whole one, or a date, as the readers of the
-    /// weights and of the times take them. One is enough, whatever the others are, but for a whole
-    /// amount, `EUR 5`, which may be a name, `BUS 5`: it is one where every value is a number. What
-    /// stands for no value is neither.
+    /// It says how much or when: a number that is no whole one, an amount of money, or a date, as the
+    /// readers of the weights and of the times take them. One is enough, whatever the others are, but
+    /// for a number with a letter, which may be a name: the hash `12e4567`, `Inf`, `ALL 5`. It counts
+    /// where every value says how much or when. What stands for no value is neither.
     ///
     /// Or it is a mark, and so is every value: none has a letter or a digit, as the `->` of
     /// `0 -> 1`.
@@ -259,17 +259,20 @@ impl<'a> Head<'a> {
             return values.first().copied().map(NoNode::Mark);
         }
         values.retain(|value| !is_none(value));
-        let is_measure = |value: &&&[u8]| {
-            !is_integer(value)
-                && (float(value).is_ok()
-                    || Numbers::is_one(value)
-                    || written(value) == Some(Written::Date)
-                    || !TimeFormat::that_read(&[value]).is_empty())
+        let is_date = |value: &[u8]| {
+            written(value) == Some(Written::Date) || !TimeFormat::that_read(&[value]).is_empty()
         };
-        let are_numbers = || (values.iter()).all(|v| is_integer(v) || Numbers::is_amount(v));
-        let is_amount = |value: &&&[u8]| Numbers::is_amount(value);
-        let first = (values.iter().find(is_measure))
-            .or_else(|| values.iter().find(is_amount).filter(|_| are_numbers()));
+        let is_number = |value: &[u8]| {
+            float(value).is_ok() || Numbers::is_one(value) || Numbers::is_amount(value)
+        };
+        let may_be_a_name =
+            |value: &[u8]| value.iter().any(u8::is_ascii_alphabetic) && !is_date(value);
+        let is_measure =
+            |value: &&&[u8]| !is_integer(value) && (is_number(value) || is_date(value));
+        let are_all = || values.iter().all(|v| is_integer(v) || is_measure(&v));
+        let first = (values.iter())
+            .find(|value| is_measure(value) && !may_be_a_name(value))
+            .or_else(|| values.iter().find(is_measure).filter(|_| are_all()));
         first.copied().map(NoNode::Measure)
     }
 

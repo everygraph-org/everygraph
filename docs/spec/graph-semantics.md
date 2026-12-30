@@ -231,14 +231,17 @@ first 100 lines is a number that is no whole one or a date, where it is the type
 is such a number or a date is what the readers of the weights and of the times take: `0.5`, `1e-05`,
 `inf`, `1/2/2020`, `3 Jan 2020`. A cell that stands for no value, empty or `NA`, says nothing, and
 neither does a form that those readers do not have: with `5%` or `10:30` the column is an end by its
-place. A whole amount, `EUR 5`, may be a name, `BUS 5`, and counts only where every value of the column
-is a number. The table is then refused, with an option for each answer: the first two columns that have
-no such sign, and the first two of all (`user,score,item` over `5,0.5,a`: `--source user --target item`,
-or `--source user --target score`). Where both of the first two have such a sign, as codes with a point
-do, that pair is the first option. A table whose only columns are these two is read, and its summary has
-them. In Parquet the names are the same signs, and a type that no identifier has is one: that column is
-in no option. A column with another name and with integers or text is an end by its place, and the line
-`columns` of the summary says which are the ends and how to choose others.
+place. A number with a letter in it may be a name, as the hash `12e4567`, `Inf` and `ALL 5` are: it
+counts only where every value of the column is a number or a date. Three capitals before or after a whole
+number are an amount where they are a code of ISO 4217: `EUR 5` is one, and `CSE 101` is a name. The
+table is then refused, with an option for each answer: the first two columns that have no such sign, and
+the first two of all (`user,score,item` over `5,0.5,a`: `--source user --target item`, or `--source user
+--target score`). Where both of the first two have such a sign, as codes with a point do, that pair is
+the first option. A table whose only columns are these two is read, and its summary has them; a column
+that has values and no name is another one, also after the two (`user,score,` over `5,0.5,a`). In Parquet
+the names are the same signs, and a type that no identifier has is one: that column is in no option. A
+column with another name and with integers or text is an end by its place, and the line `columns` of the
+summary says which are the ends and how to choose others.
 
 **A mark between the two nodes**, as people print an edge. One of the first two columns may be no end
 too where each of its values in the first 100 lines has no letter and no digit: `0 -> 1`, `0 -- 1`,

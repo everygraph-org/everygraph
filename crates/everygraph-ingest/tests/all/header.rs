@@ -6,6 +6,7 @@ use everygraph_core::{Memory, MemorySource};
 use everygraph_ingest::text::{
     FirstLine, Header, Nameless, ProblemKind, Reading, TextError, TextOptions, TextReader,
 };
+use everygraph_oracle::rng::SplitMix64;
 
 use crate::text::{assert_same_everywhere, read};
 
@@ -865,6 +866,44 @@ fn an_end_that_only_its_place_says_may_be_none() {
             Ok(Some([0, 1])),
         ),
         ("user,share,item\n5,5%,a\n6,7%,b\n", &auto, Ok(Some([0, 1]))),
+/// A column of names of one form, of which some are numbers to a reader, is an end by its place:
+/// hashes in hexadecimal of every length, of which one of sixty has digits around one `e`, and
+/// three capitals that are no currency before a number. The source of truth is the form.
+#[test]
+fn names_of_one_form_are_nodes_though_some_are_numbers_to_a_reader() {
+    let mut rng = SplitMix64::new(0x0984_0010);
+    let mut below = |bound: u32| rng.below_u32(bound) as usize;
+    let mut numbers = 0;
+    for case in 0..400 {
+        let mut name = || match case % 2 {
+            0 => {
+                let hash: String = (0..4 + case % 9)
+                    .map(|_| char::from(b"0123456789abcdef"[below(16)]))
+                    .collect();
+                numbers += usize::from(hash.contains('e') && hash.parse::<f64>().is_ok());
+                hash
+            }
+            _ => format!(
+                "{} {}",
+                ["CSE", "MAT", "BUS", "PHY", "QED"][below(5)],
+                100 + below(300)
+            ),
+        };
+        // One name has a letter that no number has, as nearly every table of such names.
+        let first = if case % 2 == 0 { "4f2a1bc" } else { "CSE 101" };
+        let mut text = format!("commit,ancestor,x\n{first},{first},a\n");
+        for _ in 0..60 {
+            text.push_str(&format!("{},{},b\n", name(), name()));
+        }
+        assert_eq!(
+            read_by_names(&text, &TextOptions::default()),
+            Ok(Some([0, 1])),
+            "{text}"
+        );
+    }
+    assert!(numbers > 300, "{numbers}");
+}
+
         (
             "user,at,item\n5,10:30,a\n6,11:05,b\n",
             &auto,
