@@ -35,9 +35,8 @@
 //!
 //! # From bits to numbers
 //!
-//! [`unit_f64`] turns a draw into a float in `[0, 1)` and [`below`] into an integer in
-//! `0..n`. Both work on `u64`, never `usize`, whose width differs between targets. Do
-//! not use `rand` distributions: their algorithms are not promised to stay the same
+//! [`below`] turns a draw into an integer in `0..n`. It works on `u64`, never `usize`, whose
+//! width differs between targets. Do not use `rand` distributions: their algorithms are not promised to stay the same
 //! across versions and platforms (rand book, "Reproducibility").
 
 /// Multipliers and key increments of Philox4×32 (Salmon et al. 2011).
@@ -137,14 +136,6 @@ pub fn draw(seed: u64, purpose: Purpose, counter: [u32; 4]) -> u64 {
     let key = seed ^ tag.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let block = philox4x32_10(counter, [low(key), low(key >> 32)]);
     u64::from(block[0]) | (u64::from(block[1]) << 32)
-}
-
-/// A float in `[0, 1)` from the top 53 bits of `bits`: every multiple of 2^-53 is
-/// equally likely.
-#[must_use]
-pub fn unit_f64(bits: u64) -> f64 {
-    const SCALE: f64 = 1.0 / (1_u64 << 53) as f64;
-    (bits >> 11) as f64 * SCALE
 }
 
 /// An integer in `0..n` from `bits`, by multiply and shift (Lemire, ACM TOMACS 2019).
