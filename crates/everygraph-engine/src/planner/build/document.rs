@@ -14,7 +14,7 @@ use crate::planner::{Estimate, Origin, Refusal, Stage};
 /// Whether `sample` was read from the input. Rows with no identifier were not: they are
 /// a model's guess, of a compressed input before its plain copy is written.
 fn read(sample: &Sample) -> bool {
-    sample.distinct > 0 || sample.rows == 0
+    sample.distinct() > 0 || sample.rows == 0
 }
 
 /// The end of a range that nothing bounds: an estimate's `low` and `high` are numbers
@@ -89,13 +89,13 @@ fn distinct(sample: &Sample, declared: bool) -> Value {
         let value = to_f64(sample.rows);
         return json!({"value": value, "low": 0, "high": NO_BOUND, "basis": "model"});
     }
-    let low = to_f64(sample.distinct);
+    let low = to_f64(sample.distinct());
     let most = sample.rows.saturating_mul(2);
     let high = to_f64(most.saturating_add(sample.node_rows)).max(low);
     let (value, basis) = if read(sample) {
         (low * to_f64(sample.blocks), "sampled")
     } else {
-        (to_f64(sample.nodes), "model")
+        (to_f64(sample.nodes()), "model")
     };
     json!({"value": value.clamp(low, high), "low": low, "high": high, "basis": basis})
 }
@@ -192,10 +192,11 @@ impl BuildPlan {
                 (key, value)
             })
             .collect();
-        // Of the two columns that may be two types of node and were read as one set.
-        let nodes = layout.one_set.then(|| {
+        // Of the two columns that are two types of node, or may be and were read as one set.
+        let types = layout.node_types.as_ref().map(|types| &types.names);
+        let nodes = (types.is_some() || layout.one_set).then(|| {
             let columns = [layout.source, layout.target].map(|at| layout.column_name(at));
-            json!({"types": null, "columns": columns})
+            json!({"types": types, "columns": columns})
         });
         let phases: Vec<Value> = PHASES
             .iter()
@@ -264,7 +265,7 @@ impl BuildPlan {
             "detected": {
                 "header": header(layout, site.parquet_files.is_none()),
                 "ids": {
-                    "kind": match layout.ids {
+                    "kind": match layout.all_ids() {
                         IdType::String => "text",
                         IdType::Hex => "hex",
                         _ => "integer",

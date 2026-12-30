@@ -1215,7 +1215,7 @@ fn each_role_takes_the_columns_named_for_it() {
             .unwrap_or_else(|e| panic!("{options:?}: {e}"));
         let layout = reader.layout();
         let found = (layout.source, layout.target, layout.weight, layout.time);
-        assert_eq!((found, layout.ids), (roles, ids), "{options:?}");
+        assert_eq!((found, layout.all_ids()), (roles, ids), "{options:?}");
     }
 }
 
@@ -1812,9 +1812,22 @@ struct Put {
     end: Option<usize>,
 }
 
-/// The two ends of a file with these columns, by their places, or the refusal. A weight is asked
-/// for by its name, where there is one.
-fn ends_of(columns: &[Put], weight: Option<&str>) -> Result<[usize; 2], ParquetError> {
+/// The two ends of a file, by their places, and their types of node; the types are empty where the
+/// call gives none.
+type Ends = [(usize, String); 2];
+
+fn with_types([source, target]: [usize; 2], types: Option<&[String; 2]>) -> Ends {
+    let [of_source, of_target] = types.cloned().unwrap_or_default();
+    [(source, of_source), (target, of_target)]
+}
+
+/// The two ends of a file with these columns, or the refusal. A weight is asked for by its name,
+/// where there is one, and the `types` of node are given.
+fn ends_of(
+    columns: &[Put],
+    weight: Option<&str>,
+    types: Option<[&str; 2]>,
+) -> Result<Ends, ParquetError> {
     let name = |(at, column): (usize, &Put)| match column.name {
         Some(name) => name.to_owned(),
         None if column.is_called => format!("Unnamed: {at}"),
@@ -1828,10 +1841,13 @@ fn ends_of(columns: &[Put], weight: Option<&str>) -> Result<[usize; 2], ParquetE
     }
     let options = ParquetOptions {
         weight: weight.map(str::to_owned),
+        node_types: types.map(|types| types.map(str::to_owned)),
         ..ParquetOptions::default()
     };
     let table = support::parquet::open(empty_of(&typed), &options)?;
-    Ok([table.layout().source, table.layout().target])
+    let layout = table.layout();
+    let types = layout.node_types.as_ref().map(|types| &types.names);
+    Ok(with_types([layout.source, layout.target], types))
 }
 
 /// Any file whose columns have a name each, with one, two or three columns without a name put in
@@ -1844,6 +1860,10 @@ fn ends_of(columns: &[Put], weight: Option<&str>) -> Result<[usize; 2], ParquetE
 /// then has those ends, or it is refused. No type is a reason to pass such a column over, nor one
 /// that was put in: decimals, which pandas writes for integers when one is missing, and dates are
 /// of nodes without a name as they are under one, where the file is refused for them.
+///
+/// One file of three has two types of node, by the names of its columns or by others: the ends may
+/// then be of integers and of text, that both are of text is no sign, and each pair of an answer has
+/// its types, in the order of its columns.
 ///
 /// No value is read to settle the ends, so the files have no rows.
 #[test]
@@ -1875,8 +1895,21 @@ fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() 
         }
         let is_weight = |column: &Put| column.name == Some("amount") && column.of == Of::Fractions;
         let weight = (named.iter().any(is_weight) && below(2) == 0).then_some("amount");
+        let types = [
+            None,
+            None,
+            None,
+            None,
+            Some(["reader", "book"]),
+            Some([["who", "whom"], ["whom", "who"], ["book", "whom"]][below(3)]),
+        ][below(6)];
         let mut columns = named.clone();
-        if below(3) == 0 {
+        // Where the names have the types in another order than the columns are, the file without
+        // them has other nodes.
+        let in_order = with_types([0, 1], types.map(|types| types.map(str::to_owned)).as_ref());
+        let are_in_order =
+            types.is_none() || ends_of(&named, weight, types).is_ok_and(|ends| ends == in_order);
+        if are_in_order && below(3) == 0 {
             let lose = [[true, false], [false, true], [true, true]][below(3)];
             for at in (0..2).filter(|&at| lose[at]) {
                 (columns[at].name, columns[at].end) = (None, Some(at));
@@ -1905,17 +1938,18 @@ fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() 
             end.unwrap_or(&columns[at]).clone()
         };
         let without: Vec<Put> = kept.iter().map(before).collect();
-        let expected = ends_of(&without, weight).map(|ends| ends.map(|at| kept[at]));
-        let sorted = |mut ends: [usize; 2]| {
+        let expected = ends_of(&without, weight, types)
+            .map(|ends| ends.map(|(at, of_type)| (kept[at], of_type)));
+        let sorted = |mut ends: Ends| {
             ends.sort_unstable();
             ends
         };
-        let said = format!("{case}: {columns:?}, weight {weight:?}");
-        match (ends_of(&columns, weight), expected) {
+        let said = format!("{case}: {columns:?}, weight {weight:?}, types {types:?}");
+        match (ends_of(&columns, weight, types), expected) {
             (Ok(ends), Ok(expected)) => {
                 read += 1;
+                assert!(meant > 0 || ends == expected, "{said}: {ends:?}");
                 assert_eq!(sorted(ends), sorted(expected), "{said}");
-                assert!(meant > 0 || ends == expected, "{said}");
             }
             (Err(ParquetError::Nameless(readings)), Ok(expected)) => {
                 refused += 1;
@@ -1928,15 +1962,22 @@ fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() 
                     _ => false,
                 };
                 let mut answers = readings.iter().filter(|reading| is_true(&reading.nameless));
-                let mut answers = answers
-                    .by_ref()
-                    .map(|reading| [reading.source, reading.target]);
+                let mut answers = answers.by_ref().map(|reading| {
+                    with_types(
+                        [reading.source, reading.target],
+                        reading.node_types.as_ref(),
+                    )
+                });
                 let first = answers.next();
                 assert!(first.is_some() || meant > 0, "{said}: {readings:?}");
+                let expected = sorted(expected);
                 for ends in first.into_iter().chain(answers) {
-                    assert_eq!(sorted(ends), sorted(expected), "{said}: {readings:?}");
+                    assert_eq!(sorted(ends), expected, "{said}: {readings:?}");
                 }
             }
+            // A type has the name of the other end of the file without them, where an end of that name
+            // is passed over by a sign.
+            (_, Err(ParquetError::CrossedType(_))) => {}
             // The pair of an end without a name may be in no answer, and then the types of the
             // answers may be the refusal.
             (Err(_), Err(_)) => {}
@@ -1975,8 +2016,8 @@ fn the_names_of_a_direction_decide_before_a_column_without_a_name() {
                 columns.insert(at, column(None, of));
                 let ends = [0, 1 + at].map(|end| end + usize::from(at == 0));
                 assert_eq!(
-                    ends_of(&columns, None).unwrap(),
-                    ends,
+                    ends_of(&columns, None, None).unwrap(),
+                    with_types(ends, None),
                     "{of:?} {source} {at}"
                 );
             }

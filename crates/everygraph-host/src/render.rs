@@ -10,11 +10,12 @@ use std::path::Path;
 
 use everygraph_engine::weights::Total;
 use everygraph_ingest::build::{Duplicates, Report, SelfLoops};
+use everygraph_ingest::ids;
 use everygraph_ingest::parquet::Place;
 use everygraph_ingest::text::{Comments, IdType, Layout, RowNames, TimeUnit, Times};
 use serde_json::Value;
 
-use crate::build::{Asked, Prepared};
+use crate::build::{Asked, Prepared, types_option};
 use crate::message::{LastLine, Warning, Way};
 use crate::progress::Reached;
 use crate::reading::{Reading, weight_text};
@@ -48,16 +49,21 @@ pub struct Input {
     pub files: Option<u64>,
     /// The table of nodes that is read with it.
     pub node_table: Option<NodeTable>,
-    /// That the two columns are one set of nodes, when they may be two kinds of node.
+    /// The two types of node of its columns; or that they are one set, when they may be two
+    /// types.
     pub nodes: Option<String>,
+    /// The names that two types of node would have, when the columns may be them and nothing
+    /// says so.
+    pub types_to_name: Option<[String; 2]>,
     /// How its first line and its direction were read.
     pub reading: Reading,
     /// How its weights are written, when that is not as a program writes them.
     pub numbers: Option<Vec<String>>,
     /// What happens to repeated edges: `kept as events`, `collapsed`, `summed`.
     pub duplicates: &'static str,
-    /// What happens to self-loops: `dropped`, `kept`.
-    pub self_loops: &'static str,
+    /// What happens to self-loops: `dropped`, `kept`; `None` where no row is one, for its two
+    /// ends are of two types.
+    pub self_loops: Option<&'static str>,
     /// Each column used, and its role.
     pub columns: Vec<(String, &'static str)>,
     /// How its times are read, when it has a column of them.
@@ -113,14 +119,23 @@ impl Input {
                 .map(|(_, name)| cut(&printable(name), 40))
                 .collect(),
         });
-        let kind = match layout.ids {
-            IdType::String => "text",
-            IdType::Hex => "hex addresses",
-            _ => "integers",
-        };
-        let ids = match layout.ids_said() {
-            Some(note) => format!("{kind} ({})", printable(&note)),
-            None => kind.to_owned(),
+        let types = layout.node_types.as_ref();
+        let [ids, of_targets] = layout.ids.each_ref().map(|ids| {
+            let kind = match ids.read {
+                IdType::String => "text",
+                IdType::Hex => "hex addresses",
+                _ => "integers",
+            };
+            match ids.said() {
+                Some(note) => format!("{kind} ({})", printable(&note)),
+                None => kind.to_owned(),
+            }
+        });
+        let ids = match types.map(|types| &types.names) {
+            Some([source, target]) if ids != of_targets => {
+                format!("{source}: {ids}; {target}: {of_targets}")
+            }
+            _ => ids,
         };
         let numbers = layout.numbers.as_ref().map(|numbers| {
             let example = numbers.example.as_ref();
@@ -128,9 +143,9 @@ impl Input {
             let sign = (numbers.currency.as_ref()).map(|sign| format!("{sign} is left out"));
             example.into_iter().chain(sign).collect::<Vec<_>>()
         });
-        let nodes = layout.one_set.then(|| {
+        let one_set = layout.one_set.then(|| {
             // An identifier of each column, as the user would say it.
-            let id = if layout.ids == IdType::String {
+            let id = if layout.ids[0].read == IdType::String {
                 "\"a\""
             } else {
                 "1"
@@ -142,6 +157,21 @@ impl Input {
                 }
             });
             format!("one set: {source} and {target} are the same node")
+        });
+        let two_types = types.map(|types| {
+            let [source, target] = &types.names;
+            let declared = match types.declared {
+                true => " (the first line of the file says bip)",
+                false => "",
+            };
+            format!("two types: {source} and {target}{declared}")
+        });
+        let types_to_name = layout.one_set.then(|| {
+            let names = [layout.source, layout.target].map(|at| layout.column_name(at));
+            match layout.header.is_some() && ids::are_types(&names) {
+                true => names,
+                false => ["NAME", "NAME"].map(str::to_owned),
+            }
         });
         let roles = [
             ("source", Some(layout.source)),
@@ -176,7 +206,8 @@ impl Input {
             rows,
             ids,
             node_table,
-            nodes,
+            nodes: two_types.or(one_set),
+            types_to_name,
             reading: input.reading.clone(),
             numbers: numbers.filter(|said| !said.is_empty()),
             duplicates: match graph.duplicates {
@@ -184,10 +215,10 @@ impl Input {
                 Duplicates::Collapse => "collapsed",
                 Duplicates::Sum => "summed",
             },
-            self_loops: match graph.self_loops {
+            self_loops: types.is_none().then_some(match graph.self_loops {
                 SelfLoops::Drop => "dropped",
                 SelfLoops::Keep => "kept",
-            },
+            }),
             columns: roles
                 .iter()
                 .filter_map(|&(role, at)| Some((column(layout, at?), role)))
@@ -325,6 +356,15 @@ pub struct MadeReport {
     pub read_again: Option<String>,
 }
 
+/// The option that names the types of the sources and of the targets, as `surface` takes it.
+fn option_of_types(names: &[String; 2], surface: Surface) -> String {
+    let (python, command) = types_option(names);
+    match surface {
+        Surface::Command => command,
+        Surface::Python => python,
+    }
+}
+
 /// What a build left out of its graph, each with its count: `rejected` rows, `self_loops`
 /// and `duplicates`.
 #[must_use]
@@ -417,8 +457,14 @@ pub fn changes(
         n => Some(many.replacen('N', &count(n), 1)),
     });
     let lowered = (remarks.lowered).then(|| LOWERED.to_owned());
+    let nodes = layout.node_types.as_ref().zip(report.sources);
+    let nodes = nodes.map(|(types, sources)| {
+        let [source, target] = &types.names;
+        let targets = count(report.nodes - sources);
+        format!("nodes: {} {source}, {targets} {target}", count(sources))
+    });
     let weights = weights.map(weight_text);
-    let said = weights.into_iter().chain(lowered).chain(notes);
+    let said = nodes.into_iter().chain(weights).chain(lowered).chain(notes);
     (dropped, said.collect())
 }
 
@@ -514,18 +560,20 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
     for nodes in [&node_table, &input.nodes].into_iter().flatten() {
         let _ = writeln!(out, "  {}     {nodes}", style.dim("nodes"));
     }
-    let (duplicates, loops) = (input.duplicates, input.self_loops);
+    if let Some(names) = &input.types_to_name {
+        let option = option_of_types(names, surface);
+        let _ = writeln!(out, "            if they are two types of node: {option}");
+    }
+    let loops = (input.self_loops).map_or_else(String::new, |are| format!("{dot}self-loops {are}"));
+    let rows = format!("duplicates {}{loops}", input.duplicates);
     let direction = input.reading.direction(surface);
-    let value = format!("{direction}{dot}duplicates {duplicates}{dot}self-loops {loops}");
+    let value = format!("{direction}{dot}{rows}");
     if 12 + value.chars().count() <= width {
         let _ = writeln!(out, "  {}     {value}", style.dim("edges"));
     } else {
         // A second line, aligned with the first value, when one does not fit.
         let _ = writeln!(out, "  {}     {direction}", style.dim("edges"));
-        let _ = writeln!(
-            out,
-            "            duplicates {duplicates}{dot}self-loops {loops}"
-        );
+        let _ = writeln!(out, "            {rows}");
     }
     let mut columns: Vec<String> = input
         .columns

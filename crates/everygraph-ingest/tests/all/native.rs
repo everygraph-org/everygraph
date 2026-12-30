@@ -159,7 +159,7 @@ fn a_build_counts_the_page_tables_of_the_dictionary_it_maps() {
         }
     }
     impl Progress for Counted<'_> {
-        fn identifiers(&self, read: &Identifiers) -> Result<NonZeroUsize, InsufficientBudget> {
+        fn identifiers(&self, read: &Identifiers<'_>) -> Result<NonZeroUsize, InsufficientBudget> {
             self.take(&read.needs(&self.sample, &self.options, u64::MAX));
             Ok(self.options.threads)
         }

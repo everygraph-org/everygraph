@@ -325,6 +325,27 @@ the opposite. The page is D11 of `preview/own-data.md`.
 
 ---
 
+# Two types of node in one table
+
+- **One option names both, `--node-types user,film`.** The names are needed anyway, to name a node
+  and to show it. Not `--bipartite`: it says what the graph is, not what the identifiers mean, and
+  has no place for the names. Not `--source-ids` and `--target-ids`: two options where one is
+  enough. Not `--kinds`: `kind` is already what a region of a map is.
+- **A name is any text but `:` and `,`,** `Film noir` and `Città` too: these two part it from an
+  identifier and from the other name. A shell needs quotes for a blank, and a command that is printed
+  has them.
+- **One set is the default, and the summary says so,** with the option in its words. Two types are
+  never guessed, but where the file declares them (`% bip`).
+- **`film:1` where the type is needed, `1` where it is not.** `user:alice` where only `alice` exists
+  adds a word for nothing. An identifier that two types have is refused with both. Not an option
+  `--node-type` for the node of a call: a file of nodes needs the form anyway.
+- **A result has a column of the type before each column of identifiers.** Not one text column,
+  `film:1`: it joins with nothing. Not a column for each type: the columns of a result would change
+  with the graph.
+- **What goes out can come back.** The column `node_type` of a table is read with its column `node`.
+
+---
+
 # What `degrees` counts
 
 The preview is [`preview/operations.md`](preview/operations.md) O9.
