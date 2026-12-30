@@ -42,9 +42,9 @@ fn cut_at(limit: u64, rows: usize) -> Option<Truncated> {
 
 impl<S: Source> Reader<'_, '_, S> {
     /// The neighbours that `a` and `b` share in the undirected projection, in graph
-    /// order, at most `limit`; never `a` or `b` themselves. The shorter list is looked up in
-    /// the longer one, so a hub costs no more than a search in its list for each neighbour of
-    /// the other node, and where its list is decoded, that up to the last of them.
+    /// order, at most `limit`; never `a` or `b` themselves. The nodes of the shorter list are
+    /// looked up in the longer one; or, when their own lists have fewer entries than it, the
+    /// node of the longer one in each of theirs: a hub is not read for nodes of few neighbours.
     ///
     /// # Errors
     ///
@@ -55,7 +55,6 @@ impl<S: Source> Reader<'_, '_, S> {
         let g = self.graph;
         let (a, b) = (g.node(a)?, g.node(b)?);
         let direction = g.lists(Direction::Both)?;
-        // The shorter list is looked up in the longer one.
         let (short, long, swapped) = if g.degree(b, direction) < g.degree(a, direction) {
             (b, a, true)
         } else {
@@ -77,10 +76,20 @@ impl<S: Source> Reader<'_, '_, S> {
         let near = one_segment(&near)?;
         let mut shared: SegVec<u64> = SegVec::new(&memory, ROWS);
         shared.try_resize(near.len(), 0)?;
-        self.search(long, direction, near, Has::default(), |i, value| {
-            shared[i] += value.edges;
-            Ok(ControlFlow::Continue(()))
-        })?;
+        if g.by_each(near, long, direction) {
+            // An entry of the hub in the list of `u` is one of `u` in the hub's.
+            for (i, &u) in near.iter().enumerate() {
+                self.search(u, direction, &[long], Has::default(), |_, value| {
+                    shared[i] += value.edges;
+                    Ok(ControlFlow::Continue(()))
+                })?;
+            }
+        } else {
+            self.search(long, direction, near, Has::default(), |i, value| {
+                shared[i] += value.edges;
+                Ok(ControlFlow::Continue(()))
+            })?;
+        }
         let rows = usize::try_from(rows).unwrap_or(usize::MAX);
         let mut out = Common {
             neighbor: column_of(&memory, rows)?,

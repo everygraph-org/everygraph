@@ -261,6 +261,23 @@ impl<'a, S: Source> QueryGraph<'a, S> {
             Direction::Both => self.out.lists.degree(v).saturating_add(inn()),
         }
     }
+
+    /// Whether the lists of all `near` have fewer entries than that of `long`. Each counts
+    /// [`FIRST_PART`] more, or from a disk about what is read in the time it takes to go to it.
+    pub(crate) fn by_each(&self, near: &[u32], long: u32, direction: Direction) -> bool {
+        let least = if self.out.lists.in_memory() {
+            FIRST_PART
+        } else {
+            1 << 16
+        };
+        let mut left = u64::from(self.degree(long, direction));
+        near.iter().all(|&u| {
+            let cost = u64::from(self.degree(u, direction)) + widen(least);
+            let fits = cost < left;
+            left = left.saturating_sub(cost);
+            fits
+        })
+    }
 }
 
 /// Why `In` and `Both` cannot be read.

@@ -78,8 +78,15 @@ enum Ask {
     Merge(u32),
 }
 
-/// The answer to `ask` of `v`, as a number that depends on each of its rows.
-fn answer<S: Source>(r: &mut Reader<'_, '_, S>, ask: Ask, v: u32, limit: u64) -> u64 {
+/// The answer to `ask` of `v`, as a number that depends on each of its rows. A merge reads
+/// `lists` itself, with a reader for either list.
+fn answer<S: Source>(
+    r: &mut Reader<'_, '_, S>,
+    (lists, [one, other]): (&S, &mut [S::Reader; 2]),
+    ask: Ask,
+    v: u32,
+    limit: u64,
+) -> u64 {
     let mix = |sum: u64, u: u32| sum.wrapping_mul(0x0000_0100_0000_01B3) ^ u64::from(u);
     let never = || false;
     match ask {
@@ -97,14 +104,11 @@ fn answer<S: Source>(r: &mut Reader<'_, '_, S>, ask: Ask, v: u32, limit: u64) ->
             rows.neighbor.iter().copied().fold(0, mix)
         }
         Ask::Merge(hub) => {
-            let mut list = |v| {
-                let rows = r.neighbors(Asked::One(v), Direction::Out, u64::MAX, &never);
-                rows.expect("rows").target
-            };
-            let (long, short) = (list(hub), list(v));
+            let (_, long) = lists.list(one, hub).expect("a list");
+            let (_, short) = lists.list(other, v).expect("a list");
             let mut long = long.iter().copied().peekable();
             let mut sum = 0;
-            for &u in short.iter() {
+            for &u in short {
                 while long.next_if(|&w| w < u).is_some() {}
                 if long.peek() == Some(&u) && u != v && u != hub {
                     sum = mix(sum, u);
@@ -118,7 +122,7 @@ fn answer<S: Source>(r: &mut Reader<'_, '_, S>, ask: Ask, v: u32, limit: u64) ->
 /// The nanoseconds a question took and the sum of the answers: `nodes` asked of `g` on
 /// `threads` threads, a reader each.
 fn time<S: Source>(
-    g: &QueryGraph<'_, S>,
+    (g, lists): (&QueryGraph<'_, S>, &S),
     ask: Ask,
     nodes: &[u32],
     threads: usize,
@@ -131,7 +135,11 @@ fn time<S: Source>(
             .map(|part| {
                 scope.spawn(move || {
                     let mut r = g.reader(&Memory::unlimited()).expect("a reader");
-                    let answers = part.iter().map(|&v| answer(&mut r, ask, v, limit));
+                    let list = || lists.reader(&Memory::unlimited(), 0, 1).expect("a reader");
+                    let mut two = [list(), list()];
+                    let answers = part
+                        .iter()
+                        .map(|&v| answer(&mut r, (lists, &mut two), ask, v, limit));
                     answers.fold(0, u64::wrapping_add)
                 })
             })
@@ -212,9 +220,15 @@ fn main() {
             let merges = matches!(ask, Ask::Merge(_));
             let nodes = &nodes[..if round == 0 || merges { few } else { asked }];
             let (ns, sum) = if plain {
-                time(&on_raw, ask, nodes, threads.get(), limit)
+                time((&on_raw, &raw), ask, nodes, threads.get(), limit)
             } else {
-                time(&on_compressed, ask, nodes, threads.get(), limit)
+                time(
+                    (&on_compressed, &compressed),
+                    ask,
+                    nodes,
+                    threads.get(),
+                    limit,
+                )
             };
             let first = *same.entry(nodes.len()).or_insert(sum);
             assert_eq!(first, sum, "{name} gives other answers");
