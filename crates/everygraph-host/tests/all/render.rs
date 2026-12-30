@@ -744,6 +744,11 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
             shell_word("b c.eg")
         )
     );
+    // The program gets each word as it is, whatever quotes the shell of the system takes off.
+    let words = everygraph_fixtures::command::words(&asked.command());
+    for word in ["my nodes", "the \"from\"", ",", "%d/%m/%Y %H:%M", "b c.eg"] {
+        assert!(words.iter().any(|found| found == word), "{word}: {words:?}");
+    }
     assert_eq!(
         asked.python(),
         "eg.read(\"a.csv\", nodes=\"my nodes\", node_id=2, source=\"the \\\"from\\\"\", \

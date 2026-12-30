@@ -2,7 +2,7 @@
 
 //! The test fixtures of Everygraph that need the format and I/O crates: [`stored`], one
 //! adjacency in every storage the sources read, and lists encoded; [`mod@file`], a graph file as a build
-//! writes it; [`counted`], a byte source that counts what is read from it; and, with the
+//! writes it; [`command`], the words of a command that the program prints; [`counted`], a byte source that counts what is read from it; and, with the
 //! feature `schema`, `schema`, the JSON schemas of the docs; [`tables`], tables as programs save
 //! them.
 //!
@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod command;
 pub mod counted;
 pub mod file;
 #[cfg(feature = "schema")]

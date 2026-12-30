@@ -80,7 +80,8 @@ fn two_types_that_share_their_numbers_are_two_sets_of_nodes() {
     // The one set of today, and what the summary says of it.
     let out = run(&dir, &["ingest", "t.csv", "--out", "one.eg"]);
     let said = stdout(&out) + &stderr(&out);
-    assert!(said.contains("--node-types user,film"), "{said}");
+    let option = format!("--node-types {}", quoted("user,film"));
+    assert!(said.contains(&option), "{said}");
 }
 
 /// A file of KONECT that says `% bip` has two types with no option: the 5 women and the 5 events
@@ -240,7 +241,7 @@ fn the_types_are_those_of_the_columns_of_their_names() {
         (10, given("user,film", &["--target", "user"]), "film,user"),
     ] {
         let refused = ends(&format!("columns-{at}"), films, &asked).unwrap_err();
-        assert_eq!(refused, format!("--node-types {way}"));
+        assert_eq!(refused, format!("--node-types {}", quoted(way)));
     }
 }
 
