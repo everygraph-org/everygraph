@@ -456,7 +456,7 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
         _held: stats_held,
     };
     let mut events_bytes = 0;
-    if let Some((ones, file)) = &stored {
+    if let Some((ones, file)) = stored {
         let section_bytes = events_section_bytes(pairs.entries, pairs.events)
             .ok_or(BuildError::TooLarge("the .events section"))?;
         // The sequence, then its bytes beside it.
@@ -466,7 +466,7 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
             section_bytes.saturating_mul(2),
         )?;
         let error = Mutex::new(None);
-        let sequence = multiplicities(*ones, file, memory, &error)?;
+        let sequence = multiplicities(ones, &file, memory, &error)?;
         let section = encode_events(pairs.entries, pairs.events, sequence);
         if let Some(e) = error.into_inner().unwrap_or_else(PoisonError::into_inner) {
             return Err(e);
