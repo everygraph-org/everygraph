@@ -1237,6 +1237,9 @@ fn short_header(
         Some(first) => *first != Nameless::Rows,
         None => rows.is_err() && last.is_ok(),
     };
+    // The two ends are asked for by their places: what the last column has changes nothing.
+    let are_said = matches!((&rows, &last), (Ok(rows), Ok(last)) if last.are_said()
+        && last.reading(Nameless::Last, direction).has_the_columns_of(&rows.reading(Nameless::Rows, direction)));
     let (left_out, first) = if is_last { (columns - 1, 0) } else { (0, 1) };
     let places = if is_last { last? } else { rows? };
     let blank = (0..names.len()).filter(|&at| has_no_name(&names[at]));
@@ -1244,14 +1247,14 @@ fn short_header(
     Ok(Answer {
         others,
         row_names: (is_read && !is_last).then(|| head.column(0).row_names()),
+        if_last,
         nameless: Some(if is_last {
             Nameless::Last
         } else {
-        if_last,
             Nameless::Rows
         }),
         // A mark ends each row.
-        empty: (is_read && is_last)
+        empty: (is_read && is_last && !are_said)
             .then_some(columns - 1)
             .into_iter()
             .collect(),
@@ -1281,10 +1284,10 @@ fn whole_header(
             empty: Vec::new(),
             passed: Vec::new(),
             row_names: None,
+            if_last: None,
         });
     }
     let columns = head.columns(looked_at);
-            if_last: None,
     let mut empty = nameless.clone();
     empty.retain(|&at| columns[at].has_no_value());
     let is_called = !names[0].trim().is_empty();
@@ -1304,15 +1307,20 @@ fn whole_header(
     let has_two = |(_, places): &(Nameless, Places)| {
         (places.ends.into_iter()).any(|at| !nameless.contains(&at) && is_open(places, at))
     };
-    if !is_read && tables.iter().any(has_two) {
-        let is_question = |&at: &usize| {
-            nameless.contains(&at) && !empty.contains(&at)
-                || !all.asks_for(at)
-                    && !nameless.contains(&at)
-                    && seldom_has_nodes((names, 0), head, at)
+    // Those that are passed over by the list, for sure.
+    let passed = [&empty[..], if is_read { rows } else { &[] }].concat();
+    let is_blank = |at: &usize| nameless.contains(at) && !passed.contains(at);
+    // One that is an end of the table that is read is so because no other column is left.
+    let is_other = |at: &usize| !is_read || !tables[0].1.ends.contains(at);
+    if (nameless.iter()).any(|at| is_blank(at) && is_other(at)) && tables.iter().any(has_two) {
+        let is_question = |at: &usize| {
+            is_blank(at)
+                || !all.asks_for(*at)
+                    && !nameless.contains(at)
+                    && seldom_has_nodes((names, 0), head, *at)
         };
         let questions: Vec<usize> = (0..looked_at).filter(is_question).collect();
-        let found = nameless::of_questions(&questions, &empty, passing, |places| places.ends);
+        let found = nameless::of_questions(&questions, &passed, passing, |places| places.ends);
         others = Some(found.iter().map(reading).collect());
         if !found.is_empty() {
             tables = found;
@@ -1337,10 +1345,11 @@ fn whole_header(
         return Err(TextError::NoColumnLeft(names.len()));
     }
     let last = places.ends.into_iter().max().unwrap_or_default();
-    empty.retain(|&at| at < last && !places.is_used(at));
+    empty.retain(|&at| at < last && !places.is_used(at) && !places.are_said());
     let is_passed = names_rows && is_read && !places.is_used(0);
     Ok(Answer {
         row_names: is_passed.then(|| columns[0].row_names()),
+        if_last: None,
         others,
         nameless: None,
         empty,
@@ -1349,7 +1358,6 @@ fn whole_header(
             .collect(),
         places,
     })
-        if_last: None,
 }
 
 /// Whether the column `at` seldom has nodes, by the names or by its values. The first of the `names`
@@ -1414,7 +1422,12 @@ fn doubt(
     let is_left = |at: &usize| {
         !answer.passed.contains(at) && (found.ends.contains(at) || !found.asks_for(*at))
     };
-    let is_only = (0..columns).filter(is_left).count() == 2;
+    // Columns with values that are passed over for their blank names, but not by the list.
+    let is_unsaid = |at: &&usize| {
+        !(**at == 0 && answer.row_names.is_some()) && !head.column(**at).has_no_value()
+    };
+    let unsaid: Vec<usize> = answer.passed.iter().filter(is_unsaid).copied().collect();
+    let is_only = unsaid.is_empty() && (0..columns).filter(is_left).count() == 2;
     let passing = |passed: &[usize]| places(answer.nameless.clone(), passed);
     let read = passing(&answer.passed).ok()?;
     let tables = nameless::of_doubtful(
@@ -1432,7 +1445,14 @@ fn doubt(
         }
         reading
     };
-    let readings = tables.iter().map(reading).collect();
+    // Two options say all that they count on where no such column is before an end of one.
+    let is_said = tables.len() > 1
+        && (tables.iter().flat_map(|(_, places)| places.ends))
+            .all(|end| unsaid.iter().all(|&at| end < at));
+    let readings = match is_said || unsaid.is_empty() {
+        true => tables.iter().map(reading).collect(),
+        false => Vec::new(),
+    };
     let (_, places) = tables.into_iter().next()?;
     answer.places = places;
     let text = |value: &[u8]| String::from_utf8_lossy(value).into_owned();
@@ -1525,6 +1545,11 @@ impl Places {
             name_direction: names.is_some_and(|(source, target)| say_direction(source, target)),
             node_types,
         })
+    }
+
+    /// Whether the names or the caller say the two ends.
+    fn are_said(&self) -> bool {
+        self.name_direction || self.asked.iter().all(Option::is_some)
     }
 
     /// Whether the column `at` is an end that was not asked for.

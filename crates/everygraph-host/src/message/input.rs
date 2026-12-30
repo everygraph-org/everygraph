@@ -1390,12 +1390,26 @@ impl<'a> Read<'a> {
             ),
         };
         // The column may be an end of the edges: no row is left out for it.
-        if summary
-            .problems
-            .iter()
-            .any(|p| p.kind == ProblemKind::NoName)
+        let has_no_name = |p: &Problem| p.kind == ProblemKind::NoName;
+        if let Some(layout) =
+            (self.layout.as_ref()).filter(|_| summary.problems.iter().any(has_no_name))
         {
-            return self.rows(self.cannot(what).why(why).ways(vec![name_ends()]), summary);
+            let ends = [("source", layout.source), ("target", layout.target)]
+                .map(|(name, at)| column_option(name, &(at + 1).to_string()).1);
+            let note = format!(
+                "if columns {} and {} have nodes",
+                layout.source + 1,
+                layout.target + 1
+            );
+            let ways = self
+                .adding(&ends.join(" "), &note, |asked| {
+                    asked.text.source = Some((layout.source + 1).to_string());
+                    asked.text.target = Some((layout.target + 1).to_string());
+                })
+                .into_iter()
+                .chain([place_ends()])
+                .collect();
+            return self.rows(self.cannot(what).why(why).ways(ways), summary);
         }
         let mut ways = vec![Way {
             note: self.forms(summary),
@@ -1768,6 +1782,15 @@ fn name_ends() -> Way {
     Way::new(
         "name the two columns of an edge with --source and --target",
         "name the two columns of an edge with source= and target=",
+        "",
+    )
+}
+
+/// The same where a name may be of another column.
+fn place_ends() -> Way {
+    Way::new(
+        "give the places of the two columns of an edge with --source and --target",
+        "give the places of the two columns of an edge with source= and target=",
         "",
     )
 }

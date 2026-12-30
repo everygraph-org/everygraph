@@ -866,6 +866,44 @@ fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
     }
 }
 
+/// A column of names of one form, of which some are numbers to a reader, is an end by its place:
+/// hashes in hexadecimal of every length, of which one of sixty has digits around one `e`, and
+/// three capitals that are no currency before a number. The source of truth is the form.
+#[test]
+fn names_of_one_form_are_nodes_though_some_are_numbers_to_a_reader() {
+    let mut rng = SplitMix64::new(0x0984_0010);
+    let mut below = |bound: u32| rng.below_u32(bound) as usize;
+    let mut numbers = 0;
+    for case in 0..400 {
+        let mut name = || match case % 2 {
+            0 => {
+                let hash: String = (0..4 + case % 9)
+                    .map(|_| char::from(b"0123456789abcdef"[below(16)]))
+                    .collect();
+                numbers += usize::from(hash.contains('e') && hash.parse::<f64>().is_ok());
+                hash
+            }
+            _ => format!(
+                "{} {}",
+                ["CSE", "MAT", "BUS", "PHY", "QED"][below(5)],
+                100 + below(300)
+            ),
+        };
+        // One name has a letter that no number has, as nearly every table of such names.
+        let first = if case % 2 == 0 { "4f2a1bc" } else { "CSE 101" };
+        let mut text = format!("commit,ancestor,x\n{first},{first},a\n");
+        for _ in 0..60 {
+            text.push_str(&format!("{},{},b\n", name(), name()));
+        }
+        assert_eq!(
+            read_by_names(&text, &TextOptions::default()),
+            Ok(Some([0, 1])),
+            "{text}"
+        );
+    }
+    assert!(numbers > 300, "{numbers}");
+}
+
 /// An end that no name and no option says is refused where it has numbers with a fraction or dates, or
 /// the name of a column that seldom has nodes, with the table by each answer: also without a
 /// header. It is read where the table has no other column, and where a name or an option says it. The
@@ -941,44 +979,6 @@ fn an_end_that_only_its_place_says_may_be_none() {
             Ok(Some([0, 1])),
         ),
         ("user,share,item\n5,5%,a\n6,7%,b\n", &auto, Ok(Some([0, 1]))),
-/// A column of names of one form, of which some are numbers to a reader, is an end by its place:
-/// hashes in hexadecimal of every length, of which one of sixty has digits around one `e`, and
-/// three capitals that are no currency before a number. The source of truth is the form.
-#[test]
-fn names_of_one_form_are_nodes_though_some_are_numbers_to_a_reader() {
-    let mut rng = SplitMix64::new(0x0984_0010);
-    let mut below = |bound: u32| rng.below_u32(bound) as usize;
-    let mut numbers = 0;
-    for case in 0..400 {
-        let mut name = || match case % 2 {
-            0 => {
-                let hash: String = (0..4 + case % 9)
-                    .map(|_| char::from(b"0123456789abcdef"[below(16)]))
-                    .collect();
-                numbers += usize::from(hash.contains('e') && hash.parse::<f64>().is_ok());
-                hash
-            }
-            _ => format!(
-                "{} {}",
-                ["CSE", "MAT", "BUS", "PHY", "QED"][below(5)],
-                100 + below(300)
-            ),
-        };
-        // One name has a letter that no number has, as nearly every table of such names.
-        let first = if case % 2 == 0 { "4f2a1bc" } else { "CSE 101" };
-        let mut text = format!("commit,ancestor,x\n{first},{first},a\n");
-        for _ in 0..60 {
-            text.push_str(&format!("{},{},b\n", name(), name()));
-        }
-        assert_eq!(
-            read_by_names(&text, &TextOptions::default()),
-            Ok(Some([0, 1])),
-            "{text}"
-        );
-    }
-    assert!(numbers > 300, "{numbers}");
-}
-
         (
             "user,at,item\n5,10:30,a\n6,11:05,b\n",
             &auto,
@@ -1054,12 +1054,51 @@ fn names_of_one_form_are_nodes_though_some_are_numbers_to_a_reader() {
             &auto,
             Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
         ),
-        // A mark ends each row, and a cell between the names is blank: that column is no end of an
-        // option.
+        // So is one after the two ends: the table has another column than these.
+        (
+            "user,score,\n5,0.5,a\n6,0.7,b\n",
+            &auto,
+            Err(vec![(ends(&[1], &[]), [0, 1]), (ends(&[2], &[1]), [0, 2])]),
+        ),
+        (
+            "friend,rating,Unnamed: 2\nn4,0.85,n0\nn1,0.7,n4\n",
+            &auto,
+            Err(vec![(ends(&[1], &[]), [0, 1]), (ends(&[2], &[1]), [0, 2])]),
+        ),
+        (
+            ",user,score,\n0,5,0.5,a\n1,6,0.7,b\n",
+            &auto,
+            Err(vec![(ends(&[2], &[]), [1, 2]), (ends(&[3], &[2]), [1, 3])]),
+        ),
+        ("user,score,\n5,0.5,\n6,0.7,\n", &auto, Ok(Some([0, 1]))),
+        // A mark ends each row, and a cell of the names is blank: no option would say what that
+        // column is.
         (
             "user,score,,item\n5,0.5,x,a,\n6,0.7,y,b,\n",
             &auto,
-            Err(vec![(ends(&[], &[1]), [0, 3]), (ends(&[1], &[]), [0, 1])]),
+            Err(Vec::new()),
+        ),
+        ("user,score,\n5,0.5,x,\n6,0.7,y,\n", &auto, Err(Vec::new())),
+        (
+            "user,score,item,\n5,0.5,x,a,\n6,0.7,y,b,\n",
+            &auto,
+            second.clone(),
+        ),
+        // A number with a letter is one where every value is a number.
+        (
+            "commit,parent,author\n4f2a1bc,12e4567,a\n12e4567,99b1c04,b\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        (
+            "nick,friend,x\nInf,Bob,a\nBob,Eve,b\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        (
+            "course,prereq,term\nCSE 101,MAT 201,a\nBUS 5,CSE 101,b\n",
+            &auto,
+            Ok(Some([0, 1])),
         ),
         // The first column or the last has no name, and an end of an answer may be none.
         (

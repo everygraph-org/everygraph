@@ -271,23 +271,24 @@ and the ends are then the first two of the other columns. So the answers of a re
 the first three columns that are left, but a pair that passes over a column with a name, and the first
 two columns that have a name: four at most, those with more names first. The condition of each names
 every column without a name that it counts on, the ones that are ends and the ones before its last end
-that are none, also a first column that the list passes over:
-`if column 3 has nodes and column 2 has none`, and `if column 1 numbers or names the rows` where the
-first column alone is passed over. So an option whose condition is true gives the graph. Where one of
-these ends has a name and may be none too, by the rule above, both are questions, and each option
-answers both: `,user,score,item` over `7,5,0.5,a` has `if columns 1 and 3 have no nodes`,
-`if column 1 has nodes`, and `if column 3 has nodes and column 1 has none`. Of three questions or more
-there is no option, for nobody reads a condition of so many parts. The pair may be in no option: the
-last way is always to name the two columns of an edge with `--source` and `--target`. It is the
-only one where such an end is after column 128, since the answers count on the first 128 columns. A
-column without a name that was passed over for no value must be empty in every row: a later row with a value there, or
-after the mark that ends each row, is not valid, and the refusal has no option that leaves such rows
-out. One name alone among two blank cells or more is a title. Where a first line that has one name fewer
-has a blank cell too, and that column is an end by an answer though nobody asked for it, the table is
-refused with that last way alone: no form of the list is looked for there, two names of § 2.2 decide
-before it (`source,,target` with a mark at the end of each row), and a blank cell after both ends
-changes nothing. So is a table whose first line has one name fewer and more than one answer, where an
-end of one may be none by its name or its values (the rule above): `who,score,whom` over
+that are none, also a first column that the list passes over: `if column 3 has nodes and column 2 has
+none`, and `if column 1 numbers or names the rows` where the first column alone is passed over. So an
+option whose condition is true gives the graph. Where one of these ends has a name and may be none too,
+by the rule above, both are questions, and each option answers both: `,user,score,item` over `7,5,0.5,a`
+has `if columns 1 and 3 have no nodes`, `if column 1 has nodes`, and `if column 3 has nodes and column 1
+has none`. Of three questions or more there is no option, for nobody reads a condition of so many parts.
+The pair may be in no option: the last way is always to name the two columns of an edge with `--source`
+and `--target`. It is the only one where such an end is after column 128, since the answers count on the
+first 128 columns. Where only their places say the ends, a column without a name that was passed over for
+no value must be empty in every row: a later row with a value there, or after the mark that ends each
+row, is not valid. The refusal has no option that leaves such rows out, and its options are the places of
+the two ends that were found, `--source 1 --target 3`, and those of others: the ends are then said, and
+the column is not looked at. One name alone among two blank cells or more is a title. Where a first line
+that has one name fewer has a blank cell too, and that column is an end by an answer though nobody asked
+for it, the table is refused with that last way alone: no form of the list is looked for there, two names
+of § 2.2 decide before it (`source,,target` with a mark at the end of each row), and a blank cell after
+both ends changes nothing. So is a table whose first line has one name fewer and more than one answer,
+where an end of one may be none by its name or its values (the rule above): `who,score,whom` over
 `anna,0.5,bruno,3`.
 
 A program wrote the names where each is in quotes and so is each first field, as `write.table` of R has

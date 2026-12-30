@@ -1070,6 +1070,47 @@ fn follow(asked: &Asked, meant: &Meant<'_>, said: &str) -> Result<bool, String> 
     }
 }
 
+/// A column without a name that has its first value after the rows that the layout is settled from
+/// is refused with an option that reads the table, and so do the names that the last way asks for,
+/// where the first line has one for each column.
+#[test]
+fn a_column_without_a_name_that_has_a_late_value_has_a_way_that_reads_the_table() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("headers-late");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("table.csv");
+    for (names, row, late, by_names) in [
+        ("who,,whom", "a,,b", "x,y,z", true),
+        (",who,whom", ",a,b", "x,y,z", true),
+        // A mark ends the first rows.
+        ("who,whom", "a,b,", "x,y,z", false),
+    ] {
+        let rows = ABOVE_SAMPLE + 17;
+        fs::write(
+            &path,
+            format!("{names}\n{}{late}\n", format!("{row}\n").repeat(rows)),
+        )
+        .unwrap();
+        let asked = Asked {
+            path: path.clone(),
+            ..Asked::default()
+        };
+        let Outcome::Refused(e) = read(&asked) else {
+            panic!("{names}: a graph");
+        };
+        let ways = invalid_input(&e, &asked, BUDGET).unwrap().ways;
+        let mut calls = vec![ways[0].command.clone()];
+        calls.extend(by_names.then(|| "--source who --target whom".to_owned()));
+        for call in calls {
+            match read(&with(&asked, &call).unwrap()) {
+                Outcome::Graph { edges, .. } => {
+                    assert_eq!(edges.len(), rows + 1, "{names}: {call}");
+                }
+                Outcome::Refused(e) => panic!("{names}: {call}: {e}"),
+            }
+        }
+    }
+}
+
 /// Each row of the space, with tables of every form that it holds: the graph of the maker, or a
 /// refusal whose true option gives it. A table that the rule promises to read is read.
 #[test]
