@@ -12,7 +12,7 @@ use everygraph_kernels::operation::{
     kind,
 };
 
-use crate::entries::{self, DIRECTION, LIMIT};
+use crate::entries::{self, DIRECTION, LIMIT_OF_EACH};
 use crate::graph::Has;
 use crate::rows::{EdgeRows, ROWS};
 use crate::seen::Seen;
@@ -75,14 +75,19 @@ impl<S: Source> Reader<'_, '_, S> {
             return Err(Error::Invalid("rows made for another graph's columns"));
         }
         let given = nodes.nodes();
-        let mut rows = 0_u64;
+        let (mut rows, mut longest, mut unknown) = (0_u64, 0, 0);
         for &v in given {
-            rows = rows.saturating_add(match v {
-                Asked::UNKNOWN => 1,
-                v => u64::from(g.degree(g.node(v)?, direction)).min(limit),
-            });
+            if v == Asked::UNKNOWN {
+                unknown += 1;
+            } else {
+                let degree = u64::from(g.degree(g.node(v)?, direction));
+                rows = rows.saturating_add(degree.min(limit));
+                longest = longest.max(degree);
+            }
         }
-        out.begin(rows)?;
+        // As the plan counts them: a node that is given again has no more rows.
+        let rows = rows.min(longest * u64::from(g.nodes()));
+        out.begin(rows.saturating_add(unknown))?;
         let mut cut = 0;
         // The rows of a node, or one without a value; `new` tells a node that was not answered.
         let mut answer = |r: &mut Self, v, new: bool| -> Result<(), Error> {
@@ -188,7 +193,7 @@ static PARAMS: [Param; 3] = [
         "one node, or several: a column `node` then says whose neighbour each row is",
     ),
     DIRECTION,
-    LIMIT,
+    LIMIT_OF_EACH,
 ];
 const NODES: Arg<kind::Asked> = Arg::new(&PARAMS, "nodes");
 const FOLLOWS: Arg<kind::Choice> = Arg::new(&PARAMS, "direction");
@@ -220,10 +225,15 @@ fn neighbors_result(args: &Args, shape: Shape) -> Schema {
 }
 
 fn neighbors_work(args: &Args, counts: &Counts) -> Work {
-    let given = args.get(NODES).nodes().len();
+    let asked = args.get(NODES);
+    let nodes = asked.nodes();
+    let given = nodes.len();
     let limit = args.get(MOST).unsigned_abs().saturating_mul(widen(given));
-    // A row for each node that the graph does not have.
-    let rows = counts.entries.min(limit).saturating_add(widen(given));
+    // A node that is given again has no more rows; one that the graph does not have has one.
+    let every = u64::from(counts.nodes) * u64::from(counts.max_degree);
+    let unknown = nodes.iter().filter(|&&v| v == Asked::UNKNOWN).count();
+    let rows = counts.entries.min(limit).min(every);
+    let rows = rows.saturating_add(widen(unknown));
     let mut holders = vec![EdgeRows::holder(rows, args.shown())];
     if given > FEW {
         holders.push(Seen::holder(counts.nodes, given));

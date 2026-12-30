@@ -16,7 +16,8 @@ use everygraph_engine::planner::{Force, RefusedAt, Supply};
 use everygraph_engine::run::{Call, Follow, RunError, Table};
 use everygraph_ingest::build::{Duplicates, GraphOptions, SelfLoops};
 use everygraph_ingest::text::{Header, TextOptions};
-use everygraph_kernels::operation::{Asked, Cut, NodeList, Representation, Value};
+use everygraph_kernels::operation::{self, Asked, Cut, NodeList, Representation, Value};
+use everygraph_kernels::result::First;
 use proptest::prelude::*;
 
 use crate::weights::{File, column, read_text};
@@ -304,6 +305,114 @@ fn a_query_is_admitted_by_the_lists_that_it_reads() {
     // No query starts a thread, and none is told to read ahead of the lists that it names.
     let plan = file.plan(&ask(0, 10), 1 << 40, Force::default());
     assert_eq!(plan.threads().get(), 1);
+}
+
+/// Where the rows and the sets of a query are nearly all that it holds, its plan counts so little
+/// more than it holds that no holder can be left out: the run, which has no more than its plan
+/// counts, would stop. Each case names one and the least bytes that it holds.
+#[test]
+fn a_query_holds_nearly_what_its_plan_counts() {
+    const N: u32 = 100_000;
+    const ALL: Value = Value::Int(i64::MAX);
+    let read = |directed| Read {
+        directed,
+        weight: true,
+        time: true,
+        ..EVENTS
+    };
+    let of = |directed, pairs: Vec<(u32, u32)>| {
+        // The first rows name the nodes in order, and join none but the last one to itself.
+        let path = (0..N).map(|v| (v, v, 1.0, 0));
+        let pairs = pairs.into_iter().map(|(u, v)| (u, v, 1.0, 0));
+        let rows: Vec<Row> = path.chain(pairs).collect();
+        file(N, read(directed), &rows, true)
+    };
+    let every: Vec<u32> = (0..N).collect();
+    let (half, third) = (N / 2, N / 3);
+    // Two nodes that share all the others; a hub of edges both ways; and a cycle.
+    let two = of(false, (2..N).flat_map(|v| [(0, v), (1, v)]).collect());
+    let ways = |v| if v < half { (0, v) } else { (v, 0) };
+    let hub = of(true, (1..N).map(ways).collect());
+    let cycle = of(true, (0..N).map(|v| (v, (v + 1) % N)).collect());
+    let ranked = |rows| operation::Shown {
+        by: First::Highest("weight"),
+        rows,
+    };
+    let near = |nodes, direction, limit| {
+        let direction = ("direction", Value::Choice(direction));
+        call("neighbors", [("nodes", nodes), direction, ("limit", limit)])
+    };
+    let n = u64::from(N);
+    for (holder, holds, file, call) in [
+        (
+            "the shorter list and the rows of what two nodes share",
+            20 * n,
+            &two,
+            call(
+                "common_neighbors",
+                [("a", Value::Node(0)), ("b", Value::Node(1)), ("limit", ALL)],
+            ),
+        ),
+        (
+            "the rows, and the readers of the lists of either direction",
+            2 * n,
+            &hub,
+            near(Value::Node(0), "both", ALL),
+        ),
+        (
+            "the copy of a column that is ranked",
+            8 * n,
+            &two,
+            near(Value::Node(0), "out", ALL).showing(ranked(N as usize)),
+        ),
+        (
+            "the rows among which the first ones are found",
+            8 * n,
+            &two,
+            near(Value::Node(0), "out", ALL).showing(ranked(third as usize)),
+        ),
+        (
+            "the set of the nodes answered",
+            4 * n,
+            &cycle,
+            near(nodes(&every), "out", Value::Int(1)),
+        ),
+        (
+            "the longest lists of either direction, for nodes that are given again",
+            40 * n,
+            &cycle,
+            near(nodes(&[&every[..], &every].concat()), "both", ALL),
+        ),
+        (
+            "the set of the nodes met",
+            4 * n,
+            &two,
+            call(
+                "khop",
+                [
+                    ("node", Value::Node(0)),
+                    ("k", Value::Count(1)),
+                    ("limit", ALL),
+                ],
+            ),
+        ),
+        (
+            "the sets of nodes given",
+            4 * n,
+            &cycle,
+            call(
+                "edges_between",
+                [
+                    ("a", nodes(&every)),
+                    ("b", nodes(&every)),
+                    ("limit", Value::Int(1)),
+                ],
+            ),
+        ),
+    ] {
+        let (peak, plan) = file.peak(&call);
+        assert!(plan - peak < holds, "{holder}: {peak} B of {plan} B");
+    }
 }
 
 /// A clock that a query reads: each reading is a second after the one before.

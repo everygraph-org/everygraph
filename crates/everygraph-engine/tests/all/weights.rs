@@ -255,6 +255,15 @@ impl<S: ByteSource + Sync> File<S> {
         Ok(table)
     }
 
+    /// The most bytes that the run of `call` holds in what its plan counts for it, and those.
+    pub(crate) fn peak(&self, call: &Call) -> (u64, u64) {
+        let plan = self.plan(call, 1 << 40, Force::default());
+        let budget = Arc::new(Budget::new(plan.run_bytes()));
+        (self.execute(&plan, &Memory::from(Arc::clone(&budget))))
+            .unwrap_or_else(|e| panic!("{e:?} in {} bytes: {call:?}", plan.run_bytes()));
+        (budget.peak(), plan.run_bytes())
+    }
+
     fn execute(&self, plan: &Plan, memory: &Memory) -> Result<Table, RunError> {
         Ok(self.followed(plan, memory)?.0)
     }

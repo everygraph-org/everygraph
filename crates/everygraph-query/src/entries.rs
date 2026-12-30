@@ -17,12 +17,14 @@ pub(crate) const DIRECTION: Param = Param::choice(
     "the edges that are followed: those that leave the node, those that reach it, or both",
 );
 
-pub(crate) const LIMIT: Param = Param::int(
-    operation::LIMIT,
-    100_000,
-    "the most rows, of each node when there are several",
-)
-.range(Range::at_least(1));
+pub(crate) const LIMIT: Param =
+    Param::int(operation::LIMIT, 100_000, "the most rows").range(Range::at_least(1));
+
+/// The same, of a query that has one for each node.
+pub(crate) const LIMIT_OF_EACH: Param = Param {
+    doc: "the most rows, of each node when there are several",
+    ..LIMIT
+};
 
 const EDGES: ColumnSpec = ColumnSpec::new(
     "edges",
