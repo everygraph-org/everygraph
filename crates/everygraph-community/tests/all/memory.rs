@@ -11,7 +11,7 @@ use everygraph_community::map::{self, MapOptions};
 use everygraph_community::{Communities, Mode, Options, leiden, operations};
 use everygraph_core::{Budget, InsufficientBudget, Memory, NodeArray, par};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Settings};
-use everygraph_kernels::operation::{Checkpoint, Counts, Holder, Holds, KernelInput, Value};
+use everygraph_kernels::operation::{Checkpoint, Counts, Holder, Holds, KernelInput, Times, Value};
 
 use crate::support::{Pairs, Plain, sparse_planted};
 
@@ -196,10 +196,16 @@ fn a_run_holds_what_its_entry_declares() {
         ("dense", sparse_planted(1, 1500, 100, 0, 4)),
         ("path", (30_000, (1..30_000).map(|v| (v - 1, v)).collect())),
     ];
-    let calls = entry.variants(0).into_iter().flat_map(|call| {
-        let quality = |(name, n)| (n, call.with("quality", Value::Choice(name)).unwrap());
-        [("low", 1_usize), ("normal", 3)].map(quality)
-    });
+    // Ten iterations hold what three do.
+    let calls =
+        entry
+            .variants(0)
+            .into_iter()
+            .filter_map(|call| match call.args().value("quality") {
+                Some(Value::Choice("low")) => Some((1_usize, call)),
+                Some(Value::Choice("normal")) => Some((3, call)),
+                _ => None,
+            });
     let calls: Vec<_> = calls.collect();
     let (mut late, mut early, mut third) = (0, 0, 0);
     for (name, (n, pairs)) in graphs {
@@ -341,28 +347,71 @@ fn only_the_tables_grow_with_the_threads() {
         workers,
     };
     for call in entry.variants(0) {
-        for quality in ["low", "normal"] {
-            let call = call.with("quality", Value::Choice(quality)).unwrap();
-            let holders = |workers| -> Vec<(&str, u64, Option<u64>)> {
-                let (counts, work) = (counts(workers), call.work(&counts(workers)));
-                let of = |h: &Holder| (h.name, h.least(&counts), h.most(&counts));
-                work.holders().map(of).collect()
-            };
-            assert_eq!(holders(1), holders(16));
-            let mut tables = 0;
-            let more = holders(16).into_iter().zip(holders(32)).zip(holders(48));
-            for ((on_16, on_32), on_48) in more {
-                if on_16.0 == "community tables" {
-                    let more = on_32.1 - on_16.1;
-                    assert!(more > 0 && more == on_48.1 - on_32.1);
-                    // 16 tables of at most 2^16 slots of 20 bytes.
-                    assert!(more <= (16 * 20) << 16, "{more}");
-                    tables += 1;
-                } else {
-                    assert!(on_16 == on_32 && on_32 == on_48, "{}", on_16.0);
-                }
+        let holders = |workers| -> Vec<(&str, u64, Option<u64>)> {
+            let (counts, work) = (counts(workers), call.work(&counts(workers)));
+            let of = |h: &Holder| (h.name, h.least(&counts), h.most(&counts));
+            work.holders().map(of).collect()
+        };
+        assert_eq!(holders(1), holders(16));
+        let mut tables = 0;
+        let more = holders(16).into_iter().zip(holders(32)).zip(holders(48));
+        for ((on_16, on_32), on_48) in more {
+            if on_16.0 == "community tables" {
+                let more = on_32.1 - on_16.1;
+                assert!(more > 0 && more == on_48.1 - on_32.1);
+                // 16 tables of at most 2^16 slots of 20 bytes.
+                assert!(more <= (16 * 20) << 16, "{more}");
+                tables += 1;
+            } else {
+                assert!(on_16 == on_32 && on_32 == on_48, "{}", on_16.0);
             }
-            assert_eq!(tables, 1);
         }
+        assert_eq!(tables, 1);
+    }
+}
+
+/// The plan says what each quality costs: the most times that it reads the lists, which is once
+/// for the strengths and 26 times in each iteration; and for `high`, where it is long, the time
+/// beside that of the default.
+#[test]
+fn the_plan_says_what_a_quality_costs() {
+    let [entry] = operations()[..] else {
+        unreachable!("one operation")
+    };
+    let counts = Counts {
+        nodes: 1_000,
+        entries: 10_000,
+        max_degree: 100,
+        directed: false,
+        in_lists: false,
+        weighted: false,
+        repeats: false,
+        workers: 4,
+    };
+    let default = entry.call([]).unwrap();
+    for (quality, step, most) in [
+        ("low", "find communities", 26),
+        ("normal", "find communities", 3 * 26),
+        (
+            "high",
+            "find communities, about 3 × the time of normal",
+            10 * 26,
+        ),
+    ] {
+        let work = default
+            .with("quality", Value::Choice(quality))
+            .unwrap()
+            .work(&counts);
+        let [stage] = &work.stages[..] else {
+            panic!("{work:?}")
+        };
+        let times: Vec<Times> = stage.passes.iter().map(|p| p.times).collect();
+        assert_eq!(
+            times,
+            [Times::exactly(1), Times::Between(4, most)],
+            "{quality}"
+        );
+        assert_eq!(stage.step, step);
+        assert_eq!(work == default.work(&counts), quality == "normal");
     }
 }

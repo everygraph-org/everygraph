@@ -707,7 +707,6 @@ fn call_on<S: everygraph_kernels::operation::KernelSource>(
 fn communities_of_the_registry(
     g: &everygraph_oracle::graph::Graph,
     resolution: f64,
-    quality: &'static str,
     seed: i64,
 ) -> Result<(), String> {
     use everygraph_kernels::operation::{Fact, Representation, Value};
@@ -725,7 +724,6 @@ fn communities_of_the_registry(
     for call in entry.variants(0) {
         let call = call
             .with("resolution", Value::Real(resolution))
-            .and_then(|c| c.with("quality", Value::Choice(quality)))
             .and_then(|c| c.with("seed", Value::Int(seed)))
             .unwrap();
         let what = format!("{:?}", call.parameters());
@@ -818,10 +816,9 @@ proptest::proptest! {
             proptest::strategy::Just(1.0),
             0.05..4.0_f64,
         ],
-        quality in proptest::sample::select(vec!["low", "normal", "high"]),
         seed in 0..1000_i64,
     ) {
-        if let Err(e) = communities_of_the_registry(&g, resolution, quality, seed) {
+        if let Err(e) = communities_of_the_registry(&g, resolution, seed) {
             proptest::prop_assert!(false, "{} ({} nodes, directed {}): {}", g.name, g.n, g.directed, e);
         }
     }

@@ -200,6 +200,9 @@ made it worse at a resolution of 50 and 100. Four rules repair it, and each is n
   came out with 94 before the present default, with 58 before the repair, with 12 after the first
   three rules, and with all 100 now. Each connected part is judged alone: with the graph judged as
   a whole, one separate edge beside these hubs was enough for 6 of 50 seeds to cut them.
+  Of 1,256 recorded results this changed four, all of the Constant Potts Model on graphs of
+  several parts: three are worth more, and one 0.01 % less, as its later iterations began from
+  other communities.
 
 The third and the fourth are for what is left, and ordinary graphs do not need them. At a resolution
 of 1, on 14 small graphs with 21 seeds and on four middle ones with 7, neither changes a run.
