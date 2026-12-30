@@ -71,15 +71,19 @@ pub const TIMEOUT: &str = "timeout";
 /// about when there are several.
 pub const LIMIT: &str = "limit";
 
-/// The rows of a query that its caller shows: the first `rows` by `by`. A query that can
-/// reach more rows than those gives these alone, and says how many there were
-/// ([`Output::ranked`]).
+/// The holder of the rows that a query gives: its result, which the caller holds once it is done.
+pub const ROWS: &str = "rows";
+
+/// The rows of a query that its caller asks for: those that its limit leaves are the first by
+/// `by`, and not by the order that its operation declares ([`Schema::first`](super::Schema)).
+/// Whichever they are, a query gives them in the order of the graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shown {
     /// The order: the highest or the lowest of a column.
     pub by: First,
-    /// How many.
-    pub rows: usize,
+    /// How many of them the caller shows, when it shows no others: a query then gives these alone,
+    /// and says how many there were ([`Output::ranked`]).
+    pub rows: Option<usize>,
 }
 
 /// What cut a result short.

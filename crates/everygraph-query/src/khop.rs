@@ -7,8 +7,8 @@ use std::ops::ControlFlow;
 use everygraph_core::{Memory, SegVec, usize_of, widen};
 use everygraph_kernels::edge_map::{Error, Source};
 use everygraph_kernels::operation::{
-    Arg, Args, Bytes, Column, ColumnSpec, Counts, Cut, Deadline, Entry, Fact, FactSpec, FactType,
-    First, Holder, Needs, Output, Param, QueryInput, Range, Reached, Representation,
+    self, Arg, Args, Bytes, Column, ColumnSpec, Counts, Cut, Deadline, Entry, Fact, FactSpec,
+    FactType, First, Holder, Needs, Output, Param, QueryInput, Range, Reached, Representation,
     ResultColumnType, Returns, TIMEOUT, Truncated, Usage, Work, kind,
 };
 
@@ -213,7 +213,7 @@ fn work(args: &Args, counts: &Counts) -> Work {
     let rows = args.get(MOST).unsigned_abs().min(counts.nodes.into());
     let most = usize::try_from(rows).unwrap_or(usize::MAX);
     let holders = vec![
-        Holder::upper("rows", Bytes::fixed(8 * rows)),
+        Holder::upper(operation::ROWS, Bytes::fixed(8 * rows)),
         Seen::holder(counts.nodes, most.saturating_add(1)),
     ];
     entries::work("follow the edges hop by hop", holders)

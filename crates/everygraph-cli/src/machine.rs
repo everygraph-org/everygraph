@@ -38,7 +38,8 @@ impl Budgeted {
     ///
     /// The refusal of a budget that does not hold it, before any of it is taken.
     pub(crate) fn admit(&self, work: &Fixed, path: &Path) -> Result<Arc<Budget>, Failure> {
-        if let Some(refused) = self.refusal(work, path) {
+        // These commands have no form in Python.
+        if let Some(refused) = self.refusal(work, path, "") {
             return Err(refused);
         }
         let ledger = everygraph_core::ledger_within(self.bytes, 1, work.files);
@@ -52,11 +53,11 @@ impl Budgeted {
         work.refusal((self.bytes, self.from), &Request::default(), self.memory)
     }
 
-    /// The same, of `work` on the file at `path`, as the command says it.
-    pub(crate) fn refusal(&self, work: &Fixed, path: &Path) -> Option<Failure> {
+    /// The same, of `work` on the file at `path`, as the command says it; `python` is the call
+    /// that takes this budget there.
+    pub(crate) fn refusal(&self, work: &Fixed, path: &Path, python: &str) -> Option<Failure> {
         let refusal = self.refused(work)?;
-        // These commands have no form in Python.
-        let refused = failure::refused(&refusal, PythonCall::Written(""), path);
+        let refused = failure::refused(&refusal, PythonCall::Written(python), path);
         Some(refused.on_existing_file())
     }
 

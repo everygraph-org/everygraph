@@ -7,14 +7,14 @@ use std::ops::ControlFlow;
 use everygraph_core::{Memory, SegVec, widen};
 use everygraph_kernels::edge_map::{Error, Source};
 use everygraph_kernels::operation::{
-    Arg, Args, Asked, Bytes, Column, ColumnSpec, Counts, Cut, Deadline, Domain, Entry, First,
+    self, Arg, Args, Asked, Bytes, Column, ColumnSpec, Counts, Cut, Deadline, Domain, Entry, First,
     Holder, Output, Param, QueryInput, Reached, ResultColumnType, Returns, Schema, Shape,
     Truncated, Work, kind,
 };
 
 use crate::entries::{self, DIRECTION, LIMIT_OF_EACH};
 use crate::graph::Has;
-use crate::rows::{EdgeRows, ROWS};
+use crate::rows::{EdgeRows, Most, ROWS};
 use crate::seen::Seen;
 use crate::{Direction, QueryGraph, Reader, rows_of};
 
@@ -23,7 +23,8 @@ const FEW: usize = 32;
 
 impl<S: Source> Reader<'_, '_, S> {
     /// The neighbours of each node of `nodes` in `direction`, in graph order: one row
-    /// per distinct neighbour, at most `limit` per node. A node given twice is answered
+    /// per distinct neighbour, of each node at most `limit`, those with the highest weight, or
+    /// without one the most edges. A node given twice is answered
     /// once, at its first place; one that the graph does not have ([`Asked::UNKNOWN`]) has a
     /// row without a value. A node with a kept loop lists itself once. Under
     /// `Both`, a pair's two directions are one row: the sums of both. `deadline` is asked
@@ -67,7 +68,7 @@ impl<S: Source> Reader<'_, '_, S> {
         deadline: &dyn Deadline,
         out: &mut EdgeRows,
     ) -> Result<(), Error> {
-        let k = rows_of(limit)?;
+        let most = rows_of(limit)?;
         let g = self.graph;
         let direction = g.lists(direction)?;
         let has = g.has();
@@ -75,34 +76,43 @@ impl<S: Source> Reader<'_, '_, S> {
             return Err(Error::Invalid("rows made for another graph's columns"));
         }
         let given = nodes.nodes();
-        let (mut rows, mut longest, mut unknown) = (0_u64, 0, 0);
+        let (mut all, mut left, mut longest, mut unknown) = (0_u64, 0_u64, 0, 0);
         for &v in given {
             if v == Asked::UNKNOWN {
                 unknown += 1;
             } else {
                 let degree = u64::from(g.degree(g.node(v)?, direction));
-                rows = rows.saturating_add(degree.min(limit));
+                all = all.saturating_add(degree);
+                left = left.saturating_add(degree.min(limit));
                 longest = longest.max(degree);
             }
         }
         // As the plan counts them: a node that is given again has no more rows.
-        let rows = rows.min(longest * u64::from(g.nodes()));
-        out.begin(rows.saturating_add(unknown))?;
-        let mut cut = 0;
+        let every = longest * u64::from(g.nodes());
+        let rows = Most {
+            all: all.min(every),
+            left: left.min(every).saturating_add(unknown),
+            part: longest,
+        };
+        out.begin(rows, most, g.alike(direction))?;
+        let (mut cut, mut stopped) = (0, false);
         // The rows of a node, or one without a value; `new` tells a node that was not answered.
         let mut answer = |r: &mut Self, v, new: bool| -> Result<(), Error> {
             if v == Asked::UNKNOWN {
                 out.push_null()?;
             } else if new {
-                let more = r.gather(v, direction, k, has, |u, x| out.push(v, u, x))?;
-                cut += u64::from(more);
+                let want = (has, out.wanted());
+                let unread = r.gather(v, direction, want, |u, x| out.push(v, u, x))?;
+                out.pass(unread);
+                cut += u64::from(out.end_part()?);
             }
             Ok(())
         };
         if given.len() > FEW {
             self.with_seen(given.len(), |r, seen| {
                 for &v in given {
-                    if deadline.passed() {
+                    stopped = deadline.passed();
+                    if stopped {
                         break;
                     }
                     let new = v != Asked::UNKNOWN && seen.insert(v)?;
@@ -112,28 +122,24 @@ impl<S: Source> Reader<'_, '_, S> {
             })?;
         } else {
             for (i, &v) in given.iter().enumerate() {
-                if deadline.passed() {
+                stopped = deadline.passed();
+                if stopped {
                     break;
                 }
                 answer(self, v, !given[..i].contains(&v))?;
             }
         }
-        out.finish()?;
-        let one = match nodes {
-            Asked::One(v) => Some(v),
-            Asked::Many(_) => None,
-        };
+        let count = out.finish()?;
+        let several = matches!(nodes, Asked::Many(_));
         out.truncated = (cut > 0).then(|| Truncated {
             by: Cut::Limit,
             limit,
-            rows: out.found(),
-            reached: one.is_none().then(|| Reached::Nodes {
+            rows: count.left,
+            reached: several.then(|| Reached::Nodes {
                 cut,
                 of: widen(given.len()),
             }),
-            total: one
-                .filter(|_| direction != Direction::Both)
-                .map(|v| u64::from(g.degree(v, direction))),
+            total: (!stopped).then_some(count.all),
         });
         Ok(())
     }
@@ -231,11 +237,17 @@ fn neighbors_work(args: &Args, counts: &Counts) -> Work {
     // A node that is given again has no more rows; one that the graph does not have has one.
     let unknown = nodes.iter().filter(|&&v| v == Asked::UNKNOWN).count();
     let limit = args.get(MOST).unsigned_abs();
-    let limit = limit.saturating_mul(widen(given - unknown));
-    let every = u64::from(counts.nodes) * u64::from(counts.max_degree);
-    let rows = counts.entries.min(limit).min(every);
-    let rows = rows.saturating_add(widen(unknown));
-    let mut holders = vec![EdgeRows::holder(rows, args.shown())];
+    let longest = u64::from(counts.max_degree);
+    let every = u64::from(counts.nodes) * longest;
+    let left = limit.saturating_mul(widen(given - unknown));
+    let rows = Most {
+        all: counts.entries.min(every),
+        left: (counts.entries.min(left).min(every)).saturating_add(widen(unknown)),
+        part: longest,
+    };
+    let one_way = !counts.directed || args.get(FOLLOWS) != "both";
+    let alike = !counts.repeats && one_way;
+    let mut holders: Vec<_> = EdgeRows::holders(rows, (limit, alike), args.shown()).collect();
     if given > FEW {
         holders.push(Seen::holder(counts.nodes, given));
     }
@@ -278,7 +290,7 @@ pub(crate) static HAS_EDGE: Entry = Entry::query(
         ..Schema::nodes(&HAS_EDGE_COLUMNS, First::Order("has_edge")).unstored()
     }),
     |_, _| {
-        let row = Holder::upper("rows", Bytes::fixed(1));
+        let row = Holder::upper(operation::ROWS, Bytes::fixed(1));
         entries::work("search the shorter list", vec![row])
     },
     |args, input, memory| {

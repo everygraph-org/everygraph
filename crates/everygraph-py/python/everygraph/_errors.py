@@ -222,6 +222,12 @@ def from_document(document: Mapping[str, Any], *, written: bool | str, machine_m
                cause=document.get("cause"), **particular)
 
 
+def opening(graph: str | None) -> str:
+    """The call that opens the file `graph`, or that made a graph in memory: its `memory=` is the
+    budget of what takes none itself, a question or a table that is written."""
+    return f"eg.open({json.dumps(graph)})" if graph else "eg.read(path)"
+
+
 @contextlib.contextmanager
 def translated(operation: str, call: str, where: str = "this graph", *, path: str | None = None, written: bool = False,
                tell: Callable[[dict[str, Any]], None] | None = None) -> Iterator[None]:

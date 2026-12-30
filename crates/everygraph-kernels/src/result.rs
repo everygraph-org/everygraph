@@ -637,7 +637,7 @@ pub struct Output {
     /// How it was cut short, when it was.
     pub truncated: Option<Truncated>,
     /// The rows there were, when it has the first of them alone
-    /// ([`Shown`](crate::operation::Shown)), in the order asked for.
+    /// ([`Shown`](crate::operation::Shown)).
     pub ranked: Option<u64>,
 }
 
@@ -920,7 +920,7 @@ pub struct Table {
     facts: Vec<(&'static str, Fact)>,
     /// How it was cut short, when it was.
     pub truncated: Option<Truncated>,
-    /// The rows there were, when it has the first of them alone, in the order asked for.
+    /// The rows there were, when it has the first of them alone.
     pub ranked: Option<u64>,
     /// What the executor measured.
     pub run: RunFacts,
