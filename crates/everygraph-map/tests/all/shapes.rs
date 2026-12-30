@@ -262,6 +262,7 @@ fn few_grids_have_a_crossing() {
 /// Prints how many of the paths and cycles of 3 to 700 nodes cross themselves, and the smallest.
 #[test]
 #[ignore = "a count, no check: cargo test -p everygraph-map --test all cross_themselves -- --ignored --nocapture"]
+#[expect(clippy::print_stderr, reason = "what it counts")]
 fn paths_and_cycles_that_cross_themselves() {
     for (name, graph) in [("path", path as fn(u32) -> _), ("cycle", cycle)] {
         let crossed = |n| Some((n, Map::new(name, graph(n)).crossings())).filter(|c| c.1 > 0);
