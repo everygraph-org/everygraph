@@ -7,7 +7,7 @@ import type { Selection } from "../../src/view/selection.ts";
 import type { Camera } from "../../src/view/view.ts";
 import { NOTICE, PANEL } from "../../src/words.ts";
 import type { EverygraphMap } from "../../src/page/viewer.ts";
-import { answerRange, mapBytes, type Server } from "../server.ts";
+import { answerRange, mapBytes, rangeOf, type Server } from "../server.ts";
 import { test } from "./page.ts";
 import { serves, TREE } from "./tree.ts";
 
@@ -94,6 +94,30 @@ test("a link opens on what it says, with each thing once; one with several has t
   await expect(heading(page)).toHaveText("3");
   expect(hashOf(page)).toBe(`select=n3&view=0.8,0.5,2&of=${of}`);
   await expect(page.locator(".notices .said")).toHaveCount(0);
+});
+
+test("a link stays in the address while the map does not know yet where it leads", async ({ page, server }) => {
+  await serves(server, TREE);
+  await opened(page, server);
+  const known = new Set(server.asked.map(({ from }) => from));
+  const link = "select=n31&view=0.72,0.5,4";
+  let go = (): void => {};
+  const held = new Promise<void>((resolve) => { go = resolve; });
+  const { answer } = server;
+  // What the map without a selection does not ask for comes later.
+  server.answer = (request, response, map) => void (known.has(rangeOf(request)[0]) ? Promise.resolve() : held).then(() => answer(request, response, map));
+  await page.goto("about:blank");
+  await page.clock.install();
+  await page.goto(`${server.url}/viewer.html?map=maps/meeting.egmap#${link}`);
+  await expect(heading(page)).toHaveText("2 groups");
+  // A change of the view, after which the page would write what it shows.
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await page.clock.runFor(1000);
+  expect(hashOf(page)).toBe(link);
+  go();
+  await page.clock.resume();
+  await expect(heading(page)).toHaveText("31");
+  await expect(page).toHaveURL(new RegExp(`#${link}&of=`));
 });
 
 test("a link of another map, or to what this one does not have, shows the whole map and says why until one takes that away", async ({ page, server }) => {

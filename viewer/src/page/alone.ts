@@ -27,9 +27,9 @@ function keep({ map }: Showing): void {
   if (map === null) return;
   const of = idOf(map.source.about);
   const entryOf = ({ selection, links, goal }: ViewState): Entry => ({ of, selection, links, goal: isHome(map, goal) ? null : goal });
-  const back = (how: "camera" | "goal"): void => {
+  const back = async (how: "camera" | "goal"): Promise<void> => {
     const entry = history.state as Entry | null;
-    if (entry?.of !== of) return void follow(map, readAddress(location.hash.slice(1)), how);
+    if (entry?.of !== of) return follow(map, readAddress(location.hash.slice(1)), how);
     map.set({ selection: entry.selection, links: entry.links, notice: null, [how]: entry.goal ?? map.home }, "move");
   };
   /** Undefined is the address that is there. */
@@ -38,6 +38,8 @@ function keep({ map }: Showing): void {
     return address === undefined ? undefined : `${location.pathname}${location.search}${address === "" ? "" : `#${address}`}`;
   };
   let [waiting, last] = [0, ""];
+  /** While the map goes where the address says, which can take a while, that stays as it is. */
+  let going: Promise<void> | null = null;
   const write = (state: ViewState): void => {
     clearTimeout(waiting);
     waiting = 0;
@@ -47,20 +49,26 @@ function keep({ map }: Showing): void {
     last = said;
     history.replaceState(entry, "", url);
   };
-  back("camera");
-  // Also when a person changes the address by hand.
-  window.addEventListener("popstate", () => {
+  const writeLater = (): void => {
+    if (waiting === 0 && going === null) waiting = window.setTimeout(() => write(map.state), WRITE_MS);
+  };
+  const go = (how: "camera" | "goal"): void => {
     clearTimeout(waiting);
     [waiting, last] = [0, ""];
-    back("goal");
-  });
+    const there = going = back(how).finally(() => {
+      if (going !== there) return;
+      going = null;
+      writeLater();
+    });
+  };
+  go("camera");
+  // Also when a person changes the address by hand.
+  window.addEventListener("popstate", () => go("goal"));
   map.onStep((before) => {
-    write(before);
+    if (going === null) write(before);
     history.pushState(entryOf(map.state), "", urlOf(map.state));
   });
-  map.on(() => {
-    if (waiting === 0) waiting = window.setTimeout(() => write(map.state), WRITE_MS);
-  });
+  map.on(writeLater);
 }
 
 if (!from || isFolder) {

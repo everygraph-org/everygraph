@@ -232,20 +232,24 @@ test("a group that the map does not draw is in the list of the one around it, an
   await expect(steps).toHaveText(["Whole map", "Group of 30", "Group of 10 nodes"]);
 
   // Beside one that is drawn.
+  const filled = { x: 0.385, y: 0.5, r: 0.274 };
   await serves(server, {
-    nodes: 24, maxZoom: 6, links: [[0, 1], [0, 20], [20, 21]],
-    regions: [{ parent: 0, x: 0.5, y: 0.5, r: 0.4, from: 0, to: 24 }, { parent: 1, x: 0.48, y: 0.5, r: 0.365, from: 0, to: 20 }, { parent: 1, x: 0.872, y: 0.5, r: 0.02, from: 20, to: 24 }],
-    place: (node) => (node < 20 ? [0.3 + 0.02 * node, 0.5] : [0.865 + 0.004 * (node - 20), 0.5]),
+    nodes: 28, maxZoom: 6, links: [[0, 1], [0, 20], [20, 21], [0, 24]],
+    regions: [
+      { parent: 0, x: 0.4, y: 0.5, r: 0.3, from: 0, to: 24 }, { parent: 0, x: 0.85, y: 0.5, r: 0.1, from: 24, to: 28 },
+      { parent: 1, ...filled, from: 0, to: 20 }, { parent: 1, x: 0.68, y: 0.5, r: 0.015, from: 20, to: 24 },
+    ],
+    place: (node) => (node < 20 ? [0.2 + 0.02 * node, 0.5] : node < 24 ? [0.675 + 0.003 * (node - 20), 0.5] : [0.8 + 0.03 * (node - 24), 0.5]),
   });
   await drawn(viewer, server, "meeting", open);
   await select(viewer, { kind: "region", id: 1 });
   await atRest(viewer);
   await expect(inside.locator(".row")).toHaveText([`0${PANEL.hidden}20`, "204"]);
-  expect(await viewer.evaluate(() => window.map.shown.regions.map(({ id }) => id))).toEqual([1, 3]);
+  expect(await viewer.evaluate(() => window.map.shown.regions.map(({ id }) => id))).toEqual([1, 2, 4]);
   await inside.locator(".row").first().click();
   await atRest(viewer);
-  expect(await selection(viewer)).toEqual({ kind: "region", id: 2 });
-  await isFitted(viewer, [{ x: 0.48, y: 0.5, r: 0.365 }]);
+  expect(await selection(viewer)).toEqual({ kind: "region", id: 3 });
+  await isFitted(viewer, [filled]);
   await expect(steps).toHaveText(["Whole map", "Group of 0", "Group of 20 nodes"]);
 });
 
