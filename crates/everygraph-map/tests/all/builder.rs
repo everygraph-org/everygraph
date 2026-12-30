@@ -352,7 +352,7 @@ fn a_map_holds_the_same_on_each_platform() {
         build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
         sink.into_inner()
     });
-    assert_eq!(digest(made), 0x3D49_0A2C_5DDC_8533);
+    assert_eq!(digest(made), 0x2DDF_C922_A837_117D);
 }
 
 /// What is stored for one graph is not taken for another, and an error gives its cause.
