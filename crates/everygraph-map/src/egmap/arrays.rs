@@ -93,7 +93,6 @@ fn each_rule(
         ("regions.kind", Required, Element::U8, each),
         ("regions.nodes", Required, Element::U64, each),
         ("regions.merged", Required, Element::U32, each),
-        ("regions.partner", Required, Element::U32, each),
         ("regions.disc", Required, Element::F32, three),
         ("regions.name.bytes", Optional, Element::U8, None),
         (

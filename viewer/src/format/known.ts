@@ -33,7 +33,6 @@ function rules(
   row("regions.kind", "u8", regions, "required");
   row("regions.nodes", "u64", regions, "required");
   row("regions.merged", "u32", regions, "required");
-  row("regions.partner", "u32", regions, "required");
   row("regions.disc", "f32", 3 * regions, "required");
   row("regions.main", "u32", 3 * regions, requiredIf(isMapped));
   row("regions.first", "u64", regions, requiredIf(isMapped));

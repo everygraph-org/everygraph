@@ -530,7 +530,7 @@ pub fn siblings() -> Map {
 
 /// A community cut into three, a pair between each two of them, and three nodes of its own,
 /// one of which a pair joins to the first part: the matrix has less than what crosses the
-/// edge of that one. Each has two siblings of as many pairs.
+/// edge of that one.
 pub fn equals() -> Map {
     let part = (1, KIND[2], TINY);
     let regions = [(0, KIND[0], ROOT), (0, KIND[1], TINY), part, part, part];
@@ -1780,16 +1780,6 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
             .unwrap();
         poke(small, "regions.merged", at, &[0; 4])
     });
-    raw(
-        "partner-of-itself",
-        "partner that is not its sibling",
-        poke(small, "regions.partner", 2, &2_u32.to_le_bytes()),
-    );
-    raw(
-        "partner-of-the-root",
-        "partner that is not its sibling",
-        poke(small, "regions.partner", 0, &1_u32.to_le_bytes()),
-    );
     // The map order.
     raw(
         "order-swap",
@@ -1886,7 +1876,7 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
         poke(small, "measures.m5.external", 0, &1.0_f64.to_le_bytes())
     });
     raw("siblings-without-a-pair", "has no pair", {
-        Raw::of(&two_siblings(vec![2, 1]), 64)
+        Raw::of(&two_siblings(), 64)
     });
     let mut fewer = small.clone();
     fewer.info.edges -= 1;
@@ -2017,11 +2007,6 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
     );
     raw("sibling-of-rank-0", "matrix: row", {
         poke(small, "matrix.pairs", 0, &1_u32.to_le_bytes())
-    });
-    raw("partner-of-the-higher-id", "another partner", {
-        let mut map = equals();
-        map.u32s("regions.partner")[3] = 4;
-        Raw::of(&map, 64)
     });
     raw("sum-past-binary64", "the root's sum", {
         let mut map = bare(&[(0, RegionKind::Root, 2), (0, RegionKind::Community, 2)]);
@@ -2865,15 +2850,13 @@ fn take_node(t: &mut Tile, id: u32) {
     sort_strings(t);
 }
 
-/// Two communities, a pair of the matrix that no pair of the graph joins, and these
-/// partners.
-fn two_siblings(partners: Vec<u32>) -> Map {
+/// Two communities, and a pair of the matrix that no pair of the graph joins.
+fn two_siblings() -> Map {
     let mut map = bare(&[
         (0, RegionKind::Root, 9),
         (0, RegionKind::Community, 5),
         (0, RegionKind::Community, 4),
     ]);
-    map.set("regions.partner", [vec![0], partners].concat());
     map.set("matrix.offsets", vec![0_u64, 1, 1, 1]);
     map.set("matrix.pairs", vec![1_u32 << 16 | 2]);
     map.set("measures.m1.matrix", vec![0_u64]);
@@ -2989,17 +2972,6 @@ fn disagreeing(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw, su
         "of no pair",
         poke(&more, &format!("measures.m1.links.{turned}"), back, &one),
     );
-    raw("partner-of-another-region", "another partner", {
-        let (i, other) = (1..parents.len())
-            .filter_map(|i| {
-                let mate = u32::from_le_bytes(at(small, "regions.partner", i)) as usize;
-                let other = |&c: &usize| parents[c] == parents[i] && c != i && c != mate;
-                Some((i, (1..parents.len()).find(other)?))
-            })
-            .next()
-            .unwrap();
-        poke(small, "regions.partner", i, &(other as u32).to_le_bytes())
-    });
     let mut rows = vec![(0, RegionKind::Root, 65_536)];
     rows.extend(repeat_n((0, RegionKind::Community, 1), 65_536));
     let mut wide = bare(&rows);

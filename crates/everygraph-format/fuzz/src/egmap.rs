@@ -80,7 +80,6 @@ fn file(bytes: Vec<u8>, seen: &mut Outcome) {
     };
     seen.see(reader.metadata());
     reader.unknown().for_each(|name| seen.see(&name));
-    seen.see(&reader.partners());
     seen.see(&reader.region_name(1));
     for (z, x, y) in [(0, 0, 0), (1, 1, 0), (1, 0, 0), (2, 1, 1)] {
         seen.work(1);

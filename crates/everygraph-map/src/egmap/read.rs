@@ -179,16 +179,6 @@ impl<S: ByteSource> MapReader<S> {
             .map(|i| &self.sections[i])
     }
 
-    /// The array `regions.partner`, unless this version does not know the main measure,
-    /// by which the partners were chosen (§ 5.3).
-    #[must_use]
-    pub fn partners(&self) -> Option<&Section> {
-        let main = self.metadata.measures.first()?;
-        main.kind
-            .element()
-            .and_then(|_| self.section("regions.partner"))
-    }
-
     /// The name of region `region`, or `None` for a region without one (§ 5.3). A group
     /// whose value is the empty text has that as its name.
     ///

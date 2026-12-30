@@ -488,7 +488,6 @@ class Metadata:
         counted = [(m["kind"], m.get("column")) for m in said["measures"] if m["name"] in self.measures]
         need(len(set(counted)) == len(counted), "metadata: a measure of one kind and column is there twice")
         self.main = next((n for n in names if n in self.measures), None)
-        self.first_is_known = bool(names) and names[0] in self.measures
         or_null = lambda v: v is None or is_number(v)
         said["levels"] = [{"modularity": get(v, "modularity", "a level", or_null),
                            "baseline": get(v, "baseline", "a level", or_null),
@@ -683,7 +682,7 @@ def expected(table, meta, counts):
     split = when("regions.split.weak" in counts)
     links, loops = counts.get("adjacency.targets"), counts.get("adjacency.loops")
     out = {"regions.parent": (True, U32, r), "regions.kind": (True, U8, r), "regions.nodes": (True, U64, r),
-           "regions.merged": (True, U32, r), "regions.partner": (True, U32, r), "regions.disc": (True, F32, 3 * r),
+           "regions.merged": (True, U32, r), "regions.disc": (True, F32, 3 * r),
            "regions.main": (mapped, U32, 3 * r), "regions.first": (mapped, U64, r),
            "regions.name.bytes": (False, U8, None),
            "regions.name.offsets": (when("regions.name.bytes" in counts), U64, r + 1),
@@ -1084,7 +1083,7 @@ def check_regions(m, vals):
     each region, the depths and the names."""
     nodes, regions, summary = m.table["nodes"], m.table["regions"], m.table["summary"]
     discs, nested = discs_of(vals), m.metadata.layout == "nested-discs"
-    par, kind, nn, merged, partner = (vals["regions." + n] for n in ("parent", "kind", "nodes", "merged", "partner"))
+    par, kind, nn, merged = (vals["regions." + n] for n in ("parent", "kind", "nodes", "merged"))
     need(par[0] == 0 and kind[0] == ROOT and nn[0] == nodes and discs[0] == (0.5, 0.5, 0.5),
          "region 0 is not the root of all nodes")
     depth, children = [0] * regions, [[] for _ in range(regions)]
@@ -1107,9 +1106,6 @@ def check_regions(m, vals):
         # The root's count is the table's `nodes`, which may be 0 (§ 5.3).
         need(nn[i] >= 1 or not i, f"{what} has no node")
         need((merged[i] >= 1) == (kind[i] in (AGGREGATE, OTHER)), f"{what} has merged regions that its kind does not have, or none")
-        q = partner[i]
-        need(q == 0 or (q < regions and q != i and i and par[q] == par[i]),
-             f"{what} has a partner that is not its sibling")
     for i in range(regions):
         need(sum(nn[c] for c in children[i]) <= nn[i], f"region {i}: its children have more nodes than it")
     need(sum(nn[c] for c in children[0]) == nn[0], "the children of the root do not hold every node")
@@ -1299,8 +1295,6 @@ def check_measures(m, vals, children):
             if full and between:
                 rows = rows_of(vals, children, of, between, outer)
                 check_siblings(vals, children, split, named, rows, [of[a] for a in crossing], counts, what)
-                if name == m.metadata.said["measures"][0]["name"]:
-                    check_partners(vals, children, rows)
         check_extents(vals, name, measure, [of[a] for a in between], [of[a] for a in outer], ways, what)
     return [sum(named[1:]), len(named) - 1 - sum(named[1:])] if full and between else [0, 0]
 
@@ -1358,16 +1352,6 @@ def check_siblings(vals, children, split, named, sides, edges, counts, what):
             own = {**mates[r], **others[r]}
             need(all(own.get(g, 0) == sums.get(g, 0) for g in {*own, *sums}),
                  f"{what}: the outer rows of the children of region {r} do not add up to its amounts")
-
-
-def check_partners(vals, children, sides):
-    """`regions.partner`: the sibling of the largest amount of the main measure, both
-    directions added, the lowest id of equals. The matrix says it only of the children of a
-    parent of at most 65,535."""
-    for r in (c for kids in children if len(kids) <= MAX_RANK for c in kids):
-        joined = {g: sum(mates[r][g] for mates, _ in sides) for g in sides[0][0][r]}
-        best = min(joined, key=lambda g: (-joined[g], g), default=0)
-        need(vals["regions.partner"][r] == best, f"region {r} has another partner than the matrix gives")
 
 
 def check_extents(vals, name, measure, between, outer, ways, what):
@@ -1912,7 +1896,7 @@ def dump(path):
         return {"info": m.table, "zooms": [0, m.header["max_zoom"]],
                 "tile_count": m.header["tiles"], "metadata": meta.said,
                 "unknown": m.unknown + [f"region kind {k}" for k in kinds],
-                "main": meta.main, "partners": meta.first_is_known, "names": names,
+                "main": meta.main, "names": names,
                 "sections": [{"name": a.name, "element": a.element, "chunk": a.chunk, "count": a.count}
                              for a in m.arrays.values()],
                 "arrays": {n: [*map(shown[a.element], vals[n])] if a.element in shown else vals[n]

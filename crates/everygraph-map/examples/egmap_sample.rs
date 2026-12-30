@@ -192,7 +192,6 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
         "metadata": serde_json::from_str::<Value>(&metadata.to_text()).unwrap_or_default(),
         "unknown": unknown,
         "main": metadata.main_measure().map(|m| &m.name),
-        "partners": reader.partners().is_some(),
         "names": names,
         "sections": sections,
         "arrays": arrays,

@@ -77,7 +77,8 @@ export async function assertDump(map: Source, dump: { [key: string]: Said }, at:
   assertSame([...unknown], said, `${at} unknown`);
   assertSame(saidMetadata(metadata), knownMetadata(dump["metadata"] as { [key: string]: Said }, said), `${at} metadata`);
   assertSame(metadata.measures[0]?.name ?? null, dump["main"], `${at} main`);
-  assertSame(metadata.mainIsKnown, dump["partners"], `${at} partners`);
+  const [first] = (dump["metadata"] as { measures: { name: string }[] }).measures;
+  assertSame(metadata.mainIsKnown, first?.name === dump["main"], `${at} mainIsKnown`);
   const codes = [, "u8", "u16", "u32", "u64", "f32", "i32", "i64", "f64", "table", "i128", "i256"];
   assertSame([...arrays.values()].sort((a, b) => (a.name < b.name ? -1 : 1))
     .map(({ name, element, chunk, count }) => ({ name, element: codes.indexOf(element), chunk, count })),

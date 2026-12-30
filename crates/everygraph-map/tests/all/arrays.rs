@@ -14,11 +14,9 @@ use everygraph_map::egmap::{EgmapError, Element, MapReader, RegionKind, Tile};
 use crate::support::fixtures::{
     directed, folded, full, grid, grouped, mirror, placed, poke, small, touching, uneven,
 };
-use crate::support::map::{
-    Data, Map, Shape, bare, city, crowd, map_of, once, pyramid, pyramid_of, set_names,
-};
+use crate::support::map::{Data, Map, Shape, bare, city, crowd, pyramid, pyramid_of, set_names};
 use crate::support::raw::Raw;
-use crate::support::tree::{ROOT, Tree, drawn_from};
+use crate::support::tree::drawn_from;
 use crate::{Mem, bounded, open, read_array, refused, verify};
 
 #[test]
@@ -108,38 +106,13 @@ fn a_tile_that_the_file_does_not_have_is_drawn_from_the_one_above_it() {
 /// the children below it may have.
 #[test]
 fn a_matrix_leaves_out_a_parent_of_too_many_children() {
-    let mut more = crowd(65_536);
+    let more = crowd(65_536);
     let report = verify(more.write(1 << 14)).unwrap();
     // Only the two of the lower level have few enough siblings.
     assert_eq!((report.whole_rows, report.part_rows), (2, 65_536));
-    let last = more.u32s("regions.partner").len() - 1;
-    more.u32s("regions.partner")[last] = 0;
-    refused(verify(more.write(1 << 14)), "another partner");
-    let mut most = crowd(65_535);
+    let most = crowd(65_535);
     let report = verify(most.write(1 << 14)).unwrap();
     assert_eq!((report.whole_rows, report.part_rows), (65_537, 0));
-    most.u32s("regions.partner")[2] = 4;
-    refused(verify(most.write(1 << 14)), "another partner");
-}
-
-/// The partner is the sibling of the most pairs, both directions together: the first region
-/// has four with the second, and three that only leave it, or only enter it, with the others.
-#[test]
-fn a_partner_counts_both_directions() {
-    let disc = (0.5, 0.5, 1e-9);
-    let mut regions = vec![(0, RegionKind::Root, ROOT)];
-    regions.extend([(0, RegionKind::Community, disc); 4]);
-    let nodes: Vec<_> = (0..12).map(|v| (v / 3 + 1, disc, "far")).collect();
-    let leaving = [(0, 3), (1, 4), (0, 6), (1, 7), (2, 8)];
-    let entering = [(3, 1), (4, 2), (9, 0), (10, 1), (11, 2)];
-    let shape = Shape {
-        directed: true,
-        ..Shape::default()
-    };
-    let pairs = once(&[leaving, entering].concat());
-    let mut map = map_of(&Tree::of(&regions, &nodes), &pairs, shape);
-    assert_eq!(*map.u32s("regions.partner"), [0, 2, 1, 1, 1]);
-    verify(map.write(64)).unwrap();
 }
 
 /// Amounts of 0 are amounts: a pair can sum to nothing, and still has its event.
@@ -296,14 +269,16 @@ fn siblings(children: u32) -> Map {
 
 #[test]
 fn the_check_reads_each_chunk_a_bounded_number_of_times() {
-    // Partners alternating between the two ends of 300,000 siblings: a check that read
-    // each partner's parent would inflate a 1 MiB chunk for almost every region.
-    let last = 300_000;
-    let mut map = siblings(last);
-    for (i, p) in (0_u32..).zip(map.u32s("regions.partner")).skip(1) {
-        *p = if i % 2 == 1 && i != last { last } else { 1 };
+    // Places alternating between the two ends of 300,000 nodes: a check that read the place of
+    // each node would inflate a 1 MiB chunk for almost every one.
+    let nodes = 300_000;
+    let mut map = siblings(nodes);
+    let order = (0..nodes).map(|p| if p % 2 == 0 { p / 2 } else { nodes - 1 - p / 2 });
+    let order: Vec<u32> = order.collect();
+    for (p, &v) in (0..).zip(&order) {
+        map.u32s("order.inverse")[v as usize] = p;
     }
-    map.u32s("regions.partner")[1] = last;
+    map.set("order.map", order);
     let file = map.write(1 << 16);
     let len = file.len() as u64;
     let source = Watched::new(file);
@@ -314,15 +289,6 @@ fn the_check_reads_each_chunk_a_bounded_number_of_times() {
         "{} bytes read of a {len}-byte file",
         source.read()
     );
-    // A partner outside the siblings.
-    let mut outside = bare(&[
-        (0, RegionKind::Root, 2),
-        (0, RegionKind::Community, 2),
-        (1, RegionKind::Subcommunity, 1),
-        (1, RegionKind::Subcommunity, 1),
-    ]);
-    outside.u32s("regions.partner")[2] = 1;
-    refused(verify(outside.write(2)), "not its sibling");
 }
 
 /// The dense arrays are known from the section table: a budget one byte below them is
@@ -340,10 +306,8 @@ fn the_check_reserves_its_memory_before_it_reads() {
     };
     let needed = refusal(0);
     // The figures of § 9, for 3,001 regions, 3,000 of them of one parent, 3,000 nodes, one
-    // tile, and chunks of 1,024 values of 8 bytes, before the rounding of each block. A child
-    // takes 4 bytes less where a `u64` is aligned to 4.
-    let child = if align_of::<u64>() == 4 { 124 } else { 128 };
-    let least = 80 * 3_001 + 12 * 3_000 + 3_000 / 8 + 16 + child * 3_000 + 11 * 8 * 1_024;
+    // tile, and chunks of 1,024 values of 8 bytes, before the rounding of each block.
+    let least = 80 * 3_001 + 12 * 3_000 + 3_000 / 8 + 16 + 80 * 3_000 + 11 * 8 * 1_024;
     assert!(
         (least..least + 8 * 4096).contains(&needed),
         "{needed} against {least}"
