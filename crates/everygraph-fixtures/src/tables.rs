@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Small tables of edges as programs save them: spreadsheets, R, pandas, an accounting system and
-//! banks, in the forms of several countries, with the graph that each one is. The names in them are of
-//! nobody.
+//! Small tables of edges as programs save them: spreadsheets, R, pandas, Neo4j, Gephi, an accounting
+//! system and banks, in the forms of several countries, and as SNAP and KONECT publish them, with the
+//! graph that each one is. The names in them are of nobody.
 
 /// A table as a program saves it, and its graph.
 #[derive(Clone, Copy, Debug)]
@@ -19,7 +19,7 @@ pub struct Table {
     /// Whether the graph is directed.
     pub directed: bool,
     /// The edges, in the order of the rows: source, target, and what they have of a weight and a
-    /// time.
+    /// time. A time that the file has as an integer is this integer.
     pub edges: &'static [(&'static str, &'static str, &'static str, &'static str)],
 }
 
@@ -510,5 +510,109 @@ pub const TABLES: &[Table] = &[
         ways: &[],
         directed: false,
         edges: &[("7", "2", "", ""), ("2", "3", "", ""), ("3", "7", "", "")],
+    },
+    Table {
+        name: "pandas, to_csv(): the index before a pair of names",
+        text: b",source,target,weight\n0,anna,bruno,1.5\n1,bruno,carla,2.0\n",
+        asked: &["--weight", "weight"],
+        ways: &[],
+        directed: true,
+        edges: &[("anna", "bruno", "1.5", ""), ("bruno", "carla", "2", "")],
+    },
+    Table {
+        name: "MovieLens, ratings.csv: a user, a film, a score and a time",
+        text: b"userId,movieId,rating,timestamp\n1,31,2.5,1260759144\n2,1029,3.0,1260759179\n",
+        asked: &["--weight", "rating", "--time", "timestamp"],
+        ways: &[],
+        directed: false,
+        edges: &[("1", "31", "2.5", "1260759144"), ("2", "1029", "3", "1260759179")],
+    },
+    Table {
+        name: "R, write.csv: the numbers of the rows, whose column has an empty name in quotes",
+        text: b"\"\",\"from\",\"to\",\"weight\"\n\"1\",\"anna\",\"bruno\",1.5\n\"2\",\"bruno\",\"carla\",2\n",
+        asked: &["--weight", "weight"],
+        ways: &[],
+        directed: true,
+        edges: &[("anna", "bruno", "1.5", ""), ("bruno", "carla", "2", "")],
+    },
+    Table {
+        name: "R, write.csv of columns without names of their own",
+        text: b"\"\",\"V1\",\"V2\"\n\"1\",7,3\n\"2\",3,5\n",
+        asked: &[],
+        ways: &[],
+        directed: false,
+        edges: &[("7", "3", "", ""), ("3", "5", "", "")],
+    },
+    Table {
+        name: "SNAP, a directed graph: the names of the columns in a comment, tabs",
+        text: b"# Directed graph (each unordered pair of nodes is saved once): web.txt \n# Nodes: 3 Edges: 2\n# FromNodeId\tToNodeId\n0\t1\n0\t2\n",
+        asked: &[],
+        ways: &[],
+        directed: true,
+        edges: &[("0", "1", "", ""), ("0", "2", "", "")],
+    },
+    Table {
+        name: "SNAP, an undirected graph",
+        text: b"# Undirected graph: ../../data/output/dblp.ungraph.txt\n# DBLP\n# Nodes: 3 Edges: 2\n# FromNodeId\tToNodeId\n0\t1\n0\t2\n",
+        asked: &[],
+        ways: &[],
+        directed: false,
+        edges: &[("0", "1", "", ""), ("0", "2", "", "")],
+    },
+    Table {
+        name: "SNAP, a network with times: blanks and no header",
+        text: b"1 2 1082040961\n3 4 1082155839\n",
+        asked: &["--time", "3"],
+        ways: &[],
+        directed: false,
+        edges: &[("1", "2", "", "1082040961"), ("3", "4", "", "1082155839")],
+    },
+    Table {
+        name: "SNAP, a network of trust: a score and a time with a fraction, no header",
+        text: b"6,2,4,1289241911.72836\n6,5,-2,1289241941.53378\n",
+        asked: &["--weight", "3"],
+        ways: &[],
+        directed: false,
+        edges: &[("6", "2", "4", ""), ("6", "5", "-2", "")],
+    },
+    Table {
+        name: "KONECT, a directed graph: a blank at the end of each row",
+        text: b"% asym unweighted\n% 2 3 3\n1 2 \n2 3 \n",
+        asked: &[],
+        ways: &[],
+        directed: true,
+        edges: &[("1", "2", "", ""), ("2", "3", "", "")],
+    },
+    Table {
+        name: "KONECT, an undirected graph with weights and times",
+        text: b"% sym weighted\n1 2 3 1217567877\n2 3 1 1217567878\n",
+        asked: &["--weight", "3", "--time", "4"],
+        ways: &[],
+        directed: false,
+        edges: &[("1", "2", "3", "1217567877"), ("2", "3", "1", "1217567878")],
+    },
+    Table {
+        name: "Neo4j, neo4j-admin: a property between the ends",
+        text: b":START_ID,since:int,:END_ID,:TYPE\n1,2001,2,KNOWS\n2,2002,3,KNOWS\n",
+        asked: &[],
+        ways: &[],
+        directed: true,
+        edges: &[("1", "2", "", ""), ("2", "3", "", "")],
+    },
+    Table {
+        name: "Neo4j, a query saved from its browser: every name with its variable",
+        text: b"\"a.name\",\"b.name\"\n\"anna\",\"bruno\"\n\"bruno\",\"carla\"\n",
+        asked: &[],
+        ways: &[],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", "")],
+    },
+    Table {
+        name: "Gephi, the table of the edges: a type, a number and a label for each edge",
+        text: b"Source,Target,Type,Id,Label,Weight\n1,2,Directed,0,,1.0\n2,3,Directed,1,,2.5\n",
+        asked: &["--weight", "Weight"],
+        ways: &[],
+        directed: true,
+        edges: &[("1", "2", "1", ""), ("2", "3", "2.5", "")],
     },
 ];

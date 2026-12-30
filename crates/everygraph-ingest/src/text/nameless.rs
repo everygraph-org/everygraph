@@ -375,25 +375,31 @@ pub(crate) fn of_whole<T, E>(
     Ok((tables.into_iter().map(answer).collect(), is_read))
 }
 
-/// Whether a column of this name seldom has nodes: it numbers the rows, or says when or how much.
+/// The names, in lower case, of the columns that seldom have nodes: they number the rows, or say when
+/// or how much. The list is that of `docs/spec/graph-semantics.md` § 2.3, which
+/// `docs/tools/check_graph_semantics.py` compares with this one.
+const OF_NO_NODES: [&str; 14] = [
+    "id",
+    "index",
+    "weight",
+    "score",
+    "rating",
+    "amount",
+    "price",
+    "quantity",
+    "count",
+    "time",
+    "timestamp",
+    "date",
+    "datetime",
+    "year",
+];
+
+/// Whether a column of this name seldom has nodes.
 pub(crate) fn is_of_no_nodes(name: &str) -> bool {
-    const NAMES: [&str; 14] = [
-        "id",
-        "index",
-        "weight",
-        "score",
-        "rating",
-        "amount",
-        "price",
-        "quantity",
-        "count",
-        "time",
-        "timestamp",
-        "date",
-        "datetime",
-        "year",
-    ];
-    NAMES.iter().any(|no| name.trim().eq_ignore_ascii_case(no))
+    OF_NO_NODES
+        .iter()
+        .any(|no| name.trim().eq_ignore_ascii_case(no))
 }
 
 /// The table `read`, whose ends its columns have by their places alone, or the tables that it may
