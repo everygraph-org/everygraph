@@ -64,7 +64,7 @@ pub use write::{MapInfo, MapWriter};
 /// carry (§ 8). Until the freeze the major version is 0 and the minor version is the number of
 /// the format: it goes up by one with each change after which a writer would not write the
 /// same map, and a reader reads its own number alone.
-const VERSION: [u16; 2] = [0, 4];
+const VERSION: [u16; 2] = [0, 5];
 
 /// Refuses every version but [`VERSION`], earlier or later.
 fn check_version(found: [u16; 2]) -> Result<(), EgmapError> {

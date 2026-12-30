@@ -1,4 +1,4 @@
-# The `.egmap` map file: format 0.4
+# The `.egmap` map file: format 0.5
 
 A map file is a **PMTiles v3 archive** of data tiles. A tile holds what is drawn at its zoom:
 regions and nodes as discs, and the labels chosen for it at build time; a tile that would show
@@ -101,7 +101,7 @@ The PMTiles metadata is a JSON object, gzip, at most the cap decoded. Its keys:
 | Key | Value |
 |---|---|
 | `format` | `"everygraph-egmap"` |
-| `version` | `"0.4"`: the number of the format that the writer followed (§ 8) |
+| `version` | `"0.5"`: the number of the format that the writer followed (§ 8) |
 | `name` | the graph's name, a string |
 | `description` | one line on what the map shows, a string |
 | `attribution` | where the graph comes from, a string; in a summary map, a label only (§ 7) |
@@ -301,7 +301,8 @@ leaf (at most 15 bytes an entry, so a leaf decodes within the cap).
 
 **Open.** Read the first `min(16384, file length)` bytes. The section table starts at
 `127 + root length` (§ 5.1): compare its version first, so that a map of another version is
-refused as one before any other rule is applied to it (§ 8). Check the header (§ 2.1).
+refused as one before any other rule is applied to it (§ 8), and then the checksum (§ 5.1). Check
+the header (§ 2.1).
 Inflate and parse the root directory (§ 2.3); check that each tile entry lies inside the
 tile data, that the leaf entries lie inside the leaf directories, the first at their
 start and none before the end of the one before it, and that the first entry is of tile 0,
@@ -1076,7 +1077,7 @@ A tile is stored gzip. Its payload — what the gzip decodes to — is at most t
 offset  size  field
 0       4     magic                 "EGMT"
 4       2     major version         0
-6       2     minor version         4, the number of the format (§ 8)
+6       2     minor version         5, the number of the format (§ 8)
 8       1     z                     0 … 16
 9       3     reserved
 12      4     x                     below 2^z
@@ -1136,7 +1137,7 @@ typed array without a copy.
 
 A reader refuses a tile that breaks any of these; a writer refuses to write one.
 
-1. The header: magic, version 0.4 (another is a map of another version: refused as such, §
+1. The header: magic, version 0.5 (another is a map of another version: refused as such, §
    8), zero reserved bytes, `z ≤ 16`, `x` and `y` below `2^z`; `cover` is 0 or the id of a
    region of the tile.
 2. The framing of § 4.2: block numbers from 1 and increasing, known lengths exact,
@@ -1171,15 +1172,23 @@ ends at or before byte 16384, so the first request of a viewer holds it.
 offset  size  field
 0       8     magic            "EGMAPTBL"
 8       2     major version    0
-10      2     minor version    4, the number of the format (§ 8)
+10      2     minor version    5, the number of the format (§ 8)
 12      4     entries          n
 16      8     nodes            of the graph, or of the view the map shows (§ 2.2)
 24      8     regions          of the map tree, the root included (≥ 1)
 32      8     edges            its pairs, a kept loop once
 40      4     summary k        0 for a full map; k ≥ 1 for a summary map (§ 7)
-44      4     reserved
+44      4     checksum         of the header, the root directory and this table
 48      64·n  entries
 ```
+
+The **checksum** is the CRC-32 of gzip (RFC 1952) of the bytes of the file from its first to the
+end of the section table, with the four bytes of the checksum itself as zeros. All else in the file
+is gzip members, which end with a CRC-32 of what they hold, and chunk indexes, whose offsets give
+the bounds of those members (§ 5.2). So a map with one damaged byte is refused where that byte is
+read, or gives what was written. The checksum finds damage, not a change
+that somebody made: whoever changes a map can write its checksum too. A reader compares it after
+the version and before any other rule, and refuses a map with a wrong one as a damaged file.
 
 An entry:
 
@@ -1773,7 +1782,7 @@ check it; no writer makes one yet (#196). It has `summary k ≥ 1` in its sectio
 The tile payload, the section table and the metadata carry one version, the same in the
 three: a major and a minor number. The format is not frozen, and no release freezes it (#273).
 
-The major version is 0 and the minor version is the number of the format, 4. It goes up by one
+The major version is 0 and the minor version is the number of the format, 5. It goes up by one
 with each change after which a writer would not write the same map: a new array, a field,
 another meaning. A reader opens its own number and refuses every other, earlier or later, as **a
 map of another version**. It names both numbers and the way, which is to build the map again or

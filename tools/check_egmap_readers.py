@@ -219,7 +219,8 @@ def main():
     table = bytearray(data)
     table[127 + struct.unpack_from("<Q", data, 16)[0]] ^= 0x20
     for name, words, damaged in (
-        ("header-counts-that-disagree", "contents differ", bytes(counts)),
+        ("header-counts-that-disagree", "contents differ", egmap.sealed(bytes(counts))),
+        ("header-of-a-changed-bit", "checksum", bytes(counts)),
         ("section-table-of-another-magic", "not a map", bytes(table)),
         ("cut-file", "outside the file", data[:-1]),
         ("run-length-of-2", "repeats a tile", with_root(data, run_of_two)),
@@ -283,7 +284,7 @@ def with_root(data, edit):
     out[127:127 + len(root)] = root
     out[127 + len(root):127 + len(root) + len(table)] = table
     out[16:24] = struct.pack("<Q", len(root))
-    return bytes(out)
+    return egmap.sealed(bytes(out))
 
 
 def run_of_two(cols):
@@ -306,7 +307,7 @@ def retile(data, edit):
 
     out = bytearray(with_root(data, first))
     out[56:72] = struct.pack("<QQ", len(data), len(packed))
-    return bytes(out) + packed
+    return egmap.sealed(bytes(out)) + packed
 
 
 def block_zero(payload):

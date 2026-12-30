@@ -52,7 +52,7 @@ use serde_json::{Value, json};
 use mapped::{Graph, Mapped, Rows, TEXT, by, least, random};
 use support::framing::{holding_its_length, laid_out};
 use support::map::{bare, set_discs};
-use support::raw::{Array, Entry, Raw, directory, gzip};
+use support::raw::{Array, Entry, Raw, directory, gzip, seal};
 use support::tree::ROOT;
 
 #[global_allocator]
@@ -279,6 +279,7 @@ fn below_leaves(payload: Vec<u8>) -> Vec<u8> {
         file[at..at + 8].copy_from_slice(&value.to_le_bytes());
     }
     file[101] = tile_of_id(count - 1).unwrap().0;
+    seal(&mut file);
     file
 }
 

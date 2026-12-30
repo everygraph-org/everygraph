@@ -164,9 +164,10 @@ pub fn digest(file: Vec<u8>) -> u64 {
             hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3);
         }
     };
-    // The header after its offsets and counts, and the head of the section table.
+    // The header after its offsets and counts, and the head of the section table before its
+    // checksum.
     take(&file[96..127]);
-    take(&file[region(&file, 0).end..][..48]);
+    take(&file[region(&file, 0).end..][..44]);
     let mut json = Vec::new();
     let metadata = &file[region(&file, 1)];
     flate2::read::GzDecoder::new(metadata)
@@ -191,13 +192,13 @@ fn a_map_of_the_same_format_holds_the_same() {
     let text: serde_json::Value = serde_json::from_str(&maps[0].metadata.to_text()).unwrap();
     let format = text["version"].clone();
     let expected = [
-        0x6DC5_7A70_A085_39D6,
-        0x61C7_CDB9_59EA_A65A,
-        0xDA3F_6178_8665_52D3,
+        0xABEC_6735_219F_8BD3,
+        0x1D22_DFD8_19D6_9D1B,
+        0x3FB8_550F_6E5F_4CFB,
     ];
     assert_eq!(
         (format, maps.map(|m| digest(m.write(64)))),
-        ("0.4".into(), expected)
+        ("0.5".into(), expected)
     );
 }
 

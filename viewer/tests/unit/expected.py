@@ -221,7 +221,7 @@ def edge_tiles():
 def tiles_of_other_versions():
     """What follows the version may have another form in another format."""
     return [b"EGMT" + struct.pack("<HH", *version) + rest
-            for version in ((0, 3), (0, 5), (1, 0), (1, 4), (768, 0)) for rest in (b"", b"\xff" * 40)]
+            for version in ((0, 4), (0, 6), (1, 0), (1, 5), (1280, 0)) for rest in (b"", b"\xff" * 40)]
 
 
 def swept_tiles():
@@ -340,7 +340,7 @@ VALUES_OF = {
     "name": ["", "a" * 255, "a" * 256, "é" * 127, "é" * 128, "a:b", "a,b", "a\x1f", "a\x7f", "a\x9f", "a\xa0b", " ", "film", "user"],
     "nodes": [0, 3, 4, 5, 1 << 63, (1 << 64) - 1, 4.0, "4"],
     "undrawn_nodes": [0, 1, -1, 1.0, "1", None, 1 << 70],
-    "version": ["0.4", "0.3", "0.5", "1.0", "1.4", "00.4", "0.04", "0.4.0", "0.99999", "0.100000", " 0.4", 0.4],
+    "version": ["0.5", "0.4", "0.6", "1.0", "1.5", "00.5", "0.05", "0.5.0", "0.99999", "0.100000", " 0.5", 0.5],
     "legend": [["x" * 1024], ["x" * 1025], ["é" * 512], ["é" * 513], [f"{i}" for i in range(256)], [f"{i}" for i in range(257)]],
     "type": ["uint64", "float64", "decimal128", "category", "int32", "uint128", "dictionary", "timestamp[us]", "timestamp[m]",
              "decimal128(38, 76)", "decimal128(39, 2)", "decimal128(38, -77)", "decimal256(76, -76)", "decimal256(77, 0)",
@@ -428,7 +428,7 @@ def patches(rng, m, first):
         offset, length = rng.choice(spans)
         new = fitted(directory_changed(rng, egmap.inflate(m._read(offset, length, ""), "")), length)
     else:
-        a = rng.choice(sorted(m.arrays.values(), key=lambda a: -a.count / a.chunk)[:20])
+        a = rng.choice(sorted((a for a in m.arrays.values() if a.count), key=lambda a: -a.count / a.chunk)[:20])
         start = 8 * (-(-a.count // a.chunk) + 1)
         offset, length = a.offset + a.length - start, start
         index = m._read(offset, length, "")
@@ -446,13 +446,14 @@ def damage(name):
     path, draft = MAPS / name, MAPS / "damaged.draft"
     data, m = path.read_bytes(), egmap.open_map(path)
     undamaged, first = items(m), data[:egmap.FIRST]
-    def say_patched(offset, new):
-        draft.write_bytes(data[:offset] + new + data[offset + len(new):])
-        say(map=name, patch=[offset, b64(new)], **told(draft, undamaged))
+    def say_patched(offset, new, seal=True):
+        patched = data[:offset] + new + data[offset + len(new):]
+        draft.write_bytes(egmap.sealed(patched) if seal else patched)
+        say(map=name, patch=[offset, b64(new)], sealed=seal, **told(draft, undamaged))
 
     table_at = 127 + m.header["root"][1]
     # Of another format, and with a header that breaks a rule of this one.
-    for version in ((0, 3), (0, 5), (1, 0), (1, 4), egmap.VERSION):
+    for version in ((0, 4), (0, 6), (1, 0), (1, 5), egmap.VERSION):
         new = bytearray(first[:table_at + 12])
         new[96] = 0
         struct.pack_into("<HH", new, table_at + 8, *version)
@@ -460,7 +461,8 @@ def damage(name):
     for seed in range(DAMAGED):
         patch = patches(random.Random(seed), m, first)
         if patch:
-            say_patched(*patch)
+            # With another checksum, for the rules behind it, and some as they are.
+            say_patched(*patch, seal=seed % 8 > 0)
     entries = first[table_at + 48:m.table_end]
     for new in (*entries_renamed(entries), *entries_swept(entries, m.size)):
         say_patched(table_at + 48, new)

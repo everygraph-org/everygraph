@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""Independent reader of the `.egmap` map file, format 0.4.
+"""Independent reader of the `.egmap` map file, format 0.5.
 
 This reader is written from `docs/spec/egmap.md` (and the public PMTiles v3
 specification) alone, without the Rust code. It shows that a third party can implement
@@ -28,7 +28,7 @@ import zlib
 from bisect import bisect_right
 from fractions import Fraction
 
-VERSION = 0, 4
+VERSION = 0, 5
 CAP = 1 << 20
 LEAST_CHUNK = 1024
 MAX_RANK = 65535
@@ -87,6 +87,23 @@ def same_version(found, what):
     need(found == VERSION, "another version of Everygraph wrote this map: its {} is of format {}.{}, and this "
          "reader reads {}.{}; build the map again, or open it with the viewer that came with it"
          .format(what, *found, *VERSION))
+
+
+def checksum(first, at):
+    """The checksum of the first bytes of a map, whose section table is whole and starts at `at`
+    (§ 5.1)."""
+    end = at + 48 + 64 * struct.unpack_from("<I", first, at + 12)[0]
+    return zlib.crc32(first[:at + 44] + bytes(4) + first[at + 48:end])
+
+
+def sealed(data):
+    """`data` with the checksum of its head, where it has a whole section table: for the tests,
+    which change a head."""
+    at = 127 + int.from_bytes(data[16:24], "little")
+    end = at + 48 + 64 * int.from_bytes(data[at + 12:at + 16], "little")
+    if data[at:at + 8] != b"EGMAPTBL" or end > min(FIRST, len(data)):
+        return data
+    return data[:at + 44] + struct.pack("<I", checksum(data, at)) + data[at + 48:]
 
 
 def pad8(n):
@@ -758,10 +775,14 @@ class MapFile:
         v = HEADER.unpack_from(first)
         need(v[0] == b"PMTiles", "no PMTiles header")
         need(v[1] == 3, "a PMTiles version other than 3")
-        # The version before any other rule (§ 8): the table follows the root directory.
+        # The version and then the checksum, before any other rule (§ 5.1, § 8): the table follows
+        # the root directory.
         at = 127 + v[3]
         if first[at:at + 8] == b"EGMAPTBL" and len(first) >= at + 12:
             same_version(struct.unpack_from("<HH", first, at + 8), "section table")
+            *_, said = self._table_head(first, at)
+            need(said == checksum(first, at),
+                 "the checksum of the header, the root directory and the section table is wrong")
         root_off, root_len, meta_off, meta_len, leaf_off, leaf_len, data_off, data_len = v[2:10]
         addressed, entries, contents, clustered, icomp, tcomp, ttype, minz, maxz = v[10:19]
         need(root_off == 127, "header: the root directory must start at 127")
@@ -823,15 +844,19 @@ class MapFile:
                  if p[0] in there and p[1] not in there[p[0]]}
         return [f"{family} {name}: arrays without a description" for family, name in sorted(found)]
 
+    def _table_head(self, first, at):
+        """The fields of the section table at `at`, all of which is there."""
+        need(at + 48 <= len(first), "the section table does not end within the first 16 KiB")
+        fields = TABLE.unpack_from(first, at)
+        need(at + 48 + 64 * fields[3] <= len(first), "the section table does not end within the first 16 KiB")
+        return fields
+
     def _open_table(self, first, t0):
-        need(t0 + 48 <= len(first), "the section table does not end within the first 16 KiB")
-        magic, _major, _minor, n, nodes, regions, edges, k, res = TABLE.unpack_from(first, t0)
-        need(magic == b"EGMAPTBL", "not a map: bad section table magic")
-        need(res == 0, "section table: reserved bytes not zero")
+        need(first[t0:t0 + 8] == b"EGMAPTBL"[:len(first) - t0], "not a map: bad section table magic")
+        _, _major, _minor, n, nodes, regions, edges, k, _ = self._table_head(first, t0)
         need(regions >= 1, "the section table counts no region")
         need(nodes < 1 << 32 and regions < 1 << 32, "section table: more nodes or regions than 32 bits number")
         self.table_end = t0 + 48 + 64 * n
-        need(self.table_end <= len(first), "the section table does not end within the first 16 KiB")
         self.table = {"nodes": nodes, "regions": regions, "edges": edges, "summary": k}
         return self._entries(first[t0 + 48:self.table_end], None)
 

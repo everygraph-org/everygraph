@@ -62,9 +62,9 @@ impl<S: ByteSource> MapReader<S> {
         let head_len = usize::try_from(file_len.min(HEAD_BYTES)).unwrap_or(HEAD_LEN);
         head.extend(std::iter::repeat_n(0, head_len));
         source.read_at(0, &mut head)?;
-        // Before any other rule, which another version may not have (§ 8).
-        sections::check_table_version(&head, pmtiles::table_at(&head))?;
-        let header = Header::parse(&head, file_len)?;
+        let fields = pmtiles::header(&head)?;
+        sections::check_head(&head, pmtiles::table_at(fields))?;
+        let header = Header::parse(fields, file_len)?;
         let root_span = span_range(header.root);
         let root_bytes = head
             .get(root_span.clone())

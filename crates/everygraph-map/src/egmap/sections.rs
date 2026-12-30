@@ -6,6 +6,8 @@
 
 use std::ops::{Range, RangeInclusive};
 
+use flate2::Crc;
+
 use everygraph_core::{le, usize_of};
 
 use super::pmtiles::Span;
@@ -17,6 +19,8 @@ use super::{
 
 const MAGIC: &[u8; 8] = b"EGMAPTBL";
 pub(super) const TABLE_HEADER: usize = 48;
+/// Where the table has the checksum of the head.
+const CHECKSUM: Range<usize> = 44..48;
 pub(super) const ENTRY: usize = 64;
 pub(super) const NAME: usize = 32;
 /// The families whose arrays are listed in a second-level table (§ 5.4).
@@ -366,6 +370,7 @@ pub(super) fn encode_entries<'a>(sections: impl IntoIterator<Item = &'a Section>
     out
 }
 
+/// The section table, before its [`seal`].
 pub(super) fn encode_table(info: &MapInfo, sections: &[Section]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
@@ -381,31 +386,56 @@ pub(super) fn encode_table(info: &MapInfo, sections: &[Section]) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out.extend_from_slice(&info.summary.to_le_bytes());
-    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&[0; CHECKSUM.end - CHECKSUM.start]);
     out.extend_from_slice(&encode_entries(sections));
     out
 }
 
-/// Refuses a map of another version, whose section table is `at` this place in `head`. A
-/// file without such a table is no map of any version, which the other checks say.
-pub(super) fn check_table_version(head: &[u8], at: usize) -> Result<(), EgmapError> {
+/// The checksum of `head`, which ends with the section table that is `at` this place in it:
+/// the CRC-32 of gzip, with the bytes of the checksum itself as zeros (§ 5.1).
+fn checksum(head: &[u8], at: usize) -> u32 {
+    let mut crc = Crc::new();
+    crc.update(&head[..at + CHECKSUM.start]);
+    crc.update(&[0; CHECKSUM.end - CHECKSUM.start]);
+    crc.update(&head[at + CHECKSUM.end..]);
+    crc.sum()
+}
+
+/// Writes the checksum into `head`, which ends with the section table `at` this place in it.
+pub(super) fn seal(head: &mut [u8], at: usize) {
+    let sum = checksum(head, at).to_le_bytes();
+    head[at..][CHECKSUM].copy_from_slice(&sum);
+}
+
+/// Refuses a map of another version (§ 8), then one whose header, root directory or section
+/// table is not as it was written: before any other rule, which another version may not have,
+/// and which a damaged map may break or not. The table is `at` this place in `head`; a file
+/// without one is no map of any version, which the other checks say.
+pub(super) fn check_head(head: &[u8], at: usize) -> Result<(), EgmapError> {
     let table = head.get(at..).unwrap_or_default();
     if table.len() < 12 || &table[..8] != MAGIC {
         return Ok(());
     }
-    check_version([le::u16_at(table, 8), le::u16_at(table, 10)])
+    check_version([le::u16_at(table, 8), le::u16_at(table, 10)])?;
+    let len = table_len(table)?;
+    if checksum(&head[..at + len], at) != le::u32_at(table, CHECKSUM.start) {
+        return Err(malformed(
+            "the checksum of the header, the root directory and the section table is wrong",
+        ));
+    }
+    Ok(())
 }
 
 /// The byte length of the section table that starts `head`, all of which `head` holds.
 pub(super) fn table_len(head: &[u8]) -> Result<usize, EgmapError> {
-    if head.len() < TABLE_HEADER || &head[..8] != MAGIC {
+    if !head.starts_with(MAGIC) {
         return Err(EgmapError::Foreign(
             "a PMTiles archive without a map section table",
         ));
     }
-    usize_of(le::u32_at(head, 12))
-        .checked_mul(ENTRY)
-        .and_then(|e| e.checked_add(TABLE_HEADER))
+    let entries = head.get(12..16).map(|n| usize_of(le::u32_at(n, 0)));
+    entries
+        .and_then(|n| n.checked_mul(ENTRY)?.checked_add(TABLE_HEADER))
         .filter(|&len| len <= head.len())
         .ok_or_else(|| malformed("the section table does not end within the first 16 KiB"))
 }
@@ -421,9 +451,6 @@ pub(super) struct Listed {
 /// Parses the section table, given exactly its bytes, and checks it against a file of
 /// `file_len` bytes (§ 5.1).
 pub(super) fn parse_table(bytes: &[u8], file_len: u64) -> Result<(MapInfo, Listed), EgmapError> {
-    if bytes[44..48] != [0; 4] {
-        return Err(malformed("reserved section table bytes are not zero"));
-    }
     let info = MapInfo {
         nodes: le::u64_at(bytes, 16),
         regions: le::u64_at(bytes, 24),
@@ -519,7 +546,8 @@ mod tests {
     #[test]
     fn the_version_is_read_as_soon_as_it_is_there() {
         let table = [&MAGIC[..], &u16::MAX.to_le_bytes(), &[0; 2]].concat();
-        assert!(check_table_version(&table, 0).is_err());
-        assert!(check_table_version(&table[..11], 0).is_ok());
+        let found = check_head(&table, 0);
+        assert!(matches!(found, Err(EgmapError::OtherVersion(_))));
+        assert!(check_head(&table[..11], 0).is_ok());
     }
 }

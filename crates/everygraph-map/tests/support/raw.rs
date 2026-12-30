@@ -86,6 +86,30 @@ pub fn plain_directory(entries: &[Entry]) -> Vec<u8> {
     raw
 }
 
+/// The bytes of the section table, if the file has a whole one.
+pub fn table_of(file: &[u8]) -> Option<Range<usize>> {
+    let root = u64::from_le_bytes(file.get(16..24)?.try_into().unwrap());
+    let start = usize::try_from(root).ok()?.checked_add(127)?;
+    let head = file.get(start..start.checked_add(48)?)?;
+    let entries = u32::from_le_bytes(head[12..16].try_into().unwrap()) as usize;
+    let end = entries.checked_mul(64)?.checked_add(start + 48)?;
+    (head.starts_with(b"EGMAPTBL") && end <= file.len().min(16_384)).then_some(start..end)
+}
+
+/// Writes the checksum of the head into `file` (§ 5.1), if it has a whole section table.
+pub fn seal(file: &mut [u8]) {
+    let Some(table) = table_of(file) else { return };
+    let at = table.start + 44;
+    file[at..at + 4].fill(0);
+    let mut crc = u32::MAX;
+    for &byte in &file[..table.end] {
+        crc = (0..8).fold(crc ^ u32::from(byte), |c, _| {
+            c >> 1 ^ if c & 1 == 1 { 0xEDB8_8320 } else { 0 }
+        });
+    }
+    file[at..at + 4].copy_from_slice(&(!crc).to_le_bytes());
+}
+
 impl Raw {
     /// The parts of `map`, its arrays in chunks as [`Map::write_into`] has them.
     pub fn of(map: &Map, chunk: u32) -> Self {
@@ -203,8 +227,8 @@ impl Raw {
         let root = directory(&root);
         let section = entries_of(None, &listed);
         let mut table = b"EGMAPTBL".to_vec();
-        // Version 0.4.
-        table.extend([0, 0, 4, 0]);
+        // Version 0.5.
+        table.extend([0, 0, 5, 0]);
         table.extend((section.len() as u32).to_le_bytes());
         for v in [self.info.nodes, self.info.regions, self.info.edges] {
             table.extend(v.to_le_bytes());
@@ -227,6 +251,7 @@ impl Raw {
         head.extend(table);
         assert!(head.len() <= 16_384, "the tables pass the head");
         out[..head.len()].copy_from_slice(&head);
+        seal(&mut out);
         out
     }
 }

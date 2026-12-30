@@ -328,7 +328,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0x36F9_A35A_7D7B_D128, 0xDCB5_4159_E30D_358E];
+    let expected = [0x44F3_EE98_7442_6B7D, 0x3E62_6900_A83C_1210];
     assert_eq!([false, true].map(of), expected);
     // And with layers and names, of which one has fractions.
     let (m, label) = (

@@ -30,7 +30,7 @@ export interface Items {
   search?: Said;
 }
 export type Expected =
-  | ({ map: string; patch?: [offset: bigint, bytes: string]; error?: string; dump?: { [key: string]: Said } }
+  | ({ map: string; patch?: [offset: bigint, bytes: string]; sealed?: boolean; error?: string; dump?: { [key: string]: Said } }
     & Partial<Items>)
   | { part: "payload" | "tile" | "directory" | "metadata"; map: string; bytes: string; is: Said }
   | { ids: [...Place, id: bigint][] };

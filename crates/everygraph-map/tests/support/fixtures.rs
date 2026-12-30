@@ -808,7 +808,7 @@ fn sourced(out: &mut Refused, small: &Raw) {
     for (name, what, path, value) in [
         ("format-other", "format is not", "format", json!("egmap")),
         ("version-1", OTHER, "version", json!("1.0")),
-        ("version-after", OTHER, "version", json!("0.5")),
+        ("version-after", OTHER, "version", json!("0.6")),
         ("version-0x", "version is not", "version", json!("0.x")),
         (
             "undrawn-more",
