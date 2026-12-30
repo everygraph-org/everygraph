@@ -478,6 +478,10 @@ def _keys(nodes: Node | Iterable[Node], operation: str, types: list[str] | None,
     if isinstance(nodes, Mapping):
         raise TypeError(f"{operation}: a set of nodes takes no weights, every node in it counts "
                         "the same: give the identifiers alone, as in list(nodes)")
+    if hasattr(nodes, "collect") and hasattr(nodes, "collect_schema"):
+        raise TypeError(f"{operation}: a LazyFrame has no rows yet: give the table that its .collect() makes")
+    if getattr(nodes, "ndim", 1) == 0:
+        raise TypeError(f"{operation}: an array with no dimension is no set of nodes: give the node that its .item() is")
     keys = _of_table(nodes, operation, types) if hasattr(nodes, "columns") else _column(nodes)
     kinds = set(map(type, keys))
     if rows:

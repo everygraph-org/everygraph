@@ -214,11 +214,11 @@ class Operations:
             node: the node to start from
             k: the most hops
             direction: the edges that are followed: those that leave the node, those that reach it, or both
-            limit: the most rows, of each node when there are several; at least 1
+            limit: the most rows; at least 1
             timeout: the most seconds that it takes; at least 0
         """
 
-    def has_edge(self, source: Node, target: Node, *) -> bool:
+    def has_edge(self, source: Node, target: Node) -> bool:
         """Whether a node has an edge to another.
 
         Columns: `has_edge`.
@@ -240,7 +240,7 @@ class Operations:
         Parameters:
             a: a node
             b: the other node
-            limit: the most rows, of each node when there are several; at least 1
+            limit: the most rows; at least 1
         """
 
     def edges_between(self, a: Nodes, b: Nodes, *, limit: int = 100000) -> Table:
@@ -257,5 +257,5 @@ class Operations:
         Parameters:
             a: a node, or a set of nodes
             b: the other node, or the other set
-            limit: the most rows, of each node when there are several; at least 1
+            limit: the most rows; at least 1
         """

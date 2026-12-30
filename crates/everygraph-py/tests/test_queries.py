@@ -303,6 +303,15 @@ def test_nodes_are_given_in_every_form(tmp_path, text):
     assert rows_of(g.neighbors(asked)) == rows_of(g.neighbors(near)) == rows_of(g.neighbors(pa.table(asked)["node"]))
     with pytest.raises(ValueError, match="has a column node, and this one has a, b"):
         g.neighbors(pa.table({"a": [1], "b": [2]}))
+    # What holds no nodes yet, or no set of them, says what to give.
+    with pytest.raises(TypeError, match=r"no dimension .* give the node that its \.item\(\) is"):
+        g.neighbors(np.array(nodes[0]))
+    try:
+        import polars as pl
+    except ImportError:
+        return
+    with pytest.raises(TypeError, match=r"a LazyFrame has no rows yet: give the table that its \.collect\(\) makes"):
+        g.neighbors(pl.LazyFrame({"node": nodes}))
 
 
 def test_a_node_of_two_types_comes_from_a_table_with_its_type(tmp_path):
