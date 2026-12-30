@@ -18,7 +18,7 @@ header of each script says exactly what it proves.
 |---|---|---|
 | Every push | `gate.sh fast` (the `pre-push` hook); the document checks on a commit that changes `docs/` (`pre-commit`) | Worktree |
 | The pull request leaves draft | `gate.sh changed`, once: the tests of the changed packages and of what depends on them, and the oracle's seeded half when the change reaches it | Worktree |
-| The same moment, when the change reaches `crates/` or `Cargo.lock` | `ci.yml` on the branch with `only=ready`: the three platforms and the 32-bit tests, the engine's when the change reaches it | GitHub |
+| The same moment, when the change reaches `crates/` or `Cargo.lock` | `ci.yml` on the branch with `only=ready`: the three platforms and the 32-bit tests, the engine's when the branch changes `planner/` | GitHub |
 | A merge, of one or more pull requests | `gate.sh merge` in `tools/merge.sh`, with each half of the oracle that the batch reaches (`tools/changed_crates.py --oracle`), and, when what they read changes, the canary (`tools/check_portability_canary.py`), the viewer's checks and the tests of the tools. What has a green mark on the same tree does not run again (`tools/green_tree.sh`): the packages that `changed` tested, the steps that an earlier run passed | Host |
 | After each merge | The document checks that read the issues: `docs/tools/check_adrs.py`, `check_drift.py` and `check_api_sketch.py`, each with `--github` | Host |
 | Daily | `growth`; the oracle's seeded half; the planner's builds whole, at `tier nightly`; `sizes` after a merge of memory accounting, the planner or ingest | Host, queue |
@@ -65,11 +65,15 @@ run. `tools/status.py` shows which job is due.
   that changes the planner, memory accounting or a kernel, `matrix validation --shapes host
   --limit 32G --ops OP…` on the operations that it reaches. One queued job covers every merge
   before it starts.
-- **Mutants** of a whole crate run before a version ("How strict"); those of changed lines when no
-  other job waits. They cost hours. No pull request waits for them.
+- **Mutants** of a whole crate run before a version ("How strict"); those of changed lines, `mutants
+  diff last`, when no other job waits: the memory accounting of the core, and the crates io, format,
+  ingest and engine, where an error is silent. They cost hours. No pull request waits for them.
 - **`fuzz`** only reproduces a find of `fuzz.yml`.
 
-A missed mutant or a broken guarantee fails its job and becomes a box that day.
+A missed mutant or a broken guarantee fails its job and becomes a box that day. The next `mutants
+diff` tests other lines, so a run with missed mutants stays red in `tools/status.py`, with their
+number and their crates, until an issue has them and says `mutants of COMMIT`. A run in which no
+mutant was tested is a failure.
 
 **A matrix job is green on memory** when no run is killed, no process passes its budget,
 and every tight-limit run completes. `--limit` is the memory of the cells that run at
@@ -103,7 +107,7 @@ cores, and the gates the other half.
           -p CRATE --test BINARY -E 'test(=NAME)'
 
   More than a minute here asks for a smaller size under Miri, unless only that size
-  reaches its `unsafe` code. A runner takes 2 to 3 times as long, and has 45 minutes for
+  reaches its `unsafe` code. A runner takes 2 to 3 times as long, and has 65 minutes for
   all its binaries.
 - **A test that a tool names** must exist (`tools/check_test_names.py`): rename it in both.
 
@@ -148,7 +152,7 @@ changes the code one small step at a time: a mutant that no test fails on is a t
 A run gives way to all other work, under a memory limit of its own.
 
 ```sh
-tools/mutants.sh diff origin/dev         # the product diff of your branch, and its mutant count
+tools/mutants.sh diff origin/dev         # the diff of your branch in those crates, and its mutant count
 tools/mutants.sh pr 0/1                  # test those mutants (k/n: one shard of n)
 tools/mutants.sh crate everygraph-format # every mutant of a crate: before a version
 tools/mutants.sh file everygraph-io crates/everygraph-io/src/clock.rs  # those of one file
@@ -159,6 +163,9 @@ tools/mutants.sh report                  # the last run as Markdown
   a host that left the run too little time. No test of these runs has a time limit of its own,
   so a busy host gives more TIMEOUTs, and makes no missed mutant a caught one, unless a test
   measures time.
+- **The fast tests run first,** and the first one that fails ends the run of its mutant: the slow
+  ones, named in the profile `mutants` of `.config/nextest.toml`, run only for a mutant that the fast
+  ones miss. A new test of 10 s or more joins that list.
 - Each mutant runs only the tests of its own crate, and no doc test: one that only a doc
   test or another crate would catch is reported as missed.
 - The kernels, community and query crates get no whole-crate run: their faults are mostly
@@ -191,7 +198,8 @@ Each workflow's header says when it runs and what its jobs do. The rules of a wo
     run passed.
 11. GitHub-hosted runners only. Third-party actions are pinned to a commit. A workflow
     gets `contents: read`, and a job more only when it needs it. Caches are written by
-    runs on `dev` only.
+    runs on `dev` only, and by no job whose dependencies build in a small part of its time:
+    above 10 GB in all, GitHub deletes the oldest.
 
 **A failed run on `dev` or on a schedule opens an issue,** "WORKFLOW: JOB failed", or adds
 a comment to the open one, with the commit and the failing input
