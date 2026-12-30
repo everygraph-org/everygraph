@@ -395,10 +395,15 @@ pub enum Values {
 /// A file whose schema is the message `schema`, of required columns: one row group of
 /// `columns`, in their order, or no row group when there is no column.
 pub fn columns(schema: &str, columns: &[Values]) -> Vec<u8> {
+    in_groups(schema, columns, usize::from(!columns.is_empty()))
+}
+
+/// That of [`columns`], with `groups` row groups of them.
+pub fn in_groups(schema: &str, columns: &[Values], groups: usize) -> Vec<u8> {
     let schema = Arc::new(parse_message_type(schema).unwrap());
     let props = Arc::new(WriterProperties::builder().build());
     let mut writer = SerializedFileWriter::new(Vec::new(), schema, props).unwrap();
-    if !columns.is_empty() {
+    for _ in 0..groups {
         let mut group = writer.next_row_group().unwrap();
         for values in columns {
             let mut col = group.next_column().unwrap().unwrap();
@@ -623,6 +628,8 @@ pub struct Crafted {
     /// them: these are optional, each one page of nulls, a run of some bytes.
     pub columns: usize,
     pub null_columns: usize,
+    /// Groups around the last column, one inside the other.
+    pub levels: usize,
 }
 
 impl Crafted {
@@ -651,6 +658,7 @@ impl Crafted {
             groups: 1,
             columns: 2,
             null_columns: 0,
+            levels: 0,
         }
     }
 
@@ -787,12 +795,18 @@ impl Crafted {
 
         let mut c = Compact::default();
         c.begin(None).i32(1, 1);
-        c.list(2, 12, u64::try_from(self.columns).unwrap() + 1);
+        let elements = 1 + self.columns + self.levels;
+        c.list(2, 12, u64::try_from(elements).unwrap());
         c.begin(None)
             .binary(4, b"schema")
             .i32(5, i32::try_from(self.columns).unwrap())
             .end();
         for (column, name) in names.iter().enumerate() {
+            if column + 1 == self.columns {
+                for _ in 0..self.levels {
+                    c.begin(None).binary(4, b"group").i32(5, 1).end();
+                }
+            }
             c.begin(None).i32(1, self.physical);
             if let Some(n) = self.type_length {
                 c.i32(2, n);

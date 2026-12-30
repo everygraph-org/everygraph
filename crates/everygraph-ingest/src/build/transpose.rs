@@ -1244,7 +1244,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use everygraph_core::{InsufficientBudget, MemorySource, ReadError, WriteError};
+    use everygraph_core::{Budget, InsufficientBudget, MemorySource, ReadError, WriteError};
     use everygraph_format::adjacency::ListWriter;
     use parquet::data_type::Int64Type;
     use parquet::file::writer::SerializedFileWriter;
@@ -1419,6 +1419,78 @@ mod tests {
             (largest..largest + 16).contains(&block),
             "{block} B for a block of {largest} B"
         );
+    }
+
+    /// The sizes of the in-lists are counted in what their stage says: a list of more entries than
+    /// a part has is read whole. The source of truth is the index of the lists. It kills a stage
+    /// that does not know the longest list.
+    #[test]
+    fn the_in_lists_are_counted_in_a_block_that_holds_the_longest_list() {
+        let nodes = 200_000_u32;
+        let mut writer = ListWriter::new(&Memory::unlimited(), 0).unwrap();
+        let mut data = Vec::new();
+        writer.push((0..nodes).map(|v| 300 * v), &mut data).unwrap();
+        for v in 1..nodes {
+            writer.push(v - 1..v, &mut data).unwrap();
+        }
+        let index = writer.finish(true, &mut data).unwrap();
+        let (entries, lists, read) = largest(&index, 0..nodes);
+        let largest = block_bytes(entries, lists, read, 0, Rounding::NONE);
+        let of = (nodes, index.entries());
+        let stage = counting_in_lists(0, of, nodes.into(), Rounding::NONE);
+        let block = stage.needs.iter().find(|need| need.name == IN_FLIGHT);
+        let block = block.map(|need| need.least);
+        assert!(block >= Some(largest), "{block:?} for {largest} B");
+    }
+
+    /// What counting the in-lists needs is refused at the cut, before a list is written, in one
+    /// byte less than its stage has, and all of it completes: of rows with two nodes each, the
+    /// counts take the most. It kills a cut that does not check what follows it.
+    #[test]
+    fn a_cut_refuses_what_counting_the_in_lists_needs() {
+        /// Keeps what the stages after the lists need.
+        #[derive(Default)]
+        struct Followed {
+            needs: Mutex<Vec<u64>>,
+        }
+        impl Progress for Followed {
+            fn checkpoint(
+                &self,
+                cut: &Cut<'_>,
+            ) -> Result<(Resources, MappedRows), InsufficientBudget> {
+                let stages = cut.after_the_lists(1, cut.resources().ledger);
+                let held = stages.iter().map(|stage| stage.held(Rounding::NONE));
+                *self.needs.lock().unwrap() = held.collect();
+                Ok((cut.resources(), MappedRows::GiveBack))
+            }
+        }
+        let rows = (0..400_000).map(|i| format!("{i} {}\n", i + 400_000));
+        let text = MemorySource::new(rows.collect::<String>().into_bytes());
+        let table = TextReader::open_with_chunk(text, &TextOptions::default(), 10_000).unwrap();
+        let graph = GraphOptions {
+            directed: true,
+            ..GraphOptions::default()
+        };
+        let mut options = BuildOptions::new(graph, NonZeroUsize::MIN);
+        options.in_adjacency = false;
+        let built = |budget: Budget| {
+            let (memory, followed) = (Memory::from(Arc::new(budget)), Followed::default());
+            let sink = OnDisk(MemorySource::new(Vec::new()));
+            let built = build(&table, &options, &memory, &MemoryScratch, sink, &followed);
+            let needs = followed.needs.into_inner().unwrap();
+            (built.map(|_| ()), needs)
+        };
+        let (_, needs) = built(Budget::unlimited());
+        let [needed] = needs[..] else {
+            panic!("{needs:?}");
+        };
+        match built(Budget::new(needed - 1)).0 {
+            Err(BuildError::Budget(e)) => {
+                assert_eq!((e.purpose, e.needed), ("the sizes of the in-lists", needed));
+            }
+            other => panic!("{other:?}"),
+        }
+        built(Budget::new(needed)).0.unwrap();
     }
 
     /// Where pairs are collapsed or summed, the first cut refuses no budget that holds the

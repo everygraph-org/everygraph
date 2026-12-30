@@ -13,7 +13,7 @@ use everygraph_core::{
 };
 
 use super::column::held_alike;
-use super::meta::{self, Columns, Footer, Lists, Sizes, Takes, name_bytes};
+use super::meta::{self, Columns, Footer, Lists, Sizes, Takes};
 use super::pages::{Named, Start, Walk};
 use super::select::{self, Asked, Picked, Table};
 use super::{
@@ -35,8 +35,16 @@ const AT_ONCE: usize = 256;
 /// and few enough that what each of them allocates is little, however many row groups there are.
 const WALKS: usize = 256;
 
-/// What a table has for each file beside its lists, and once for itself.
-const FILE: u64 = (size_of::<File>() + size_of::<Reservation>()) as u64;
+/// The reservations that a table has beside those of the lists of its files: its own, and those of
+/// the names that the first file of each part gives.
+const RESERVATIONS: usize = 3;
+
+/// What a table has for `files` files beside the lists of each: that of the files, and that of its
+/// reservations.
+fn listed(files: usize) -> u64 {
+    widen(files) * widen(size_of::<File>())
+        + widen(files + RESERVATIONS) * widen(size_of::<Reservation>())
+}
 
 /// A file that is opened, or that was not yet.
 type OpenedFile = Option<Result<Opened, ParquetError>>;
@@ -73,11 +81,9 @@ impl<F: Files> ParquetTable<F> {
             return Err(invalid("there is no file of edges"));
         }
         let within = (options, tuning, memory);
-        // What it has for each of its files, beside their lists.
-        let bytes = FILE.saturating_mul(widen(count).saturating_add(1));
         let mut held = Reservation::empty(memory, TABLE, MemoryKind::Anonymous);
         // The first file of each part settles the columns that the others have.
-        let first = (held.try_grow(files.holds().saturating_add(bytes)))
+        let first = (held.try_grow(files.holds().saturating_add(listed(count))))
             .map_err(ParquetError::from)
             .and_then(|()| {
                 let open = |file| Opened::of(&files, file, &Asked::of(options), within);
@@ -92,6 +98,7 @@ impl<F: Files> ParquetTable<F> {
                 return Err(for_all(e, &files, within));
             }
         };
+        let names = edges.held.bytes() + nodes.as_ref().map_or(0, |nodes| nodes.held.bytes());
         let mut layout = layout(&mut edges, options)?;
         layout.nodes = nodes.as_mut().map(|nodes| NodesLayout {
             columns: mem::take(&mut nodes.names),
@@ -100,6 +107,7 @@ impl<F: Files> ParquetTable<F> {
         });
         let mut table = Self {
             layout,
+            names,
             rows: 0,
             kept: Vec::with_capacity(count),
             edges: edges.part.clone(),
@@ -109,7 +117,7 @@ impl<F: Files> ParquetTable<F> {
             batches: 0,
             most_rows: 0,
             named: Default::default(),
-            held: Mutex::new(Vec::with_capacity(1 + count)),
+            held: Mutex::new(Vec::with_capacity(count + RESERVATIONS)),
             opening: 0,
             on_invalid: options.on_invalid,
             max_problems: options.max_problems,
@@ -167,9 +175,7 @@ impl<F: Files> ParquetTable<F> {
             (nodes.as_ref()).map_or(0, |nodes| edges.held.bytes() + waiting + nodes.most);
         let mut most = held.bytes() + of_nodes_first.max(edges.most);
         // What it keeps, but for the names and the lists of the files, which have their own.
-        let names = [Some(&edges), nodes.as_ref()].into_iter().flatten();
-        let names: u64 = names.map(|first| first.held.bytes()).sum();
-        held.try_resize(self.kept_bytes() - names)?;
+        held.try_resize(self.kept_bytes() - self.names)?;
         let mut firsts = [(of_nodes, Some(edges)), (0, nodes)];
         let mut opening = Reservation::empty(memory, TABLE, MemoryKind::Anonymous);
         opening.try_grow(widen(count.min(AT_ONCE) * size_of::<OpenedFile>()))?;
@@ -297,7 +303,6 @@ impl<F: Files> ParquetTable<F> {
 
     /// Bytes that the table keeps from [`open`](Self::open) on.
     pub(super) fn kept_bytes(&self) -> u64 {
-        let nodes = self.layout.nodes.iter().flat_map(|nodes| &nodes.columns);
         let slots = self
             .nodes
             .iter()
@@ -305,16 +310,9 @@ impl<F: Files> ParquetTable<F> {
             .flat_map(|part| &part.slots);
         let slots = slots.map(|slot| widen(slot.name.len() + size_of::<Slot>()));
         let lists = self.kept.iter().map(File::bytes);
-        FILE * widen(1 + self.kept.capacity())
+        listed(self.kept.capacity())
             + lists.sum::<u64>()
-            + self
-                .layout
-                .header
-                .iter()
-                .flatten()
-                .chain(nodes)
-                .map(|name| name_bytes(name.len()))
-                .sum::<u64>()
+            + self.names
             + slots.sum::<u64>()
             + self.files.holds()
     }
@@ -431,7 +429,7 @@ fn for_all<F: Files>(e: ParquetError, files: &F, within: Within<'_>) -> ParquetE
     let held = (memory.accountant().available()).saturating_sub(refused.available);
     let (count, of_nodes) = (files.count(), options.node_files);
     let asked = Asked::of(options);
-    let each = FILE * widen(1 + count) + widen(size_of::<OpenedFile>() * count.min(AT_ONCE));
+    let each = listed(count) + widen(size_of::<OpenedFile>() * count.min(AT_ONCE));
     let mut kept = files.holds().saturating_add(each);
     let mut most = held.saturating_add(refused.needed);
     // In the order that they are opened in.

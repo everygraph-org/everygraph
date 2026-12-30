@@ -325,6 +325,8 @@ pub struct ParquetTable<F> {
     most_rows: u64,
     /// What the row group that names the most identifiers does.
     named: [Named; 2],
+    /// What the names of its columns take.
+    names: u64,
     /// The ledger's count of what is kept, in the budget that the table was opened in, where each
     /// file has its own, or in that of its build.
     held: Mutex<Vec<Reservation>>,

@@ -645,7 +645,7 @@ impl Files for Listed {
 
 /// The plan counts what opening its input takes too, where that is more than its sample: the
 /// list of the files, the footers of Parquet files of many columns or row groups, of nodes and of
-/// edges, and the walk over their pages. The source of truth is the input, opened and sampled on
+/// edges, the names of the edges while the nodes are opened, and the walk over their pages. The source of truth is the input, opened and sampled on
 /// one thread in the budget that the plan counts for it, and refused in a hundredth less. It kills
 /// a count without any one of them.
 #[test]
@@ -699,6 +699,15 @@ fn the_plan_counts_what_opened_its_input() {
             any.clone(),
         ),
         ("a long footer", long, 0, nodes(1)),
+        (
+            "long names of nodes and of edges",
+            vec![wide(1_000, &"c".repeat(1_000)); 2],
+            0,
+            ParquetOptions {
+                node_id: Some("1".into()),
+                ..nodes(1)
+            },
+        ),
         (
             "nodes, then edges",
             of_groups(&[1_000, 20_000, 3_000, 1_000]),

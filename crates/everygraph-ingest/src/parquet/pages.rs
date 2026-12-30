@@ -331,11 +331,11 @@ fn encoding_fits(encoding: i32, physical: Physical) -> bool {
     }
 }
 
-/// Checks the page of `h`, in `chunk` of `leaf`, before anything is
-/// decoded or allocated from it: it lies inside the chunk; its declared sizes are ones that its
-/// codec can produce from its bytes; a dictionary holds no more values than its bytes; a data
-/// page holds at most the `left` values of the chunk, in an encoding that the column's type
-/// allows, or with a dictionary, where the chunk `has` one.
+/// Checks the page of `h`, in `chunk` of `leaf`, before anything is decoded or allocated from it:
+/// it lies inside the chunk; its declared sizes are ones that its codec can produce from its bytes;
+/// a dictionary holds no more values than its bytes; a data page holds at most the `left` values of
+/// the chunk, in an encoding that the column's type allows, or with a dictionary, where the chunk
+/// `has` one.
 fn check(
     h: &Header,
     (chunk, leaf): (Chunk, Leaf),

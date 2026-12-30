@@ -262,11 +262,13 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
 }
 
 /// The opening of a table holds no heap beyond its ledger, on one thread and on more: of a file whose
-/// names take megabytes, of four of them, and of row groups of many blocks, whose lists grow: of
-/// these, one with long names too. What
-/// the table says that it keeps is what its ledger counts then, and what it says of its opening, of
-/// one file on one thread, is the most that this had. It fails when the names are in no budget, in none of the
-/// two or in one of them alone, and when a list that grows gives back more than it had.
+/// names take megabytes, of four of them, and of row groups of many blocks, whose lists grow, with
+/// long names too; of thousands of files, with a table of nodes and without; and of a schema with
+/// thousands of groups, one inside the other. What the table says that it keeps is what its ledger
+/// counts then, and what it says of its opening, of one file on one thread, is the most that this
+/// had. It fails when the names are in no budget, in none of the two or in one of them alone, when a
+/// list that grows gives back more than it had, and when a list with an element for each file has no
+/// room for one more, or one of the open groups of a schema is in no budget.
 #[test]
 fn the_opening_of_a_table_holds_no_heap_beyond_its_ledger() {
     let _alone = alone();
@@ -276,7 +278,7 @@ fn the_opening_of_a_table_holds_no_heap_beyond_its_ledger() {
     use everygraph_ingest::hooks::{ParquetTuning, open_parquet_tuned};
     use everygraph_ingest::parquet::ParquetOptions;
     use everygraph_ingest::table::EdgeTable as _;
-    use support::parquet::{Ids, Table, Values, Writing, columns, wide};
+    use support::parquet::{Crafted, Ids, Table, Values, Writing, columns, wide};
 
     if cfg!(miri) {
         return;
@@ -300,14 +302,27 @@ fn the_opening_of_a_table_holds_no_heap_beyond_its_ledger() {
         &[1, 2].map(|id| Values::Int32(vec![id; 1_000_000])),
     );
     let names = wide(4_000, &"c".repeat(1_000));
-    for (name, files, block) in [
-        ("long names", vec![names.clone()], 4 << 20),
-        ("a folder of long names", vec![names; 4], 4 << 20),
-        ("many blocks", vec![blocks], 2_160),
-        ("long names and blocks", vec![of_two], 2_160),
+    let one = Crafted::of(&[1]);
+    let deep = Crafted {
+        columns: 3,
+        levels: 10_000,
+        ..one.clone()
+    };
+    let small = one.bytes();
+    for (name, files, node_files, block) in [
+        ("long names", vec![names.clone()], 0, 4 << 20),
+        ("a folder of long names", vec![names; 4], 0, 4 << 20),
+        ("many blocks", vec![blocks], 0, 2_160),
+        ("long names and blocks", vec![of_two], 0, 2_160),
+        ("many files", vec![small.clone(); 4_000], 0, 4 << 20),
+        ("many files and nodes", vec![small; 4_000], 5, 4 << 20),
+        ("many groups", vec![deep.bytes()], 0, 4 << 20),
     ] {
         let files: Vec<_> = files.into_iter().map(MemorySource::new).collect();
         let alone = files.len() == 1;
+        // A file that is opened has small lists, of the columns read, until it is added: at most 256
+        // files are open at once.
+        let unreserved = crate::build::UNRESERVED + 256 * files.len().min(256) as u64;
         let tuning = ParquetTuning {
             step: 1 << 15,
             block,
@@ -318,11 +333,15 @@ fn the_opening_of_a_table_holds_no_heap_beyond_its_ledger() {
                 let memory = Memory::from(ledger.clone());
                 let files = files.clone();
                 counting::start();
-                let options = ParquetOptions::default();
+                let options = ParquetOptions {
+                    node_files,
+                    node_id: (node_files > 0).then(|| "a".to_owned()),
+                    ..ParquetOptions::default()
+                };
                 let table = open_parquet_tuned(files, &options, tuning, &memory).unwrap();
                 let beyond = counting::untracked_by_phase();
                 assert!(
-                    beyond.iter().all(|p| p.1 <= crate::build::UNRESERVED),
+                    beyond.iter().all(|p| p.1 <= unreserved),
                     "{name}, {threads} threads: {beyond:?}"
                 );
                 let (kept, (_, opening)) = (table.holds().header, table.opening());

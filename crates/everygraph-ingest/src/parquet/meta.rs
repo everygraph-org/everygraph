@@ -374,10 +374,11 @@ fn columns(
         }
         // What they take is counted before any is kept, beside the bytes of the footer.
         let mut count = 0;
-        let mut of_names: u64 = folders.iter().map(|(name, _)| name_bytes(name.len())).sum();
-        at_the_top(&mut input.clone(), t, takes.memory, |name, _| {
+        let page = takes.memory.pages().rounding().page;
+        let mut of_names = (folders.iter().map(|(name, _)| name_bytes(name.len(), page))).sum();
+        at_the_top(&mut input.clone(), t, |name, _| {
             count += 1;
-            of_names += name_bytes(kept(name).map(str::len).sum());
+            of_names += name_bytes(kept(name).map(str::len).sum(), page);
         })?;
         let of_leaves = widen(count) * widen(size_of::<Option<Leaf>>());
         takes.names = of_names;
@@ -386,7 +387,7 @@ fn columns(
         let mut names = Vec::with_capacity(count + folders.len());
         let mut leaves = Vec::new();
         lists.make_room(&mut leaves, count)?;
-        at_the_top(input, t, takes.memory, |bytes, leaf| {
+        at_the_top(input, t, |bytes, leaf| {
             names.push(name(bytes));
             leaves.push(leaf);
         })?;
@@ -408,23 +409,24 @@ const NO_TREE: &str = "the schema is not a tree of columns";
 fn at_the_top<'a>(
     input: &mut Input<&'a [u8]>,
     t: u8,
-    memory: &Memory,
     mut column: impl FnMut(&'a [u8], Option<Leaf>),
 ) -> Result<(), ParquetError> {
-    let mut lists = Lists::new(memory, FOOTER);
-    // Children left to read in each open group, the root's first.
-    let mut open: Vec<u64> = Vec::new();
+    // The columns at the top that are still to come, once the root was read; and the elements still
+    // to come in the one that is read, at any depth.
+    let (mut columns, mut inside) = (None, 0_u64);
     let mut leaves = 0;
     input.elements(t, |input, t| {
         let e = Element::read(input, t)?;
-        let top = open.len() == 1;
-        match open.last_mut() {
-            Some(left) => *left -= 1,
-            None if leaves == 0 && e.children > 0 => {}
-            None => return Err(invalid(NO_TREE)),
+        let Some(left) = &mut columns else {
+            columns = Some(e.children);
+            return Ok::<_, ParquetError>(());
+        };
+        let top = inside == 0;
+        if top {
+            *left = left.checked_sub(1).ok_or_else(|| invalid(NO_TREE))?;
         }
+        inside = inside.saturating_sub(1) + e.children;
         let leaf = if e.children > 0 {
-            push(&mut lists, &mut open, e.children)?;
             None
         } else {
             let physical = e
@@ -442,12 +444,9 @@ fn at_the_top<'a>(
         if top {
             column(e.name, leaf);
         }
-        while open.last() == Some(&0) {
-            open.pop();
-        }
         Ok(())
     })?;
-    if !open.is_empty() || leaves == 0 {
+    if columns != Some(0) || inside > 0 || leaves == 0 {
         return Err(invalid(NO_TREE));
     }
     Ok(())
@@ -465,16 +464,16 @@ fn kept(bytes: &[u8]) -> impl Iterator<Item = &str> {
     })
 }
 
-/// What the name of a column takes, of `len` bytes: from a page on, a block is whole pages
-/// (`everygraph_io::Heap`).
-pub(super) fn name_bytes(len: usize) -> u64 {
-    const PAGE: usize = 4 << 10;
-    let held = if len < PAGE {
+/// What the name of a column takes, of `len` bytes: from a page on, a block is whole pages of
+/// `page` bytes (`everygraph_io::Heap`).
+fn name_bytes(len: usize, page: u64) -> u64 {
+    let len = widen(len);
+    let held = if len < page {
         len
     } else {
-        len.next_multiple_of(PAGE)
+        len.next_multiple_of(page)
     };
-    widen(held + size_of::<String>())
+    held + widen(size_of::<String>())
 }
 
 /// The name of a column, which holds no more than its bytes.
@@ -918,6 +917,44 @@ fn column_meta(input: &mut Input<&[u8]>, t: u8) -> Result<ColumnMeta, Malformed>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The columns at the top of a schema are those of its tree, and elements that are no tree are
+    /// refused: every schema of six elements at the most, of two children each at the most. The
+    /// source of truth is the tree, read from its root down. It kills an element too few or too
+    /// many, and a column inside a group taken for one at the top.
+    #[test]
+    fn a_schema_is_read_as_its_tree() {
+        /// Reads the element at `at`, and all that is inside it.
+        fn inside(children: &[u8], at: &mut usize) -> Option<()> {
+            let count = *children.get(*at)?;
+            *at += 1;
+            (0..count).try_for_each(|_| inside(children, at))
+        }
+        let tree = |children: &[u8]| {
+            let (mut at, mut top) = (1, Vec::new());
+            for _ in 0..children[0] {
+                top.push((at, children.get(at)? == &0));
+                inside(children, &mut at)?;
+            }
+            (at == children.len() && at > 1).then_some(top)
+        };
+        for len in 1..=6_u8 {
+            for schema in 0..3_usize.pow(len.into()) {
+                let count = |at: u8| [0, 1, 2][schema / 3_usize.pow(at.into()) % 3];
+                let children: Vec<u8> = (0..len).map(count).collect();
+                // A list of structures: a physical type, a name of a letter, and the children.
+                let mut bytes = vec![len << 4 | ty::STRUCT];
+                for (at, &count) in (0..len).zip(&children) {
+                    bytes.extend([0x15, 2, 0x38, 1, at, 0x15, 2 * count, 0]);
+                }
+                let mut top = Vec::new();
+                let read = at_the_top(&mut Input::new(&bytes[..]), ty::LIST, |name, leaf| {
+                    top.push((usize::from(name[0]), leaf.is_some()));
+                });
+                assert_eq!(read.ok().map(|()| top), tree(&children), "{children:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_name_that_is_not_utf8_holds_no_more_than_its_bytes() {
