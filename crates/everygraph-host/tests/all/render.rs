@@ -18,7 +18,7 @@ use everygraph_engine::planner::{
 };
 use everygraph_host::build::{Asked, AskedRun, prepare};
 use everygraph_host::message::{self, Call, Counted, LastLine, Shortfall, Way};
-use everygraph_host::reading::Reading;
+use everygraph_host::reading::Reading as Said;
 use everygraph_host::render::{Event, Input, MadeReport, NodeTable, Surface, left_out, render};
 #[cfg(unix)]
 use everygraph_host::text::command;
@@ -27,9 +27,10 @@ use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
 use everygraph_ingest::ids::{DictionaryError, InvalidKeys};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
-    Comments, Compression, CrossedType, Decimal, Delimiter, Header, IdType, Layout, LeadingZeros,
-    OnInvalid, Problem, ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Times,
-    Unclear,
+    Call as TableCall, Claim, ColumnNames, Comments, Compression, CrossedType, Decimal, Delimiter,
+    Edit, FirstLine, Header, IdType, Layout, LeadingZeros, NoEnd, OnInvalid, Open, Problem,
+    ProblemKind, Question, Reading, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Times,
+    Top, Unclear, UnknownColumn,
 };
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::{Value, json};
@@ -216,6 +217,16 @@ fn rows(invalid: u64, kinds: &[ProblemKind], zeros: LeadingZeros) -> Box<Summary
     })
 }
 
+/// The refusal of the column `name`, which none of 100 is.
+fn unknown(name: &str) -> Box<UnknownColumn> {
+    Box::new(UnknownColumn {
+        name: name.to_owned(),
+        first: (0..20).map(|i| format!("column\u{7}{i}")).collect(),
+        columns: 100,
+        is_several: false,
+    })
+}
+
 /// Each way in which an input in Parquet is refused, of one file and of many.
 fn refused_parquet() -> Vec<BuildError> {
     let named = |i| format!("day=2026-01-0{i}/it's \u{1b}[31m.parquet");
@@ -262,10 +273,7 @@ fn refused_parquet() -> Vec<BuildError> {
             wrong("a weight"),
             wrong("a time"),
             ParquetError::TwoTypes([(column.clone(), of.clone()), (of.clone(), column.clone())]),
-            ParquetError::UnknownColumn {
-                name: column.clone(),
-                columns: (0..100).map(|i| format!("column\u{7}{i}")).collect(),
-            },
+            ParquetError::UnknownColumn(unknown(&column)),
             ParquetError::NameTwice {
                 name: column.clone(),
                 positions: vec![2, 5],
@@ -290,7 +298,7 @@ fn refused_parquet() -> Vec<BuildError> {
                 of_source: false,
                 right: None,
                 ends: [0, 1],
-                names: Vec::new(),
+                names: ColumnNames::default(),
             })),
             ParquetError::FractionOfTime(column.clone()),
             ParquetError::UnitOfDates(column.clone()),
@@ -387,6 +395,11 @@ fn refused_inputs() -> Vec<BuildError> {
         zeros(1),
     )));
     texts.extend(formats.map(|format| TextError::Format(format, Compression::None)));
+    texts.extend(
+        open(&name)
+            .into_iter()
+            .map(|open| TextError::Open(Box::new(open))),
+    );
     texts.extend([
         TextError::Damaged {
             compression: Compression::Gzip,
@@ -426,21 +439,12 @@ fn refused_inputs() -> Vec<BuildError> {
             line: 2,
             value: "9007199254740992.0".to_owned(),
         },
-        TextError::UnclearSeparator(vec![Delimiter::Byte(b','), Delimiter::Byte(b';')]),
         TextError::InBrackets {
             line: 1,
             row: "(1, \u{1b}[31m2)".repeat(20),
-            or_blanks: false,
+            readings: Vec::new(),
         },
-        TextError::Title {
-            named: 1,
-            columns: 4,
-            line: 2,
-        },
-        TextError::UnknownColumn {
-            name: name.clone(),
-            header: (0..100).map(|i| format!("column\u{7}{i}")).collect(),
-        },
+        TextError::UnknownColumn(unknown(&name)),
         TextError::NoHeader { name: name.clone() },
         TextError::BeyondColumns {
             position: 7,
@@ -460,7 +464,7 @@ fn refused_inputs() -> Vec<BuildError> {
             of_source: true,
             right: None,
             ends: [0, 1],
-            names: Vec::new(),
+            names: ColumnNames::default(),
         })),
         TextError::CrossedType(Box::new(CrossedType {
             column: name.clone(),
@@ -468,7 +472,7 @@ fn refused_inputs() -> Vec<BuildError> {
             of_source: false,
             right: Some(["film", "user"].map(str::to_owned)),
             ends: [0, 1],
-            names: ["film", "user"].map(str::to_owned).into(),
+            names: ColumnNames::of(["film", "user"].into_iter(), [0, 1]),
         })),
     ]);
     let mut out: Vec<BuildError> = texts.into_iter().map(BuildError::Text).collect();
@@ -496,6 +500,105 @@ fn refused_inputs() -> Vec<BuildError> {
     out
 }
 
+const NAMES: [&str; 4] = ["who", "when", "it's", "rating"];
+
+/// Each question that a file may leave open, about columns called `name`.
+fn open(name: &str) -> Vec<Open> {
+    let column = || name.to_owned();
+    let end = |sign| Question::End {
+        column: column(),
+        sign,
+    };
+    let arrow = |is_mixed| NoEnd::Arrow {
+        text: "->".to_owned(),
+        is_mixed,
+        in_cell: is_mixed,
+    };
+    let questions = [
+        Question::Separator(vec![Delimiter::Byte(b','), Delimiter::Byte(b';')]),
+        Question::Separator(vec![Delimiter::Byte(b':'), Delimiter::Whitespace]),
+        Question::Title {
+            named: 1,
+            columns: 4,
+            line: 2,
+        },
+        Question::Short { names: 3 },
+        Question::NoName,
+        Question::TooMany(12),
+        end(NoEnd::Name),
+        end(NoEnd::Value("it's \u{1b}[31m0.5".to_owned())),
+        end(NoEnd::Type("DOUBLE".to_owned())),
+        end(arrow(false)),
+        end(arrow(true)),
+    ];
+    let nodes = |with: &[usize], without: &[usize]| Claim::Nodes {
+        with: with.to_vec(),
+        without: without.to_vec(),
+    };
+    let claims = [
+        vec![Claim::NamesRows { has_cell: false }, nodes(&[3], &[1, 2])],
+        vec![Claim::NamesRows { has_cell: true }],
+        vec![Claim::LastHasNoName],
+        vec![Claim::TitleOrNoName, nodes(&[], &[1])],
+        vec![Claim::Columns(vec![column(); 40], 40)],
+        vec![Claim::StartsAt(12)],
+        vec![Claim::IsHeader(1)],
+        vec![Claim::IsEdge(2)],
+        Vec::new(),
+    ];
+    let call = TableCall {
+        skip_lines: Some(12),
+        delimiter: Some(Delimiter::Byte(b';')),
+        header: Some(false),
+        comments: Some(false),
+        ends: [Some(column()), Some("3".to_owned())],
+        weight: None,
+        time: None,
+        types: Some(["1".to_owned(), "2".to_owned()]),
+        node_types: Some([column(), "it's".to_owned()]),
+        directed: Some(true),
+    };
+    let readings: Vec<Reading> = claims
+        .into_iter()
+        .map(|counts_on| Reading {
+            call: call.clone(),
+            ends: [0, 2],
+            counts_on,
+        })
+        .collect();
+    let edits = [
+        Edit::InPlaceOfArrow(b','),
+        Edit::InPlaceOfArrow(b' '),
+        Edit::CutCells {
+            arrow: " \u{2192} ".to_owned(),
+            mark: b'\t',
+        },
+        Edit::TakeOff(b':', 1),
+    ];
+    let open = |(at, question)| Open {
+        question,
+        readings: readings.clone(),
+        more: at,
+        edits: edits.clone().map(|edit| (edit, call.clone())).to_vec(),
+        names: ColumnNames::default(),
+        top: Some(Top {
+            line: 3,
+            is_header: true,
+            known: FirstLine::Guessed,
+        }),
+    };
+    let alone = |question| Open {
+        question,
+        readings: Vec::new(),
+        more: 0,
+        edits: Vec::new(),
+        names: ColumnNames::of(NAMES.into_iter(), 0..4),
+        top: None,
+    };
+    let all = questions.clone().into_iter().enumerate().map(open);
+    all.chain(questions.map(alone)).collect()
+}
+
 /// The columns `line` takes on a terminal: its characters, less its colour instructions.
 fn visible(line: &str) -> usize {
     let mut n = 0;
@@ -511,10 +614,10 @@ fn visible(line: &str) -> usize {
 }
 
 /// The reading of a table with a header that the record `kept` of its graph has.
-fn reading<const N: usize>(kept: [(&str, &str); N]) -> Reading {
+fn reading<const N: usize>(kept: [(&str, &str); N]) -> Said {
     let kept = kept.into_iter().chain([("header", "true")]);
     let parameters = kept.map(|(key, value)| (key.to_owned(), value.to_owned()));
-    Reading::recorded(&parameters.collect()).unwrap()
+    Said::recorded(&parameters.collect()).unwrap()
 }
 
 /// A table that is said with every line there is.
@@ -629,8 +732,10 @@ fn every_rendering_keeps_its_rules() {
         for style in STYLES {
             let text = render(&events, surface, style, 80);
             for line in text.lines() {
-                // A call, and a command of another program, are copied whole: they are not broken.
-                let call = line.contains("eg.read(") || line.contains("duckdb -c ");
+                // A call, options and a command of another program are copied whole: they are not
+                // broken.
+                let copied = ["eg.read(", "duckdb -c ", "--source ", "source="];
+                let call = copied.iter().any(|part| line.contains(part));
                 assert!(call || visible(line) <= 80, "{surface:?} {style:?}: {line}");
             }
             if !style.colour {
@@ -705,7 +810,7 @@ fn a_refused_input_has_a_way_forward_that_can_be_typed() {
             assert!(!text.contains(char::is_control), "{text:?}");
         }
         for way in &message.ways {
-            if way.command.starts_with("--") {
+            if way.command.starts_with("--") && !way.command.ends_with(" MARK") {
                 assert!(way.python.starts_with(call), "{way:?}");
                 assert_eq!(way.python.matches(given).count(), 1, "{way:?}");
                 assert!(way.python.ends_with(end), "{way:?}");
@@ -745,6 +850,7 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
             delimiter: Delimiter::Byte(b'\t'),
             decimal: Some(Decimal::Comma),
             ids: IdType::Signed,
+            one_set: true,
             comments: false,
             on_invalid: OnInvalid::Skip,
             ..TextOptions::default()
@@ -760,7 +866,7 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
             "everygraph ingest a.csv --nodes {} --node-id 2 --source {} \
              --target 03 --weight 4 --time=-when --header no --skip-lines 3 --separator tab \
              --decimal {} --time-unit ns --time-format {} --undirected --self-loops keep \
-             --duplicates sum --ids int64 --no-comments --skip-invalid --out {}",
+             --duplicates sum --ids int64 --no-types --no-comments --skip-invalid --out {}",
             shell_word("my nodes"),
             shell_word("the \"from\""),
             shell_word(","),
@@ -778,7 +884,7 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
         "eg.read(\"a.csv\", nodes=\"my nodes\", node_id=2, source=\"the \\\"from\\\"\", \
          target=\"03\", weight=4, time=\"-when\", header=False, skip_lines=3, separator=\"tab\", \
          decimal=\",\", time_unit=\"ns\", time_format=\"%d/%m/%Y %H:%M\", directed=False, self_loops=\"keep\", duplicates=\"sum\", ids=\"int64\", \
-         comments=False, skip_invalid=True, out=\"b c.eg\")"
+         types=False, comments=False, skip_invalid=True, out=\"b c.eg\")"
     );
     let plain = Asked {
         path: "a.csv".into(),

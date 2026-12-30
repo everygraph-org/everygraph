@@ -23,9 +23,9 @@ use everygraph_ingest::parquet::{
     Files, ParquetError, ParquetOptions, ParquetTable, ProblemKind, Summary,
 };
 use everygraph_ingest::table::{EdgeTable as _, Edges};
-use everygraph_ingest::text::Nameless;
 use everygraph_ingest::text::{
-    Batch, Header, IdType, Ids, OnInvalid, TextError, TextOptions, TextReader, TimeUnit, Times,
+    Batch, Claim, Header, IdType, Ids, OnInvalid, Question, Reading, TextError, TextOptions,
+    TextReader, TimeUnit, Times,
 };
 use everygraph_io::faults::{FaultPlan, Faulty};
 use everygraph_oracle::rng::SplitMix64;
@@ -1957,12 +1957,12 @@ fn an_end_that_only_its_place_says_may_be_none_in_parquet() {
     let double = NoEnd::Type("DOUBLE".into());
     let date = NoEnd::Type("INT32 (date)".into());
     for (columns, options, expected) in [
-        (score(), &auto, Err(("score", double, vec![[0, 2], [0, 1]]))),
+        (score(), &auto, Err(("score", double, vec![[0, 2]]))),
         (score(), &by_score, Ok([0, 2])),
         (
             vec![dates("day"), texts("who"), texts("whom")],
             &auto,
-            Err(("day", date, vec![[1, 2], [0, 1]])),
+            Err(("day", date, vec![[1, 2]])),
         ),
         (
             vec![user(), integers("rating"), integers("item")],
@@ -1989,33 +1989,38 @@ fn an_end_that_only_its_place_says_may_be_none_in_parquet() {
             (Ok(table), Ok(ends)) => {
                 assert_eq!([table.layout().source, table.layout().target], ends);
             }
-            (Err(ParquetError::Doubtful(doubt)), Err((column, sign, ends))) => {
-                let found = doubt.readings.iter();
-                let found: Vec<_> = found.map(|read| [read.source, read.target]).collect();
-                assert_eq!((&*doubt.column, doubt.sign, found), (column, sign, ends));
+            (Err(ParquetError::Open(open)), Err((column, sign, ends))) => {
+                let found: Vec<_> = open.readings.iter().map(|read| read.ends).collect();
+                let column = column.to_owned();
+                assert_eq!(
+                    (open.question, found),
+                    (Question::End { column, sign }, ends)
+                );
             }
             (Ok(_), expected) => panic!("{columns:?}: read, and not {expected:?}"),
             (Err(e), expected) => panic!("{columns:?}: {e}, and not {expected:?}"),
         }
     }
     // Beside a column without a name each option says what both are.
-    let ends = |with: &[usize], without: &[usize]| Nameless::Ends {
-        with: with.to_vec(),
-        without: without.to_vec(),
+    let nodes = |with: &[usize], without: &[usize]| {
+        vec![Claim::Nodes {
+            with: with.to_vec(),
+            without: without.to_vec(),
+        }]
     };
-    for doubtful in [integers("rating"), fractions("score")] {
+    for (doubtful, is_end) in [(integers("rating"), true), (fractions("score"), false)] {
         let columns = [integers(""), user(), doubtful, integers("item")];
         match support::parquet::open(empty_of(&columns), &auto) {
-            Err(ParquetError::Nameless(readings)) => {
-                let found = readings.into_iter();
-                let found: Vec<_> = found
-                    .map(|read| (read.nameless, [read.source, read.target]))
-                    .collect();
-                let expected = [
-                    (ends(&[], &[0, 2]), [1, 3]),
-                    (ends(&[0], &[]), [0, 1]),
-                    (ends(&[2], &[0]), [1, 2]),
+            Err(ParquetError::Open(open)) => {
+                let found = open.readings.into_iter();
+                let found: Vec<_> = found.map(|read| (read.counts_on, read.ends)).collect();
+                let mut expected = vec![
+                    (nodes(&[], &[0, 2]), [1, 3]),
+                    (nodes(&[0], &[]), [0, 1]),
+                    (nodes(&[2], &[0]), [1, 2]),
                 ];
+                // No identifier is a number with a fraction.
+                expected.truncate(if is_end { 3 } else { 2 });
                 assert_eq!(found, expected, "{columns:?}");
             }
             other => panic!(
@@ -2024,13 +2029,11 @@ fn an_end_that_only_its_place_says_may_be_none_in_parquet() {
             ),
         }
     }
-    // Where no answer is a graph by its types, the refusal is of the type of the first ends.
+    // Where no answer is a graph by its types, the refusal is of the types of the first: those of the
+    // columns that may have nodes.
     let columns = [user(), fractions("score"), texts("item")];
     let refused = support::parquet::open(empty_of(&columns), &auto).unwrap_err();
-    assert!(
-        matches!(refused, ParquetError::WrongType { .. }),
-        "{refused}"
-    );
+    assert!(matches!(refused, ParquetError::TwoTypes(_)), "{refused}");
 }
 
 /// The type of a column, for the files of
@@ -2221,21 +2224,26 @@ fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() 
                 assert!(meant > 0 || ends == expected, "{said}: {ends:?}");
                 assert_eq!(sorted(ends), sorted(expected), "{said}");
             }
-            (Err(ParquetError::Nameless(readings)), Ok(expected)) => {
+            (Err(ParquetError::Open(open)), Ok(expected)) => {
                 refused += 1;
-                let is_true = |nameless: &Nameless| match nameless {
-                    Nameless::Rows => columns[0].name.is_none() && !has_nodes(0),
-                    Nameless::Ends { with, without } => {
+                let readings = open.readings;
+                let given = types.map(|types| types.map(str::to_owned));
+                let is_true = |claim: &Claim| match claim {
+                    Claim::NamesRows { has_cell: true } => {
+                        columns[0].name.is_none() && !has_nodes(0)
+                    }
+                    Claim::Nodes { with, without } => {
                         with.iter().all(|&at| has_nodes(at))
                             && !without.iter().any(|&at| has_nodes(at))
                     }
                     _ => false,
                 };
-                let mut answers = readings.iter().filter(|reading| is_true(&reading.nameless));
+                let are_true = |reading: &&Reading| reading.counts_on.iter().all(is_true);
+                let mut answers = readings.iter().filter(are_true);
                 let mut answers = answers.by_ref().map(|reading| {
                     with_types(
-                        [reading.source, reading.target],
-                        reading.node_types.as_ref(),
+                        reading.ends,
+                        reading.call.node_types.as_ref().or(given.as_ref()),
                     )
                 });
                 let first = answers.next();

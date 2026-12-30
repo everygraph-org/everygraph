@@ -128,6 +128,15 @@ pub(crate) fn read(bytes: &[u8], options: &TextOptions) -> (Layout, Vec<Row>, Su
     read_with(bytes, &skip_all(options.clone()), TEXT_TUNING).unwrap()
 }
 
+/// The question that `text` leaves open.
+pub(crate) fn open_question(text: &str, options: &TextOptions) -> Open {
+    let source = MemorySource::new(text.as_bytes());
+    match TextReader::open_within(source, options, &Memory::unlimited()) {
+        Err(TextError::Open(open)) => *open,
+        other => panic!("{text}: {:?}", other.map(|reader| reader.layout().clone())),
+    }
+}
+
 fn int(a: u64, b: u64) -> Row {
     (
         format!("#{a}"),
@@ -362,7 +371,6 @@ fn source_and_target_default_to_named_columns() {
 /// refused. Its name in messages is its position.
 #[test]
 fn a_first_column_without_a_name_that_counts_is_an_end_only_when_asked_for() {
-    let left = "it has 3 columns, and fewer than two are left for the source and the target";
     let blank = "a column without a name may be an end of each edge, or not";
     for (header, source, target, found) in [
         (",a,b", None, None, Ok([1, 2])),
@@ -382,7 +390,13 @@ fn a_first_column_without_a_name_that_counts_is_an_end_only_when_asked_for() {
         (",a", Some("1"), None, Ok([0, 1])),
         (",a", None, None, Err(blank)),
         ("a,", None, None, Ok([0, 1])),
-        ("a,,", None, None, Err(left)),
+        ("a,,", None, None, Err(blank)),
+        (
+            "a,b,c",
+            Some("4"),
+            None,
+            Err("it has 3 columns, so there is no column 4"),
+        ),
         ("a,,", Some("a"), Some("2"), Ok([0, 1])),
     ] {
         let row = vec!["1"; header.split(',').count()].join(",");
@@ -848,7 +862,7 @@ fn each_of_two_types_of_node_has_its_own_identifiers() {
         assert_eq!(layout.ids.each_ref().map(|of| of.note()), notes, "{rows}");
         assert_eq!([&*got[0].0, &*got[0].1], first, "{rows}");
         assert_eq!(summary.invalid_rows, 0, "{rows}");
-        assert!(!layout.one_set, "{rows}");
+        assert!(!layout.may_be_two_types, "{rows}");
         let (layout, got, _) = read("1 1\n1 2\n", Text);
         assert_eq!(layout.ids.map(|of| of.read), [Text, Text]);
         assert_eq!([&*got[0].0, &*got[0].1], ["1", "1"]);

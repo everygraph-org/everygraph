@@ -411,7 +411,14 @@ the opposite. The page is D11 of `preview/own-data.md`.
   colon seldom of a name, but both are in some tables, and the option costs one more command. No
   separator of two characters, `--separator "->"`: the pair of columns reads the usual form. A comma
   in place of the arrow reads the others, where only the two names are around it, and the way says so.
-- **Four forms of a table stay wrong, and the specification lists them.** `anna bruno a,b` has the
+- **A share, a time of the day and a bound are seldom nodes,** as a number with a fraction is: `10, 92%,
+  u7` made a node of each share. A column of them is an end only where the option says so.
+- **An option of a refusal is tried before it is shown.** Each table that a file may be has one form in
+  the program, with the options that ask for it and what is true of the file then; the note, the refusal
+  and the option come from it. Options that were written case by case led to a second refusal.
+- **Four options at most, and how many more.** Nobody reads ten. The first two columns come early among
+  them, since that is what a person tries first.
+- **Some forms of a table stay wrong, and the specification lists them.** `anna bruno a,b` has the
   form of `Anna Rossi,Bruno Verdi`: to refuse both would refuse a table that people have.
 - **A backslash in a file of nodes is never one of two nodes in silence.** A piped table is read
   back as it was written. Where another program may have written the file, and the graph has a node

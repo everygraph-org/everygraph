@@ -14,7 +14,7 @@ use crate::build::{self, BuildError, BuildOptions, Progress, Unfinished};
 use crate::ids::{Dictionary, DictionaryError, Distinct, Scratch, Set};
 use crate::parquet::{Files, ParquetError, ParquetOptions, ParquetTable};
 use crate::table::EdgeTable;
-use crate::text::{BlockBuffers, TextError, TextOptions, TextReader};
+use crate::text::{BlockBuffers, Failed, Reading, TextError, TextOptions, TextReader};
 
 pub use crate::build::tuning::Tuning as BuildTuning;
 pub use crate::parquet::Tuning as ParquetTuning;
@@ -58,6 +58,73 @@ pub fn open_with_chunk<S: ByteSource + Sync>(
 #[must_use]
 pub fn without_fast_rows<S: ByteSource + Sync>(reader: TextReader<S>) -> TextReader<S> {
     reader.without_fast_rows()
+}
+
+/// Opens the text `source` by the call of each table that it may be, where a refusal or a note has
+/// one: that table is read, and the text leaves nothing open. How many there are.
+///
+/// # Errors
+///
+/// The first call that does not give its table, and what it gives.
+pub fn each_reading_is_read<S: ByteSource + Sync + Clone>(
+    source: &S,
+    options: &TextOptions,
+    memory: &Memory,
+) -> Result<usize, String> {
+    let open = |options: &TextOptions| TextReader::open_within(source.clone(), options, memory);
+    let others = |failed: Failed| {
+        let tables = TextReader::others(source, options, memory, failed);
+        tables.unwrap_or_default().readings
+    };
+    let readings: Vec<Reading> = match open(options) {
+        Ok(reader) => {
+            let other = reader.layout().other.as_deref().cloned();
+            let later = [Failed::Rows, Failed::EveryRow, Failed::LateValue];
+            other
+                .into_iter()
+                .chain(later.into_iter().flat_map(others))
+                .collect()
+        }
+        Err(TextError::Open(open)) => {
+            let twice = |at: usize| {
+                let mut before = open.readings[..at].iter();
+                before.any(|other| other.call == open.readings[at].call)
+            };
+            if let Some(at) = (0..open.readings.len()).find(|&at| twice(at)) {
+                return Err(format!(
+                    "the call of {:?} is there twice",
+                    open.readings[at]
+                ));
+            }
+            open.readings
+        }
+        Err(TextError::InBrackets { readings, .. }) => readings,
+        Err(_) => others(Failed::First),
+    };
+    for reading in &readings {
+        match open(&reading.call.on(options)) {
+            Ok(then) => {
+                let layout = then.layout();
+                let ends = [layout.source, layout.target];
+                if ends != reading.ends || layout.other.is_some() {
+                    let other = &layout.other;
+                    return Err(format!(
+                        "{reading:?} gives the ends {ends:?}, and {other:?}"
+                    ));
+                }
+            }
+            // The form of its values is another question.
+            Err(
+                TextError::Budget(_)
+                | TextError::FractionOfTime { .. }
+                | TextError::OtherDates { .. }
+                | TextError::UnitOfDates { .. }
+                | TextError::UnclearNumbers { .. },
+            ) => {}
+            Err(e) => return Err(format!("{reading:?} is refused: {e}")),
+        }
+    }
+    Ok(readings.len())
 }
 
 /// Bytes `buffers` hold, with the room reserved.

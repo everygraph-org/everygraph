@@ -13,7 +13,7 @@ use crate::table;
 #[cfg(doc)]
 use crate::text::OnInvalid;
 use crate::text::{
-    CrossedType, Doubt, NOT_A_TYPE, Reading, beyond_columns, doubtful, nameless, no_column_left,
+    CrossedType, NOT_A_TYPE, Open, UnknownColumn, beyond_columns, no_column_left, question,
     same_column, table_of_nodes,
 };
 
@@ -153,12 +153,7 @@ pub enum ParquetError {
     /// nodes and one of the edges. Each is its name and its type.
     TwoTypes([(String, String); 2]),
     /// A column was asked for by a name the schema does not have at its top.
-    UnknownColumn {
-        /// The name asked for.
-        name: String,
-        /// The names at the top of the schema.
-        columns: Vec<String>,
-    },
+    UnknownColumn(Box<UnknownColumn>),
     /// A column was asked for by a name that more than one of them has.
     NameTwice {
         /// The name asked for.
@@ -178,10 +173,8 @@ pub enum ParquetError {
     /// Fewer than two of so many columns are left for the source and the target: the others
     /// were asked for in another role.
     NoColumnLeft(usize),
-    /// An end of the edges is one only by its place, and it seldom has nodes.
-    Doubtful(Box<Doubt>),
-    /// A column without a name may be an end of each edge, or not: the table by each.
-    Nameless(Vec<Reading>),
+    /// More than one table is possible: a column that is an end only by its place may have no nodes.
+    Open(Box<Open>),
     /// This column was asked for as the source and as the target: every row would be a
     /// self-loop.
     SameColumn(String),
@@ -255,7 +248,7 @@ impl fmt::Display for ParquetError {
                     "{a} is {of_a} and {b} is {of_b}, and identifiers have one type"
                 )
             }
-            Self::UnknownColumn { name, .. } => write!(f, "it has no column named {name}"),
+            Self::UnknownColumn(unknown) => unknown.fmt(f),
             Self::NameTwice { name, .. } => {
                 write!(f, "it has more than one column named {name}")
             }
@@ -263,8 +256,7 @@ impl fmt::Display for ParquetError {
                 position, columns, ..
             } => f.write_str(&beyond_columns(*position, *columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
-            Self::Doubtful(doubt) => f.write_str(&doubtful(doubt)),
-            Self::Nameless(_) => f.write_str(&nameless(None, 0)),
+            Self::Open(open) => f.write_str(&question(open)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::CrossedType(crossed) => crossed.fmt(f),
             Self::TypesAndNodes => f.write_str(

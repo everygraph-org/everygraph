@@ -347,7 +347,7 @@ fn layout(edges: &mut Opened, options: &ParquetOptions) -> Result<Layout, Parque
             .map_err(ParquetError::CrossedType)?,
             from: TypesFrom::Caller,
         }),
-        None if picked.types.is_some() => None,
+        None if picked.types.is_some() || options.one_set => None,
         None => types_by_role(ends).map(|names| NodeTypes {
             names,
             from: TypesFrom::Header,
@@ -373,7 +373,8 @@ fn layout(edges: &mut Opened, options: &ParquetOptions) -> Result<Layout, Parque
         numbers: None,
         empty: Vec::new(),
         row_names: None,
-        if_last: None,
+        other: None,
+        arrow: None,
         time: picked.time,
         times: picked.times,
         types: picked.types,
@@ -381,13 +382,15 @@ fn layout(edges: &mut Opened, options: &ParquetOptions) -> Result<Layout, Parque
         ids: picked.plan.roles.map(|role| role.ids().into()),
         ids_asked: options.ids == IdType::String,
         node_types,
-        one_set: false,
+        may_be_two_types: false,
         on_invalid: options.on_invalid,
         nodes: None,
     };
     layout.header = Some(mem::take(&mut edges.names));
-    layout.one_set =
-        layout.node_types.is_none() && layout.types.is_none() && !layout.names_direction();
+    layout.may_be_two_types = !options.one_set
+        && layout.node_types.is_none()
+        && layout.types.is_none()
+        && !layout.names_direction();
     Ok(layout)
 }
 

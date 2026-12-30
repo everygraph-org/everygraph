@@ -143,7 +143,7 @@ impl Input {
             let sign = (numbers.currency.as_ref()).map(|sign| format!("{sign} is left out"));
             example.into_iter().chain(sign).collect::<Vec<_>>()
         });
-        let one_set = layout.one_set.then(|| {
+        let one_set = layout.may_be_two_types.then(|| {
             // An identifier of each column, as the user would say it.
             let id = if layout.ids[0].read == IdType::String {
                 "\"a\""
@@ -174,7 +174,7 @@ impl Input {
                 false => format!("types of node from {source} and {target}"),
             }
         });
-        let types_to_name = layout.one_set.then(|| {
+        let types_to_name = layout.may_be_two_types.then(|| {
             let names = [layout.source, layout.target].map(|at| layout.column_name(at));
             match layout.header.is_some() && ids::are_types(&names) {
                 true => names,
@@ -193,6 +193,10 @@ impl Input {
         let ignored: Vec<String> = (0..layout.columns)
             .filter(|i| !used.contains(i))
             .map(|i| {
+                // The edges may be in a column that is passed over: `anna -> bruno`.
+                if let Some((_, arrow)) = layout.arrow.as_ref().filter(|(at, _)| *at == i) {
+                    return format!("{} (each value has {arrow})", column(layout, i));
+                }
                 // Why a column without a name is passed over.
                 let why = match (layout.row_names.filter(|_| i == 0), layout.is_nameless(i)) {
                     (Some(RowNames::Numbers), _) => " (it numbers the rows)",

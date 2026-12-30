@@ -205,11 +205,12 @@ impl BuildPlan {
         // Of the two columns that are two types of node or have the types beside them, or that may be
         // two types and were read as one set.
         let types = layout.node_types.as_ref().map(|types| &types.names);
-        let nodes = (types.is_some() || layout.types.is_some() || layout.one_set).then(|| {
-            let names = |ends: [usize; 2]| ends.map(|at| layout.column_name(at));
-            let columns = names([layout.source, layout.target]);
-            json!({"types": types, "types_from": layout.types.map(names), "columns": columns})
-        });
+        let nodes =
+            (types.is_some() || layout.types.is_some() || layout.may_be_two_types).then(|| {
+                let names = |ends: [usize; 2]| ends.map(|at| layout.column_name(at));
+                let columns = names([layout.source, layout.target]);
+                json!({"types": types, "types_from": layout.types.map(names), "columns": columns})
+            });
         let phases: Vec<Value> = PHASES
             .iter()
             .map(|p| {

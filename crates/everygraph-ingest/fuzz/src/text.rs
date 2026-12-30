@@ -18,6 +18,9 @@
 //! separator, whether there is a header, the decimal mark, the format of the times, and columns
 //! with the types of the ends.
 //!
+//! Where the text may be more than one table, each is read by the call that its refusal or its note
+//! has for it, and leaves nothing open.
+//!
 //! The rows, the refusals and their lines are the same when every row is left to the general
 //! parser, and none is read 8 bytes at a time.
 
@@ -27,7 +30,7 @@ use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory, MemorySource, Pages};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
-use everygraph_ingest::hooks::without_fast_rows;
+use everygraph_ingest::hooks::{each_reading_is_read, without_fast_rows};
 use everygraph_ingest::text::{
     Batch, Decimal, Delimiter, Header, IdType, Ids, OnInvalid, Summary, TextError, TextOptions,
     TextReader, TimeFormat, TimeUnit,
@@ -164,6 +167,8 @@ impl From<TextError> for Stopped {
 
 /// Reads `input` with `options` in every way the reader offers, within `memory`.
 fn read(input: Vec<u8>, options: &TextOptions, memory: &Memory, seen: &mut Outcome) {
+    let readings = each_reading_is_read(&MemorySource::new(&input[..]), options, memory);
+    seen.see(&readings.expect("a call gives its table"));
     let source = MemorySource::new(input);
     let Ok(reader) = TextReader::open_within(source, options, memory) else {
         return;

@@ -126,6 +126,7 @@ impl Arguments {
                 ids: IdType::named(&self.ids).unwrap_or_default(),
                 node_types: self.node_types.map(Into::into),
                 types: self.source_type.zip(self.target_type).map(Into::into),
+                one_set: false,
                 comments: self.comments,
                 on_invalid: match self.skip_invalid {
                     true => OnInvalid::Skip,

@@ -881,9 +881,9 @@ fn a_column_without_a_name_in_parquet_is_refused_with_the_pairs() {
     assert_eq!(
         ends("two.eg", two, &[]).unwrap_err(),
         [
-            "--source 2 --target 3   if column 2 has nodes and column 1 has none",
             "--source 1 --target 3   if column 1 has nodes and column 2 has none",
             "--source 1 --target 2   if columns 1 and 2 have nodes",
+            "--source 2 --target 3   if column 2 has nodes and column 1 has none",
             "name the two columns of an edge with --source and --target",
         ]
     );

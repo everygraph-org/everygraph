@@ -12,7 +12,7 @@ use everygraph_ingest::text::{FirstLine, Layout};
 use serde_json::{Value, json};
 
 use crate::build::Asked;
-use crate::message::{Warning, Way, if_last_has_no_name};
+use crate::message::{Warning, Way, on_one_line};
 use crate::render::Surface;
 use crate::text::{WIDTH, cut, printable, value};
 
@@ -61,7 +61,6 @@ impl Reading {
         directed: bool,
         from: DirectedFrom,
     ) -> Self {
-        let if_last = layout.if_last.as_ref();
         // One character past those that are kept says that there are more.
         let names = layout.header.as_ref().map(|names| {
             let shown = names.iter().map(|name| match name.trim() {
@@ -84,7 +83,7 @@ impl Reading {
                 DirectedFrom::Comment(words) => Some(words),
                 _ => None,
             },
-            if_last: if_last.map(|(line, table)| if_last_has_no_name(asked, *line, table)),
+            if_last: (layout.other.as_ref()).map(|other| on_one_line(asked, &other.call)),
         }
     }
 

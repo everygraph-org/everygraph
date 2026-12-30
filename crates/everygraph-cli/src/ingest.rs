@@ -200,6 +200,7 @@ impl Args {
                 ids: self.ids,
                 node_types: self.node_types.clone(),
                 types: (self.source_type.clone().zip(self.target_type.clone())).map(Into::into),
+                one_set: false,
                 comments: !self.no_comments,
                 on_invalid: match self.skip_invalid {
                     true => OnInvalid::Skip,

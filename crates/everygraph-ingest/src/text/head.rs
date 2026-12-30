@@ -3,15 +3,12 @@
 //! The head of a text: the lines before its header or its first row.
 
 use super::format::{is_konect, konect};
-use super::parse::{EXCERPT, each_field, is_blank, is_empty};
+use super::layout::{MARKS, count};
+use super::parse::{EXCERPT, is_blank, is_empty};
 use super::{Comments, Compression, Delimiter, Direction, TextOptions, find};
 
-/// The delimiters that a text is looked at for, in order; blanks are the last.
-pub(super) const DELIMITERS: [Option<u8>; 5] =
-    [Some(b'\t'), Some(b','), Some(b';'), Some(b'|'), None];
-
 /// What the lines passed over at the head of a text say. Every line after them is a row.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Head {
     /// The compression of the text that they were read from.
     pub(super) compression: Compression,
@@ -33,8 +30,8 @@ pub(super) struct Head {
     first: Option<String>,
     pub(super) direction: Option<Direction>,
     /// The numbers of fields, as bits, of the comments that have no blank after their first
-    /// byte: with the separator, where that is known, else with each of [`DELIMITERS`].
-    fields: [u64; DELIMITERS.len()],
+    /// byte: with the separator, where that is known, else with each of [`MARKS`].
+    fields: [u64; MARKS.len()],
 }
 
 impl Head {
@@ -50,7 +47,7 @@ impl Head {
             passed: 0,
             first: None,
             direction: None,
-            fields: [0; DELIMITERS.len()],
+            fields: [0; MARKS.len()],
         }
     }
 
@@ -92,6 +89,11 @@ impl Head {
         at
     }
 
+    /// Whether a line that it passed over is a comment.
+    pub(super) const fn has_comments(&self) -> bool {
+        self.passed > 0
+    }
+
     fn comment(&mut self, line: &[u8]) {
         if self.first.is_none() {
             let start = &line[..line.len().min(EXCERPT)];
@@ -113,7 +115,7 @@ impl Head {
         {
             return;
         }
-        for (fields, delimiter) in self.fields.iter_mut().zip(DELIMITERS) {
+        for (fields, delimiter) in self.fields.iter_mut().zip(MARKS) {
             let delimiter = match self.delimiter {
                 Delimiter::Auto => delimiter,
                 Delimiter::Whitespace => None,
@@ -127,7 +129,7 @@ impl Head {
 
     /// The comments of a text whose rows have `columns` fields that `delimiter` separates;
     /// one without a row when `columns` is `None`.
-    pub(super) fn comments(self, delimiter: Option<u8>, columns: Option<usize>) -> Comments {
+    pub(super) fn comments(&self, delimiter: Option<u8>, columns: Option<usize>) -> Comments {
         let of = |fields: u64| match columns {
             Some(columns) => fields & 1 << columns.min(63) != 0,
             // Two fields or more.
@@ -135,10 +137,10 @@ impl Head {
         };
         let asked = self.delimiter != Delimiter::Auto;
         let same = |d: Option<u8>| columns.is_none() || asked || d == delimiter;
-        let may_be_rows = (self.fields.into_iter().zip(DELIMITERS)).any(|(f, d)| same(d) && of(f));
+        let may_be_rows = (self.fields.into_iter().zip(MARKS)).any(|(f, d)| same(d) && of(f));
         Comments {
             lines: self.passed,
-            first: self.first,
+            first: self.first.clone(),
             may_be_rows,
         }
     }
@@ -153,13 +155,6 @@ fn of_excel(line: &[u8]) -> Option<u8> {
         (word, &[separator]) if word.eq_ignore_ascii_case(b"sep=") => Some(separator),
         _ => None,
     }
-}
-
-/// The number of fields of `line`; `None` for a malformed one.
-pub(super) fn count(line: &[u8], delimiter: Option<u8>) -> Option<usize> {
-    let mut count = 0;
-    let whole = each_field(line, delimiter, |_| count += 1);
-    whole.is_ok().then_some(count)
 }
 
 /// The direction that the first line of a KONECT file says (`% asym`, `% sym`).

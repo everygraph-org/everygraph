@@ -9,9 +9,10 @@ use std::ops::Range;
 use everygraph_core::{InsufficientBudget, ReadError};
 
 use super::header::CrossedType;
+use super::names::UnknownColumn;
 use super::parse::EXCERPT;
 use super::{
-    Comments, Compression, Delimiter, Doubt, Format, Ids, Layout, NoEnd, Reading, Strings,
+    Comments, Compression, Format, Ids, Layout, NoEnd, Open, Question, Reading, Strings,
     TimeFormat, Unclear, digits,
 };
 #[cfg(doc)]
@@ -244,28 +245,60 @@ pub(crate) fn beyond_columns(position: usize, columns: usize) -> String {
     format!("it has {columns} column{s}, so there is no column {position}")
 }
 
-/// What is said of a table of `columns` whose first line has so many `names`, or a blank one.
-pub(crate) fn nameless(names: Option<usize>, columns: usize) -> String {
-    match names {
-        Some(names) => {
-            format!("its first line names {names} columns, and each row has {columns} fields")
+/// What is said of a question that a file leaves open.
+pub(crate) fn question(open: &Open) -> String {
+    match &open.question {
+        Question::Separator(marks) => {
+            let marks: Vec<_> = marks.iter().filter_map(|mark| mark.name()).collect();
+            match marks.split_last() {
+                Some((last, others)) if !others.is_empty() => {
+                    format!("{} or {last} may separate its columns", others.join(" "))
+                }
+                _ => format!("{} may separate its columns", marks.join(" ")),
+            }
         }
-        None => "a column without a name may be an end of each edge, or not".to_owned(),
-    }
-}
-
-/// What is said of an end of the edges that may be none.
-pub(crate) fn doubtful(doubt: &Doubt) -> String {
-    let Doubt { column, sign, .. } = doubt;
-    match sign {
-        NoEnd::Name => format!("{column} may have the nodes of an edge, or not"),
-        NoEnd::Value(value) => {
-            format!("{column} has {value}, which may be a node of an edge, or not")
+        Question::Title {
+            named,
+            columns,
+            line,
+        } if named >= columns => {
+            format!("its first line may be a title, and line {line} the names of its columns")
         }
-        NoEnd::Between { arrow, .. } => {
-            format!("{column} has {arrow}, which may be between the two nodes of an edge")
+        Question::Title {
+            named,
+            columns,
+            line,
+        } => format!(
+            "its first line names {named} of {columns} columns, and line {line} all of them"
+        ),
+        Question::Short { names } => format!(
+            "its first line names {names} columns, and each row has {} fields",
+            names + 1
+        ),
+        Question::NoName => "a column without a name may be an end of each edge, or not".to_owned(),
+        Question::TooMany(columns) => {
+            format!(
+                "more than {} of its columns may have the nodes of an edge, or not",
+                columns - 1
+            )
         }
-        NoEnd::Type(of) => format!("{column} is {of}, which cannot be an end of an edge"),
+        Question::End { column, sign } => match sign {
+            NoEnd::Blank | NoEnd::Name => {
+                format!("{column} may have the nodes of an edge, or not")
+            }
+            NoEnd::Value(value) => {
+                format!("{column} has {value}, which may be a node of an edge, or not")
+            }
+            NoEnd::Arrow { text, is_mixed, .. } => {
+                let ways = if *is_mixed {
+                    ", and others point the other way"
+                } else {
+                    ""
+                };
+                format!("{column} has {text}, which may be between the two nodes of an edge{ways}")
+            }
+            NoEnd::Type(of) => format!("{column} is {of}, which cannot be an end of an edge"),
+        },
     }
 }
 
@@ -482,12 +515,7 @@ pub enum TextError {
         value: String,
     },
     /// A column was asked for by a name the header does not have.
-    UnknownColumn {
-        /// The name asked for.
-        name: String,
-        /// The names in the header.
-        header: Vec<String>,
-    },
+    UnknownColumn(Box<UnknownColumn>),
     /// A column was asked for by name, and the input has no header.
     NoHeader {
         /// The name asked for.
@@ -501,48 +529,16 @@ pub enum TextError {
         /// The columns that there are.
         columns: usize,
     },
-    /// Each of these, two or more, can separate the columns of the text, and nothing in it proves
-    /// which one does.
-    UnclearSeparator(Vec<Delimiter>),
+    /// The text may be more than one table.
+    Open(Box<Open>),
     /// What may separate the columns is inside brackets, as Python prints a pair: `(1, 2)`.
     InBrackets {
         /// The first such line of the text, from 1.
         line: u64,
         /// The start of it.
         row: String,
-        /// Whether blanks can separate them: `anna bruno (a, b), x`.
-        or_blanks: bool,
-    },
-    /// The first line names few of its columns, and `line` every one: a title is above the table.
-    Title {
-        /// The columns that the first line names.
-        named: usize,
-        /// The columns.
-        columns: usize,
-        /// The line that names them all, from 1.
-        line: u64,
-    },
-    /// An end of the edges is one only by its place, and it seldom has nodes.
-    Doubtful {
-        /// What the table may be.
-        doubt: Box<Doubt>,
-        /// The first line, from 1, where it has one name fewer than each row has fields.
-        short: Option<u64>,
-        /// How the text is read by the first answer.
-        layout: Box<Layout>,
-    },
-    /// The first line leaves a column without a name, and the table is one of two or more by what
-    /// that column is.
-    Nameless {
-        /// The names of the first line, where it has one fewer than each row has fields; `None`
-        /// where it leaves the name of a column empty.
-        names: Option<usize>,
-        /// The first line, from 1.
-        line: u64,
-        /// The tables that it may be.
+        /// The table where blanks separate them: `anna bruno (a, b), x`.
         readings: Vec<Reading>,
-        /// How the text is read by the first of them.
-        layout: Box<Layout>,
     },
     /// Fewer than two of so many columns are left for the source and the target: the others
     /// were asked for in another role.
@@ -600,34 +596,17 @@ impl fmt::Display for TextError {
                 f.write_str(&two_readings(column, number))
             }
             Self::LostDigits { column, .. } => f.write_str(&lost_digits(column)),
-            Self::UnknownColumn { name, .. } => write!(f, "it has no column named {name}"),
+            Self::UnknownColumn(unknown) => unknown.fmt(f),
             Self::NoHeader { name } => {
                 write!(f, "it has no header, so there is no column named {name}")
             }
             Self::BeyondColumns { position, columns } => {
                 f.write_str(&beyond_columns(*position, *columns))
             }
-            Self::UnclearSeparator(marks) => {
-                let marks: Vec<_> = marks.iter().filter_map(|mark| mark.name()).collect();
-                let (last, others) = marks.split_last().ok_or(fmt::Error)?;
-                if !others.is_empty() {
-                    write!(f, "{} or ", others.join(" "))?;
-                }
-                write!(f, "{last} may separate its columns")
-            }
+            Self::Open(open) => f.write_str(&question(open)),
             Self::InBrackets { .. } => {
                 f.write_str("what separates its columns is inside brackets or quotes")
             }
-            Self::Title {
-                named,
-                columns,
-                line,
-            } => write!(
-                f,
-                "its first line names {named} of {columns} columns, and line {line} all of them"
-            ),
-            Self::Doubtful { doubt, .. } => f.write_str(&doubtful(doubt)),
-            Self::Nameless { names, layout, .. } => f.write_str(&nameless(*names, layout.columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::CrossedType(crossed) => crossed.fmt(f),

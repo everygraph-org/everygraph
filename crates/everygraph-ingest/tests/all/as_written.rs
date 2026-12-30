@@ -862,10 +862,10 @@ fn two_columns_that_may_be_two_types_are_told_apart() {
         ("% bip\nu1 1\nu2 1\n", &default, false),
     ] {
         let layout = open(text.as_bytes(), options).unwrap();
-        assert_eq!(layout.one_set, one_set, "{text}");
+        assert_eq!(layout.may_be_two_types, one_set, "{text}");
     }
     let hex = with(|o| o.ids = IdType::Hex);
-    assert!(!open(b"user,film\n1,1\n", &hex).unwrap().one_set);
+    assert!(!open(b"user,film\n1,1\n", &hex).unwrap().may_be_two_types);
 }
 
 /// A file of another format is refused with its name, by its first bytes, compressed or not.

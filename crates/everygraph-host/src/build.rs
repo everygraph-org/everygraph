@@ -37,7 +37,8 @@ use everygraph_ingest::parquet::{
 };
 use everygraph_ingest::table::EdgeTable as _;
 use everygraph_ingest::text::{
-    Header, IdType, Layout, OnInvalid, ReaderBytes, TextError, TextOptions, TextReader, TimeUnit,
+    self, Failed, Header, IdType, Layout, OnInvalid, ReaderBytes, TextError, TextOptions,
+    TextReader, TimeUnit,
 };
 use everygraph_io::FileSource;
 use serde_json::Value;
@@ -227,6 +228,7 @@ impl Asked {
         let ids = text.ids.name();
         let (python, command) = (format!("ids=\"{ids}\""), format!("--ids {ids}"));
         say(text.ids != IdType::Auto, python, &command);
+        say(text.one_set, "types=False".into(), "--no-types");
         say(!text.comments, "comments=False".into(), "--no-comments");
         let skip = text.on_invalid == OnInvalid::Skip;
         say(skip, "skip_invalid=True".into(), "--skip-invalid");
@@ -333,9 +335,6 @@ pub(crate) struct Settled {
     /// Of the first rows of a text, those that are valid and those that are not; none of a table
     /// in Parquet.
     first_rows: [u64; 2],
-    /// Whether the ends are those of `layout`: not of a table that is refused for what one of them
-    /// may be.
-    pub(crate) has_ends: bool,
 }
 
 impl Settled {
@@ -343,8 +342,6 @@ impl Settled {
     pub(crate) fn of(e: &TextError) -> Option<Self> {
         let (TextError::FractionOfTime { layout, .. }
         | TextError::OtherDates { layout, .. }
-        | TextError::Nameless { layout, .. }
-        | TextError::Doubtful { layout, .. }
         | TextError::UnclearNumbers { layout, .. }) = e
         else {
             return None;
@@ -352,21 +349,7 @@ impl Settled {
         Some(Self {
             layout: Layout::clone(layout),
             first_rows: [1, 0],
-            has_ends: !matches!(e, TextError::Doubtful { .. }),
         })
-    }
-
-    /// Whether the first rows are of a table read so: 9 in 10 are valid at the least, or in a
-    /// small one all but a rule and a total.
-    pub(crate) fn is_table(&self) -> bool {
-        let [valid, invalid] = self.first_rows;
-        valid > 0 && (valid >= invalid.saturating_mul(9) || invalid <= valid.min(2))
-    }
-
-    /// Whether nothing shows that it [is no table](Self::is_table): the rows of one in Parquet are
-    /// not read here.
-    pub(crate) fn may_be_table(&self) -> bool {
-        self.first_rows == [0; 2] || self.is_table()
     }
 
     /// Those of the first rows that are not valid.
@@ -384,7 +367,6 @@ pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
         Some(Settled {
             layout: dataset(asked, &memory).ok()?.into_layout(),
             first_rows: [0; 2],
-            has_ends: true,
         })
     };
     if Place::of(&asked.path).is_some() {
@@ -396,12 +378,28 @@ pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
     }
     match TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory) {
         Ok(reader) => Some(Settled {
-            layout: reader.layout().clone(),
             first_rows: reader.first_rows(),
-            has_ends: true,
+            layout: reader.into_layout(),
         }),
         Err(e) => Settled::of(&e),
     }
+}
+
+/// The other tables that the text that is `asked` for may be, which a call of `budget` bytes opened
+/// before, and which `failed` so; none of a table in Parquet, whose format has its columns.
+pub(crate) fn others(asked: &Asked, budget: u64, failed: Failed) -> text::Tables {
+    let memory = Memory::from(Arc::new(Budget::new(opening(budget).max(OPENING_LEAST))));
+    let find = || {
+        let is_text = Place::of(&asked.path).is_none();
+        let (source, _) = is_text
+            .then(|| native::open_input(&asked.path).ok())
+            .flatten()?;
+        if parquet::is_parquet(&asked.path, &source) {
+            return None;
+        }
+        TextReader::others(&ReadBack::Stream(source), &asked.text, &memory, failed).ok()
+    };
+    find().unwrap_or_default()
 }
 
 /// The option that asks for the column `column`, a name or a position, as `name`: as Python
@@ -560,6 +558,7 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
         ids: text.ids,
         node_types: text.node_types.clone(),
         types: text.types.clone(),
+        one_set: text.one_set,
         node_files: files.node_files(),
         node_id: asked.node_id.clone(),
         on_invalid: text.on_invalid,

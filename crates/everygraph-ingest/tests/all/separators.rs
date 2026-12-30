@@ -4,7 +4,7 @@
 //! programs write them, each with the edges that a person reads in it.
 
 use everygraph_core::{Memory, MemorySource};
-use everygraph_ingest::text::{TextError, TextOptions, TextReader};
+use everygraph_ingest::text::{Question, TextError, TextOptions, TextReader};
 
 use crate::text::{assert_same_everywhere, read};
 
@@ -12,7 +12,7 @@ use crate::text::{assert_same_everywhere, read};
 enum Is {
     /// These edges, `source>target` with ` ; ` between two.
     Edges(&'static str),
-    /// Refused, with each of these separators.
+    /// Refused, with each of these separators: those by which it is a table, below a title or not.
     Refused(&'static [&'static str]),
     /// Refused, since brackets are around what separates its columns.
     InBrackets,
@@ -408,7 +408,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             bruno carla c\n\
             carla dan e,f,g\n",
             &[],
-            Refused(&[",", "space"]),
+            Refused(&["space"]),
         ),
         (
             "blanks, header",
@@ -502,7 +502,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             bruno;carla;2,00;b, c\n\
             carla;dan;3,00;d\n",
             &[],
-            Refused(&[",", ";"]),
+            Refused(&[";"]),
         ),
         (
             "title , over ; bank bare",
@@ -512,7 +512,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             bruno;carla;2,00\n\
             carla;dan;3,00\n",
             &[],
-            Refused(&[",", ";"]),
+            Refused(&[";"]),
         ),
         (
             "title , over ; names",
@@ -521,7 +521,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             Rossi, Anna;Bianchi, B\n\
             Bianchi, B;Verdi, C\n",
             &[],
-            Refused(&[",", ";"]),
+            Refused(&[";"]),
         ),
         (
             "title ; none, over ,",
@@ -531,7 +531,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             bruno,carla,c;d\n\
             carla,dan,e;f\n",
             &[],
-            Refused(&[",", ";"]),
+            Refused(&[","]),
         ),
         (
             "total at the bottom ;",
@@ -722,7 +722,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             bruno;carla;Oslo, Norvegia\n\
             carla;dan;Bari, Puglia\n",
             &[],
-            Refused(&[",", ";"]),
+            Refused(&[";"]),
         ),
         (
             "title same commas, amounts",
@@ -732,7 +732,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             bruno;carla;2,50\n\
             carla;dan;3,50\n",
             &[],
-            Refused(&[",", ";"]),
+            Refused(&[";"]),
         ),
         (
             "asked IT weight+time",
@@ -834,7 +834,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             2 3 c;d;e\n\
             3 4 f;g;h;i\n",
             &[],
-            Refused(&[";", "space"]),
+            Refused(&["space"]),
         ),
         (
             "blanks, integers and decimals",
@@ -895,7 +895,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             bruno;carla;2,00;c, d\n\
             carla;dan;3,00;e, f\n",
             &[],
-            Refused(&[",", ";"]),
+            Refused(&[";"]),
         ),
         (
             "the same, over rows with no header",
@@ -1113,7 +1113,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             "Via Roma 12,45\n\
             Via Po 3,12\n",
             &[("weight", "3")],
-            Refused(&[",", "space"]),
+            Refused(&["space"]),
         ),
         (
             "a colon after the first node, blanks",
@@ -1188,7 +1188,10 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
                     Refused(_) | InBrackets => panic!("{name}: read by {by:?}: {found}"),
                 }
             }
-            Err(TextError::UnclearSeparator(marks)) => {
+            Err(TextError::Open(open)) => {
+                let Question::Separator(marks) = open.question else {
+                    panic!("{name}: {:?}", open.question);
+                };
                 let marks: Vec<_> = marks.iter().filter_map(|mark| mark.name()).collect();
                 let Refused(expected) = expected else {
                     panic!("{name}: refused with {marks:?}");

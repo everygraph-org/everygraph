@@ -8,7 +8,7 @@ use everygraph_format::columns::MAX_NAME_BYTES;
 
 use super::header::say_direction;
 use super::integer_of;
-use super::nameless::{Reading, RowNames};
+use super::layout::{Reading, RowNames};
 use super::number::{Decimal, Numbers};
 use super::time_format::TimeFormat;
 #[cfg(doc)]
@@ -20,7 +20,7 @@ use crate::ids::IdColumnType;
 pub enum Delimiter {
     /// Detect it from the first lines: the one of tab, comma, semicolon and `|` that gives more
     /// than half of the lines two fields or more, else whitespace. Of two of them the lines prove
-    /// which it is (`detect::settle_delimiter`), or the text is refused.
+    /// which it is (module `layout`), or the text is refused.
     #[default]
     Auto,
     /// Runs of spaces and tabs (SNAP and most edge lists).
@@ -81,7 +81,7 @@ impl FirstLine {
 /// Whether the first line after the comments names the columns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Header {
-    /// As the first lines say (module `header` has the table of cases), and where they do not,
+    /// As the first lines say (module `layout` has the table of cases), and where they do not,
     /// a header but where blanks separate the fields: [`Layout::first_line`].
     #[default]
     Auto,
@@ -325,6 +325,10 @@ pub struct TextOptions {
     /// The types of node of the source and of the target, where they are two
     /// ([`Layout::node_types`]); the names of the types where the file declares them.
     pub node_types: Option<[String; 2]>,
+    /// Whether the two ends are one set of nodes, whatever the columns before them, their names
+    /// or a line at the head say of types; neither [`types`](Self::types) nor
+    /// [`node_types`](Self::node_types) is then given.
+    pub one_set: bool,
     /// The unit of a time column of numbers. Without it whole numbers are kept as they are
     /// written, and one with a fraction is refused.
     pub time_unit: Option<TimeUnit>,
@@ -339,6 +343,11 @@ pub struct TextOptions {
 }
 
 impl TextOptions {
+    /// Whether the columns of the types are looked for by their names.
+    pub(crate) fn finds_types(&self) -> bool {
+        self.types.is_none() && self.node_types.is_none() && !self.one_set
+    }
+
     /// The separator, the lines passed over and the decimal mark that the caller asks for:
     /// with others, the same text is another table with the same columns.
     pub(crate) fn form(&self) -> Option<String> {
@@ -372,6 +381,7 @@ impl Default for TextOptions {
             extra: Vec::new(),
             ids: IdType::Auto,
             node_types: None,
+            one_set: false,
             time_unit: None,
             time_format: None,
             decimal: None,
@@ -448,10 +458,13 @@ pub struct Layout {
     pub empty: Vec<usize>,
     /// How the first column names the rows, where it has no name and is passed over for that.
     pub row_names: Option<RowNames>,
-    /// The first line, from 1, and the table if the last column has no name: where that line has
-    /// one name fewer than each row has fields, and the first column was taken for the
-    /// [numbers of the rows](RowNames::Numbers) with nothing that tells it from this.
-    pub if_last: Option<(u64, Box<Reading>)>,
+    /// The table that the text may be too, though seldom, and nothing in it tells which: its first
+    /// line has one name fewer than each row has fields, and the first column was taken for the
+    /// [numbers of the rows](RowNames::Numbers), but the last one may lack its name.
+    pub other: Option<Box<Reading>>,
+    /// The first column but the ends whose every value has an arrow in it, `anna -> bruno`, and the
+    /// arrow: the edges may be there.
+    pub arrow: Option<(usize, String)>,
     /// How the identifiers of the source and of the target are read: in one way, but where
     /// they are nodes of [two types](Self::node_types).
     pub ids: [IdsRead; 2],
@@ -461,10 +474,10 @@ pub struct Layout {
     /// identifier in the two columns is two nodes.
     pub node_types: Option<NodeTypes>,
     /// Whether the source and the target may be nodes of two types that were read as one
-    /// set, and the user should know: the names of the two columns say no direction, and
-    /// the identifiers are integers or text, which two types may share. Two types never
-    /// share an address or a UUID by chance.
-    pub one_set: bool,
+    /// set, and the user should know: nobody asked for that, the names of the two columns say no
+    /// direction, and the identifiers are integers or text, which two types may share. Two types
+    /// never share an address or a UUID by chance.
+    pub may_be_two_types: bool,
     /// What is done with rows that cannot be read.
     pub on_invalid: OnInvalid,
     /// The table of nodes that is read with the edges.
@@ -596,6 +609,12 @@ impl Layout {
         let name = |at: usize| self.header.as_ref()?.get(at);
         let names = name(self.source).zip(name(self.target));
         names.is_some_and(|(source, target)| say_direction(source, target))
+    }
+
+    /// Whether the edges are directed, as a comment or the names of the two columns say.
+    #[must_use]
+    pub fn is_directed(&self) -> bool {
+        (self.direction).map_or_else(|| self.names_direction(), |says| says.directed)
     }
 
     /// Whether the header leaves the column at `index` without a name.
