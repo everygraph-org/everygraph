@@ -141,6 +141,19 @@ Every other kind of identifier is in the order in which the input first names it
 
 A text and a table follow one rule.
 
+**Two types of node.** By default the source and the target are one set of nodes: the same
+identifier in the two columns is one node. `node_types=("user", "film")` / `--node-types user,film`
+names the nodes of the source and those of the target, and then each type has a set of its own
+(`eg-ids.md` § 1): user 1 and film 1 are two nodes, and no row is a self-loop. Where both names are
+those of columns, in any case, and neither end is asked for, these two columns are the ends, in the
+order of the names; but where the header says the opposite direction, the edges and the types go in
+that one. A type with the name of the column of the other end is refused. The nodes of the
+source come first in graph order. Each type has its own kind of identifier, chosen from its column
+alone. The rest of this document does not depend on it: a type changes no calculation. The first
+line `% bip` of a KONECT file says that its columns are two types: they are `left` and `right`,
+where the caller gives no names. A table of nodes does not say the type of each, so it is refused
+beside two types.
+
 **The lines of a text file.** The head of the file is its empty lines and its comments, the
 lines that start with `#` or `%` after any blanks, up to the header or the first row. After
 it every line that is not empty is a row, also one that starts with `#`. The comments are
@@ -223,15 +236,19 @@ numbered rows. `My network` over `1 2 5`, `2 3 4` may be a title. `from,to` over
 columns, `0 1`, which is such a first line where the rows count from 0. A first line that has
 `Unnamed: 0` is a header (case 1 above).
 
-That two ends are alike is a sign of a first line with one name fewer, and only where one kind of node
-is at both ends. In a table of two kinds it says nothing, for an answer or against one.
+That two ends are alike is a sign of a first line with one name fewer, and only where one type of node
+is at both ends. In a table of two types (`node_types=`, § 2.2, or a first line `% bip`) it says nothing,
+for an answer or against one. An option gives the types again where its pair has them in the other order:
+`,film,seats` over `anna,Alien,2`, with the types `film,user`, has the pair of columns 1 and 2 with
+`user,film`.
 
 In Parquet the rule is the same. No value is read before the plan, so no form of the list is seen
 there, and a type is none: a column without a name is an end where two columns are all that is left,
-and the file is refused where one is before an end. A pair of two types, or of a type that no identifier
-has, is no graph, and has no option. Where no answer can be a graph by its types, the file is refused for
-the types of the first answer, as it is without its columns that have no name: `Unnamed: 0`, `who`,
-`score` of numbers with a fraction, `whom` is refused for the type of `score`.
+and the file is refused where one is before an end. A pair of integers and text is a graph only of two
+types of node, and a pair with a type that no identifier has is none: it has no option. Where no answer
+can be a graph by its types, the file is refused for the types of the first answer, as it is without its
+columns that have no name: `Unnamed: 0`, `who`, `score` of numbers with a fraction, `whom` is refused for
+the type of `score`.
 
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
@@ -350,12 +367,7 @@ with `skip_invalid=True`:
 - one without a header or a row: no byte, or comments alone. A header alone is an empty graph.
   The only line of a file is a header when it holds a name that a header has (case 1 above) or
   one that was asked for;
-- one of whose first 100 rows, when there are at least 10, fewer than 1 in 10 can be read;
-- a KONECT file of two kinds of node (`% bip`, then at most the kind of its weights; #984),
-  whose two kinds both count from 1. It is read when a prefix on the identifiers of one column
-  tells the two kinds apart: in the first 100 lines one column has only digits, and no
-  identifier of the other has only digits. A later row that breaks this is an invalid row
-  (step 1). Its identifiers are text, also where the prefix is `-`: `0` and `-0` are two nodes.
+- one of whose first 100 rows, when there are at least 10, fewer than 1 in 10 can be read.
 
 **Ids are never reused** (ADR 0003). A node id, once given, names the same identifier for the
 life of the file. The same holds for edge ids (`eg-columns.md` § 6). A graph of today does not

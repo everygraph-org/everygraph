@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use everygraph_core::ByteSource;
+use everygraph_core::{ByteSource, Memory};
 use everygraph_format::container::{BLOCK, FACTS, FORMAT, Form, Kind, ListedResult, Provenance};
 use everygraph_host::Opens;
 use everygraph_host::explain::shown_parameter;
@@ -18,7 +18,7 @@ use everygraph_host::render::Surface;
 use everygraph_host::render::dropped;
 use everygraph_host::text::{FORMAT_NOTE, command, format_of_file, phrases};
 use everygraph_ingest::graph::Graph;
-use everygraph_ingest::ids::KeyKind;
+use everygraph_ingest::ids::{KeyKind, NodeType, NodeTypes};
 use everygraph_io::MmapSource;
 use everygraph_kernels::operation::Shape;
 use everygraph_kernels::result::{Fact, FactSpec, RunFacts};
@@ -63,11 +63,13 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
     let given = crate::args::environment()?;
     let asked = Machine::probe().budget(given.as_ref());
     let opened = asked.and_then(|asked| {
-        graph::open(path, &asked, |file| {
+        let opened = graph::open(path, &asked, |file| {
             Opens::default().planned(file, "info", false)
-        })
+        })?;
+        Ok((opened, asked.limits()))
     });
-    let (graph, _budget) = opened.map_err(Failure::by_variable)?;
+    let ((graph, budget), limits) = opened.map_err(Failure::by_variable)?;
+    let memory = Memory::from(budget);
     let record = graph
         .container()
         .graph_record()
@@ -76,12 +78,13 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
         .container()
         .results()
         .map_err(|e| graph::container_error(path, &e))?;
-    let ids = (graph.identifiers()).map_err(|e| graph::read_error(path, &e))?;
+    let types = graph.node_types(&memory);
+    let types = types.map_err(|e| graph::unread(path, limits, e))?;
     let info = Info {
         path,
         graph: &graph,
         record: &record,
-        ids,
+        types,
         results: &results,
         newest: graph::newest(path, None)?,
         now: everygraph_io::now_ns(),
@@ -168,7 +171,8 @@ struct Info<'a> {
     graph: &'a Graph<MmapSource>,
     /// The record of the build.
     record: &'a Provenance,
-    ids: Option<KeyKind>,
+    /// The types of its nodes.
+    types: NodeTypes<'a>,
     results: &'a [ListedResult],
     newest: Newest,
     now: Option<i64>,
@@ -197,21 +201,35 @@ impl Info<'_> {
             "keep" => "self-loops kept",
             _ => "",
         };
+        // The ends of an edge are of two types, and no row is a loop.
+        let loops = if self.named_types().next().is_some() {
+            ""
+        } else {
+            loops
+        };
         let mut rows = vec![duplicates, loops];
         rows.retain(|said| !said.is_empty());
         (direction, rows)
     }
 
+    /// The types of node with their names; none for a graph without.
+    fn named_types(&self) -> impl Iterator<Item = (&str, &NodeType)> {
+        let types = self.types.iter();
+        types.filter_map(|of| Some((of.name.as_deref()?, of)))
+    }
+
+    /// What the identifiers are, of each type of node where they differ.
     fn ids_text(&self) -> String {
-        match self.ids {
-            Some(KeyKind::Integers) => "integers".into(),
-            Some(KeyKind::Hex { digits, .. }) => format!("hexadecimal ({digits} digits)"),
-            Some(KeyKind::Uuid) => "UUIDs".into(),
-            Some(KeyKind::Base58 { .. }) => "base58".into(),
-            Some(KeyKind::Fixed { width }) => format!("binary ({width} bytes)"),
-            Some(_) => "text".into(),
-            None => "unknown".into(),
+        let Some(first) = self.types.first() else {
+            return "unknown".into();
+        };
+        if self.types.iter().all(|of| of.form.kind == first.form.kind) {
+            return kind_text(first.form.kind);
         }
+        let each = self
+            .named_types()
+            .map(|(name, of)| format!("{name}: {}", kind_text(of.form.kind)));
+        each.collect::<Vec<_>>().join("; ")
     }
 
     /// The edge column declared at ingest for `role` (`weight`, `time`), if any.
@@ -255,7 +273,15 @@ impl Info<'_> {
         );
         let width = nodes.len().max(edges.len());
         let (direction, rows) = self.edges_text();
-        let _ = writeln!(t, "  {}{nodes:>width$}", label("nodes"));
+        let of_types = self
+            .named_types()
+            .map(|(name, of)| format!("{} {name}", count(of.nodes.into())));
+        let of_types = of_types.collect::<Vec<_>>().join(", ");
+        let of_types = match of_types.is_empty() {
+            true => of_types,
+            false => format!("{dot}{of_types}"),
+        };
+        let _ = writeln!(t, "  {}{nodes:>width$}{of_types}", label("nodes"));
         // The degrees count the pairs (`docs/spec/graph-semantics.md` § 3).
         let between = match self.parameter("counts.pairs").parse() {
             Ok(pairs) if pairs != self.graph.edges() => {
@@ -488,7 +514,7 @@ impl Info<'_> {
             .iter()
             .map(|i| json!({"name": i.name, "bytes": i.bytes}))
             .collect();
-        json!({
+        let mut document = json!({
             "schema": 1,
             "info": self.path.display().to_string(),
             "bytes": file.source().len(),
@@ -519,7 +545,27 @@ impl Info<'_> {
             "block_bytes": BLOCK,
             "sections": sections,
             "results": results,
-        })
+        });
+        let types = self.named_types().map(
+            |(name, of)| json!({"name": name, "nodes": of.nodes, "ids": kind_text(of.form.kind)}),
+        );
+        let types: Vec<Value> = types.collect();
+        if !types.is_empty() {
+            document["graph"]["node_types"] = types.into();
+        }
+        document
+    }
+}
+
+/// What the identifiers of `kind` are, in words.
+fn kind_text(kind: KeyKind) -> String {
+    match kind {
+        KeyKind::Integers => "integers".into(),
+        KeyKind::Hex { digits, .. } => format!("hexadecimal ({digits} digits)"),
+        KeyKind::Uuid => "UUIDs".into(),
+        KeyKind::Base58 { .. } => "base58".into(),
+        KeyKind::Fixed { width } => format!("binary ({width} bytes)"),
+        _ => "text".into(),
     }
 }
 

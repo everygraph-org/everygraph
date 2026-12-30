@@ -109,7 +109,7 @@ impl fmt::Display for FormatVersion {
 /// number goes up by one with each change after which a build would not write the same file:
 /// a section, a field, a meaning. `crates/everygraph-ingest/tests/all/golden.rs` then records
 /// the new bytes, and `tools/matrix.py rebuild` makes the graph files of the matrix again.
-pub const FORMAT: FormatVersion = FormatVersion { major: 0, minor: 2 };
+pub const FORMAT: FormatVersion = FormatVersion { major: 0, minor: 3 };
 
 /// Sections, the TOC and the header blocks start at multiples of this. A constant of the
 /// format, not the system's page size (16 KiB on macOS arm64): a file is the same on

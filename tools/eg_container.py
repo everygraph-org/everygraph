@@ -16,7 +16,7 @@ import struct
 import sys
 
 MAGIC, TOC_MAGIC, NONE = b"\x89EGRAPH\n", b"EGTOC\0\0\0", 0xFFFFFFFF
-FORMAT = (0, 2)  # § 10: the one number of the format that this reads
+FORMAT = (0, 3)  # § 10: the one number of the format that this reads
 
 
 class Bad(Exception):

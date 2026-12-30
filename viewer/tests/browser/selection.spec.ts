@@ -5,7 +5,7 @@
 import { expect, type Page } from "@playwright/test";
 import { contrast } from "../../src/draw/contrast.ts";
 import { overlap, type Box } from "../../src/draw/markers.ts";
-import type { LinkChoice, Entity } from "../../src/view/view.ts";
+import type { Entity, LinkChoice, ViewState } from "../../src/view/view.ts";
 import { BAR, CAPTION, PANEL, written } from "../../src/words.ts";
 import { graphFile } from "../graph-file.ts";
 import { answerRange, type Server } from "../server.ts";
@@ -649,6 +649,27 @@ test("lines, markers and bars that say something have a contrast of 3 to 1, and 
       expect(contrast(bar!, surface!), `${what}: the bar`).toBeGreaterThan(3);
       expect(contrast(plate!, canvas!), `${what}: a marker`).toBeGreaterThan(3);
     }
+  }
+});
+
+test("what is no longer asked for is not waited for: the caption says that it loads no more, though no answer ever comes", async ({ viewer, server }) => {
+  const map = await graphFile(WHEEL);
+  // Without lines the name is asked for alone; with them, what the region is joined to as well.
+  for (const [links, other] of [["none", "selection"], ["automatic", "none"]] as const) {
+    answersWith(server, map);
+    await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
+    const change = (state: Pick<ViewState, "links" | "pointer">): Promise<void> => viewer.evaluate((state) => {
+      window.map.set(state, "move");
+      return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    }, state);
+    await change({ links, pointer: null });
+    const before = await text(viewer, ".caption");
+    server.answer = () => {};
+    await change({ links, pointer: { kind: "region", id: 40 } });
+    await expect.poll(() => text(viewer, ".caption"), links).toContain(CAPTION.loading);
+    // Of two new pictures the second leaves what the first did not ask for, and no other one comes after it.
+    for (const now of [other, links]) await change({ links: now, pointer: null });
+    await expect.poll(() => text(viewer, ".caption"), links).toBe(before);
   }
 });
 

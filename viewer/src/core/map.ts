@@ -652,7 +652,8 @@ class DrawnMap implements MapHandle {
     this.#shown = null;
     for (const listener of [...this.#listeners]) listener();
     // Not when the scene is made: a pointer can ask for that too, and the tools have asked for nothing then.
-    if (this.#isSceneNew) this.#links?.sweep();
+    // Who was told that this loads, or that it failed, is told again.
+    if (this.#isSceneNew && this.#links?.sweep()) this.#next();
     this.#isSceneNew = false;
     // What they asked for may be on its way now.
     this.#shown = null;
@@ -696,7 +697,8 @@ class DrawnMap implements MapHandle {
     if (this.#lit && this.#lit.camera !== camera) this.#forgetPointed();
     if (this.#lit === undefined) {
       const what = oneOf(selection) ?? (links === "automatic" ? pointer : null);
-      const lit = (what && this.#links?.lit(what.kind === "line" ? what.ends : what, this.#box(), zoomIn(camera))) ?? null;
+      // Also for nothing: what was asked for the thing before is left then.
+      const lit = this.#links?.lit(what?.kind === "line" ? what.ends : what, this.#box(), zoomIn(camera)) ?? null;
       const isHidden = links === "none";
       // The others keep their ink where none can be lit.
       const list = lit === null || isHidden || lit.degree !== null || !lit.isHere ? null : linesFor(lit.lines, raised(LIT_INK, this.#seenInk), true);

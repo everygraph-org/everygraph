@@ -184,6 +184,7 @@ impl Asked {
         ] {
             options.extend(column.as_ref().map(|column| column_option(name, column)));
         }
+        options.extend(text.node_types.as_ref().map(types_option));
         let mut say = |asked: bool, python: String, command: &str| {
             if asked {
                 options.push((python, command.to_owned()));
@@ -297,6 +298,16 @@ fn form_options(text: &TextOptions) -> Vec<(String, String)> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// The option that names the types of node of the sources and of the targets, as Python takes it
+/// and as the command does.
+pub(crate) fn types_option([source, target]: &[String; 2]) -> (String, String) {
+    let of = |name| python_string(name);
+    (
+        format!("node_types=({}, {})", of(source), of(target)),
+        option("node-types", &format!("{source},{target}")),
+    )
 }
 
 /// The option that asks for times in `unit`, as Python takes it and as the command does.
@@ -534,6 +545,7 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
         time: text.time.clone(),
         time_unit: text.time_unit,
         ids: text.ids,
+        node_types: text.node_types.clone(),
         node_files: files.node_files(),
         node_id: asked.node_id.clone(),
         on_invalid: text.on_invalid,

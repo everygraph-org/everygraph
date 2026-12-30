@@ -209,7 +209,7 @@ export interface LineLayer {
   readonly isMissing: boolean;
   retry(): void;
   /** Forgets what nobody asked for since the last time: called when all that show the tiles of the last `of` have asked. */
-  sweep(): void;
+  sweep(): boolean;
   stop(): void;
 }
 

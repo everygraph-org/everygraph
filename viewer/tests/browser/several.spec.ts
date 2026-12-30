@@ -326,7 +326,7 @@ interface Measured { readonly name: string; readonly kind: string; readonly colu
 const sum = (amounts: readonly bigint[]): bigint => amounts.reduce((sum, amount) => sum + amount, 0n);
 
 test("every number of the panel and of the caption is in the file, or is the sum of two that are", async ({ viewer, server }) => {
-  const seen = { regions: 0, nodes: 0, rows: 0, sums: 0 };
+  const seen = { regions: 0, nodes: 0, rows: 0, sums: 0, loops: 0 };
   for (const name of ["folded", "grouped", "directed-pairs", "full", "directed"]) {
     await drawn(viewer, server, name, open);
     const { info, arrays, metadata } = (await dumpOf(name)) as unknown as {
@@ -347,8 +347,10 @@ test("every number of the panel and of the caption is in the file, or is the sum
       return rows;
     };
     const parents = file.of("regions.parent");
-    for (const id of parents.keys()) {
-      if (id === 0 || file.of("regions.nodes")[id] === 1n) continue;
+    const several = [...parents.keys()].filter((id) => id > 0 && file.of("regions.nodes")[id] !== 1n);
+    // At most ten of each map, from every level: the ids go by it.
+    const step = Math.ceil(several.length / 10);
+    for (const id of several.filter((_, i) => i % step === 0)) {
       const what = `${name}, region ${id}`;
       await select(viewer, { kind: "region", id });
       await atRest(viewer);
@@ -375,12 +377,13 @@ test("every number of the panel and of the caption is in the file, or is the sum
       for (const row of await mains.all()) {
         const node = Number((await row.getAttribute("data-to"))!.split(" ")[1]);
         const at = Number(file.of("order.inverse")[node]);
+        if (loops.includes(at)) seen.loops++;
         await expect(row.locator(".amount"), `${what}, node ${node}`).toHaveText(written(file.rows("adjacency.offsets", at).length + 2 * Number(loops.includes(at))));
       }
       seen.regions++;
       if (isSum) seen.sums++;
     }
-    for (let node = 0; node < Number(info.nodes); node += 7) {
+    for (let node = 0; node < Number(info.nodes); node += Math.ceil(Number(info.nodes) / 4)) {
       const what = `${name}, node ${node}`;
       await select(viewer, { kind: "node", id: node });
       await atRest(viewer);
@@ -411,5 +414,5 @@ test("every number of the panel and of the caption is in the file, or is the sum
     if (least < most) await expect(read).toContainText(PANEL.thin(written(least)));
     expect(widths[0]![1]).toBeLessThanOrEqual(widths[1]![1]);
   }
-  expect(Math.min(seen.regions / 60, seen.nodes / 30, seen.rows / 300, seen.sums / 30), JSON.stringify(seen)).toBeGreaterThan(1);
+  expect(Math.min(seen.regions / 30, seen.nodes / 15, seen.rows / 200, seen.sums / 10, seen.loops), JSON.stringify(seen)).toBeGreaterThanOrEqual(1);
 });

@@ -621,7 +621,12 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
     if cfg!(miri) {
         return;
     }
-    for (text_keys, directed, threads) in [(false, false, 1), (true, true, 4), (false, true, 2)] {
+    for (text_keys, types, directed, threads) in [
+        (false, false, false, 1),
+        (true, false, true, 4),
+        (false, false, true, 2),
+        (false, true, true, 2),
+    ] {
         let build_case = Build {
             text: text_keys,
             hubs: true,
@@ -639,11 +644,15 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
         };
         let text = edge_list(&build_case);
         let pool = NonZeroUsize::new(threads).unwrap();
+        let read = TextOptions {
+            node_types: types.then(|| ["user", "film"].map(str::to_owned)),
+            ..TextOptions::default()
+        };
         let run = |ledger: Option<u64>| {
             counting::scope(pool, || {
                 let reader = TextReader::open_within(
                     MemorySource::new(text.as_bytes()),
-                    &TextOptions::default(),
+                    &read,
                     &Memory::unlimited(),
                 )
                 .unwrap();
@@ -690,19 +699,19 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
         };
         assert!(
             done.is_ok(),
-            "{text_keys} {directed} {threads}: not done at {ledger}, least {least}: {done:?}"
+            "{text_keys} {types} {directed} {threads}: not done at {ledger}, least {least}: {done:?}"
         );
         for (phase, beyond) in phases {
             assert!(
                 beyond <= UNRESERVED,
-                "{text_keys} {directed} {threads}: {beyond} B beyond the ledger in {phase}"
+                "{text_keys} {types} {directed} {threads}: {beyond} B beyond the ledger in {phase}"
             );
         }
         if ledger == least {
             let (refused, _, _) = run(Some(least - 1));
             assert!(
                 refused.is_err(),
-                "{text_keys} {directed} {threads}: done below the least {least}"
+                "{text_keys} {types} {directed} {threads}: done below the least {least}"
             );
         }
     }

@@ -609,6 +609,96 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
     );
 }
 
+/// A column without a name in a table of two types of node: that the two ends are alike is no sign,
+/// integers beside text are no question, and each answer has the type that is named after an end at
+/// that end. The source of truth is the same section, and the names of the columns.
+#[test]
+fn the_types_of_node_go_with_the_ends_of_each_answer() {
+    type Typed = ([usize; 2], [&'static str; 2]);
+    type Case = (&'static str, [&'static str; 2], Result<Typed, Vec<Typed>>);
+    let film = |ends| (ends, ["film", "user"]);
+    let user = |ends| (ends, ["user", "film"]);
+    let reader = |ends| (ends, ["reader", "book"]);
+    let cases: [Case; 9] = [
+        // The rows are numbered, and the ends are of integers and of text.
+        (
+            ",user,film\n33,4598,a\n12,77,b\n",
+            ["user", "film"],
+            Ok(user([1, 2])),
+        ),
+        (
+            ",user,film\n33,4598,a\n12,77,b\n",
+            ["film", "user"],
+            Ok(film([2, 1])),
+        ),
+        (
+            ",who,what\n0,4598,a\n1,77,b\n",
+            ["reader", "book"],
+            Ok(reader([1, 2])),
+        ),
+        (
+            "\"who\" \"what\"\n\"1\" 4598 \"a\"\n\"2\" 77 \"b\"\n",
+            ["reader", "book"],
+            Ok(reader([1, 2])),
+        ),
+        // Whole numbers without order before two ends of text: these may be the first two.
+        (
+            ",who,what\n12,a,b\n7,b,c\n",
+            ["reader", "book"],
+            Err(vec![reader([1, 2]), reader([0, 1])]),
+        ),
+        (
+            "who what\n1 a b\n2 b c\n",
+            ["reader", "book"],
+            Err(vec![reader([1, 2]), reader([0, 1])]),
+        ),
+        // The type of the column `film` is at its end of each pair.
+        (
+            ",film,seats\n7,a,3\n9,b,4\n",
+            ["film", "user"],
+            Err(vec![film([1, 2]), user([0, 1])]),
+        ),
+        (
+            "user film\n1 5 a\n2 7 b\n",
+            ["film", "user"],
+            Err(vec![film([2, 1]), film([1, 0])]),
+        ),
+        // The direction of the names stays, and each type goes with its column.
+        (
+            "to from\nx a b\ny b c\n",
+            ["to", "from"],
+            Err(vec![([2, 1], ["from", "to"]), ([1, 0], ["from", "to"])]),
+        ),
+    ];
+    for (text, types, expected) in cases {
+        let options = TextOptions {
+            node_types: Some(types.map(str::to_owned)),
+            ..TextOptions::default()
+        };
+        let source = MemorySource::new(text.as_bytes());
+        let found = match TextReader::open_within(source, &options, &Memory::unlimited()) {
+            Ok(reader) => {
+                let layout = reader.layout();
+                let types = layout.node_types.clone().unwrap();
+                Ok(([layout.source, layout.target], types.names))
+            }
+            Err(TextError::Nameless { readings, .. }) => Err((readings.into_iter())
+                .map(|reading| {
+                    (
+                        [reading.source, reading.target],
+                        reading.node_types.unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()),
+            Err(error) => panic!("{text}: {error:?}"),
+        };
+        let owned = |(ends, types): Typed| (ends, types.map(str::to_owned));
+        let expected = (expected.map(owned))
+            .map_err(|answers| answers.into_iter().map(owned).collect::<Vec<_>>());
+        assert_eq!(found, expected, "{text} {types:?}");
+    }
+}
+
 /// `Unnamed: 0` in a first line makes it a header, also over names of rows that have a digit as
 /// it has. The source of truth is the name that pandas gives a blank cell.
 #[test]

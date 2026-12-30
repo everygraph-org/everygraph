@@ -162,8 +162,10 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
     (`gh run list -w ci.yml -b BRANCH`) only in the cases of `CLAUDE.md` § 4. A failed test
     is a must-fix before the merge, and the first item of its crate after it; a job that got
     no machine says nothing.
-  - After the fix round, `fast` only, and `only=ready` again if it was red. A red merge
-    gate comes back to you with its log.
+  - After the fix round, `fast` only. After a red hosted run, `only=ready` again when a line of
+    the product changed; when only tests did, the red job alone (`-f only=platforms
+    -f platform=windows`): the green jobs of the head before still count. A red merge gate
+    comes back to you with its log.
 - **No agent waits for a run of more than 10 minutes,** or for a hosted one. It goes to
   the long-run queue (`docs/checks.md`); name the job and hand back. The exception is
   `tools/gate.sh changed`: it runs in the background, from your worktree (§ 4), because a run

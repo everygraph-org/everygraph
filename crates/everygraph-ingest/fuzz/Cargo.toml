@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Fuzz targets of the text reader and the Parquet reader. Not a member of the
+# Fuzz targets of the readers of text, of Parquet and of the identifier dictionary. Not a member of the
 # workspace: it needs nightly and libFuzzer. Run tools/fuzz.sh (CONTRIBUTING.md,
 # "Fuzzing"), or cargo +nightly fuzz run text from this crate's directory,
 # crates/everygraph-ingest.
@@ -53,6 +53,13 @@ bench = false
 [[bin]]
 name = "parquet"
 path = "fuzz_targets/parquet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ids"
+path = "fuzz_targets/ids.rs"
 test = false
 doc = false
 bench = false

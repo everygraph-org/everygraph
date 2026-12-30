@@ -62,7 +62,7 @@ use crate::text::{PlainCopy, ReaderBytes, SCRATCH_IN_MEMORY, TextReader};
 const VERSIONS: [(BuildPhase, u64); 3] = [
     (BuildPhase::Reading, 1),
     (BuildPhase::Identifiers, 5),
-    (BuildPhase::Building, 2),
+    (BuildPhase::Building, 3),
 ];
 
 const MANIFEST: &str = "manifest.json";
@@ -756,8 +756,8 @@ impl<F: Store> Job<F> {
             .sections()
             .map(|(name, s)| (name, s as &dyn ByteSource));
         let blocks_source = everygraph_core::MemorySource::new(&blocks[..]);
-        for (name, source) in sources.chain([(BLOCKS, &blocks_source as &dyn ByteSource)]) {
-            let path = self.dir.join(name);
+        for (name, source) in sources.chain([(BLOCKS.into(), &blocks_source as &dyn ByteSource)]) {
+            let path = self.dir.join(&*name);
             let mut file = self.store.create(&path).map_err(io_error(&path))?;
             let failed = |e| io_error(&path)(io::Error::other(e));
             let mut hasher = Xxh3::new();
@@ -776,7 +776,7 @@ impl<F: Store> Job<F> {
             }
             file.sync().map_err(failed)?;
             files.push(KeptFile {
-                name: name.to_owned(),
+                name: name.into_owned(),
                 bytes: at,
                 hash: format!("{:032x}", hasher.digest128()),
             });

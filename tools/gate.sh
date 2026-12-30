@@ -401,7 +401,7 @@ s merge readers adjacency-python env CARGO_TARGET_DIR="$target/readers" python3 
 s merge readers columns-python env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_columns_python.py
 s merge readers egmap-readers env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_egmap_readers.py
 s merge readers python-package env CARGO_TARGET_DIR="$target/readers" tools/check_python_package.sh
-s merge viewer viewer if:viewer_changed env CARGO_TARGET_DIR="$target/readers" viewer/check.sh
+s merge viewer viewer-chromium if:viewer_changed env CARGO_TARGET_DIR="$target/readers" viewer/check.sh
 s merge viewer viewer-firefox if:viewer_display env CARGO_TARGET_DIR="$target/readers" viewer/check.sh firefox
 s merge canary canary if:canary_changed python3 tools/check_portability_canary.py
 s full i686 i686-core if:i686_libc cargo test -p everygraph-core --target i686-unknown-linux-gnu --locked
@@ -416,7 +416,7 @@ s full release list-cost python3 tools/check_list_cost.py
 s full release ingest-cost python3 tools/check_ingest_cost.py
 s full fuzz-replay fuzz-replay env CARGO_TARGET_DIR="$target/fuzz" tools/fuzz.sh replay
 s full fuzz-release fuzz-compare-format tools/fuzz.sh compare adjacency container columns hierarchy egmap
-s full fuzz-release fuzz-compare-ingest tools/fuzz.sh compare text parquet
+s full fuzz-release fuzz-compare-ingest tools/fuzz.sh compare text parquet ids
 s full fuzz-release fuzz-compare-engine tools/fuzz.sh compare stats
 s full fuzz-release fuzz-readers python3 tools/check_fuzz_readers.py
 

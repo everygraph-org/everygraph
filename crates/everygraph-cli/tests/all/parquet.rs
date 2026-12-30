@@ -16,6 +16,8 @@ use parquet::arrow::ArrowWriter;
 use parquet::file::properties::{WriterProperties, WriterPropertiesBuilder};
 use serde_json::{Value, json};
 
+use everygraph_fixtures::command::words;
+
 use crate::ingest::graph_sections;
 use crate::support::{dir, document, run, schema, stderr};
 
@@ -680,6 +682,45 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
     // A text whose first identifier starts with those bytes is text.
     std::fs::write(dir.join("par.txt"), "PAR1 b\nb c\n").unwrap();
     done(&dir, &["ingest", "par.txt"]);
+}
+
+/// The numbers of one type are integers in the table and those of the other are text: an export
+/// to CSV names the option that reads both back.
+#[test]
+fn an_export_of_two_types_with_two_kinds_of_identifiers_reads_back() {
+    let dir = dir("parquet", "two-types");
+    let films = strings(["1", "2", "2"].map(str::to_owned).into_iter());
+    let users: ArrayRef = Arc::new(Int64Array::from(vec![1, 1, 2]));
+    table(
+        &dir.join("t.parquet"),
+        10,
+        vec![("user", users), ("film", films)],
+    );
+    let ok = |args: &[&str]| {
+        let out = run(&dir, args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        stderr(&out)
+    };
+    let types = ["--node-types", "user,film"];
+    ok(&[&["ingest", "t.parquet", "--out", "g.eg"][..], &types].concat());
+    let said = ok(&["export", "g.eg", "--out", "e.csv"]);
+    let (_, next) = said.split_once("everygraph ingest e.csv").expect(&said);
+    let options = words(next.lines().next().unwrap());
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+    assert_eq!(
+        options,
+        [
+            "--node-types",
+            "user,film",
+            "--undirected",
+            "--ids",
+            "string"
+        ]
+    );
+    ok(&[&["ingest", "e.csv", "--out", "again.eg"][..], &options].concat());
+    ok(&["export", "again.eg", "--out", "again.csv"]);
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    assert_eq!(read("again.csv"), read("e.csv"));
 }
 
 /// A column without a name is never passed over for its type: where it is before an end, the file

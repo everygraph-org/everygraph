@@ -416,7 +416,7 @@ test("lines that come from an array are drawn when it is there; until then the m
           void source.values("adjacency.offsets", 0, 2)
             .then(() => { own.lines = [line]; }, (e: unknown) => { own.failure = e; })
             .finally(() => { own.isSettled = true; changed(); });
-          return Object.assign(own, { of: () => ({ lines: own.lines, bandsEnd: new Map(), loops: [] }), isMissing: false, lit: () => null, painted: () => undefined, key: () => null, finders: [], sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, split: () => undefined, way: () => [], thing: () => undefined, together: () => undefined, next: async () => null, beside: async () => [], find: async () => null, overview: null, retry() {}, sweep() {}, stop: () => { own.stops++; } });
+          return Object.assign(own, { of: () => ({ lines: own.lines, bandsEnd: new Map(), loops: [] }), isMissing: false, lit: () => null, painted: () => undefined, key: () => null, finders: [], sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, split: () => undefined, way: () => [], thing: () => undefined, together: () => undefined, next: async () => null, beside: async () => [], find: async () => null, overview: null, retry() {}, sweep: () => false, stop: () => { own.stops++; } });
         },
       });
       Object.assign(window, { map: window.showing.map, own });

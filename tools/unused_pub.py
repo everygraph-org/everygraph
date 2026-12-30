@@ -35,8 +35,6 @@ KEPT = {
     "update_recovered": "specification",
     # The engine's tests compare the registry's entries with it.
     "RUN_FACTS": "the test of the registry",
-    # Locality renumbering permutes the dictionary with it.
-    "graph_position": "#179",
     # The communities inside a community, for the levels in Python.
     "descendants": "#281",
     # What #451 deletes, makes private or gives a caller.
@@ -55,7 +53,6 @@ KEPT = {
     # Only tests call them: the reader of a source in segments, and three parts of the
     # identifier dictionary.
     "Segments": "#451", "SegmentReader": "#451", "with_order": "#451", "prefix_search": "#451",
-    "MemoryScratch": "the tests of the builds, in four crates",
 }
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

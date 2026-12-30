@@ -103,7 +103,7 @@ fn a_comment_is_only_at_the_head_of_a_text_and_is_counted() {
         // Rows of integers and of text are shown alike here.
         let found: Vec<_> = (found.iter())
             .map(|row| {
-                if layout.ids == IdType::String {
+                if layout.all_ids() == IdType::String {
                     row.clone()
                 } else {
                     row.replace('#', "")
@@ -453,7 +453,7 @@ fn a_quoted_field_of_tabs_or_blanks_is_whole_between_its_quotes() {
         let text = "\"0\"\t13\n0\t5\n".replace('\t', separator);
         let (found, layout, _) = edges(text.as_bytes(), &TextOptions::default());
         assert_eq!(
-            (&*found, layout.ids),
+            (&*found, layout.all_ids()),
             (
                 &["#0>#13".to_owned(), "#0>#5".to_owned()][..],
                 IdType::Integer
@@ -756,7 +756,7 @@ fn a_type_of_integers_that_is_asked_for_is_kept() {
     }
     let late = format!("{}-7 5\n", "1 2\n".repeat(120));
     let (layout, rows, summary) = read(late.as_bytes(), &TextOptions::default());
-    assert_eq!((layout.ids, rows.len()), (IdType::Integer, 120));
+    assert_eq!((layout.all_ids(), rows.len()), (IdType::Integer, 120));
     assert_eq!(
         (summary.problems[0].line, summary.problems[0].kind),
         (121, ProblemKind::Negative)
