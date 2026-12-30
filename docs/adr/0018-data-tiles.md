@@ -42,6 +42,8 @@ network.
 - **The format has one number,** the same in the tiles, the table and the metadata. Its major
   part is 0 until the formats freeze (#273). A reader opens its own number and refuses every
   other as a map of another version, never as a damaged one.
+- **Each byte that a reader reads has a checksum:** a gzip member ends with its own, and the
+  section table has one of the header, the root directory and itself.
 
 ## Why
 

@@ -1186,9 +1186,9 @@ The **checksum** is the CRC-32 of gzip (RFC 1952) of the bytes of the file from 
 end of the section table, with the four bytes of the checksum itself as zeros. All else in the file
 is gzip members, which end with a CRC-32 of what they hold, and chunk indexes, whose offsets give
 the bounds of those members (§ 5.2). So a map with one damaged byte is refused where that byte is
-read, or gives what was written. The checksum finds damage, not a change
-that somebody made: whoever changes a map can write its checksum too. A reader compares it after
-the version and before any other rule, and refuses a map with a wrong one as a damaged file.
+read, or gives what was written. The checksum finds damage, not a change that somebody made:
+whoever changes a map can write its checksum too. A reader compares it after the version and before
+any other rule, and refuses a map with a wrong one as a damaged file.
 
 An entry:
 
@@ -1892,6 +1892,10 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   directory and the regions that the header names.
 - **Second-level tables** (§ 5.4): the first 16 KiB holds about 230 entries. Layers would use
   them up and lower the room for the root directory.
+- **The checksum of the head is in the section table** (§ 5.1), since the header of a PMTiles file
+  has no place for one, and official readers check what it does have. One changed bit of the
+  deepest zoom would else make a whole map say that its tiles are not there. The rest of the file
+  needs none: each gzip member has its own.
 - **Chunked arrays with the index at the end**, so that a writer streams an array without
   knowing its length first, and a viewer reads one chunk with two small reads.
 - **Zoom 16 at most, binary32 coordinates** (§ 1), not quantized coordinates in each tile: one
