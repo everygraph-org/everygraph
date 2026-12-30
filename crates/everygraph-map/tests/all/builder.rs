@@ -1059,7 +1059,8 @@ fn each_stage_holds_what_the_plan_says() {
             // the names are found in more than the order takes, and in less.
             let label = by("word", if directed { 1 } else { 20 });
             let m = colourful(m, label.k);
-            let layers = ["count", "word"].map(of_column);
+            // Without numbers the bars are the most of the first tree too.
+            let layers = &["word", "count"].map(of_column)[..if directed { 1 } else { 2 }];
             for paged in [false, true] {
                 let ledger = Arc::new(Stages {
                     paged,
@@ -1067,7 +1068,7 @@ fn each_stage_holds_what_the_plan_says() {
                 });
                 let (plan, map) = m.asked(which, |request| {
                     let request = &Request {
-                        layers: &layers,
+                        layers,
                         label: Some(&label),
                         ..*request
                     };
