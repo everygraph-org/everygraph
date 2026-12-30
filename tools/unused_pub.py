@@ -42,10 +42,12 @@ KEPT = {
     # What #451 deletes, makes private or gives a caller.
     "zip_pieces": "#451", "BlockWriter": "#451", "NUMERICS": "#451",
     "LIBM_VERSION": "#451",
-    # The point queries and the views, which no command and no Python call reaches yet.
+    # The point queries, which no command and no Python call reaches yet.
     "with_columns": "#840", "has_edge": "#840", "common_neighbors": "#840",
-    "edges_between": "#840", "with_events": "#840", "build_directed": "#840",
-    "pair_values": "#840", "multiplicity": "#840", "event_sums": "#840",
+    "edges_between": "#840",
+    # The views, which none reaches yet, and the planner's rule for their form.
+    "with_events": "#1037", "build_directed": "#1037", "pair_values": "#1037",
+    "multiplicity": "#1037", "event_sums": "#1037", "view_form": "#1037",
     # The map file: the viewer's figures, and the refusal of another graph.
     "main_measure": "#72", "is_of": "#74",
     # The tests and the benchmark of the map read every tile with it.

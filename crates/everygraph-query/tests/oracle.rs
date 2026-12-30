@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The point queries through the correctness oracle: `neighbors` of every node give the
-//! adjacency, `degrees` the three degrees, and `khop` without a limit the BFS distances.
+//! adjacency, `degrees` the three degrees, `khop` without a limit the BFS distances, and
+//! `has_edges`, `common_neighbors` and `edges_between` what the hub of a graph shares with every
+//! node and the edges between two sets.
 //! Each runs on the CI corpus on four sources (raw arrays, the compressed lists in the
 //! heap, memory-mapped and streamed), whose answers
 //! must be identical, and against the in-process references and the invariants.
 //!
 //! With `EVERYGRAPH_ORACLE_CORPUS` set to a corpus directory that `oracle-ref run` has
 //! filled (`oracle/run-ci.sh` does), the graphs are read from there and the answers are
-//! compared with NetworkX (the adjacency, degrees and distances), python-igraph and
+//! compared with NetworkX (every query), python-igraph and
 //! scipy as well.
 
 #![forbid(unsafe_code)]
@@ -30,7 +32,7 @@ use everygraph_oracle::plugin::{
 };
 use everygraph_oracle::projection::{Adjacency as Analytic, Projection};
 use everygraph_oracle::{Kernel, Output};
-use everygraph_query::{Direction, Never, QueryGraph};
+use everygraph_query::{Direction, EdgeRows, Never, QueryGraph};
 use support::{Lists, Stored};
 
 mod support;
@@ -53,6 +55,19 @@ fn lists(adj: &Analytic, p: &Projection) -> Lists {
     l
 }
 
+/// The rows, sorted by source, as the lists of `n` nodes.
+fn by_source(n: u32, rows: &EdgeRows) -> Output {
+    let mut offsets = vec![0_u64; n as usize + 1];
+    for &v in rows.source.iter() {
+        offsets[v as usize + 1] += 1;
+    }
+    for v in 0..n as usize {
+        offsets[v + 1] += offsets[v];
+    }
+    let targets = rows.target.iter().copied().collect();
+    Output::Csr { offsets, targets }
+}
+
 fn answer<S: Source>(g: &QueryGraph<'_, S>, n: u32, kernel: &Kernel) -> Result<Output, String> {
     let e = |e: everygraph_query::QueryError| e.to_string();
     let mut r = g.reader(&Memory::unlimited()).map_err(e)?;
@@ -60,15 +75,31 @@ fn answer<S: Source>(g: &QueryGraph<'_, S>, n: u32, kernel: &Kernel) -> Result<O
     match kernel {
         Kernel::Adjacency => {
             let rows = r.neighbors(&all, Direction::Out, u64::MAX).map_err(e)?;
-            let mut offsets = vec![0_u64; n as usize + 1];
-            for &v in rows.source.iter() {
-                offsets[v as usize + 1] += 1;
+            Ok(by_source(n, &rows))
+        }
+        Kernel::HasEdge { node } => {
+            let has = r.has_edges(&vec![*node; n as usize], &all).map_err(e)?;
+            Ok(Output::Ints(
+                has.iter().map(|&h| Some(u64::from(h))).collect(),
+            ))
+        }
+        Kernel::CommonNeighbors { node } => {
+            let (mut offsets, mut targets) = (vec![0], Vec::new());
+            for &v in &all {
+                // Either may be named first.
+                let (a, b) = if v % 2 == 0 { (*node, v) } else { (v, *node) };
+                let common = r.common_neighbors(a, b, u64::MAX).map_err(e)?;
+                targets.extend(common.neighbor.iter());
+                offsets.push(targets.len() as u64);
             }
-            for v in 0..n as usize {
-                offsets[v + 1] += offsets[v];
-            }
-            let targets = rows.target.iter().copied().collect();
             Ok(Output::Csr { offsets, targets })
+        }
+        Kernel::EdgesBetween { a, b } => {
+            // In any order.
+            let of = |k| (0..n).rev().filter(move |v| v % k == 0);
+            let (a, b): (Vec<u32>, Vec<u32>) = (of(*a).collect(), of(*b).collect());
+            let rows = r.edges_between(&a, &b, u64::MAX).map_err(e)?;
+            Ok(by_source(n, &rows))
         }
         Kernel::Degree | Kernel::DegreeOut | Kernel::DegreeIn => {
             let d = r.degrees(&all).map_err(e)?;
@@ -121,6 +152,9 @@ impl KernelUnderTest for Queries {
         matches!(
             kernel,
             Kernel::Adjacency
+                | Kernel::HasEdge { .. }
+                | Kernel::CommonNeighbors { .. }
+                | Kernel::EdgesBetween { .. }
                 | Kernel::Degree
                 | Kernel::DegreeOut
                 | Kernel::DegreeIn
