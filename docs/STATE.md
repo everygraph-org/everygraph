@@ -56,8 +56,8 @@ at the end (#100).
     and the stage of the readers of #1226 comes last.
   - *Results and options* is done (#1024, #1178).
   - *The trial on three systems*: the default budget is in (#852). The first part of #450 is #1232 (licences in the
-    wheels, the tests of Python on Windows and macOS), a draft that waits for its runs on Windows and
-    macOS; the trial by profiles is last.
+    wheels, the tests of Python on Windows and macOS), a draft: Windows is green, macOS runs; the trial by
+    profiles is last.
   - *The previews* of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
   - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both come after
     #1022 on `everygraph-ingest`.
@@ -73,15 +73,18 @@ at the end (#100).
   `459-the-map-file-holds-node-types` (format 0.5): `regions.partner` leaves it, a checksum of the header, and what
   #459 and #966 hold on `everygraph-map`. #1209 comes after #455.
 - **#840:** `everygraph query` with five questions, and the same from Python, is in (#1214). #1238 finishes it (one
-  rule for the rows that leave, on each surface) and is in the check of its fixes. Its boxes of times need a free host
+  rule for the rows that leave, on each surface) is checked with no must-fix, and enters after three small repairs. Its boxes of times need a free host
   and the files of `data/` built again.
 - **The viewer:** the search by the names of groups and by the identifiers of nodes, the colours and the figure are in
   (#1217, #1230). Now only bugs and what #722 needs.
 - **#455:** `--quality low|normal|high` and the rule for a graph of several parts are in (#1208, #1224). One more pull
   request closes it: a true bound for the memory of a level's refinement, and the trial of the joint gain at high
   resolutions. The worktree `wt-455-quality` stays while the large graphs run (their figures go to #60).
-- **Red on `dev`:** nothing known at 86f2d9c13, whose run moves `main` (#1240 is a macOS job that found no machine). The
-  mutants of the last diff run now in the queue (#621).
+- **Red on `dev`:** one test of the planner at its time limit on a hosted runner (#1243), which holds `main`: the lane of
+  #1238 writes it with less work. #1240 is a macOS job that found no machine. The mutants of the last diff run now in the
+  queue (#621).
+- **The load of the host:** #1244 refuses a gate at idle weight, and a whole suite outside its turn (`tools/suite.sh`). It
+  enters with the next merge.
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.
@@ -123,7 +126,7 @@ at the end (#100).
   "build it again", and no reader of an earlier form stays in the code.
 - **The shared compile cache can lose its job tokens** when a command is stopped: it then compiles one crate
   at a time while all wait. `python3 -I scratch/window/sccache-tokens.py` says the free ones, and with a
-  number gives them back (a box of #866). A gate has time limits: it never runs at idle weight.
+  number gives them back (a box of #866).
 - **What dies with a session and is made again by the next:** the scheduled tick (every hour while
   code lanes run, every two hours when nothing waits for a merge) and the waits on the queue.
 - **Scratch that stays:** the directory of the reference runs, for the official measurements
