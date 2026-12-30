@@ -39,11 +39,11 @@ def payments(rng, nodes: int, edges: int):
     return rows
 
 
-def opened(tmp_path, rows, directed: bool, name: str = "pay"):
+def opened(tmp_path, rows, directed: bool, name: str = "pay", **options):
     path = tmp_path / f"{name}.csv"
     lines = [f"{u},{v},{amount},{at(day):%Y-%m-%d}" for u, v, amount, day in rows]
     path.write_text("\n".join(["from,to,amount,day", *lines]) + "\n")
-    return eg.read(path, weight="amount", time="day", directed=directed, progress=False)
+    return eg.read(path, weight="amount", time="day", directed=directed, progress=False, **options)
 
 
 def rows_of(table) -> list[dict]:
@@ -437,10 +437,12 @@ def test_threads_that_ask_together_have_the_same_answers(both):
 
 def test_an_answer_fits_in_the_budget_that_its_refusal_names(tmp_path):
     """The rows of an answer become its table where they are, with nothing beside the plan: a graph
-    opened in the budget that the refusal of a question names answers it."""
+    opened in the budget that the refusal of a question names answers it, and the way forward is a
+    call that opens it so."""
     n = 20_000
-    opened(tmp_path, [(hub, v, v % 89 + 1, v % 300) for hub in (0, 1) for v in range(2, n)], True, "hubs")
+    rows = [(hub, v, v % 89 + 1, v % 300) for hub in (0, 1) for v in range(2, n)]
     path = tmp_path / "hubs.eg"
+    opened(tmp_path, rows, True, "hubs", out=path)
     asked = [
         lambda g: g.neighbors(0),
         lambda g: g.neighbors([0, 1, *range(-n, 0)]),
@@ -449,12 +451,12 @@ def test_an_answer_fits_in_the_budget_that_its_refusal_names(tmp_path):
         lambda g: g.common_neighbors(0, 1),
         lambda g: g.khop(0, k=1),
     ]
+    with pytest.raises(eg.InsufficientBudget) as least:
+        eg.open(path, memory="1B")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for ask in asked:
             whole = rows_of(ask(eg.open(path)))
-            with pytest.raises(eg.InsufficientBudget) as least:
-                eg.open(path, memory="1B")
             bytes_, refusals = least.value.smallest_budget_bytes, 0
             while True:
                 try:
@@ -462,6 +464,8 @@ def test_an_answer_fits_in_the_budget_that_its_refusal_names(tmp_path):
                     break
                 except eg.InsufficientBudget as refused:
                     refusals += 1
-                    assert refusals < 4 and refused.smallest_budget_bytes > bytes_, refused
-                    bytes_ = refused.smallest_budget_bytes
-            assert refusals > 0
+                    way = refused.ways_forward[0]
+                    assert refusals < 4 and way.needs_bytes > bytes_, refused
+                    bytes_ = way.needs_bytes
+                    last = eval(way.python, {"eg": eg})  # noqa: S307 - the way as a user types it
+            assert refusals > 0 and rows_of(ask(last)) == whole

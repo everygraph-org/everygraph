@@ -136,9 +136,8 @@ class Table:
         """What a call of the extension for `method` runs in. Its memory is of the budget
         that the graph was opened with."""
         graph = self._meta["graph"]
-        return _errors.translated(method, f"eg.open({graph!r})" if graph else "",
-                                  pathlib.Path(graph).name if graph else "this graph", path=graph or None,
-                                  written=method == "write")
+        where = pathlib.Path(graph).name if graph else "this graph"
+        return _errors.translated(method, _errors.opening(graph), where, path=graph, written=method == "write")
 
     def to_arrow(self) -> Any:
         """The table as a `pyarrow.Table` (needs pyarrow)."""
