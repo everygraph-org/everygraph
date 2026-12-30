@@ -71,8 +71,13 @@ export class Colours {
     return this.#keys.get(JSON.stringify([layer, things.map(({ key }) => key), spans]));
   }
 
-  get all(): readonly AnyKnown[] {
-    return [this.#painted, this.#keys];
+  /** Asked for when the scene is made. */
+  get painted(): AnyKnown {
+    return this.#painted;
+  }
+  /** Asked for by the tools. */
+  get keys(): AnyKnown {
+    return this.#keys;
   }
 
   #scaleOf(name: string, stop: AbortSignal): Promise<Scale> {

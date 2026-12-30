@@ -243,6 +243,8 @@ class DrawnMap implements MapHandle {
   #before: { readonly scene: Scene; readonly colour: ColourChoice } | null = null;
   /** Whether the tools have not asked yet for what they show with this scene. */
   #isSceneNew = false;
+  /** Whether the pointer or the selection went from something of which not all is read. */
+  #isLeft = false;
   /** What is lit with the pointer on this scene; undefined until it is asked for. */
   #lit: { readonly lit: Lit & { readonly list: Lines | null }; readonly camera: Camera } | null | undefined;
   /** The selection with its markers; undefined until it is asked for. */
@@ -393,10 +395,10 @@ class DrawnMap implements MapHandle {
       if (this.#state.links !== "automatic") this.#scene = null;
     }
     // An answer that is late, or never comes, is not waited for when one left what it was asked for:
-    // all that the next picture needs is asked for again, and the rest is dropped.
+    // after the next picture only what the tools ask for then is kept.
     if ((this.#state.pointer !== before.pointer || this.#state.selection !== before.selection) && this.#links?.isSettled === false) {
       this.#links.begin();
-      this.#scene = null;
+      this.#isLeft = true;
     }
     if (links !== undefined && links !== before.links) {
       this.#state = { ...this.#state, links };
@@ -662,8 +664,8 @@ class DrawnMap implements MapHandle {
     for (const listener of [...this.#listeners]) listener();
     // Not when the scene is made: a pointer can ask for that too, and the tools have asked for nothing then.
     // Who was told that this loads, or that it failed, is told again.
-    if (this.#isSceneNew && this.#links?.sweep()) this.#next();
-    this.#isSceneNew = false;
+    if ((this.#isSceneNew || this.#isLeft) && this.#links?.sweep(this.#isSceneNew)) this.#next();
+    this.#isSceneNew = this.#isLeft = false;
     // What they asked for may be on its way now.
     this.#shown = null;
   }

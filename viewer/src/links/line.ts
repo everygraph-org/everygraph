@@ -210,8 +210,11 @@ export interface LineLayer {
   retry(): void;
   /** What was asked for until now counts no more for the next `sweep`. */
   begin(): void;
-  /** Forgets what nobody asked for since the last time: called when all that show the tiles of the last `of` have asked. */
-  sweep(): boolean;
+  /**
+   * Forgets what nobody asked for since the last time, once the tools have asked; what the tiles need, only when the
+   * scene was made again. It says whether some of that was loading or had failed: no call of `changed` comes for it.
+   */
+  sweep(isSceneNew: boolean): boolean;
   stop(): void;
 }
 

@@ -138,16 +138,16 @@ export class Places implements LineLayer {
   begin(): void {
     for (const known of this.#asides) known.begin();
   }
-  sweep(): boolean {
-    return this.#asides.map((known) => known.sweep()).includes(true);
+  sweep(isSceneNew: boolean): boolean {
+    return [...this.#asides, ...(isSceneNew ? [this.#colours.painted] : [])].map((known) => known.sweep()).includes(true);
   }
 
   protected get all(): readonly AnyKnown[] {
-    return [this.#overview, ...this.#asides];
+    return [this.#overview, this.#colours.painted, ...this.#asides];
   }
-  /** All that is forgotten when nobody asks for it. */
+  /** All that the tools ask for after each picture, and the pointer: it is forgotten when they do not. */
   get #asides(): readonly AnyKnown[] {
-    return [this.insides, this.#homes, this.#mains, this.#splits, this.#together, ...Object.values(this.#called), ...Object.values(this.#things), ...this.#colours.all];
+    return [this.insides, this.#homes, this.#mains, this.#splits, this.#together, ...Object.values(this.#called), ...Object.values(this.#things), this.#colours.keys];
   }
   get isSettled(): boolean {
     return this.all.every((known) => known.isSettled);

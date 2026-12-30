@@ -671,7 +671,7 @@ test("the caption counts the weak splits when it knows all of them, and no part 
 
 test("what one leaves is not waited for: a group or a node under the pointer, or selected, whose answer never comes", async ({ viewer, server }) => {
   const map = await graphFile(WHEEL);
-  const things = [{ kind: "region", id: 40 }, { kind: "node", id: 90 }] as const;
+  const things = [{ kind: "region", id: 1 }, { kind: "region", id: 40 }, { kind: "node", id: 90 }] as const;
   for (const entity of things) {
     for (const [what, there, gone] of [
       ["pointer", { pointer: entity }, { pointer: null }], ["selection", { selection: [{ kind: "point", value: entity, join: "or" }] }, { selection: [] }],

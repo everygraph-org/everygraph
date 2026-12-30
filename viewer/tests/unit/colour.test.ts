@@ -42,11 +42,11 @@ async function opened(name: string): Promise<{ source: Source; tree: Tree; colou
   return { source, tree, colours: new Colours(source, tree, () => {}), tiles: dump.tiles.map(({ z, x, y }) => [Number(z), Number(x), Number(y)] as const), arrays: dump.arrays };
 }
 /** What is asked for until it is known. */
-async function known<T>(ask: () => T | undefined, { all }: Colours): Promise<T> {
+async function known<T>(ask: () => T | undefined, { painted, keys }: Colours): Promise<T> {
   for (;;) {
     const value = ask();
     if (value !== undefined) return value;
-    for (const { failure } of all) if (failure !== undefined) throw failure;
+    for (const { failure } of [painted, keys]) if (failure !== undefined) throw failure;
     await new Promise(setImmediate);
   }
 }
