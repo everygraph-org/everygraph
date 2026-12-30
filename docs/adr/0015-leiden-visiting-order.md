@@ -73,7 +73,14 @@ the last check, on seeds that nothing had used
 
 **A later change of the schedule** is not worse when, on each graph of the last check, its mean
 modularity is not below that of the default before by more than 0.0002, on seeds that no choice has
-seen, the same for both. This sentence was written before the first such run.
+seen, the same for both. This sentence was written before the first such run, and it asks to see
+less than the noise of some graphs. So a graph has enough seeds when the standard error of the mean
+difference, seed by seed, is at most 0.0001: `(σ / 0.0001)²` seeds, with `σ` the standard deviation
+of the difference on one seed. 21 seeds are enough for `σ` up to 0.0004. planted-20x100-80-8 has a
+`σ` of 0.0035 and needs about 1,200. Where a graph is too large for that, the difference stands with
+its standard error, and does not decide. The number of seeds was added later: after the first 21
+seeds of the repair of the joint moves, and after the 2,000 more of planted-20x100-80-8 and the 300
+of lfr-0.7, whose number and whose right to decide were fixed before they ran.
 
 **The order, in the deterministic mode.** A sweep visits the nodes in sub-rounds. All the nodes
 of a sub-round decide on the state at its start, and then their moves are applied together.
@@ -167,7 +174,7 @@ only alone. At a resolution of 20 and more this gave results far below single no
 were tried, alone and together:
 
 - *The joint gain alone* takes the harm away, and moves the modularity at a resolution of 1 by less
-  than 0.0001 on 13 graphs of 15.
+  than 0.0001 on 16 graphs of 18. The seeds do not tell the other two from no change.
 - *A move to an empty community alone* does not: it repairs what is done, later and not always.
   With the joint gain it raises the modularity a little on nearly every graph, for no cost that
   shows. So the rule is both.

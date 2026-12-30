@@ -419,12 +419,13 @@ fn refinement_of_rows_too_wide_for_a_table_follows_its_sequential_reference() {
 /// Deterministic local moving from singletons, against a sequential reference written
 /// from the module documentation: blocks of `2^b` entries cut from the prefix sums of
 /// the degrees, a sub-round drawn per block, every active node of a sub-round deciding
-/// against the state at its start, the singleton rule, swap prevention (of two opposite
-/// directions between two communities, the one of larger total gain stays; a cancelled
-/// node stays active), the neighbours of a deciding node woken, and sweeps until one
-/// gains at most the share `stop` of what the first one gained. Returns the moves made and the
-/// moves cancelled.
-fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f64) -> (u64, u64) {
+/// against the state at its start, its own label when nobody has it, the singleton rule, swap
+/// prevention (of two opposite directions between two communities, the one of larger total gain
+/// stays), the moves into one community that lose together held back, a node that stays for one
+/// of the two still active, the neighbours of a deciding node woken, and sweeps until one
+/// gains at most the share `stop` of what the first one gained. Returns the moves made, those
+/// cancelled, those held back and those to a community of the node's own.
+fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f64) -> [u64; 4] {
     let (offsets, targets) = random_lists(n, seed);
     let csr = Raw::new(&offsets, &targets).unwrap();
     let memory = Memory::unlimited();
@@ -464,7 +465,7 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
         let mut sigma: Vec<u64> = k.of.iter().copied().collect();
         let mut size: Vec<u32> = (0..n).map(|_| 1).collect();
         let mut active: Vec<bool> = (0..n).map(|_| true).collect();
-        let (mut made, mut cancelled, mut sweeps) = (0, 0, 0);
+        let (mut made, mut cancelled, mut held, mut left, mut sweeps) = (0, 0, 0, 0, 0);
         let mut first = None;
         while sweeps < MAX_SWEEPS {
             sweeps += 1;
@@ -489,7 +490,8 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
                         kud as f64 - f * s as f64
                     };
                     let mut best = None::<(f64, u32)>;
-                    for (&d, &kud) in &sums {
+                    let own = (u != c && sigma[u as usize] == 0).then_some((u, 0));
+                    for (d, kud) in sums.iter().map(|(&d, &kud)| (d, kud)).chain(own) {
                         let x = value(kud, d);
                         let better = best.is_none_or(|(y, bd)| {
                             x > y || (x == y && before(st.salt.whole(), st.salt[u as usize], d, bd))
@@ -513,6 +515,7 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
                 for &(c, d, _, g) in &moves {
                     *sums.entry((c, d)).or_insert(0_u64) += g;
                 }
+                let mut joining = std::collections::BTreeMap::<u32, Vec<_>>::new();
                 for (c, d, u, g) in moves {
                     let own = sums[&(c, d)];
                     let back = sums.get(&(d, c));
@@ -521,7 +524,30 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
                         active[u as usize] = true;
                         continue;
                     }
+                    joining.entry(d).or_default().push((c, d, u, g));
+                }
+                let mut moves = Vec::new();
+                for mut of in joining.into_values() {
+                    of.sort_by_key(|&(_, _, u, g)| (std::cmp::Reverse(g), u));
+                    // What the first `i` gain, less `2·γ·c·m·m` for each two of them.
+                    let worth = |i: usize| {
+                        let mass = |j: usize| k.of[of[j].2 as usize] as f64;
+                        let pairs = (0..i).flat_map(|a| (0..a).map(move |b| (a, b)));
+                        let pairs: f64 = pairs.map(|(a, b)| mass(a) * mass(b)).sum();
+                        let gain: u64 = of[..i].iter().map(|m| m.3).sum();
+                        let lost = 2.0 * resolution * pairs * ctx.coefficient * ctx.inv_total();
+                        gain as f64 - lost * super::GAIN_SCALE
+                    };
+                    let kept = (1..=of.len()).rev().find(|&i| worth(i) >= 0.0);
+                    for m in of.split_off(kept.expect("one alone gains")) {
+                        held += 1;
+                        active[m.2 as usize] = true;
+                    }
+                    moves.append(&mut of);
+                }
+                for (c, d, u, g) in moves {
                     made += 1;
+                    left += u64::from(d == u);
                     gain += g;
                     comm[u as usize] = d;
                     sigma[c as usize] -= k.of[u as usize];
@@ -541,21 +567,21 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
         );
         assert_eq!(got, comm, "{n} nodes, seed {seed}, resolution {resolution}");
         assert_eq!(moved.moves, made);
-        (made, cancelled)
+        [made, cancelled, held, left]
     })
 }
 
 #[test]
 fn local_moving_follows_its_sequential_reference() {
+    let mut met = [0; 4];
     for (n, seed, resolution) in [(2000, 1, 1.0), (2000, 2, 4.0), (20_000, 3, 1.0)] {
         for stop in [1.0, 0.5, 0.2, 0.1, 0.03, 0.0] {
-            let (made, cancelled) = local_moving_against_a_reference(n, seed, resolution, stop);
-            assert!(
-                made > 0 && cancelled > 0,
-                "{n}, {seed}, {stop}: {made} moves, {cancelled} cancelled"
-            );
+            let of = local_moving_against_a_reference(n, seed, resolution, stop);
+            assert!(of[0] > 0 && of[1] > 0, "{n}, {seed}, {stop}: {of:?}");
+            met.iter_mut().zip(of).for_each(|(sum, x)| *sum += x);
         }
     }
+    assert!(met.iter().all(|&x| x > 0), "{met:?}");
 }
 
 /// Lists and per-entry weights in the units of `A` from weighted pairs `u < v`.
