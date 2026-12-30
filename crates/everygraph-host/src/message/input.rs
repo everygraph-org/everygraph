@@ -211,9 +211,6 @@ fn of_another_version(path: &str, file: FormatVersion, reads: FormatVersion) -> 
         .ways(ways)
 }
 
-/// The way past a column without a name.
-const NAME_EACH: &str = "give each column a name";
-
 /// The two forms of "run the same command again", after `what`.
 fn again(what: &str) -> Way {
     Way::new(
@@ -417,9 +414,9 @@ impl<'a> Read<'a> {
     }
 
     /// The options that read a table by one of the answers to what one of its columns is. The two
-    /// ends are given by their `names`, else by their positions. Where the first line, at `short`, has one name fewer
-    /// than each row has fields, no name says its column: then the rows are read without it, and
-    /// what it says of the direction is an option.
+    /// ends are given by their `names`, else by their positions. Where the first line, at `short`,
+    /// has one name fewer than each row has fields, no name says its column: then the rows are read
+    /// without it, and what it says of the direction is an option.
     fn as_reading(
         &self,
         reading: &TableReading,
@@ -510,11 +507,10 @@ impl<'a> Read<'a> {
         short: Option<u64>,
         cure: Option<Way>,
     ) -> Message {
-        let name = Way::phrase(NAME_EACH, "");
         let ways = readings
             .iter()
             .filter_map(|reading| self.as_reading(reading, &[], short));
-        let ways = ways.chain(cure).chain([name]).collect();
+        let ways = ways.chain(cure).chain([name_ends()]).collect();
         self.cannot(e).key("reason", e.to_string()).ways(ways)
     }
 
@@ -1354,8 +1350,7 @@ impl<'a> Read<'a> {
             .iter()
             .any(|p| p.kind == ProblemKind::NoName)
         {
-            let name = Way::phrase(NAME_EACH, "");
-            return self.rows(self.cannot(what).why(why).ways(vec![name]), summary);
+            return self.rows(self.cannot(what).why(why).ways(vec![name_ends()]), summary);
         }
         let mut ways = vec![Way {
             note: self.forms(summary),

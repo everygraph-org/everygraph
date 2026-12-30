@@ -302,10 +302,10 @@ fn names_come_back<S: ByteSource + Sync>(
 /// when an ingest without options does.
 ///
 /// The names `source` and `target` say that the edges have a direction, `source_type` and
-/// `target_type` the type of each end, and an ingest drops the loops. How the identifiers are read, the types of Parquet say, and of a text its first
-/// rows, so the reader is asked; an option that it might not need is named when it does not
-/// answer in `memory`. Where the graph that an ingest writes by itself has a file in its way,
-/// which may be `graph`, the command names a free one.
+/// `target_type` the type of each end, and an ingest drops the loops. How the identifiers are read,
+/// the types of Parquet say, and of a text its first rows, so the reader is asked; an option that it
+/// might not need is named when it does not answer in `memory`. Where the graph that an ingest
+/// writes by itself has a file in its way, which may be `graph`, the command names a free one.
 fn read_again<S: ByteSource + Sync>(
     graph: &Graph<S>,
     dictionary: &Dictionary<'_, Section<'_, S>>,

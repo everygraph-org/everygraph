@@ -324,6 +324,31 @@ fn a_csv_with_a_header_reads_quotes_weights_times_types_and_extra_columns() {
     assert_same_everywhere(text, &options);
 }
 
+/// The types of the ends are read as the other columns are, also where they are longer than all of
+/// them.
+#[test]
+fn the_types_of_the_ends_are_read_in_every_block() {
+    let of = |row: usize| ["a person", "of a film", "x"][row % 3];
+    let rows = (0..40).map(|row| (row, of(row), of(row / 3)));
+    let text = rows
+        .clone()
+        .map(|(row, a, b)| format!("{a},{row},{b},{}\n", row % 5));
+    let text = format!(
+        "source_type,source,target_type,target\n{}",
+        text.collect::<String>()
+    );
+    let expected: Vec<Row> = rows
+        .map(|(row, a, b)| {
+            let types = [a, b].map(|name| name.as_bytes().to_vec());
+            let (source, target) = (format!("#{row}"), format!("#{}", row % 5));
+            (source, target, None, None, Some(types), Vec::new())
+        })
+        .collect();
+    let options = TextOptions::default();
+    assert_eq!(read(text.as_bytes(), &options).1, expected);
+    assert_same_everywhere(text.as_bytes(), &options);
+}
+
 #[test]
 fn source_and_target_default_to_named_columns() {
     let (layout, rows, _) = read(b"weight;target;source\n1;2;3\n", &TextOptions::default());

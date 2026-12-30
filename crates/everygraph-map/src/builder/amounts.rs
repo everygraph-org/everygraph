@@ -352,10 +352,9 @@ impl Kind {
         fits.then_some(amount)
     }
 
-    /// The amount whose words, as an array holds them, are `words`; those of `pairs` have none.
+    /// The amount whose words, as an array holds them, are `words`.
     pub(super) fn amount(&self, words: &[u64]) -> Wide {
         match self.of {
-            _ if words.is_empty() => Wide::of_words(&[1, 0]),
             _ if self.float() => Wide::of_float(f64::from_bits(words[0])),
             MeasureKind::Sum { .. } => Wide::of_words(words),
             _ => Wide::of_words(&[words[0], 0]),
@@ -629,4 +628,271 @@ fn rounded(sum: &[u64], lowest: u32) -> Option<f64> {
 /// `2^e`, for a power whose float is normal.
 fn power(e: i32) -> f64 {
     f64::from_bits(u64::try_from(e + 1023).unwrap_or(0) << 52)
+}
+
+#[cfg(test)]
+mod tests {
+    use everygraph_core::MemorySource;
+    use everygraph_format::adjacency::{ListWriter, encode_events, events_section_bytes};
+    use everygraph_format::columns::{self, ColumnSpec, write_column};
+    use everygraph_format::container::{self, Writer};
+
+    use super::*;
+
+    fn negative(v: Wide) -> Wide {
+        let not = v.words().map(|w| !w);
+        Wide::of_words(&not).plus(Wide::of_words(&[1, 0]))
+    }
+
+    type Sum = Result<(Kind, Option<Wide>), BuildError>;
+
+    /// A graph file of one list of pairs.
+    struct Pairs {
+        lists: AdjacencyIndex,
+        bytes: Vec<u8>,
+    }
+
+    impl Pairs {
+        /// `len` of them with a column `c` of `values`, two in a batch, or with as many `events`.
+        fn new(
+            len: usize,
+            column: Option<(ColumnType, columns::Values<'_>)>,
+            events: &[u64],
+        ) -> Self {
+            let mut index = ListWriter::new(&Memory::unlimited(), 0).unwrap();
+            let mut data = Vec::new();
+            index
+                .push((0..len).map(|v| u32::try_from(v).unwrap()), &mut data)
+                .unwrap();
+            let index = index.finish(!events.is_empty(), &mut data).unwrap();
+            let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
+            let of = container::Kind::ADJACENCY_INDEX;
+            w.add_section("adjacency.out.index", of, index.as_bytes(), None)
+                .unwrap();
+            if !events.is_empty() {
+                let bytes = encode_events(widen(len), events.iter().sum(), events.iter().copied());
+                let of = container::Kind::ADJACENCY_EVENTS;
+                w.add_section(EVENTS, of, &bytes.unwrap(), None).unwrap();
+            }
+            if let Some((ty, values)) = column {
+                let mut spec = ColumnSpec::new("c", ty, widen(len));
+                spec.batch_rows = 2;
+                write_column(&mut w, PAIR, &spec, values, None).unwrap();
+            }
+            w.commit().unwrap();
+            let bytes = w.into_sink().into_inner();
+            Self {
+                lists: index,
+                bytes,
+            }
+        }
+
+        fn amounts<R>(
+            &self,
+            of: &[Counted],
+            f: impl FnOnce(&Amounts<'_>, &Events<'_>, u64) -> R,
+        ) -> Result<R, BuildError> {
+            let source = MemorySource::new(&self.bytes[..]);
+            let file = Container::open(&source).unwrap();
+            let known: Result<Vec<_>, _> = of
+                .iter()
+                .map(|c| Known::of(&file, &self.lists, c))
+                .collect();
+            let amounts = Amounts::open(&file, &self.lists, &known?)?;
+            let events = amounts.events(&file, &self.lists, &Memory::unlimited())?;
+            Ok(f(&amounts, &events, amounts.events_bytes(&file)))
+        }
+
+        /// The sum of `of` over all pairs, from the second on and then the first.
+        fn sum(&self, of: Counted) -> Sum {
+            self.amounts(&[of], |all, events, _| {
+                let mut sums = [0; 40];
+                let sums = &mut sums[..all.sum_words()];
+                let len = index(self.lists.entries());
+                for (first, len) in [(1, len - 1), (0, 1)] {
+                    let part = &mut [0; 40][..sums.len()];
+                    all.each(events, first, len, |_, pair| {
+                        all.add(part, pair);
+                        Ok(())
+                    })
+                    .unwrap();
+                    all.join(sums, part);
+                }
+                (all.kinds[0].clone(), all.settle(&all.kinds[0], sums))
+            })
+        }
+    }
+
+    fn of_c(ty: ColumnType, values: columns::Values<'_>, len: usize) -> Sum {
+        Pairs::new(len, Some((ty, values)), &[]).sum(Counted::Sum("c".into()))
+    }
+
+    /// A column of each type of integers is read with its sign, and its sum is exact past 64 bits.
+    #[test]
+    fn a_sum_of_integers_of_any_type_is_exact() {
+        macro_rules! check {
+            ($($t:ty, $ty:expr;)*) => {$(
+                let (least, most) = (<$t>::MIN, <$t>::MAX);
+                for values in [[least, most, 1, 0, most, most, 100], [least; 7], [most; 7]] {
+                    let exact: i128 = values.iter().map(|&v| i128::from(v)).sum();
+                    let (_, sum) = of_c($ty, (&values[..]).into(), values.len()).unwrap();
+                    assert_eq!(sum, Some(Wide::signed(&exact.to_le_bytes())), "{:?}", $ty);
+                }
+            )*};
+        }
+        check! {
+            i8, ColumnType::Int8;
+            i16, ColumnType::Int16;
+            i32, ColumnType::Int32;
+            i64, ColumnType::Int64;
+            u8, ColumnType::UInt8;
+            u16, ColumnType::UInt16;
+            u32, ColumnType::UInt32;
+            u64, ColumnType::UInt64;
+        }
+        let (precision, scale) = (26, 3);
+        let most = 10_i128.pow(26) - 1;
+        let narrow = [most, -5, most, most];
+        let ty = ColumnType::Decimal128 { precision, scale };
+        let exact = Wide::signed(&(3 * most - 5).to_le_bytes());
+        assert_eq!(of_c(ty, (&narrow).into(), 4).unwrap().1, Some(exact));
+        let most = Wide::ten_to(75);
+        let values = [
+            most,
+            most,
+            negative(most),
+            negative(most),
+            Wide::of_words(&[u64::MAX, 6]),
+        ];
+        let bytes: Vec<_> = values.iter().flat_map(|v| v.bytes().unwrap()).collect();
+        let ty = ColumnType::Decimal256 {
+            precision: 76,
+            scale,
+        };
+        let sum = of_c(ty, columns::Values::Bytes(&bytes), 5).unwrap().1;
+        assert_eq!(sum, Some(values[4]));
+    }
+
+    /// The sum of floats is the exact one, rounded once: with parts that cancel, below the least
+    /// normal float, and at the most that the words of the sum hold.
+    #[test]
+    fn a_sum_of_floats_is_the_exact_one_rounded_once() {
+        const TINY: f64 = f64::from_bits(1);
+        let most = -(power(53) - 1.0) * 256.0;
+        for (values, exact) in [
+            (vec![1e300, 1.0, -1e300, TINY], 1.0),
+            (vec![1e300, TINY, -1e300, 0.0], TINY),
+            (
+                vec![-TINY, f64::MIN_POSITIVE, -0.0],
+                f64::MIN_POSITIVE - TINY,
+            ),
+            (vec![-3.5, 1.25, 0.0, -1.0], -3.25),
+            // Their sum has 64 bits in the unit of the last, and a sign.
+            (
+                vec![most, most, most, most, most, most, power(52)],
+                6.0 * most + power(52),
+            ),
+            (vec![0.0, -0.0], 0.0),
+        ] {
+            let (_, sum) = of_c(ColumnType::Float64, (&values[..]).into(), values.len()).unwrap();
+            assert_eq!(
+                sum.unwrap().float().to_bits(),
+                exact.to_bits(),
+                "{values:?}"
+            );
+        }
+        let (_, sum) = of_c(ColumnType::Float32, (&[0.5_f32, -2.75, f32::MAX]).into(), 3).unwrap();
+        assert_eq!(sum.unwrap().float(), f64::from(f32::MAX) - 2.25);
+        let past = of_c(ColumnType::Float64, (&[f64::MAX, f64::MAX]).into(), 2);
+        assert_eq!(past.unwrap().1, None);
+        for wrong in [f64::NAN, f64::INFINITY] {
+            let refused = of_c(ColumnType::Float64, (&[wrong, 1.0]).into(), 2).unwrap_err();
+            assert!(refused.to_string().contains("not finite"), "{refused}");
+        }
+    }
+
+    /// The events of a pair may be any number of 64 bits. A measure has no word more than its
+    /// largest sum needs: that of the pairs one, beside events too.
+    #[test]
+    fn a_sum_has_the_words_that_it_needs() {
+        let many = Pairs::new(3, None, &[1 << 62, 1 << 62, (1 << 62) + 1]);
+        let (_, sum) = many.sum(Counted::Events).unwrap();
+        assert_eq!(sum, Some(Wide::of_words(&[(3 << 62) + 1, 0])));
+        for (of, words) in [(Counted::Pairs, 1), (Counted::Events, 2)] {
+            let events = of == Counted::Events;
+            many.amounts(&[of], |all, _, held| {
+                assert_eq!(all.sum_words(), words);
+                // The section again, and as much for finding one.
+                let section = events_section_bytes(3, (3 << 62) + 1).unwrap();
+                assert_eq!(held, if events { 2 * section } else { 0 });
+            })
+            .unwrap();
+        }
+        // Past 64 bits there is no number of events, nor below 0.
+        let (events, _) = many.sum(Counted::Events).unwrap();
+        let [one, most] = [1, u64::MAX].map(|n| Wide::of_words(&[n, 0]));
+        assert_eq!(events.both(most, Wide::default()), Some(most));
+        assert_eq!(events.both(most, one), None);
+        assert_eq!(events.both(Wide::default(), negative(one)), None);
+    }
+
+    /// The amounts of a pair have room for 32 words, and no more.
+    #[test]
+    fn a_map_has_the_measures_that_a_pair_has_room_for() {
+        let bytes = [0; 64];
+        let ty = ColumnType::Decimal256 {
+            precision: 76,
+            scale: 0,
+        };
+        let pairs = Pairs::new(2, Some((ty, columns::Values::Bytes(&bytes))), &[]);
+        let mut of = Vec::from([(); PAIR_WORDS / 4].map(|()| Counted::Sum("c".into())));
+        assert_eq!(
+            pairs.amounts(&of, |all, _, _| all.pair_words()).unwrap(),
+            PAIR_WORDS
+        );
+        of.push(Counted::Events);
+        let refused = pairs.amounts(&of, |_, _, _| ()).unwrap_err();
+        assert!(
+            refused.to_string().contains("too many measures"),
+            "{refused}"
+        );
+    }
+
+    /// A sum of decimals of 128 bits keeps their type for 26 digits, or where the column holds
+    /// sums (§ 5.3).
+    #[test]
+    fn a_sum_has_a_type_that_holds_it() {
+        let decimal = |precision| ColumnType::Decimal128 {
+            precision,
+            scale: 2,
+        };
+        for (ty, summed, of) in [
+            (decimal(26), false, Some(Amount::Decimal128(2))),
+            (decimal(27), false, Some(Amount::Decimal256(2))),
+            (decimal(38), true, Some(Amount::Decimal128(2))),
+            (ColumnType::UInt64, false, Some(Amount::Decimal128(0))),
+            (ColumnType::Float32, false, Some(Amount::Float64)),
+            (ColumnType::Bool, false, None),
+        ] {
+            assert_eq!(amount(ty, summed), of, "{ty:?}, {summed}");
+        }
+    }
+
+    /// An array of floats holds no zero with a sign (§ 1).
+    #[test]
+    fn a_zero_has_no_sign() {
+        let (kind, _) = of_c(ColumnType::Float64, (&[-0.0, 0.0]).into(), 2).unwrap();
+        let words = [-0.0, -1.5_f64].map(f64::to_bits);
+        kind.values(&words, |values| {
+            let Values::F64(v) = values else {
+                panic!("{values:?}");
+            };
+            assert_eq!(
+                v.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                [0, words[1]]
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
 }

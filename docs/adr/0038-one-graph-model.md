@@ -68,7 +68,7 @@ Nothing was measured: this is a decision on scope.
 ## What would change it
 
 - A kind that is expressed by a convention gives a wrong answer that a user cannot see.
-- Two operations that users ask for need the same meaning of a type, a layer or a time, and
+- Two operations of the plan need the same meaning of a type, a layer or a time, and
   cannot take it as a parameter.
 - A program outside this repository needs an operation of its own, and Arrow in and out costs it
   more than the operation.

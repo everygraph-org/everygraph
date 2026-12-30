@@ -1857,6 +1857,32 @@ fn an_end_that_only_its_place_says_may_be_none_in_parquet() {
             (Err(e), expected) => panic!("{columns:?}: {e}, and not {expected:?}"),
         }
     }
+    // Beside a column without a name each option says what both are.
+    let ends = |with: &[usize], without: &[usize]| Nameless::Ends {
+        with: with.to_vec(),
+        without: without.to_vec(),
+    };
+    for doubtful in [integers("rating"), fractions("score")] {
+        let columns = [integers(""), user(), doubtful, integers("item")];
+        match support::parquet::open(empty_of(&columns), &auto) {
+            Err(ParquetError::Nameless(readings)) => {
+                let found = readings.into_iter();
+                let found: Vec<_> = found
+                    .map(|read| (read.nameless, [read.source, read.target]))
+                    .collect();
+                let expected = [
+                    (ends(&[], &[0, 2]), [1, 3]),
+                    (ends(&[0], &[]), [0, 1]),
+                    (ends(&[2], &[0]), [1, 2]),
+                ];
+                assert_eq!(found, expected, "{columns:?}");
+            }
+            other => panic!(
+                "{columns:?}: {:?}",
+                other.map(|table| table.layout().clone())
+            ),
+        }
+    }
     // Where no answer is a graph by its types, the refusal is of the type of the first ends.
     let columns = [user(), fractions("score"), texts("item")];
     let refused = support::parquet::open(empty_of(&columns), &auto).unwrap_err();

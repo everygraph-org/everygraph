@@ -139,7 +139,7 @@ pub(crate) use header::{
     types_by_role, types_in_order, types_of_ends,
 };
 pub use nameless::{Doubt, Nameless, NoEnd, Reading, RowNames};
-pub(crate) use nameless::{is_of_no_nodes, of_doubtful, of_whole};
+pub(crate) use nameless::{is_of_no_nodes, of_doubtful, of_questions, of_whole};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{
     Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout,

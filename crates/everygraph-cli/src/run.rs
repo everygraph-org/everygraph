@@ -1228,9 +1228,9 @@ fn shown_rows(args: &Args, rows: usize) -> usize {
     shown.min(rows)
 }
 
-/// The rows of `table` to show, as many of those `among` as [`shown_rows`] says: the first by `order`, as
-/// Python's `top` gives them (`docs/api-sketch.md` § 2.12), or those of the table. The order
-/// of the rows is held in `memory`, within `limits`.
+/// The rows of `table` to show, as many of those `among` as [`shown_rows`] says: the first by
+/// `order`, as Python's `top` gives them (`docs/api-sketch.md` § 2.12), or those of the table. The
+/// order of the rows is held in `memory`, within `limits`.
 fn shown<'o>(
     table: &'o Table,
     args: &Args,

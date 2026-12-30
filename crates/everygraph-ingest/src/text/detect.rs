@@ -8,7 +8,7 @@ use super::header::{
     COLUMNS, ends_of_types, first_line, is_of_names, is_short, names_ends, of_nodes, say_direction,
     source_and_target, types_before, types_by_role, types_in_order, types_of_ends, under_title,
 };
-use super::nameless::{self, Doubt, Nameless, NoEnd, Reading, RowNames, is_of_no_nodes};
+use super::nameless::{self, Doubt, Nameless, NoEnd, NoNode, Reading, RowNames, is_of_no_nodes};
 use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, has_no_name, position};
 use super::output::leading_zero;
@@ -1184,8 +1184,8 @@ type FindPlaces<'a> = dyn Fn(Option<Nameless>, &[usize]) -> Result<Places, TextE
 /// one of them is blank too, and its column is an end by an answer that nobody asked for it, the
 /// table is refused with no answer: two columns are then without a name, and no form of the list of
 /// [`nameless::of_whole`] is looked for. So it is where the line has more than one answer, and an
-/// end of one only by its place [seldom has nodes](seldom_has_nodes). Two names that say a direction, and a blank after both
-/// ends, leave the answers as they are.
+/// end of one only by its place [seldom has nodes](seldom_has_nodes). Two names that say a
+/// direction, and a blank after both ends, leave the answers as they are.
 fn short_header(
     head: nameless::Head<'_>,
     is_header: bool,
@@ -1214,8 +1214,7 @@ fn short_header(
     };
     // An end of an answer that only its place says, and that may be none, is a second question.
     let is_doubted = |(places, first): (&Places, usize)| {
-        let name = |at: usize| at.checked_sub(first).and_then(|at| names.get(at));
-        let is_none = |at: usize| places.finds(at) && seldom_has_nodes(name(at), head.column(at));
+        let is_none = |at: usize| places.finds(at) && seldom_has_nodes((names, first), head, at);
         !places.name_direction && places.ends.into_iter().any(is_none)
     };
     let is_open = is_open || left.iter().filter_map(of).any(is_doubted);
@@ -1283,7 +1282,28 @@ fn whole_header(
         nameless::of_whole(&nameless, [&empty, rows], passing, |places| places.ends)?;
     let reading =
         |(nameless, places): &(Nameless, Places)| places.reading(nameless.clone(), direction);
-    let others = (!is_read).then(|| tables.iter().map(reading).collect());
+    let mut others = (!is_read).then(|| tables.iter().map(reading).collect());
+    // A column with a name may be no end either: each answer then says what it is too.
+    let is_open = |places: &Places, at: usize| {
+        places.finds(at) && !places.name_direction && seldom_has_nodes((names, 0), head, at)
+    };
+    let has_two = |(_, places): &(Nameless, Places)| {
+        (places.ends.into_iter()).any(|at| !nameless.contains(&at) && is_open(places, at))
+    };
+    if !is_read && tables.iter().any(has_two) {
+        let is_question = |&at: &usize| {
+            nameless.contains(&at) && !empty.contains(&at)
+                || !all.asks_for(at)
+                    && !nameless.contains(&at)
+                    && seldom_has_nodes((names, 0), head, at)
+        };
+        let questions: Vec<usize> = (0..looked_at).filter(is_question).collect();
+        let found = nameless::of_questions(&questions, &empty, passing, |places| places.ends);
+        others = Some(found.iter().map(reading).collect());
+        if !found.is_empty() {
+            tables = found;
+        }
+    }
     let (_, places) = tables.swap_remove(0);
     // No answer has looked at a column without a name after the first of them.
     let has_no_name = |at: usize| names.get(at).is_some_and(|name| has_no_name(name));
@@ -1317,9 +1337,15 @@ fn whole_header(
     })
 }
 
-/// Whether a column of this name, where it has one, seldom has nodes, by the name or by its values.
-fn seldom_has_nodes(name: Option<&String>, column: nameless::Column) -> bool {
-    name.is_some_and(|name| is_of_no_nodes(name)) || column.seldom_has_nodes()
+/// Whether the column `at` seldom has nodes, by the names or by its values. The first of the `names`
+/// is of the column `first`.
+fn seldom_has_nodes(
+    (names, first): (&[String], usize),
+    head: nameless::Head<'_>,
+    at: usize,
+) -> bool {
+    let name = |at: usize| Some(names.get(at.checked_sub(first)?)?.as_str());
+    is_of_no_nodes(name, at) || head.no_node(at).is_some()
 }
 
 /// The columns by `answer`, where an end that only its place says may be none: the two tables that
@@ -1346,7 +1372,7 @@ fn doubt(
             .cloned()
             .unwrap_or_else(|| format!("column {}", at + 1))
     };
-    let are_marks = |at: usize| head.column(at).are_marks();
+    let are_marks = |at: usize| matches!(head.no_node(at), Some(NoNode::Mark(_)));
     let is_between = |&(at, _): &(usize, _)| head.delimiter.is_none() || found.ends.contains(&at);
     let arrow = (head.arrow().filter(is_between)).filter(|_| found.asked == [None; 2]);
     // `Anna Rossi -> Bruno Verdi`: no pair of columns has the nodes.
@@ -1362,14 +1388,13 @@ fn doubt(
             names: names.to_vec(),
         });
     }
-    let is_doubted = |at: usize| found.finds(at) && seldom_has_nodes(name(at), head.column(at));
+    let is_doubted = |at: usize| found.finds(at) && seldom_has_nodes((names, shift), head, at);
     let first = found.ends.into_iter().find(|&at| is_doubted(at))?;
-    let of_rows = head.columns(columns.min(COLUMNS));
-    let mut doubtful: Vec<usize> = (0..of_rows.len()).collect();
+    let mut doubtful: Vec<usize> = (0..columns.min(COLUMNS)).collect();
     doubtful.retain(|&at| {
         !found.asks_for(at)
             && !answer.passed.contains(&at)
-            && seldom_has_nodes(name(at), of_rows[at])
+            && seldom_has_nodes((names, shift), head, at)
     });
     let is_left = |at: &usize| {
         !answer.passed.contains(at) && (found.ends.contains(at) || !found.asks_for(*at))
@@ -1395,12 +1420,13 @@ fn doubt(
     let readings = tables.iter().map(reading).collect();
     let (_, places) = tables.into_iter().next()?;
     answer.places = places;
+    let text = |value: &[u8]| String::from_utf8_lossy(value).into_owned();
     Some(Doubt {
         column: called(first),
-        sign: match head.value(first) {
-            Some(value) if are_marks(first) => NoEnd::Between(value),
-            Some(value) if head.column(first).has_measures() => NoEnd::Value(value),
-            _ => NoEnd::Name,
+        sign: match head.no_node(first) {
+            Some(NoNode::Mark(value)) => NoEnd::Between(text(value)),
+            Some(NoNode::Measure(value)) => NoEnd::Value(text(value)),
+            None => NoEnd::Name,
         },
         readings,
         names: names.to_vec(),

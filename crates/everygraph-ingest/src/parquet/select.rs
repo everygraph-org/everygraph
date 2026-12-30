@@ -7,7 +7,7 @@ use super::meta::{Field, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
     Doubt, IdType, Nameless, NoEnd, Reading, TimeUnit, Times, column_at, column_of_nodes,
-    ends_of_types, has_no_name, is_of_no_nodes, of_doubtful, of_whole, say_direction,
+    ends_of_types, has_no_name, is_of_no_nodes, of_doubtful, of_questions, of_whole, say_direction,
     source_and_target, types_before, types_by_role, types_in_order,
 };
 
@@ -310,6 +310,22 @@ impl Table<'_> {
             types: of_types,
         };
         let is_graph = |ends: &[usize; 2]| self.ids(*ends, types.is_some()).is_ok();
+        let name = |at: usize| names.clone().nth(at).unwrap_or_default();
+        // An end that only its place says may be none, where its name is seldom that of nodes; and it
+        // is none where no identifier has its type.
+        let sign = |at: usize| match self.id(at, "an end") {
+            Err(ParquetError::WrongType { of, .. }) => Some(NoEnd::Type(of)),
+            _ => is_of_no_nodes(|at| names.clone().nth(at), at).then_some(NoEnd::Name),
+        };
+        let is_free = |at: &usize| !asked.contains(&Some(*at)) && !has_role(*at);
+        let doubtful = (0..columns).filter(|at| is_free(at) && sign(*at).is_some());
+        let doubtful: Vec<usize> = doubtful.collect();
+        let is_doubted = |&[source, target]: &[usize; 2]| {
+            !say_direction(name(source), name(target))
+                && [source, target]
+                    .iter()
+                    .any(|at| doubtful.contains(at) && !nameless.contains(at))
+        };
         let read = if nameless.is_empty() {
             ends(&[])
         } else {
@@ -320,6 +336,16 @@ impl Table<'_> {
                     tables[0].1
                 }
                 Ok((tables, _)) => {
+                    // A column with a name may be no end either: each answer then says what it is
+                    // too.
+                    let tables = if tables.iter().any(|(_, ends)| is_doubted(ends)) {
+                        let mut questions = [&nameless[..], &doubtful[..]].concat();
+                        questions.sort_unstable();
+                        questions.dedup();
+                        of_questions(&questions, &[], passing, |ends| *ends)
+                    } else {
+                        tables
+                    };
                     let readings = tables.into_iter().map(reading).collect();
                     return Err(ParquetError::Nameless(readings));
                 }
@@ -327,19 +353,9 @@ impl Table<'_> {
                 Err(()) => return Ok(ends(&[])),
             }
         };
-        let name = |at: usize| names.clone().nth(at).unwrap_or_default();
         if say_direction(name(read[0]), name(read[1])) {
             return Ok(read);
         }
-        // An end that only its place says may be none, where its name is seldom that of nodes; and it
-        // is none where no identifier has its type.
-        let is_free = |at: &usize| !asked.contains(&Some(*at)) && !has_role(*at);
-        let sign = |at: usize| match self.id(at, "an end") {
-            Err(ParquetError::WrongType { of, .. }) => Some(NoEnd::Type(of)),
-            _ => is_of_no_nodes(name(at)).then_some(NoEnd::Name),
-        };
-        let doubtful = (0..columns).filter(|at| is_free(at) && sign(*at).is_some());
-        let doubtful: Vec<usize> = doubtful.collect();
         let mut passed = nameless;
         passed.retain(|at| !read.contains(at));
         let is_left = |at: &usize| read.contains(at) || is_free(at) && !passed.contains(at);

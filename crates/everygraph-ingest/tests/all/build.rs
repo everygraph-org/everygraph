@@ -1451,6 +1451,65 @@ fn the_plan_of_an_input_read_counts_no_hub_of_its_sample() {
     assert_eq!(plans[0], plans[1]);
 }
 
+/// The plan of a sample counts the rows of each node by its type: a node of another type with the
+/// same identifier has its own rows.
+#[test]
+fn the_plan_of_a_sample_counts_the_hubs_of_each_type() {
+    let plan = |[source, target]: [&str; 2]| {
+        let row = |i: u64| match (i % 4, 1 + i % 5_000) {
+            (0, other) => format!("{source}\t0\t{target}\t{other}\n"),
+            (_, other) => format!("{source}\t{other}\t{target}\t0\n"),
+        };
+        let text = format!("{TYPED}{}", (0..200_000).map(row).collect::<String>());
+        let source = MemorySource::new(text.as_bytes());
+        let graph = GraphOptions::default();
+        let reader = open_with_chunk(source, &Run::new(graph).text_options(), 1 << 16).unwrap();
+        let sample = Sample::within(&reader, &Memory::unlimited(), &Silent).unwrap();
+        let options = BuildOptions::new(graph, NonZeroUsize::MIN);
+        finishing(&needs(&sample.unwrap(), &options, 0, Rounding::NONE))
+    };
+    // Whichever type is the first by its name.
+    assert_eq!(plan(["film", "user"]), plan(["user", "film"]));
+}
+
+/// Of a row that is left out for one of its ends, the other is no node, whichever it is, though it
+/// has a type of its own. A weight that is no `f64` is told of a row that is kept.
+#[test]
+fn a_row_left_out_for_one_end_has_no_node() {
+    let long = "x".repeat(everygraph_ingest::ids::MAX_KEY_BYTES + 1);
+    let known = format!("0x{:040x}", 7);
+    let row = |source: &str, target: &str, weight: &str| {
+        format!("user\t{source}\taccount\t{target}\t{weight}\n")
+    };
+    let text = [
+        "source_type\tsource\ttarget_type\ttarget\tweight\n",
+        &row("anna", &known, "9007199254740993"),
+        &row("bruno", &long, "1"),
+        &row(&long, &format!("0x{:040x}", 9), "1"),
+        &row("anna", &known, "1"),
+    ]
+    .concat();
+    let options = TextOptions {
+        on_invalid: everygraph_ingest::text::OnInvalid::Skip,
+        weight: Some("weight".into()),
+        ..TextOptions::default()
+    };
+    // The text reads each line: the build leaves the rows out.
+    let reader = open_with_chunk(MemorySource::new(text.as_bytes()), &options, 1 << 18).unwrap();
+    let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+    let built = build(
+        &reader,
+        &options,
+        &Memory::unlimited(),
+        &MemoryScratch,
+        MemorySource::new(Vec::new()),
+        &Silent,
+    );
+    let report = built.unwrap().commit(Provenance::default()).unwrap().1;
+    assert_eq!((report.nodes, report.rows, report.rejected), (2, 4, 2));
+    assert_eq!(report.remarks.rounded_weights, 1);
+}
+
 /// Invalid rows and identifiers that do not fit their kind are refused before anything
 /// is written.
 #[test]
@@ -1670,6 +1729,15 @@ fn the_parameters_name_each_rule_that_makes_another_graph() {
         assert_ne!(column(role, "3"), column(role, "4"), "{role}");
         assert_eq!(column(role, "3"), column(role, "c"), "{role}");
     }
+    // Nor are the types of the ends another graph's, though two columns have one name.
+    let types = |columns: [&str; 2]| {
+        let options = TextOptions {
+            types: Some(columns.map(str::to_owned)),
+            ..TextOptions::default()
+        };
+        of_text(b"kind,source,kind,target\na,1,b,2\n", &options)
+    };
+    assert_ne!(types(["1", "3"]), types(["3", "1"]));
     // Names of a header are not the positions of a text without one.
     let words = |header| {
         let options = TextOptions {
