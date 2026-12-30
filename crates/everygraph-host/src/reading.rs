@@ -47,9 +47,9 @@ impl Reading {
     /// The reading of a table of `layout`, `is_text` or Parquet, whose graph is `directed`.
     pub(crate) fn of(layout: &Layout, is_text: bool, directed: bool, from: DirectedFrom) -> Self {
         let names = layout.header.as_ref().map(|names| {
-            let shown = names.iter().enumerate().map(|(at, name)| {
-                let nameless = layout.is_nameless(at);
-                if nameless { "(no name)" } else { name }
+            let shown = names.iter().map(|name| match name.trim() {
+                "" => "(no name)",
+                _ => name,
             });
             shown.collect::<Vec<_>>().join(", ")
         });

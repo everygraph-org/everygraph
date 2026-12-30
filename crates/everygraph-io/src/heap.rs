@@ -380,8 +380,24 @@ pub(crate) mod fork {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::sync::MutexGuard;
+
     use super::*;
-    use crate::pages::tests::alone;
+    use crate::pages::tests;
+
+    /// [`tests::alone`], and what this thread counted is in the total before the next test
+    /// starts: a thread adds it only as it ends, when that test may already read the total.
+    struct Alone(#[expect(dead_code, reason = "held until the drop")] MutexGuard<'static, ()>);
+
+    fn alone() -> Alone {
+        Alone(tests::alone())
+    }
+
+    impl Drop for Alone {
+        fn drop(&mut self) {
+            add_drift();
+        }
+    }
 
     /// A block keeps its bytes through every resize, also where its kind changes (the
     /// system allocator below a page, a slot up to [`LARGE_BLOCK`], a map from there);

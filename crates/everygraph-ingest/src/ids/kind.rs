@@ -5,6 +5,8 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use everygraph_core::usize_of;
 
@@ -232,9 +234,10 @@ impl fmt::Display for OwnedKey {
 }
 
 /// How the identifiers of a column are represented: chosen by [`KeyKind::detect`] from
-/// a sample and checked on every key while the dictionary is built. A key that does
-/// not fit is an invalid row (`docs/spec/graph-semantics.md` § 2.3): it is left
-/// out and reported, and the kind does not change.
+/// a sample and checked on every key while the dictionary is built. A key that does not fit
+/// a kind that was given is an invalid row (`docs/spec/graph-semantics.md` § 2.3): it is left
+/// out and reported. One that does not fit the kind of a sample makes it [`KeyKind::Bytes`],
+/// for every key.
 ///
 /// Every kind but [`KeyKind::Bytes`] stores its keys as fixed-width bytes, so the key
 /// store needs no offsets. The normalized bytes compare in the order "by sorted key"
@@ -290,19 +293,12 @@ const fn base58_max_len(width: usize) -> usize {
     (width * 13_658).div_ceil(10_000)
 }
 
-/// Whether `count` keys out of `of` are enough to give a column a kind: all but at most
-/// one in a hundred (stray values become invalid rows, not a different kind).
-fn enough(count: usize, of: usize) -> bool {
-    count > 0 && count * 100 >= of * 99
-}
-
 /// [`KeyKind::detect`] one key at a time, in memory that does not depend on the keys:
 /// how many keys each kind accepts.
 #[derive(Clone, Debug)]
 pub(crate) struct Detector {
     column: IdColumnType,
     seen: usize,
-    integers: usize,
     uuids: usize,
     /// Keys of each hexadecimal form, by prefix and digits.
     hex: [[usize; 129]; 2],
@@ -315,7 +311,6 @@ impl Detector {
         Self {
             column,
             seen: 0,
-            integers: 0,
             uuids: 0,
             hex: [[0; 129]; 2],
             base58: [0; MAX_FIXED_WIDTH + 1],
@@ -336,7 +331,6 @@ impl Detector {
         if self.column != IdColumnType::Utf8 {
             return;
         }
-        self.integers += usize::from(KeyKind::Integers.accepts(self.column, key));
         self.uuids += usize::from(KeyKind::Uuid.accepts(self.column, key));
         let Key::Bytes(text) = key else { return };
         let (prefixed, body) = match text {
@@ -369,48 +363,155 @@ impl Detector {
             IdColumnType::Binary => return KeyKind::Bytes,
             IdColumnType::Utf8 => {}
         }
-        if enough(self.integers, self.seen) {
-            return KeyKind::Integers;
-        }
-        if enough(self.uuids, self.seen) {
+        // Every key has the form.
+        let is_all = |count: usize| count > 0 && count == self.seen;
+        if is_all(self.uuids) {
             return KeyKind::Uuid;
         }
-        // The most frequent hexadecimal form, then the most frequent base58 width; ties
-        // go to the smaller code (the order of the loops).
-        let hex = (0..2_u8).flat_map(|p| (1..=128_u8).map(move |d| (p, d)));
-        let hex = hex.map(|(p, d)| {
-            let kind = KeyKind::Hex {
-                prefixed: p == 1,
-                digits: d,
-            };
-            (self.hex[usize::from(p)][usize::from(d)], kind)
-        });
-        let base58 = (self.base58.iter().zip(0_u8..))
-            .map(|(&count, width)| (count, KeyKind::Base58 { width }));
-        let mut best = (0, KeyKind::Bytes);
-        for form in hex.chain(base58) {
-            if form.0 > best.0 {
-                best = form;
+        for (prefixed, forms) in [false, true].into_iter().zip(&self.hex) {
+            if let Some(digits) = forms.iter().position(|&count| is_all(count)) {
+                let digits = u8::try_from(digits).expect("at most 128");
+                return KeyKind::Hex { prefixed, digits };
             }
         }
-        if enough(best.0, self.seen) {
-            best.1
-        } else {
-            KeyKind::Bytes
+        match self.base58.iter().position(|&count| is_all(count)) {
+            Some(width) => KeyKind::Base58 {
+                width: u8::try_from(width).expect("at most 64"),
+            },
+            None => KeyKind::Bytes,
         }
+    }
+}
+
+/// The most bytes of the text of a hexadecimal or UUID identifier: 128 digits after `0x`.
+pub(super) const LONGEST_ADDRESS: usize = 130;
+
+/// The forms, hexadecimal or UUID, that are in lowercase in a dictionary of text, among keys of
+/// other forms: those that every key of a column of the input has. A key of such a form is an
+/// address wherever it stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Lowercase([Option<KeyKind>; 4]);
+
+impl Lowercase {
+    pub(crate) const BYTES: usize = 16;
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.0[0].is_none()
+    }
+
+    /// `key`, in lowercase in `buf` where it has one of the forms.
+    pub(crate) fn key<'k>(&self, key: Key<'k>, buf: &'k mut [u8; LONGEST_ADDRESS]) -> Key<'k> {
+        let has = |form: KeyKind| form.accepts(IdColumnType::Utf8, key);
+        match key {
+            Key::Bytes(text) if self.0.into_iter().flatten().any(has) => {
+                let buf = &mut buf[..text.len()];
+                buf.copy_from_slice(text);
+                buf.make_ascii_lowercase();
+                Key::Bytes(buf)
+            }
+            _ => key,
+        }
+    }
+
+    /// Each form as a kind of keys, then zeros.
+    pub(crate) fn encode(&self) -> [u8; Self::BYTES] {
+        let mut bytes = [0; Self::BYTES];
+        for (to, form) in bytes.chunks_exact_mut(4).zip(self.0.iter().flatten()) {
+            to.copy_from_slice(&form.encode());
+        }
+        bytes
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let forms = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|form| **form != [0; 4]);
+        let mut forms = forms.map(|form| KeyKind::decode(*form));
+        let decoded = Self(std::array::from_fn(|_| forms.next().flatten()));
+        let are_addresses = decoded.0.iter().flatten().all(|form| form.is_address());
+        (are_addresses && decoded.encode() == *bytes).then_some(decoded)
+    }
+}
+
+/// What the keys of each column of an input of text are, as they are met: the source, the
+/// target, and the column of a table of nodes.
+#[derive(Debug, Default)]
+pub(super) struct Forms {
+    /// The form of a first key of each: hexadecimal, a UUID, or none.
+    first: [OnceLock<Option<KeyKind>>; 3],
+    /// Whether another key has not that form.
+    mixed: [AtomicBool; 3],
+}
+
+impl Forms {
+    /// Those of columns whose keys are all taken for `kind`.
+    pub(super) fn of(kind: KeyKind) -> Self {
+        let forms = Self::default();
+        if kind != KeyKind::Bytes {
+            for first in &forms.first {
+                first.get_or_init(|| Some(kind).filter(|kind| kind.is_address()));
+            }
+        }
+        forms
+    }
+
+    /// The place of column `at` of a block that has `columns` of them.
+    pub(super) const fn place(at: usize, columns: usize) -> usize {
+        if columns == 1 { 2 } else { at }
+    }
+
+    /// Looks at `key`, of the column at `place`.
+    pub(super) fn see(&self, place: usize, key: Key<'_>) {
+        let form = self.first[place].get_or_init(|| {
+            let kind = KeyKind::detect(IdColumnType::Utf8, [key]);
+            Some(kind).filter(|kind| kind.is_address())
+        });
+        if form.is_some_and(|form| !form.accepts(IdColumnType::Utf8, key)) {
+            self.mark_mixed(place);
+        }
+    }
+
+    /// A key of the column at `place` has not the form of the first.
+    pub(super) fn mark_mixed(&self, place: usize) {
+        self.mixed[place].store(true, Ordering::Relaxed);
+    }
+
+    /// The forms that every key of a column has. They do not depend on the order in which the
+    /// keys were met.
+    pub(super) fn of_whole_columns(&self) -> Lowercase {
+        let mut whole = Lowercase::default();
+        for (first, mixed) in self.first.iter().zip(&self.mixed) {
+            let form = first.get().copied().flatten();
+            let form = form.filter(|_| !mixed.load(Ordering::Relaxed));
+            if form.is_some()
+                && !whole.0.contains(&form)
+                && let Some(free) = whole.0.iter_mut().find(|free| free.is_none())
+            {
+                *free = form;
+            }
+        }
+        whole
     }
 }
 
 impl KeyKind {
     /// Chooses the kind of a column from a sample of its keys: the first
     /// [`SAMPLE_SIZE`] keys of the input in input order, so that the choice is the same
-    /// at any thread count. A kind is chosen when at least 99 % of the sample fits it.
+    /// at any thread count. A kind is chosen when every key of the sample fits it, and text
+    /// is never [`KeyKind::Integers`]: its keys stay as they are written.
     pub fn detect<'a>(column: IdColumnType, sample: impl IntoIterator<Item = Key<'a>>) -> Self {
         let mut detector = Detector::new(column);
         for key in sample.into_iter().take(SAMPLE_SIZE) {
             detector.add(key);
         }
         detector.kind()
+    }
+
+    /// Whether the keys are hexadecimal or UUIDs, which name the same in any case.
+    pub(crate) const fn is_address(self) -> bool {
+        matches!(self, Self::Hex { .. } | Self::Uuid)
     }
 
     /// Length of the normalized keys, or `None` for [`KeyKind::Bytes`].
@@ -496,15 +597,7 @@ impl KeyKind {
                     }
                 }
             }
-            Self::Uuid => {
-                for (i, b) in bytes.iter().enumerate() {
-                    if matches!(i, 4 | 6 | 8 | 10) {
-                        out.push(b'-');
-                    }
-                    out.push(HEX_DIGITS[usize::from(b >> 4)]);
-                    out.push(HEX_DIGITS[usize::from(b & 15)]);
-                }
-            }
+            Self::Uuid => write_uuid(bytes, &mut out),
             Self::Base58 { .. } => out = base58_encode(bytes),
             _ => out.extend_from_slice(bytes),
         }
@@ -700,8 +793,22 @@ fn parse_hex(text: &[u8], prefixed: bool, digits: u8, out: &mut [u8]) -> bool {
     bad < 0x10
 }
 
+/// The characters of a UUID.
+pub(crate) const UUID_TEXT: usize = 36;
+
+/// Appends the UUID of the 16 `bytes` to `out`, as [`UUID_TEXT`] characters.
+pub(crate) fn write_uuid(bytes: &[u8], out: &mut Vec<u8>) {
+    for (i, b) in bytes.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out.push(b'-');
+        }
+        out.push(HEX_DIGITS[usize::from(b >> 4)]);
+        out.push(HEX_DIGITS[usize::from(b & 15)]);
+    }
+}
+
 fn parse_uuid(text: &[u8], out: &mut [u8]) -> bool {
-    if text.len() != 36 {
+    if text.len() != UUID_TEXT {
         return false;
     }
     let mut nibbles = 0;
@@ -810,14 +917,38 @@ mod tests {
 
     const ADDRESS: &str = "0x28C6c06298d514Db089934071355E5743bf21d60";
 
+    /// The forms in lowercase are read back as they were written, and bytes that no writer
+    /// writes are refused: an unknown kind, one that is no address, a gap.
+    #[test]
+    fn the_forms_in_lowercase_encode_and_decode() {
+        let hex = |digits| KeyKind::Hex {
+            prefixed: true,
+            digits,
+        };
+        let forms = [hex(40), KeyKind::Uuid, hex(64)].map(Some);
+        for forms in [&[][..], &forms[..1], &forms[..]] {
+            let mut lowercase = Lowercase::default();
+            lowercase.0[..forms.len()].copy_from_slice(forms);
+            assert_eq!(Lowercase::decode(&lowercase.encode()), Some(lowercase));
+        }
+        let of = |form: [u8; 4], at: usize| {
+            let mut bytes = [0; Lowercase::BYTES];
+            bytes[at..at + 4].copy_from_slice(&form);
+            Lowercase::decode(&bytes)
+        };
+        assert!(of(KeyKind::Uuid.encode(), 0).is_some());
+        assert_eq!(of(KeyKind::Uuid.encode(), 4), None);
+        assert_eq!(of(KeyKind::Bytes.encode(), 0), None);
+        assert_eq!(of([9, 0, 0, 0], 0), None);
+    }
+
     #[test]
     fn kinds_are_recognized_from_a_sample() {
         let hex40 = KeyKind::Hex {
             prefixed: true,
             digits: 40,
         };
-        assert_eq!(detect_text(&["0", "17", "4294967296"]), KeyKind::Integers);
-        assert_eq!(detect_text(&["17", "017"]), KeyKind::Bytes);
+        assert_eq!(detect_text(&["0", "17", "4294967296"]), KeyKind::Bytes);
         assert_eq!(
             detect_text(&[ADDRESS, "0x0000000000000000000000000000000000000000"]),
             hex40
@@ -862,33 +993,24 @@ mod tests {
         assert_eq!(KeyKind::detect(int, [Key::Int(-1)]), KeyKind::Integers);
     }
 
-    /// A stray value (`0x`, an empty field) does not change the kind of the column:
-    /// up to 1 % of the sample may be invalid rows.
+    /// One key of another form leaves the column as it is written; `0x` and `0X` are one form.
     #[test]
-    fn stray_keys_in_the_sample_do_not_change_the_kind() {
-        let mut keys: Vec<String> = (0..1000_u64).map(|i| format!("0x{i:040x}")).collect();
-        keys[0] = "0x".into();
-        keys[500] = String::new();
-        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-        let kind = detect_text(&refs);
-        assert_eq!(
-            kind,
-            KeyKind::Hex {
-                prefixed: true,
-                digits: 40
-            }
-        );
-        assert!(!kind.accepts(IdColumnType::Utf8, Key::from("0x")));
-        // Mixed 0x and 0X prefixes are one form.
-        let mixed: Vec<String> = (0..100_u64)
+    fn a_kind_is_that_of_every_key_of_the_sample() {
+        let mut keys: Vec<String> = (0..1000_u64)
             .map(|i| format!("{}{i:040x}", if i % 2 == 0 { "0x" } else { "0X" }))
             .collect();
-        let refs: Vec<&str> = mixed.iter().map(String::as_str).collect();
-        assert_eq!(detect_text(&refs), kind);
-        // Two in a hundred is too many.
-        keys[1] = "zz".into();
-        let refs: Vec<&str> = keys[..100].iter().map(String::as_str).collect();
-        assert_eq!(detect_text(&refs), KeyKind::Bytes);
+        let of =
+            |keys: &[String]| detect_text(&keys.iter().map(String::as_str).collect::<Vec<_>>());
+        let kind = KeyKind::Hex {
+            prefixed: true,
+            digits: 40,
+        };
+        assert_eq!(of(&keys), kind);
+        for other in ["0x", "", "zz"] {
+            keys[500] = other.into();
+            assert_eq!(of(&keys), KeyKind::Bytes, "{other:?}");
+            assert!(!kind.accepts(IdColumnType::Utf8, Key::from(other)));
+        }
     }
 
     #[test]

@@ -5,8 +5,8 @@
 # (docs/checks.md, "Mutation testing"). The options shared by every run are in
 # .cargo/mutants.toml.
 #
-#   tools/mutants.sh diff BASE             write the product-code diff since BASE to
-#                                          target/mutants/pr.diff; print its mutant count
+#   tools/mutants.sh diff BASE             write the diff since BASE, of the crates in `scope`,
+#                                          to target/mutants/pr.diff; print its mutant count
 #   tools/mutants.sh pr SHARD              test the mutants of that diff (SHARD is k/n)
 #   tools/mutants.sh crate PACKAGE [SHARD] test every mutant of PACKAGE
 #   tools/mutants.sh file PACKAGE FILE...  test the mutants of FILE (a glob relative to the
@@ -32,18 +32,16 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$root/target/mutants"
 out="$work/mutants.out"
 
-# The product code a pull request's mutants come from. In the core only the memory
-# accounting: the rest of the core is checked by Miri, ThreadSanitizer and i686 runs.
+# The code whose mutants a diff has: the crates where an error is silent (docs/checks.md, "How
+# strict"). In the core only the memory accounting: the rest of the core is checked by Miri,
+# ThreadSanitizer and i686 runs.
 scope=(
     crates/everygraph-core/src/memory.rs
     crates/everygraph-core/src/memory/
+    crates/everygraph-io/src/
     crates/everygraph-format/src/
-    crates/everygraph-kernels/src/
-    crates/everygraph-engine/src/
     crates/everygraph-ingest/src/
-    crates/everygraph-community/src/
-    crates/everygraph-map/src/layout/
-    crates/everygraph-query/src/
+    crates/everygraph-engine/src/
 )
 
 # A run holds the host lock's class `long` (tools/host_lock.sh): mutant runs take turns,

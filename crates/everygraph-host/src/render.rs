@@ -11,7 +11,7 @@ use std::path::Path;
 use everygraph_engine::weights::Total;
 use everygraph_ingest::build::{Duplicates, Report, SelfLoops};
 use everygraph_ingest::parquet::Place;
-use everygraph_ingest::text::{Comments, IdType, Layout, TimeUnit, Times};
+use everygraph_ingest::text::{Comments, IdType, Layout, RowNames, TimeUnit, Times};
 use serde_json::Value;
 
 use crate::build::{Asked, Prepared};
@@ -152,9 +152,16 @@ impl Input {
         let used: Vec<usize> = roles.iter().filter_map(|&(_, at)| at).collect();
         let ignored: Vec<String> = (0..layout.columns)
             .filter(|i| !used.contains(i))
-            .map(|i| match layout.is_nameless(i) {
-                true => format!("{} (it has no name)", column(layout, i)),
-                false => column(layout, i),
+            .map(|i| {
+                // Why a column without a name is passed over.
+                let why = match (layout.row_names.filter(|_| i == 0), layout.is_nameless(i)) {
+                    (Some(RowNames::Numbers), _) => " (it numbers the rows)",
+                    (Some(RowNames::Words), _) => " (it names the rows)",
+                    (None, true) if layout.empty.contains(&i) => " (it has no value)",
+                    (None, true) => " (it has no name)",
+                    (None, false) => "",
+                };
+                column(layout, i) + why
             })
             .collect();
         let free = |i| !used.contains(&i) && !layout.is_nameless(i);
@@ -347,6 +354,9 @@ pub fn left_out(columns: &[&str], nodes: u64, rows: u64) -> Vec<String> {
     named.into_iter().chain(nodes).chain(rows).collect()
 }
 
+/// What is said of identifiers that are addresses or UUIDs, when some have uppercase letters.
+const LOWERED: &str = "ids: read in lowercase: one address in two cases is one node";
+
 /// What the build of `report` left out of the graph, each with its count, and what it read
 /// otherwise than the `input`, of `layout`, has it, after the weights of the graph in figures.
 #[must_use]
@@ -406,8 +416,10 @@ pub fn changes(
         // The first `N` is the count: it comes before any name of a column.
         n => Some(many.replacen('N', &count(n), 1)),
     });
+    let lowered = (remarks.lowered).then(|| LOWERED.to_owned());
     let weights = weights.map(weight_text);
-    (dropped, weights.into_iter().chain(notes).collect())
+    let said = weights.into_iter().chain(lowered).chain(notes);
+    (dropped, said.collect())
 }
 
 /// The text of `events` on `surface` in `style`, in lines of at most `width` columns

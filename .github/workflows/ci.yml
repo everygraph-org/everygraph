@@ -23,7 +23,7 @@
 # - weekly (Sunday): every job, Miri and TSan included;
 # - by hand: what a push runs, Miri and TSan included, or one group (input `only`); `ready`
 #   is what no gate runs before a merge: the three platforms and the 32-bit tests, those of
-#   the engine when the branch changes a crate that they build.
+#   the engine when the branch changes the planner.
 # `ci-ok` is the summary of the run; `main` moves only to a commit whose push run passed.
 
 name: CI
@@ -150,6 +150,7 @@ jobs:
           ONLY: ${{ inputs.only }}
           GH_TOKEN: ${{ github.token }}
           DOCUMENTS: ^([A-Za-z_]+\.md|docs/[A-Z]+\.md|docs/adr/.*|design/.*)$
+          PLANNER: ^crates/everygraph-engine/(src|tests)/planner/
           UNSAFE_PATHS: >-
             ^(Cargo\.(lock|toml)|tools/nightly-toolchain|tools/gate\.sh|\.config/nextest\.toml
             |\.github/workflows/ci\.yml|\.github/actions/gate/
@@ -190,7 +191,7 @@ jobs:
                   ! grep -qE "${UNSAFE_PATHS// /}" "$RUNNER_TEMP/changed.txt"; then
                   sanitizers=false
                 fi
-                grep -qE '^crates/everygraph-engine/(src|tests)/planner/' "$RUNNER_TEMP/changed.txt" || engine=false
+                grep -qE "$PLANNER" "$RUNNER_TEMP/changed.txt" || engine=false
               fi
               ;;
             workflow_dispatch)
@@ -200,10 +201,10 @@ jobs:
                   ready)
                     i686=true platforms=true engine=true
                     if git fetch -q --unshallow --filter=blob:none origin "$GITHUB_SHA" +refs/heads/dev:refs/remotes/origin/dev &&
-                      python3 tools/changed_crates.py origin/dev > "$RUNNER_TEMP/crates.txt"; then
+                      git diff --name-only origin/dev...HEAD > "$RUNNER_TEMP/changed.txt"; then
                       # Nothing differs on dev itself: the whole.
-                      [ ! -s "$RUNNER_TEMP/crates.txt" ] ||
-                        grep -qxE 'everygraph-engine|--workspace' "$RUNNER_TEMP/crates.txt" || engine=false
+                      [ ! -s "$RUNNER_TEMP/changed.txt" ] ||
+                        grep -qE "$PLANNER" "$RUNNER_TEMP/changed.txt" || engine=false
                     fi ;;
                   linux) linux=true i686=true engine=true ;; platforms) platforms=true ;;
                   sanitizers) sanitizers=true ;; no-oom) no_oom=true ;;
@@ -381,6 +382,10 @@ jobs:
       fail-fast: false
       matrix:
         part: ${{ fromJSON(needs.plan.outputs.i686) }}
+    env:
+      # A 32-bit pointer changes the size of an array and a conversion, which few cases show:
+      # the many cases of the engine's full tier run on 64 bits.
+      EVERYGRAPH_TIER: ${{ matrix.part == 'i686-engine' && 'pr' || 'nightly' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     steps:
@@ -445,7 +450,7 @@ jobs:
     needs: [plan, lint]
     if: needs.plan.outputs.sanitizers == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -481,10 +486,8 @@ jobs:
           echo "NIGHTLY=$NIGHTLY" >> "$GITHUB_ENV"
           rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
           cargo "+$NIGHTLY" miri --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: ${{ matrix.part }}
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      # No Rust cache: the dependencies of a part build in a small part of its time, and seven
+      # more caches would push out those that every push reads (docs/checks.md, "CI", rule 11).
       - name: Cache the Miri sysroots
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -515,10 +518,6 @@ jobs:
       - name: Install Rust
         run: |
           rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: no-oom
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: cargo test --release -p everygraph-memtest -- --ignored
         env:
           EVERYGRAPH_MEMTEST_RECORDS: ${{ runner.temp }}/no-oom-records.txt

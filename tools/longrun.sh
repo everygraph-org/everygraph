@@ -20,7 +20,8 @@
 #   fuzz TARGET [SECONDS]      tools/fuzz.sh run (default 1800 s); a find is copied to finds/.
 #                              Only to reproduce a find: fuzz.yml fuzzes each target nightly
 #   mutants crate PACKAGE [k/n]  tools/mutants.sh crate
-#   mutants diff BASE          the mutants of the product-code diff since BASE; BASE `last`
+#   mutants diff BASE          the mutants of the diff since BASE in the crates where an error
+#                              is silent (the scope in tools/mutants.sh); BASE `last`
 #                              is the commit of the last `mutants diff` on dev that tested
 #                              its mutants (ok, empty, or failed with missed or timed-out
 #                              mutants)
@@ -39,12 +40,12 @@
 #
 # A measurement of time (`time`, and a `matrix` subset whose kind in bench/matrix.toml is not
 # `thresholds`) goes first in the queue, and has the half `long` of the cores for itself
-# (tools/host_lock.sh). It starts by itself when nobody works: no gate runs, and at ten looks
-# $EVERYGRAPH_LONGRUN_POLL seconds apart (default 60) no command but a shell has its directory
-# in a worktree beside the main checkout. Until then the other jobs run, and with none of them
-# the runner looks again. With --now it waits only for what holds the cores: a mutant run
-# started by hand, then the gates that run already. Those that start later stay on the other
-# half.
+# (tools/host_lock.sh). It starts by itself when nobody works: no gate runs, and between ten looks
+# $EVERYGRAPH_LONGRUN_POLL seconds apart (default 60) no command but a shell with its directory
+# in a worktree beside the main checkout uses processor time, nor its children. Until then the
+# other jobs run, and with none of them the runner looks again. With --now it waits only for
+# what holds the cores: a mutant run started by hand, then the gates that run already. Those
+# that start later stay on the other half.
 #
 # The queue keeps the words of a job, not their quotes: a word with a space in it, or an empty
 # one, is refused. Put such a command in a script.
@@ -61,8 +62,9 @@
 # `ok` is exit 0 with evidence that the job ran something: tests=, runs=, mutants=, steps=,
 # cases= or lines= (of the output of a `time` job) above zero. `empty` is exit 0 without it:
 # the job counts as not run. `failed` is any other exit (a failed test or run, a fuzz find, a
-# missed mutant, a build error, an operation that grows too fast). The log of a mutant job
-# ends with its missed mutants and, apart, those that timed out. A job stays in the queue
+# missed mutant, mutants of which none was tested, a build error, an operation that grows too
+# fast). The log of a mutant job ends with its missed mutants, each with its file and line,
+# and, apart, those that timed out. A job stays in the queue
 # until its line is written, so a runner that dies leaves it for the next one.
 #
 # `ok` for a matrix job is exit 0 with cells= above zero; `failed` includes a broken
@@ -78,7 +80,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 
-usage() { sed -n '7,36p' "$root/tools/longrun.sh" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,37p' "$root/tools/longrun.sh" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 dir=${EVERYGRAPH_LONGRUN:-}
 if [ -z "$dir" ]; then
   dir=${EVERYGRAPH_SCRATCH:-$(dirname "${EVERYGRAPH_DATA:?set EVERYGRAPH_LONGRUN, EVERYGRAPH_SCRATCH or EVERYGRAPH_DATA}")/scratch}/longrun
@@ -116,29 +118,52 @@ PY
   esac
 }
 
-# at_work: a line for each command that works in a worktree of the repository: its directory
-# is there, and it is no shell (one may stay open for days) and not of the queue. The main
-# checkout, the first of the list, is no place of work.
+# at_work: a line for each command that works in a worktree of the repository, with the
+# processor time that it and its children, those that ended too, have used: its directory is
+# there, and it is no shell (one may stay open for days) and not of the queue. The main checkout,
+# the first of the list, is no place of work.
 at_work() {
-  local dir cwd w trees name
-  mapfile -t trees < <(git worktree list --porcelain | sed -n 's/^worktree //p' | tail -n +2 | grep -vxF "$wt")
-  while read -r dir cwd; do
-    for w in "${trees[@]}"; do
-      [[ $cwd/ == "$w"/* ]] || continue
-      name=$(cat "$dir/comm" 2>/dev/null) || break
-      case $name in bash | sh | dash | zsh | fish | tmux* | claude | sccache) ;; *) echo "$name (pid ${dir#/proc/}) in $w" ;; esac
-      break
-    done
-  done < <(find /proc/[0-9]*/cwd -maxdepth 0 -printf '%h %l\n' 2>/dev/null)
+  git worktree list --porcelain | sed -n 's/^worktree //p' | tail -n +2 | grep -vxF "$wt" |
+    python3 -I -c '
+import os, sys
+trees = [t.rstrip("\n") + "/" for t in sys.stdin]
+used, name, start, children = {}, {}, {}, {}
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        with open(f"/proc/{pid}/stat", errors="replace") as f:
+            head, _, tail = f.read().rpartition(")")
+    except OSError:
+        continue
+    f = tail.split()
+    name[pid], start[pid] = head.partition("(")[2], f[19]
+    used[pid] = sum(map(int, f[11:15]))  # utime, stime, cutime, cstime
+    children.setdefault(f[1], []).append(pid)
+def whole(pid):
+    return used[pid] + sum(map(whole, children.get(pid, [])))
+for pid in used:
+    if name[pid] in ("bash", "sh", "dash", "zsh", "fish", "claude", "sccache") or name[pid].startswith("tmux"):
+        continue
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd") + "/"
+    except OSError:
+        continue
+    if any(cwd.startswith(t) for t in trees):
+        print(pid, start[pid], whole(pid))
+'
 }
 
-# quiet: status 0 when nobody works at any of ten looks, $poll seconds apart. Between two
-# commands of someone who works there is none for a while.
+# quiet: status 0 when no command at work uses processor time between any two of ten looks, $poll
+# seconds apart. One that only waits, perhaps for ever, is not at work; between two commands of
+# someone who works there is none for a while.
 quiet() {
-  local _
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    [ -z "$(at_work)" ] || return 1
+  local _ before now
+  before=$(at_work)
+  for _ in 2 3 4 5 6 7 8 9 10; do
     sleep "$poll" 9>&-
+    now=$(at_work)
+    # A new line is a command that used time, or one that started: at work once it has used some.
+    [ -z "$(grep -vxF -e "$before" <<<"$now" | grep ' [1-9][0-9]*$')" ] || return 1
+    before=$now
   done
 }
 
@@ -241,12 +266,17 @@ job() {
             (/: (ok|empty) / || /: failed .* exit=[23] /) { c = $2 } END { print c }' "$results")
           [ -n "$base" ] || { echo "mutants diff last: no earlier mutants diff on dev; queue one with a BASE"; return 1; }
         fi
-        echo "mutants of the diff since $base: $(tools/mutants.sh diff "$base")"
+        local count; count=$(tools/mutants.sh diff "$base")
+        echo "mutants of the diff since $base: $count"
+        [ "$count" != 0 ] || return 0  # nothing to test: the job is `empty`
         tools/mutants.sh pr 0/1 || status=$?
       else
         tools/mutants.sh crate "$2" ${3:+"$3"} || status=$?
       fi
-      tools/mutants.sh report "mutants $*"
+      # A run that tested nothing says nothing of the tests, whatever its exit.
+      [ $status != 0 ] || [ -n "$(cat target/mutants/mutants.out/{caught,missed,timeout}.txt 2>/dev/null || true)" ] ||
+        { echo "mutants $*: no mutant was tested"; status=1; }
+      tools/mutants.sh report "mutants of $(git rev-parse --short HEAD)"
       return $status ;;
     time) "$@" ;;
     tier) EVERYGRAPH_TIER=$1 cargo nextest run --workspace --locked --no-fail-fast "${@:2}" ;;
