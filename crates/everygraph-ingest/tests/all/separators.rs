@@ -14,14 +14,35 @@ enum Is {
     Edges(&'static str),
     /// Refused, with each of these separators.
     Refused(&'static [&'static str]),
+    /// Refused, since brackets are around what separates its columns.
+    InBrackets,
     /// Another graph than these edges, and nothing says so: a fault that is known.
     Wrong(&'static str),
 }
-use Is::{Edges, Refused, Wrong};
+use Is::{Edges, InBrackets, Refused, Wrong};
 
 /// The options that ask for the columns, each with its value; `invalid` is the number of lines
 /// that are no valid row.
 type Asked = &'static [(&'static str, &'static str)];
+
+/// A list of neighbours in one field is one node, and the layout says so.
+#[test]
+fn a_list_of_neighbours_is_said_to_be_one_node() {
+    let node = |id: &str| Some(format!("{id} is one node, and no list of nodes"));
+    for (text, note) in [
+        ("0\t1,2,3\n1\t2,3\n2\t0\n", node("1,2,3")),
+        ("0\t1\n1\t2,3\n2\t10,20,300\n", node("10,20,300")),
+        ("1: 2,3,5\n2: 3,4,5\n", node("1: 2")),
+        // Numbers, and names with commas.
+        ("0\t1,5\n1\t2,5\n", None),
+        ("0\t1,234,567\n1\t2\n", None),
+        ("0\t1,2,3\n1\tMilano, Roma\n", None),
+        ("0,1\n1,2\n", None),
+    ] {
+        let (layout, ..) = read(text.as_bytes(), &TextOptions::default());
+        assert_eq!(layout.ids_note(), note.as_deref(), "{text}");
+    }
+}
 
 /// Each table is read as its edges, or is refused with every separator that it may have, the
 /// right one among them. A form that is read wrongly is in the list too, so that it is seen.
@@ -223,7 +244,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             bruno,\tcarla\n\
             carla,\tdan\n",
             &[],
-            Wrong("anna>bruno ; bruno>carla ; carla>dan"),
+            Edges("anna>bruno ; bruno>carla ; carla>dan"),
         ),
         (
             "; tab after",
@@ -231,7 +252,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             bruno;\tcarla\n\
             carla;\tdan\n",
             &[],
-            Wrong("anna>bruno ; bruno>carla ; carla>dan"),
+            Edges("anna>bruno ; bruno>carla ; carla>dan"),
         ),
         (
             "tab after comma, ints",
@@ -239,7 +260,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             2,\t3\n\
             3,\t1\n",
             &[],
-            Wrong("1>2 ; 2>3 ; 3>1"),
+            Edges("1>2 ; 2>3 ; 3>1"),
         ),
         (
             "space after ;",
@@ -899,6 +920,206 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             &[],
             Edges("a>b ; b>c ; c>d"),
         ),
+        (
+            "Python, tuples of integers",
+            "(1, 2)\n\
+            (2, 3)\n\
+            (3, 1)\n",
+            &[],
+            InBrackets,
+        ),
+        (
+            "Python, tuples of texts",
+            "('anna', 'bruno')\n\
+            ('bruno', 'carla')\n",
+            &[],
+            InBrackets,
+        ),
+        (
+            "Python, tuples with attributes",
+            "(1, 2, {'weight': 3})\n\
+            (2, 3, {'weight': 4})\n",
+            &[],
+            InBrackets,
+        ),
+        (
+            "Python, a list of edges",
+            "[(1, 2), (2, 3), (3, 1)]\n",
+            &[],
+            InBrackets,
+        ),
+        (
+            "Python, a list in a tuple",
+            "('it (a, b', [1, 2])\n\
+            (\"it's\", [2, 3])\n",
+            &[],
+            InBrackets,
+        ),
+        (
+            ", an object of two members, no header",
+            "anna,bruno,{\"x\": 0, \"y\": 2}\n\
+            bruno,carla,{\"x\": 1, \"y\": 3}\n",
+            &[],
+            InBrackets,
+        ),
+        (
+            ", names with a comma in brackets",
+            "Springfield (IL, USA),Boston (MA, USA)\n\
+            Boston (MA, USA),Portland (OR, USA)\n",
+            &[],
+            InBrackets,
+        ),
+        (
+            ", the same in quotes",
+            "\"Springfield (IL, USA)\",\"Boston (MA, USA)\"\n\
+            \"Boston (MA, USA)\",\"Portland (OR, USA)\"\n",
+            &[],
+            Edges("Springfield (IL, USA)>Boston (MA, USA) ; Boston (MA, USA)>Portland (OR, USA)"),
+        ),
+        (
+            ", pairs with no blank",
+            "(1,2)\n\
+            (2,3)\n",
+            &[],
+            InBrackets,
+        ),
+        (
+            "blanks, brackets in some notes",
+            "anna bruno (a)\n\
+            bruno carla (b c)\n\
+            carla dan x\n",
+            &[("invalid", "1")],
+            Edges("anna>bruno ; carla>dan"),
+        ),
+        (
+            "blanks, a text in quotes with a comma",
+            "anna bruno \"hello, world\"\n\
+            bruno carla \"good, bye\"\n",
+            &[],
+            Edges("anna>bruno ; bruno>carla"),
+        ),
+        (
+            "blanks, a text in quotes with ;",
+            "anna bruno \"hello; world\"\n\
+            bruno carla \"good; bye\"\n",
+            &[],
+            Edges("anna>bruno ; bruno>carla"),
+        ),
+        (
+            "blanks, a text in quotes that ends with a backslash",
+            "anna bruno \"C:\\, D:\\\"\n\
+            bruno carla \"E:\\, F:\\\"\n",
+            &[],
+            Edges("anna>bruno ; bruno>carla"),
+        ),
+        (
+            "three columns, a tab after each comma",
+            "1,\t2,\t5\n\
+            2,\t3,\t6\n",
+            &[],
+            Edges("1>2 ; 2>3"),
+        ),
+        (
+            "tab, every first name ends with a comma and has one in it",
+            "Verdi, Inc.,\tElodie Bianchi\n\
+            Rossi, Inc.,\tAnna Neri\n",
+            &[],
+            Refused(&["tab", ","]),
+        ),
+        (
+            "tab, every first field is a list that ends with a comma",
+            "1,2,\t3\n\
+            4,5,\t6\n",
+            &[],
+            Refused(&["tab", ","]),
+        ),
+        (
+            ", a part of a name in quotes with a comma",
+            "Acme \"Foo, Bar\" Inc,Beta\n\
+            Zed \"Foo, Bar\" Inc,Acme\n",
+            &[],
+            InBrackets,
+        ),
+        (
+            "tab, a name that ends with a comma",
+            "Rossi Inc.,\tVerdi\n\
+            Verdi\tNeri\n",
+            &[],
+            Edges("Rossi Inc.,>Verdi ; Verdi>Neri"),
+        ),
+        (
+            ", names that start with an apostrophe",
+            "'Ndrina,'Ntoni\n\
+            'Ntoni,'Nuccio\n",
+            &[],
+            Edges("'Ndrina>'Ntoni ; 'Ntoni>'Nuccio"),
+        ),
+        (
+            "R, every text in quotes",
+            "\"from\" \"to\" \"note\"\n\
+            \"anna\" \"bruno\" \"hello, world\"\n\
+            \"bruno\" \"carla\" \"good, bye\"\n",
+            &[],
+            Edges("anna>bruno ; bruno>carla"),
+        ),
+        (
+            ", inches",
+            "pipe 5\",pipe 6\"\n\
+            pipe 6\",pipe 7\"\n",
+            &[],
+            Edges("pipe 5\">pipe 6\" ; pipe 6\">pipe 7\""),
+        ),
+        (
+            ", a nickname in quotes",
+            "Anna \"Ann\" Rossi,Bruno \"B\" Verdi\n\
+            Bruno \"B\" Verdi,Carla Neri\n",
+            &[],
+            Edges("Anna \"Ann\" Rossi>Bruno \"B\" Verdi ; Bruno \"B\" Verdi>Carla Neri"),
+        ),
+        (
+            "NetworkX, a brace in some texts",
+            "1 2 {'note': 'a } b', 'year': 2020}\n\
+            2 3 {'note': 'c', 'year': 2021}\n",
+            &[],
+            Edges("1>2 ; 2>3"),
+        ),
+        (
+            "NetworkX, names and a brace in every text",
+            "anna bruno {'note': 'a } b', 'year': 2020}\n\
+            bruno carla {'note': 'it\\'s } {', 'year': 2021}\n\
+            carla dan {'note': \"it's }\", 'year': 2022}\n",
+            &[],
+            Edges("anna>bruno ; bruno>carla ; carla>dan"),
+        ),
+        (
+            "blanks, a word with an apostrophe in braces",
+            "1 2 {it's, a}\n\
+            2 3 {it's, b}\n",
+            &[],
+            Edges("1>2 ; 2>3"),
+        ),
+        (
+            "a comma in the name of a column, a weight at the third",
+            "IBAN payer;IBAN payee;amount, EUR\n\
+            anna;bruno;1,50\n\
+            bruno;carla;2,50\n",
+            &[("weight", "3")],
+            Edges("anna>bruno ; bruno>carla"),
+        ),
+        (
+            "blanks or a comma, a weight at the third",
+            "Via Roma 12,45\n\
+            Via Po 3,12\n",
+            &[("weight", "3")],
+            Refused(&[",", "space"]),
+        ),
+        (
+            "tab after |, with a header",
+            "from|\tto|\tnote\n\
+            anna|\tbruno|\ta\n",
+            &[],
+            Edges("anna>bruno"),
+        ),
     ];
     for (name, text, asked, expected) in tables {
         let mut options = TextOptions::default();
@@ -932,7 +1153,7 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
                         assert_eq!(summary.invalid_rows, invalid, "{name}");
                     }
                     Wrong(edges) => assert_ne!(found, *edges, "{name}: this fault is gone"),
-                    Refused(_) => panic!("{name}: read by {by:?}: {found}"),
+                    Refused(_) | InBrackets => panic!("{name}: read by {by:?}: {found}"),
                 }
             }
             Err(TextError::UnclearSeparator(marks)) => {
@@ -941,6 +1162,9 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
                     panic!("{name}: refused with {marks:?}");
                 };
                 assert_eq!(marks, *expected, "{name}");
+            }
+            Err(TextError::InBrackets { line, .. }) => {
+                assert!(matches!(expected, InBrackets), "{name}: line {line}");
             }
             Err(error) => panic!("{name}: {error}"),
         }

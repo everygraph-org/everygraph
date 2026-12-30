@@ -96,7 +96,7 @@ impl Run<'_> {
         options.in_adjacency = self.in_adjacency;
         if self.ids == IdType::String {
             // Text that looks like integers is kept as text, as `--ids string` does.
-            options.ids = options.ids.with_kind(KeyKind::Bytes);
+            options.ids.kind = Some(KeyKind::Bytes);
         }
         let unfinished = build_tuned(
             &reader,
@@ -493,7 +493,7 @@ fn a_column_of_integers_read_as_text_keeps_every_identifier() {
         assert_eq!(stored.keys.len(), of_rows);
         assert_eq!(stored.column, IdColumnType::Utf8);
         assert_eq!(stored.keys[..2], [first, second]);
-        assert_eq!(stored.parameters["ids"], "string");
+        assert_eq!(stored.parameters["ids"], "as_written");
     }
 }
 
@@ -1452,7 +1452,7 @@ fn a_build_goes_on_with_the_threads_its_checkpoints_leave() {
     assert_eq!(built.threads(), threads(2));
 }
 
-/// A row that is left out for one identifier, which does not fit the kind of the others,
+/// A row that is left out for one identifier, which does not fit the kind that was given,
 /// makes no node of its other one, wherever it is in the input, and what is said of the
 /// identifiers, weights and times of the rows says nothing of it.
 #[test]
@@ -1492,7 +1492,11 @@ fn a_row_left_out_makes_no_node() {
         let text: Vec<u8> = text.into_iter().filter(|&b| b != 0xC3).collect();
         let source = MemorySource::new(text);
         let reader = open_with_chunk(source, &options, 4_096).unwrap();
-        let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::new(4).unwrap());
+        let mut options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::new(4).unwrap());
+        options.ids.kind = Some(KeyKind::Hex {
+            prefixed: true,
+            digits: 40,
+        });
         let sink = MemorySource::new(Vec::new());
         let tuning = BuildTuning {
             resident_items,
@@ -2377,7 +2381,8 @@ fn widths_the_header_cannot_store_are_refused_before_a_key_is_read() {
     )
     .unwrap();
     for (column, kind) in refused {
-        let options = ids::BuildOptions::default().with_kind(kind);
+        let mut options = ids::BuildOptions::default();
+        options.kind = Some(kind);
         let built = build_dictionary(&Unread(column), &options, &budget, &MemoryScratch);
         assert!(unsupported(built.map(|_| ())), "{kind:?}");
         let collector = Collector::new(column, kind, &options, &budget, &MemoryScratch);

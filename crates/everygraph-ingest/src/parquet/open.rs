@@ -17,7 +17,7 @@ use super::{
 };
 use crate::table::EdgeTable as _;
 use crate::text::{
-    Comments, Compression, Delimiter, FirstLine, Layout, NodesLayout, time_of, weight_of,
+    Comments, Compression, Delimiter, FirstLine, IdType, Layout, NodesLayout, time_of, weight_of,
 };
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
@@ -110,15 +110,16 @@ impl<F: Files> ParquetTable<F> {
             step: tuning.step,
             files,
         };
-        if let Some(nodes) = &table.nodes
-            && nodes.plan.role != table.edges.plan.role
-        {
-            let typed = |slot: &Slot| (slot.name.clone(), select::describe(slot.leaf));
+        if let Some(nodes) = &table.nodes {
+            let edges = &table.edges;
             let types = [
                 &nodes.slots[nodes.plan.source],
-                &table.edges.slots[table.edges.plan.source],
+                &edges.slots[edges.plan.source],
             ];
-            return Err(ParquetError::TwoTypes(types.map(typed)).in_file(&table.files, 0));
+            if nodes.plan.role != edges.plan.role || !types[0].leaf.is_of_type(types[1].leaf) {
+                let typed = |slot: &Slot| (slot.name.clone(), select::describe(slot.leaf));
+                return Err(ParquetError::TwoTypes(types.map(typed)).in_file(&table.files, 0));
+            }
         }
         let mut opening = Reservation::empty(memory, "Parquet table", MemoryKind::Anonymous);
         opening.try_grow(widen(count.min(AT_ONCE) * size_of::<OpenedFile>()))?;
@@ -321,12 +322,14 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
         target: picked.target,
         weight: picked.weight,
         numbers: None,
+        empty: Vec::new(),
+        row_names: None,
         time: picked.time,
         times: picked.times,
         kind: None,
         extra: Vec::new(),
         ids: picked.ids,
-        ids_asked: false,
+        ids_asked: options.ids == IdType::String,
         ids_note: None,
         decimal_id: None,
         one_set: false,

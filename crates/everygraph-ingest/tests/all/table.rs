@@ -79,6 +79,7 @@ fn arrays(
             TableIds::Int64(s, d) => d.clone_from(s),
             TableIds::UInt32(s, d) => d.clone_from(s),
             TableIds::Strings(s, d) => d.clone_from(s),
+            TableIds::Uuids(s, d) => d.clone_from(s),
         }
         (table.weight, table.time) = (None, None);
         expected(&table).0
@@ -90,7 +91,7 @@ fn arrays(
         let mut ids = match table.ids {
             TableIds::Int64(..) => Ids::Int(Vec::new()),
             TableIds::UInt32(..) => Ids::UInt(Vec::new()),
-            TableIds::Strings(..) => Ids::Bytes(Vec::new(), Vec::new()),
+            TableIds::Strings(..) | TableIds::Uuids(..) => Ids::Bytes(Vec::new(), Vec::new()),
         };
         for row in rows {
             match (&mut ids, end(row)) {
@@ -634,7 +635,7 @@ fn nothing_is_remarked_of_a_row_left_out_of_whole_columns() {
     let source = MemorySource::new(bytes);
     let reader = ParquetTable::open(vec![source], &asked, &Memory::unlimited()).unwrap();
     let mut options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
-    options.ids = options.ids.with_kind(KeyKind::Integers);
+    options.ids.kind = Some(KeyKind::Integers);
     let (_, report) = built(&reader, &options, (&BUILD_TUNING, 1 << 30), &Silent).unwrap();
     // Four are sources, and four targets.
     assert_eq!((report.rejected, report.remarks.rounded_weights), (8, 992));
@@ -675,7 +676,7 @@ fn invalid_rows_of_a_parquet_file_are_refused_or_left_out() {
     }
     let report = build(OnInvalid::Skip, &options).unwrap();
     assert_eq!((report.rows, report.rejected, report.nodes), (5, 1, 5));
-    options.ids = options.ids.with_kind(KeyKind::Integers);
+    options.ids.kind = Some(KeyKind::Integers);
     let report = build(OnInvalid::Skip, &options).unwrap();
     assert_eq!((report.rows, report.rejected, report.nodes), (5, 2, 4));
 }

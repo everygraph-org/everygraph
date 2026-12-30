@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import uuid
 
 import pyarrow as pa
 import pytest
@@ -232,6 +233,33 @@ def test_integers_no_64_bit_type_holds_are_text_and_the_summary_says_why(tmp_pat
     t = pa.table(g.nodes())
     assert t.schema.field("node").type == pa.utf8()
     assert t["node"].to_pylist() == ["-1", str(2**64 - 1), "6"]
+
+
+@pytest.mark.parametrize("form", ["address", "UUID"])
+def test_an_address_or_a_uuid_in_two_cases_is_one_node(tmp_path, capsys, form):
+    import pyarrow.parquet as pq
+
+    lower = [f"0x{i:040x}" if form == "address" else str(uuid.UUID(int=i << 80 | i)) for i in range(0xAB0, 0xAC0)]
+    mixed = [i.upper().replace("0X", "0x") if at % 2 else i for at, i in enumerate(lower)]
+    edges = list(zip(mixed, lower[1:] + lower[:1], strict=True))
+    note = "ids: read in lowercase: one address in two cases is one node"
+    path = write_edges(tmp_path / "e.csv", edges)
+    pq.write_table(pa.table([list(ids) for ids in zip(*edges, strict=True)], ["a", "b"]), tmp_path / "e.parquet")
+    for read in (path, tmp_path / "e.parquet"):
+        g = eg.read(read)
+        assert note in capsys.readouterr().err
+        assert (g.num_nodes, g.num_edges) == (16, 16)
+        assert sorted(pa.table(g.nodes())["node"].to_pylist()) == lower
+        reached = pa.table(g.bfs(mixed[3], progress=False)).to_pylist()
+        assert [row["node"] for row in reached if row["distance"] == 0] == [lower[3]]
+        assert eg.read(read, ids="string", progress=False).num_nodes == 24
+    # One name in one column, and the other says that all are addresses. With one in each, every
+    # identifier is as it is written. None is refused.
+    names = [("Exchange", lower[0]), (lower[0], "Exchange")]
+    for named, is_joined, nodes in [(names[:1], True, {*lower}), (names, False, {*mixed, *lower})]:
+        g = eg.read(write_edges(tmp_path / f"named_{len(named)}.csv", [*edges, *named]))
+        assert (note in capsys.readouterr().err) == is_joined
+        assert {*nodes, "Exchange"} == set(pa.table(g.nodes())["node"].to_pylist())
 
 
 def test_an_identifier_that_starts_with_a_zero_is_text_or_refused(tmp_path, capsys, validate):

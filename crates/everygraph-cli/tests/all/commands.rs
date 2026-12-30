@@ -1188,6 +1188,12 @@ fn a_name_in_a_table_of_nodes_is_read_whole() {
         }
         for (file, text) in files {
             let table = of(file, &text);
+            // The first column of a piped table has the same line for the other name.
+            if name == "c\\\\d" && matches!(file, "one.csv" | "bare.csv") {
+                assert_eq!(table.status.code(), Some(3), "{file}");
+                assert!(stderr(&table).contains("may be two nodes"), "{file}");
+                continue;
+            }
             assert!(
                 stdout(&table) == stdout(&list),
                 "{file}: {text}{}",
@@ -1202,6 +1208,74 @@ fn a_name_in_a_table_of_nodes_is_read_whole() {
         .collect();
     assert_eq!(seeds, "node\nDoe, John\n");
     assert!(stdout(&of("seeds.txt", &seeds)) == stdout(&of("list.txt", "Doe, John\n")));
+}
+
+/// A table with a backslash in a name that another program wrote, or whose first column alone is
+/// left of a piped one: a name that is another node, or none, by the rule of the file is refused,
+/// with what the escapes are.
+#[test]
+fn a_backslash_in_a_table_of_nodes_never_names_another_node_in_silence() {
+    let dir = dir("commands", "personalize-backslash");
+    let edges = "from,to\n\\\\srv\\x,\\srv\\x\nCORP\\nina,b\nc\\d,c\\\\d\nC:\\temp,b\ne\\f,b\n";
+    std::fs::write(dir.join("g.csv"), edges).unwrap();
+    let made = run(&dir, &["ingest", "g.csv"]);
+    assert!(made.status.success(), "{}", stderr(&made));
+    let of = |text: &str| {
+        std::fs::write(dir.join("s.tsv"), text).unwrap();
+        run(&dir, &["run", "pagerank", "g.eg", "--personalize", "s.tsv"])
+    };
+    let escapes = "has \\\\ for a backslash";
+    for (text, status, said) in [
+        (
+            "node\tscore\nCORP\\nina\t1\n",
+            6,
+            r"The file has it as CORP\nina.",
+        ),
+        (
+            "node\tscore\n\\\\srv\\x\t1\n",
+            3,
+            r"may be two nodes of g.eg: \\srv\x and \srv\x.",
+        ),
+        // A row of another program is enough to doubt the escapes of all the others.
+        (
+            "node\tscore\nc\\\\d\t1\nC:\\\\temp\t1\ne\\f\t1\n",
+            3,
+            r"may be two nodes of g.eg: c\\d and c\d.",
+        ),
+        (
+            "node\nc\\\\d\n",
+            3,
+            r"may be two nodes of g.eg: c\\d and c\d.",
+        ),
+        (
+            "node\ne\\\\f\n",
+            6,
+            r"With its escapes turned back it is e\f.",
+        ),
+    ] {
+        let out = of(text);
+        let words = stderr(&out)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(out.status.code(), Some(status), "{text}: {words}");
+        for part in [said, escapes, "give a CSV table"] {
+            assert!(words.contains(part), "{text}: {part}: {words}");
+        }
+    }
+    // Each of these is one node by either rule, or the rule is clear.
+    for text in [
+        "node\tscore\nc\\\\d\t1\n",
+        "node\tscore\nc\\\\\\\\d\t1\n",
+        "node\tscore\nC:\\\\temp\t1\n",
+        "node\nC:\\temp\n",
+        // No pipe wrote this column, which is then as it is written.
+        "node\nc\\\\d\ne\\f\n",
+        "score,node\n1,c\\\\d\n",
+    ] {
+        let out = of(text);
+        assert_eq!(out.status.code(), Some(0), "{text}: {}", stderr(&out));
+    }
 }
 
 /// A large set is read whole, each name of it once, and held once: the run holds no more
