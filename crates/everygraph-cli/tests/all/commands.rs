@@ -13,7 +13,7 @@ use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 use everygraph_core::MemorySource;
 use everygraph_format::container::Container;
@@ -1495,11 +1495,15 @@ fn a_node_typed_before_the_graph_is_told_the_order() {
 
 /// A run whose process peaked above its budget, as the system counts it, says under its
 /// result what its ledger held within the budget and that the rest are pages of the
-/// graph file: `components` on one thread reads a graph file of some 15 MB through its
-/// map within a budget of 24 MB. The rest it names is no more than the file. Within its
-/// budget, and with `--json`, the process says nothing more. A system that is short of
-/// memory drops pages of the file before the end of a run, which then has no note, so one
-/// run of a few is enough.
+/// graph file: `components` reads a graph file of some 15 MB through its map within a
+/// budget of 30 MB. The rest it names is no more than the file. Within its budget, and
+/// with `--json`, the process says nothing more.
+///
+/// The note is true, and said, only where the rest is no more than those pages. The pages of the
+/// program itself, some 17 MB of a build for tests, are in what the run held as a fixed reserve, so
+/// a system that keeps more of them resident than that has no note. The reserve grows with the
+/// threads, and four of them leave some 5 MB of room.
+/// `render::the_memory_note_is_said_only_when_the_graph_file_holds_the_rest` has each case.
 #[test]
 fn a_process_above_its_budget_says_what_the_rest_is() {
     let dir = dir("commands", "memory-note");
@@ -1512,31 +1516,29 @@ fn a_process_above_its_budget_says_what_the_rest_is() {
     let out = run(&dir, &["ingest", "g.txt", "--undirected"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     std::fs::remove_file(dir.join("g.txt")).unwrap();
-    // A copy for the other runs: a run keeps its result in the file it read.
+    // A copy for the last run: a run keeps its result in the file it read.
     std::fs::copy(dir.join("g.eg"), dir.join("h.eg")).unwrap();
-    let components = ["run", "components", "g.eg", "--threads", "1", "--memory"];
-    let note = |args: &[&str]| {
-        let out = run(&dir, args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
-        let text = stderr(&out);
-        let note = text
-            .split_once("the process peaked at ")
-            .map(|(_, note)| note.to_owned());
-        (note, text)
+    let components = ["components", "g.eg", "--threads", "4", "--memory"];
+    let note = |out: &Output| {
+        let text = stderr(out);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        let note = text.split_once("the process peaked at ");
+        (note.map(|(_, note)| note.replace('\n', " ")), text)
     };
     // The peak is of resident pages on Linux; Windows counts the commit charge. The
     // pages of a file held in memory are not pages that the system can drop.
     if cfg!(target_os = "linux") && !everygraph_io::memory_backed(&dir) {
-        let mut runs = (0..5).map(|_| {
-            std::fs::copy(dir.join("h.eg"), dir.join("g.eg")).unwrap();
-            let (note, text) = note(&[&components[..], &["24MB"]].concat());
-            assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
-            note
+        let asked = [&components[..], &["30MB"]].concat();
+        let plan = stdout(&run(
+            &dir,
+            &[&["explain"], &asked[..], &["--json"]].concat(),
+        ));
+        let (out, resident) = run_watched(&dir, &[&["run"], &asked[..]].concat());
+        let (note, text) = note(&out);
+        assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
+        let note = note.unwrap_or_else(|| {
+            panic!("no note\n{text}\nresident at the most seen:\n{resident}\nthe plan: {plan}")
         });
-        let note = runs
-            .find_map(|note| note)
-            .expect("a note of one run of five");
-        let note = note.replace('\n', " ");
         let megabytes = |figure: &str| {
             let (value, unit) = figure.split_once(' ').unwrap();
             assert_eq!(unit, "MB", "{note}");
@@ -1545,21 +1547,60 @@ fn a_process_above_its_budget_says_what_the_rest_is() {
         let (peak, rest) = note.split_once(" resident: the run held ").unwrap();
         let (held, rest) = rest.split_once(", within its ").unwrap();
         let (peak, held) = (megabytes(peak), megabytes(held));
-        assert!(peak > 24.0 && held <= 24.0, "{note}");
+        assert!(peak > 30.0 && held <= 30.0, "{note}");
         let file = std::fs::metadata(dir.join("g.eg")).unwrap().len();
         let file = f64::from(u32::try_from(file / 1000).unwrap()) / 1000.0;
         // Each figure is rounded to a tenth.
         assert!(peak - held <= file + 0.1, "{note}: a file of {file} MB");
         assert_eq!(
             rest,
-            "24.0 MB budget; the rest are pages of g.eg that the system can drop "
+            "30.0 MB budget; the rest are pages of g.eg that the system can drop "
         );
     }
-    let (within, text) = note(&[&components[..], &["1GB"]].concat());
+    let within = [&["run"], &components[..], &["1GB"]].concat();
+    let (within, text) = note(&run(&dir, &within));
     assert_eq!(within, None, "{text}");
-    let json = ["run", "components", "h.eg", "--threads", "1", "--json"];
-    let (json, text) = note(&[&json[..], &["--memory", "26MB"]].concat());
+    let json = ["run", "components", "h.eg", "--threads", "4", "--json"];
+    let (json, text) = note(&run(&dir, &[&json[..], &["--memory", "30MB"]].concat()));
     assert_eq!(json, None, "{text}");
+}
+
+/// [`run`], and what the system says of the memory of the process where the most of it was seen
+/// resident: its peak, and the pages of each file, in kB. It is read while the process runs, so it
+/// may miss the last of them. The peak that a parent gets of an ended child is no figure of the
+/// child: it begins with the pages of the parent.
+fn run_watched(dir: &Path, args: &[&str]) -> (Output, String) {
+    let mut child = (support::command(dir, args, &[]).stdout(Stdio::piped()))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let id = child.id();
+    let of = |name| std::fs::read_to_string(format!("/proc/{id}/{name}")).unwrap_or_default();
+    let (mut most, mut figures) = (0, String::new());
+    loop {
+        let (status, maps) = (of("status"), of("smaps"));
+        let (mut files, mut file) = (BTreeMap::<&str, u64>::new(), "");
+        for line in maps.lines() {
+            let words: Vec<_> = line.split_whitespace().collect();
+            match words[..] {
+                ["Rss:", resident, _] => {
+                    *files.entry(file).or_default() += resident.parse::<u64>().unwrap();
+                }
+                [first, ..] if first.ends_with(':') => {}
+                _ => file = words.get(5).copied().unwrap_or("no file"),
+            }
+        }
+        let resident = files.values().sum();
+        if resident > most {
+            let own = status.lines().filter(|line| line.starts_with("VmHWM"));
+            let files = files.iter().map(|(file, pages)| format!("{pages} {file}"));
+            let lines: Vec<_> = own.map(str::to_owned).chain(files).collect();
+            (most, figures) = (resident, lines.join("\n"));
+        }
+        if child.try_wait().unwrap().is_some() {
+            return (child.wait_with_output().unwrap(), figures);
+        }
+    }
 }
 
 /// The bytes of a graph file with the number `major.minor` of the format in its header.
