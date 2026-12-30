@@ -92,25 +92,21 @@ impl Purpose {
     pub const CORE_SAMPLE: Self = Self(*b"kcor");
 
     /// The block order of a sweep of Leiden's fast mode: the sort key of a block of 64
-    /// nodes. Counter: `[block, level, iteration, stage]`.
+    /// nodes. Counter: `[block, level, iteration, 0]`.
     pub const LEIDEN_ORDER: Self = Self(*b"LORD");
 
     /// The sub-round of a block of nodes (a run that holds about the same number of
     /// entries) in the local moving of Leiden's deterministic mode. Counter: `[block,
-    /// level, iteration, stage]`.
+    /// level, iteration, 0]`.
     pub const LEIDEN_ROUND: Self = Self(*b"LRND");
 
     /// The sub-round of a node in the refinement of Leiden's deterministic mode.
-    /// Counter: `[node, level, iteration, stage]`.
+    /// Counter: `[node, level, iteration, 0]`.
     pub const LEIDEN_REFINE_ROUND: Self = Self(*b"LRRN");
 
     /// The order among a node's candidate communities of equal gain in Leiden. Counter:
-    /// `[node, level, iteration, stage]`.
+    /// `[node, level, iteration, 0]`.
     pub const LEIDEN_TIE: Self = Self(*b"LTIE");
-
-    /// The choice of a node's community in Leiden's randomized refinement. Counter: the
-    /// [`LEIDEN_TIE`](Self::LEIDEN_TIE) draws of the node and of the candidate, 0, 0.
-    pub const LEIDEN_REFINE: Self = Self(*b"LREF");
 
     /// Strong components: a node's place in the random order of sources. Counter:
     /// `[node, 0, 0, 0]`.
@@ -121,7 +117,7 @@ impl Purpose {
     pub const HIERARCHY_CHECK: Self = Self(*b"HCHK");
 
     /// Every purpose, so that the test below can check that they are distinct.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::TEST,
         Self::COMPONENTS_HUB,
         Self::CORE_SAMPLE,
@@ -129,7 +125,6 @@ impl Purpose {
         Self::LEIDEN_ROUND,
         Self::LEIDEN_REFINE_ROUND,
         Self::LEIDEN_TIE,
-        Self::LEIDEN_REFINE,
         Self::SCC_ORDER,
         Self::HIERARCHY_CHECK,
     ];

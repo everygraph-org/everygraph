@@ -125,9 +125,9 @@ Geometric mean of eight graphs, 16 threads, exploratory
 
 ### Communities of a graph
 
-16 threads, exploratory, a loaded host (#259):
+16 threads, exploratory, a loaded host (#259). One iteration, which was the default:
 
-| Graph | Default (deterministic) | `--fast` |
+| Graph | Deterministic | `--fast` |
 |---|---|---|
 | com-orkut | 4.09 s, Q 0.680 | 3.47 s, Q 0.661 |
 | com-livejournal | 2.02 s, Q 0.7535 | 1.45 s, Q 0.7495 |
@@ -320,8 +320,9 @@ and F3-05.
   com-livejournal and com-orkut, one iteration. So the blocks of nodes are visited in an order
   drawn from the seed, which takes 1.4 to 1.6 times the time. An order that follows the locality
   of the graph loses 0.5 to 1 point against it on com-orkut (#61).
-- **Refinement takes the best gain.** The random choice of the original algorithm has not been
-  compared with it on our graphs (#455).
+- **Refinement takes the best gain among the well-connected.** Against that, the random choice of
+  the original algorithm is on no family better by more than the noise
+  ([below](#the-default-of-the-communities)).
 - **A last step splits what is not connected.** It is needed: it made 27 more communities on
   com-livejournal and 476 on com-friendster. After it, no community is disconnected.
 - **The number of sub-rounds** of a sweep is `clamp(next_pow2(n / 65,536), 4, 1,024)`, where `n`
@@ -336,8 +337,8 @@ and F3-05.
 - **Swaps of two neighbours are prevented.** Without that, roadNet-CA stays at Q 0.7222 in place
   of 0.9921. The price is about 1 % of Q on ldbc-graph500-22 (#455).
 - **com-friendster has Q 0.605** after one iteration of the deterministic mode.
-- **A low resolution stops early on a road graph** with the usual three iterations. The map uses
-  the deep setting there.
+- **An iteration has no limit on its levels.** With the ten that it had, a road graph and a grid at
+  a low resolution stopped while nodes still merged ([europe-osm](#the-default-of-the-communities)).
 
 **Refinement in the blocks of local moving** has the quality of a sub-round drawn for each node on
 most graphs, and loses a little on long chains. In none of 18 cases is its median Q, over 7 seeds,
@@ -385,7 +386,12 @@ seeds 11 to 17, and instructions as a ratio (`20261228-ending-rule`, `-counter`,
 - **On a forest the rule costs and gives nothing.** A run on forest-20 builds 10 levels in place of
   7 or 8, and with three iterations 30 in place of 11 or 12. The partition is the same, bit for
   bit, with each seed. Two planted graphs of 300,000 nodes take 1.16 and
-  1.22 times the instructions with three iterations, for a small gain of Q (#455).
+  1.22 times the instructions with three iterations, for a small gain of Q.
+- **Now a forest pays for one iteration.** No edge leaves a community there, so no later iteration
+  can move a node, and none is run: the same bits. On forest-20 the default takes 1.11 to 1.17
+  times the instructions of the earlier default, in place of 3.03 to 3.05, and 1.00 times those of
+  one iteration (seeds 31 to 33, `bench/results/leiden-default/exploratory/20261230-forest.jsonl.xz`).
+  One edge between two communities is enough for every iteration to run.
 - Q falls in none of 224 pairs of runs, those with the random gain included. One iteration of the
   LFR graphs and of web-google, and all of roadnet-ca and com-livejournal, give the same partition.
 
@@ -442,6 +448,10 @@ reads each block of the schedule once, in whole pages of 4 KiB. (`20261228-reads
 
 ## Quality of the communities
 
+These rows are of the rule before #455: one iteration, which was the default, and three, with a
+refinement that did not ask for good connection. What the default gives now is in
+[the next section](#the-default-of-the-communities).
+
 Leiden beside NetworKit (`ParallelLeiden` and `PLM`), igraph (Leiden and multilevel), leidenalg and
 GVE-Leiden. Exploratory; no measure here depends on the load. Every tool runs with its own
 defaults on the same graph: no loops, no directions, a pair counted once or by the sum of its
@@ -455,7 +465,7 @@ leidenalg did not run on com-livejournal, cit-patents and dblp-author-paper.
 The numbers are the mean Q. A difference in **bold** is one that the seeds show: an exact
 permutation test on the two sets of seeds gives p < 0.01.
 
-| Graph | Kind | Default | 3 iterations | `--fast` | Best reference | Default − best | 3 iterations − best |
+| Graph | Kind | 1 iteration | 3 iterations | `--fast` | Best reference | 1 iteration − best | 3 iterations − best |
 |---|---|--:|--:|--:|---|--:|--:|
 | karate | social | 0.4185 | 0.4198 | 0.4188 | NetworKit Leiden 0.4198 | −0.0013 | +0.0000 |
 | ego-facebook | social | 0.8350 | 0.8356 | 0.8352 | NetworKit Leiden 0.8357 | **−0.0007** | −0.0001 |
@@ -470,18 +480,19 @@ permutation test on the two sets of seeds gives p < 0.01.
 | soc-epinions1 | directed | 0.4477 | 0.4547 | 0.4465 | NetworKit Leiden 0.4515 | −0.0038 | **+0.0032** |
 | cit-patents | directed | 0.8106 | 0.8349 | 0.8100 | igraph Leiden 0.8332 | **−0.0226** | **+0.0018** |
 
-- **The default is one iteration, and is below the best reference** by 0.0006 to 0.028 where the
+- **One iteration is below the best reference** by 0.0006 to 0.028 where the
   seeds show it. The references run two or three.
 - **With three iterations** it is above the best reference on four graphs, below on one by
   0.0001, and on the other seven the seeds do not tell them apart.
-- **`--fast` has the quality of the default:** of these twelve graphs, the seeds tell them apart
-  on web-google, where it is 0.0001 below, and on the synthetic bipartite graph, where it is 0.018
-  below. Of the planted graphs below, they do on planted-20x100-80-8, where it is 0.014 below, and
-  on lfr-0.2 and lfr-0.4, where it is 0.0002 and 0.0001 above.
+- **`--fast` has the quality of the deterministic mode,** at one iteration each: of these twelve
+  graphs, the seeds tell them apart on web-google, where it is 0.0001 below, and on the synthetic
+  bipartite graph, where it is 0.018 below. Of the planted graphs below, they do on
+  planted-20x100-80-8, where it is 0.014 below, and on lfr-0.2 and lfr-0.4, where it is 0.0002 and
+  0.0001 above.
 - **No community of ours is disconnected.** The two Louvain programs, `PLM` and igraph's
   multilevel, leave some in 56 of their 154 partitions each.
 - **Two seeds give partitions that differ far more than their Q.** The element-centric likeness
-  of two runs of the default is 0.94 on web-google, 0.56 on roadnet-ca, 0.52 on com-livejournal,
+  of two runs of one iteration is 0.94 on web-google, 0.56 on roadnet-ca, 0.52 on com-livejournal,
   0.45 on cit-patents and 0.40 on dblp-author-paper. The references have 0.38 to 0.98 on those
   graphs. Three iterations add 0.02 to 0.15.
 - **The groups that SNAP knows** are inside our communities, which are far larger: the community
@@ -491,7 +502,7 @@ permutation test on the two sets of seeds gives p < 0.01.
 **Graphs with planted groups.** The likeness is a mean too; `oracle-ref quality report` prints
 medians.
 
-| Graph | Default | 3 iterations | `--fast` | Best reference | Default − best | Likeness to the planted groups: default, best |
+| Graph | 1 iteration | 3 iterations | `--fast` | Best reference | 1 iteration − best | Likeness to the planted groups: 1 iteration, best |
 |---|--:|--:|--:|---|--:|---|
 | planted-20x100-80-8 | 0.2660 | 0.2851 | 0.2517 | igraph Leiden 0.2840 | **−0.0180** | not kept |
 | lfr-0.2 | 0.7782 | 0.7783 | 0.7783 | igraph Leiden 0.7783 | **−0.00018** | 0.70, 0.72 |
@@ -511,6 +522,153 @@ wiki-clickstream by bisection by 0.0007. So an ingest does not number the nodes 
 of the communities.
 
 com-orkut, europe-osm, twitter-2010 and com-friendster are not measured this way (#61).
+
+## The default of the communities
+
+The default is three iterations with the well-connected refinement. Local moving stops at a sweep
+that gains at most a tenth of the first sweep of its level, and the levels have no limit. The rule
+that chose it is in [ADR 0015](adr/0015-leiden-visiting-order.md). Exploratory; the machine had
+other work, and the variants ran in turn. Q, the levels and the communities do not depend on the
+load. Rows: `bench/results/leiden-default/exploratory/`.
+
+**How the choice was made** (#455).
+
+1. The rule was in the issue before any run: the cheapest variant that is on no family below the
+   best reference by more than the spread between seeds. It did not define the spread.
+2. 90 sets of options ran: the iterations, the refinement, the rule that stops a sweep, the limit
+   on the levels, prolongation (the last communities move again on the finer levels), and when the
+   communities are split. 65 of them had seven seeds or more on eight graphs or more.
+3. The finalists were chosen on seeds 11 to 17. On seeds 21 to 27, two that had passed did not:
+   this default, and the same with two iterations and prolongation. Each lost on lfr-0.2 and
+   lfr-0.4, where the reference moves by a few 0.00001 between seeds.
+4. **After both batches were seen,** three things were fixed: the spread is 2.7 standard deviations
+   of the best reference over its seeds; the default keeps the levels, which excludes
+   prolongation; and a gap under 0.0002 on one family does not refuse a variant.
+5. The last check then ran four variants on seeds that nothing had used: 31 to 51, and 31 to 37 on
+   the five largest graphs. No setting was changed after it.
+
+**The last check.** Mean Q less that of the best reference, in units of 0.00001. **Bold:** below by
+more than the spread. ≠: an exact permutation test tells the two sets of seeds apart (p < 0.01).
+"Before" is one iteration with at most ten levels; "two, prolonged" is two iterations that stop at a
+half, with prolongation.
+
+| Graph | Family | Best reference | Spread | Before | Before, no cap | **Now** | Two, prolonged |
+|---|---|---|--:|--:|--:|--:|--:|
+| karate | social | leidenalg 0.41979 | 0.0 | **−38.7** | **−38.7** | 0 | 0 |
+| ego-facebook | social | NetworKit Leiden 0.83570 | 31.9 | **−74.5** ≠ | **−74.5** ≠ | −7.5 | −4.2 |
+| com-youtube | social | NetworKit Leiden 0.73126 | 283.0 | **−764.8** ≠ | **−764.8** ≠ | −6.1 | +48.5 |
+| com-livejournal | social | NetworKit Leiden 0.76705 | 538.3 | **−1658.0** ≠ | **−1658.0** ≠ | +99.6 | +220.7 |
+| com-orkut | social | NetworKit Leiden 0.68214 | 2156.6 | −815.6 | −815.6 | +1153.1 ≠ | +1228.7 ≠ |
+| web-google | web | NetworKit Leiden 0.97818 | 2.1 | **−62.9** ≠ | **−62.9** ≠ | −1.2 | **−2.7** ≠ |
+| roadnet-ca | road | NetworKit Leiden 0.99315 | 5.6 | **−84.7** ≠ | **−82.5** ≠ | +1.1 | −2.4 |
+| europe-osm | road | NetworKit Leiden 0.99903 | 0.1 | **−53.0** ≠ | **−9.3** ≠ | +0.4 ≠ | **−0.3** ≠ |
+| synth-bipartite-300x200 | bipartite | leidenalg 0.26480 | 1132.2 | **−1349.0** ≠ | **−1349.0** ≠ | +353.4 | +72.9 |
+| dblp-author-paper | bipartite | NetworKit Leiden 0.81769 | 111.2 | **−2867.5** ≠ | **−2859.5** ≠ | +319.0 ≠ | +462.4 ≠ |
+| w-karate | weighted | GVE-Leiden 0.43120 | 0.0 | **−108.2** | **−108.2** | +45.6 | +101.2 |
+| wiki-clickstream | weighted | NetworKit Leiden 0.85233 | 58.3 | **−763.0** ≠ | **−763.0** ≠ | +37.2 ≠ | +45.2 ≠ |
+| soc-epinions1 | directed | NetworKit Leiden 0.45154 | 549.4 | **−730.4** ≠ | **−730.4** ≠ | −20.0 | −98.5 |
+| cit-patents | directed | igraph Leiden 0.83318 | 108.6 | **−2207.2** ≠ | **−2206.7** ≠ | +178.8 ≠ | +448.7 ≠ |
+| planted-20x100-80-8 | planted | igraph Leiden 0.28399 | 1212.8 | **−1982.9** ≠ | **−1982.9** ≠ | +294.5 | +3.4 |
+| lfr-0.2 | planted | igraph Leiden 0.77834 | 2.3 | **−14.5** ≠ | **−14.5** ≠ | **−3.6** ≠ | **−5.4** ≠ |
+| lfr-0.4 | planted | igraph Leiden 0.58089 | 8.8 | **−26.1** ≠ | **−26.1** ≠ | **−12.1** ≠ | **−10.7** ≠ |
+| lfr-0.6 | planted | igraph Leiden 0.38109 | 18.6 | **−73.0** ≠ | **−73.0** ≠ | −7.3 | −5.8 |
+| lfr-0.7 | planted | igraph Leiden 0.28306 | 570.9 | −519.5 ≠ | −519.5 ≠ | +76.3 | +45.3 |
+| nested-sbm-0.2 | planted | NetworKit Leiden 0.85012 | 0.0 | 0 | 0 | 0 | 0 |
+| nested-sbm-0.4 | planted | NetworKit Leiden 0.80052 | 0.0 | 0 | 0 | 0 | 0 |
+| nested-sbm-0.6 | planted | NetworKit Leiden 0.75144 | 0.0 | 0 | 0 | 0 | 0 |
+| nested-sbm-0.7 | planted | NetworKit Leiden 0.72477 | 0.0 | 0 | 0 | 0 | 0 |
+
+- **The default fails on one family, the planted graphs:** by 0.00004 on lfr-0.2 and by 0.00012 on
+  lfr-0.4. A gap under 0.0002 of modularity on one family is one that no person can see, so it is
+  still the default.
+- **It is above every reference** by more than the spread on europe-osm, dblp-author-paper,
+  w-karate and cit-patents.
+- **What was the default fails on 17 of the 23 graphs.**
+
+**What it costs and gives.** Mean Q of the default and its standard deviation over the seeds, in
+units of 0.00001; then the default over what was the default, medians over the seeds, where "a →
+b" are the two values. The small graphs ran on 1 thread, com-youtube, web-google, roadnet-ca and
+wiki-clickstream on 4, the five largest on 14.
+
+| Graph | Q | Its σ | Instructions | Time | Peak memory | Sweeps of level 0 | Levels | Communities | Of under 10 nodes |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| karate | 0.41979 | 0.0 | 2.72 | 1.42 | 1.12 | 4 → 6 | 3 → 3 | 4 → 4 | 2 → 2 |
+| ego-facebook | 0.83562 | 10.4 | 2.45 | 2.15 | 1.01 | 5 → 10 | 6 → 6 | 15 → 15 | 0 → 0 |
+| com-youtube | 0.73120 | 154.9 | 2.56 | 2.14 | 1.04 | 6 → 10 | 7 → 7 | 5,500 → 4,876 | 4,185 → 3,763 |
+| com-livejournal | 0.76805 | 237.1 | 2.32 | 2.28 | 1.01 | 6 → 13 | 8 → 7 | 1,325 → 1,506 | 529 → 676 |
+| com-orkut | 0.69368 | 314.8 | 2.26 | 2.35 | 1.01 | 6 → 12 | 8 → 8 | 28 → 26 | 0 → 0 |
+| web-google | 0.97816 | 1.2 | 2.65 | 2.55 | 1.06 | 4 → 7 | 8 → 8 | 3,084 → 3,208 | 2,252 → 2,252 |
+| roadnet-ca | 0.99316 | 2.2 | 2.15 | 1.66 | 1.04 | 13 → 11 | 10 → 11 | 3,028 → 3,011 | 2,595 → 2,595 |
+| europe-osm | 0.99904 | 0.1 | 2.31 | 1.39 | 1.02 | 4 → 38 | 10 → 13 | 12,901 → 2,945 | 0 → 0 |
+| synth-bipartite-300x200 | 0.26833 | 378.9 | 2.29 | 1.97 | 1.04 | 8 → 15 | 6 → 6 | 10 → 10 | 0 → 0 |
+| dblp-author-paper | 0.82089 | 26.0 | 2.42 | 2.00 | 1.07 | 5 → 11 | 10 → 9 | 201,329 → 201,824 | 197,422 → 197,773 |
+| w-karate | 0.43165 | 564.8 | 2.76 | 1.65 | 1.08 | 4 → 6 | 3 → 3 | 4 → 4 | 2 → 2 |
+| wiki-clickstream | 0.85270 | 29.4 | 2.33 | 2.10 | 1.01 | 5 → 10 | 9 → 8 | 4,371 → 4,448 | 4,286 → 4,342 |
+| soc-epinions1 | 0.45134 | 569.2 | 2.49 | 2.38 | 1.02 | 7 → 14 | 6 → 6 | 645 → 576 | 524 → 481 |
+| cit-patents | 0.83497 | 58.0 | 2.26 | 1.84 | 1.03 | 7 → 12 | 10 → 10 | 3,679 → 3,676 | 3,589 → 3,589 |
+| planted-20x100-80-8 | 0.28694 | 323.6 | 2.19 | 2.06 | 1.00 | 9 → 20 | 6 → 6 | 16 → 16 | 0 → 0 |
+| lfr-0.2 | 0.77830 | 2.8 | 2.55 | 2.48 | 1.00 | 4 → 6 | 5 → 5 | 125 → 125 | 0 → 0 |
+| lfr-0.4 | 0.58077 | 5.5 | 2.32 | 2.34 | 1.00 | 5 → 7 | 5 → 5 | 93 → 93 | 0 → 0 |
+| lfr-0.6 | 0.38101 | 13.4 | 2.09 | 2.08 | 1.01 | 6 → 10 | 7 → 6 | 61 → 59 | 0 → 0 |
+| lfr-0.7 | 0.28382 | 128.6 | 2.21 | 2.13 | 1.01 | 7 → 14 | 7 → 7 | 42 → 42 | 0 → 0 |
+| nested-sbm-0.2 | 0.85012 | 0.0 | 2.34 | 2.23 | 1.00 | 5 → 7 | 6 → 6 | 10 → 10 | 0 → 0 |
+| nested-sbm-0.4 | 0.80052 | 0.0 | 2.25 | 2.01 | 1.00 | 5 → 8 | 6 → 5 | 10 → 10 | 0 → 0 |
+| nested-sbm-0.6 | 0.75144 | 0.0 | 2.23 | 2.06 | 1.00 | 7 → 10 | 5 → 5 | 10 → 10 | 0 → 0 |
+| nested-sbm-0.7 | 0.72477 | 0.0 | 2.35 | 2.08 | 1.01 | 7 → 9 | 4 → 4 | 10 → 10 | 0 → 0 |
+
+By family, the geometric mean over its graphs:
+
+| | Social | Web | Road | Bipartite | Weighted | Directed | Planted |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Instructions | 2.46 | 2.65 | 2.23 | 2.35 | 2.53 | 2.38 | 2.28 |
+| Time (exploratory) | 2.04 | 2.55 | 1.52 | 1.99 | 1.86 | 2.09 | 2.16 |
+| Peak memory | 1.04 | 1.06 | 1.03 | 1.05 | 1.04 | 1.03 | 1.00 |
+| Instructions of two, prolonged | 2.12 | 2.39 | 2.03 | 2.03 | 2.29 | 1.99 | 1.98 |
+
+- **The memory:** the state of a level takes 80 bytes a node in place of 49. It shows on graphs
+  whose peak is on level 0, and not where the quotient graphs hold more.
+- **For a sooner answer,** `iterations=1` takes 0.39 to 0.52 of the instructions of the default on
+  twelve graphs, for a Q that is lower by 0.0001 to 0.018 (`20261230-one`, seeds 31 to 33).
+- **com-friendster is missing:** it has not run with the present default.
+
+**europe-osm: the limit of ten levels was the cause.** With one iteration, each of its levels
+leaves about half of the nodes. After ten, 47,353 communities were left that still merged: the
+result was cut into 12,876 communities by the limit, and not by the graph. Without the limit the
+same iteration has 14 levels:
+
+| europe-osm, one iteration, seed 11 | Levels | Communities | Q | Instructions |
+|---|--:|--:|--:|--:|
+| At most ten levels | 10 | 12,876 | 0.99850 | 1.00 |
+| No limit | 14 | 3,017 | 0.99894 | 1.00 |
+
+NetworKit's Leiden, the best reference, has 3,117 to 3,144 communities and Q 0.99903. The default
+reaches it. roadnet-ca, cit-patents and dblp-author-paper met the limit too, and lost at most
+0.0001 by it.
+
+**The rule that stops the sweeps matters little** between a twentieth and a fifth. Three iterations
+with the refinement by best gain, seeds 11 to 17, mean over the graphs of a family of the gap to
+the best reference, in units of 0.00001; more is better:
+
+| A level stops at a sweep that gains at most | Social | Web | Road | Bipartite | Weighted | Directed | Planted | Instructions |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| a fixed share of the whole, 0.01 to 10⁻¹³ by level (before) | −6.6 | −5.2 | +0.2 | +204 | +31 | −23 | +21 | 1.00 |
+| 0.05 of its first sweep | −6.8 | −5.1 | +2.3 | +502 | +28 | −18 | +32 | 1.00 |
+| **0.1 of its first sweep** | −2.2 | −6.4 | +2.5 | +481 | +25 | −7 | +38 | 0.99 |
+
+A fifth lost on the directed graphs (14 graphs, −55 against −7 at a tenth). With the present
+refinement, a half was below a tenth on the social, bipartite and directed graphs, by 0.0002 to 0.005,
+for 0.98 of the instructions.
+
+**The refinement.** Three iterations and a stop at a tenth, seeds 11 to 17, against the refinement of
+the default:
+
+| Refinement | Graphs | Above, as the seeds show | Below, as the seeds show | Instructions |
+|---|--:|---|---|--:|
+| a random choice among the well-connected (the original) | 19 | none | roadnet-ca by 0.00007 | 0.97 to 1.42 |
+| the best gain, with no test of good connection (before) | 23 | none | web-google by 0.00005 | 0.93 to 0.98 |
+
+The rows of all but the last check, with the programs that judged them, are in git at
+`41021733c:lab/455-default/`.
 
 ## The map
 

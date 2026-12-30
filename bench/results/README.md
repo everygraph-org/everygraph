@@ -10,6 +10,7 @@ are in [bench/README.md](../README.md); the rules for a number are in
 | `<spec>/exploratory/`, `matrix/`, `no-oom/` | Runs beside other work, kept because a document or an issue cites their peaks, hashes or refusals. Their times are not results |
 | `quality/exploratory/` | What `oracle-ref quality run` writes: the communities beside the reference tools ([oracle/README.md](../../oracle/README.md#the-quality-of-the-communities)). It has no spec |
 | `refinement-ooc/exploratory/` | How Leiden refines, where its iterations end and what it reads from the file, for ADR 0015. It has no spec: `examples/leiden_bench.rs` of `everygraph-community` made the rows |
+| `leiden-default/exploratory/` | The last check of the default of the communities, for ADR 0015: four variants beside the reference tools. It has no spec: `examples/leiden_bench.rs` of `everygraph-community` made the rows |
 | `small-graphs/exploratory/` | The layout of the map before and after the rules for small graphs, on 18 small graphs beside two force layouts, on five large ones, and the constants of the rules, for ADR 0017. It has no spec |
 | `close/` | The baseline of the last closed milestone, which `tools/baseline.sh` writes ([docs/close.md](../../docs/close.md)) |
 
@@ -32,6 +33,16 @@ The change, in `crates/everygraph-community/src/leiden.rs`:
 -        || (stats.moves == 0 && !first_of_later)
 +        || stats.communities == n
 ```
+
+**The files of `leiden-default`** are of `leiden_bench` too, from commit `41021733c` with the
+feature `arms`, on graphs as raw lists in memory. `lab/455-default/` of that commit has the scripts that ran
+them and made the tables, and the rows of the trials before.
+
+| File | What it holds |
+|---|---|
+| `20261230-check-` | The last check: `small` on 1 thread, `mid` on 4, `large` on 14. Variant `0` is what was the default, `1` the same with no limit on the levels, `c3` the default of now, `c2p.5` two iterations with prolongation |
+| `20261230-networkit` | NetworKit's Leiden on com-orkut and europe-osm, seeds 1 to 7. The other references are in `quality/exploratory/` |
+| `20261230-one`, `20261230-forest` | The default of now and one iteration, by the program of #455 as it was merged; `forest` has `0` and `c3` beside them |
 
 **A `.jsonl` of `no-oom`** has one run of the command line in each row, under a hard limit
 with no swap and with no page of the file in memory: the plan of `explain` under that limit,

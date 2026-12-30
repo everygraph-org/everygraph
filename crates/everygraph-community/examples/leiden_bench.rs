@@ -9,10 +9,9 @@
 //! leiden_bench arcs --text FILE --out DIR
 //! leiden_bench run --graph DIR [--store STORE]
 //!     [--source raw|compressed|mmap|streamed|eg]
-//!     [--threads T] [--reps R] [--mode det|fast] [--iterations K|converge]
-//!     [--seed S] [--refine greedy|random] [--theta X] [--prolong 1]
-//!     [--split last|every] [--gamma X] [--objective modularity|cpm]
-//!     [--weights ones|wide|f32]
+//!     [--threads T] [--reps R] [--mode det|fast] [--iterations K]
+//!     [--seed S] [--gamma X] [--objective modularity|cpm]
+//!     [--weights ones|wide|f32|file]
 //!     [--chunk ENTRIES] [--budget-gib G | --budget-mib M] [--pages heap|io]
 //!     [--check 1] [--hier FILE]
 //!     [--direct 1] [--window BYTES] [--prefetch 1] [--refined 1] [--directed 1]
@@ -45,11 +44,13 @@
 //! memory (`VmHWM`).
 //!
 //! `--weights` gives each pair a weight drawn from a hash of the pair: 1.0, log-uniform
-//! over 2^-20 to 2^20, or an `f32` in (0, 1].
+//! over 2^-20 to 2^20, or an `f32` in (0, 1]; `file` reads the weight of each entry from
+//! `weights.f64` of the graph's directory.
 //!
 //! `run` prints one JSON line: the times of every repetition, the modularity, the
-//! number of communities, the hash of the levels (the same for every source, thread
-//! count and chunking in the deterministic mode), the statistics of each level, and with
+//! number of communities and of those of fewer than 10 nodes (`small`), the hash of the levels
+//! (the same for every source, thread count and chunking in the deterministic mode), the
+//! statistics of each level, and with
 //! `--check 1` the modularity and the quality evaluated again on the result and the number of
 //! disconnected communities. `--budget-gib` bounds what Leiden reserves (not the graph,
 //! which is loaded first). `--pages io` allocates Leiden's arrays from the page backend
@@ -72,7 +73,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -81,8 +82,7 @@ use std::time::Instant;
 
 use everygraph_community::hierarchy::{self, Hierarchy, PairWeight};
 use everygraph_community::{
-    Communities, EdgeWeights, Mode, Objective, Options, Refinement, STEPS, SplitAt, Stop,
-    leiden_weighted, weighted_table,
+    Communities, EdgeWeights, Mode, Objective, Options, STEPS, leiden_weighted, weighted_table,
 };
 use everygraph_core::{AccessHint, Budget, ByteSource, Memory, MemorySource, ReadError, par};
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, ListWriter};
@@ -122,44 +122,11 @@ fn options(a: &Args) -> Options {
     if a.get("mode").is_some_and(|m| m == "fast") {
         o.mode = Mode::Fast;
     }
-    match a.get("iterations").map(String::as_str) {
-        None => {}
-        Some("converge") => {
-            o.iterations = NonZeroU32::new(50).expect("non-zero");
-            o.arms.converge = true;
-        }
-        Some(k) => o.iterations = k.parse().expect("--iterations"),
+    if let Some(k) = a.get("iterations") {
+        o.iterations = k.parse().expect("--iterations");
     }
     if let Some(s) = a.get("seed") {
         o.seed = s.parse().expect("--seed");
-    }
-    if a.get("refine").is_some_and(|r| r == "random") {
-        let theta = a.get("theta").map_or(0.01, |t| t.parse().expect("--theta"));
-        o.arms.refinement = Refinement::Randomized { theta };
-    }
-    if a.get("refine").is_some_and(|r| r == "connected") {
-        o.arms.refinement = Refinement::Connected;
-    }
-    o.arms.prolong_but_last = a.get("but-last").is_some();
-    o.arms.flat = a.get("flat").is_some();
-    o.arms.prolong_last = a.get("prolong").is_some_and(|p| p == "last");
-    o.arms.prolong = a.get("prolong").is_some_and(|p| p == "1");
-    if a.get("split").is_some_and(|s| s == "every") {
-        o.arms.split = SplitAt::EveryLevel;
-    }
-    let number = |k: &str| a.get(k).map_or(0, |x| x.parse::<u32>().expect("a count"));
-    (o.arms.sweeps, o.arms.levels, o.arms.keep) =
-        (number("sweeps"), number("levels"), number("keep"));
-    o.arms.whole = number("whole");
-    if let Some((rule, x)) = a.get("stop").map(|s| s.split_once(':').expect("RULE:X")) {
-        let x = x.parse().expect("--stop");
-        o.arms.stop = match rule {
-            "fixed" => Stop::Fixed(x),
-            "first" => Stop::First(x),
-            "quality" => Stop::Quality(x),
-            "sum" => Stop::Sum(x),
-            other => panic!("--stop {other}"),
-        };
     }
     o.arms.refined = a.get("refined").is_some_and(|r| r == "1");
     o.use_direction = a.get("directed").is_some_and(|d| d == "1");
@@ -342,22 +309,6 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
         ),
         kind => pair_weights(source, kind),
     });
-    // `perf stat --control fifo:CTL,ACK -D -1` counts between the two.
-    let counting = |on: &str| {
-        if let Some(ctl) = a.get("ctl") {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(ctl)
-                .expect("ctl")
-                .write_all(on.as_bytes())
-                .expect("ctl");
-            let mut ack = [0; 5];
-            std::fs::File::open(format!("{ctl}.ack"))
-                .expect("ack")
-                .read_exact(&mut ack)
-                .expect("ack");
-        }
-    };
     let arcs = o.use_direction.then(|| {
         let arcs = std::fs::read(Path::new(&a["graph"]).join("arcs.u8")).expect("arcs.u8");
         let of = |bit| arcs.iter().map(|x| f64::from((x >> bit) & 1_u8)).collect();
@@ -375,9 +326,7 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
     for _ in 0..reps {
         drop(last.take());
         let t = Instant::now();
-        counting("enable\n");
         let c = leiden_weighted(source, w, &memory, settings, &o).expect("leiden");
-        counting("disable\n");
         secs.push(t.elapsed().as_secs_f64());
         last = Some(c);
     }
@@ -388,9 +337,6 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
         .iter()
         .fold(0xCBF2_9CE4_8422_2325, |h, l| fnv(h, l.iter().copied()));
     let flat = fnv(0xCBF2_9CE4_8422_2325, c.membership.iter().copied());
-    let mut of = vec![0_u32; c.count as usize];
-    c.membership.iter().for_each(|&x| of[x as usize] += 1);
-    let small = of.iter().filter(|&&x| x < 10).count();
     let sizes: Vec<String> = c.levels.iter().map(|l| l.len().to_string()).collect();
     let stats: Vec<String> = c
         .stats
@@ -443,27 +389,28 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
         )
     });
     let all: Vec<String> = secs.iter().map(f64::to_string).collect();
+    let mut nodes = vec![0_u32; c.count as usize];
+    for &x in c.membership.iter() {
+        nodes[x as usize] += 1;
+    }
+    let small = nodes.iter().filter(|&&n| n < 10).count();
     let row = format!(
-        "\"small\": {small}, \"mode\": \"{:?}\", \"iterations\": \"{}{}\", \"iterations_run\": {}, \"seed\": {}, \
-         \"refinement\": \"{:?}\", \"prolong\": {}, \"split\": \"{:?}\", \
+        "\"mode\": \"{:?}\", \"iterations\": \"{}\", \"iterations_run\": {}, \"seed\": {}, \
          \"seconds_all\": [{}], \"modularity\": {}, \"quality\": {}, \"weight_scale\": {}, \
-         \"communities\": {}, \"level_sizes\": [{}], \
+         \"communities\": {}, \"small\": {}, \"level_sizes\": [{}], \
          \"hash_levels\": \"{levels:016x}\", \"hash_levels_low53\": {}, \"hash_membership\": \
          \"{flat:016x}\", \"read_bytes\": {read}, \"peak_reserved\": {}, \"rss_peak\": {}, \
          \"stats\": [{}]{check}{hier}",
         c.mode,
-        if o.arms.converge { "converge " } else { "" },
         o.iterations,
         c.iterations,
         o.seed,
-        o.arms.refinement,
-        o.arms.prolong,
-        o.arms.split,
         all.join(", "),
         c.modularity,
         c.quality,
         c.weight_scale.map_or("null".to_owned(), |s| s.to_string()),
         c.count,
+        small,
         sizes.join(", "),
         levels & ((1 << 53) - 1),
         budget.peak(),
@@ -473,7 +420,7 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
     (row, c)
 }
 
-/// The steps that [`Steps`] tells apart: 50 iterations of 10 levels would have more.
+/// The steps that [`Steps`] tells apart: a run of many iterations would have more.
 const MOST_STEPS: usize = 1 << 13;
 
 /// What each step of a run asked of the data part of a store.

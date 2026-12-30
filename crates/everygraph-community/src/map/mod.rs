@@ -53,7 +53,6 @@ pub use amount::AmountType;
 pub(crate) use check::check;
 pub use read::{RegionCounts, StoredMap};
 pub use store::{OPERATION, VERSION, key, store, store_weighted, weighted_key};
-pub use upper::coarse_leiden;
 
 /// What a region of the map tree is, and so how the map draws it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

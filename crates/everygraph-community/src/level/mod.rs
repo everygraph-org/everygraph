@@ -40,14 +40,14 @@
 //!
 //! Refinement draws a sub-round for each of the same blocks, once more, and so reads a list
 //! at most once, or twice where it is tried in a table and finds more refined communities
-//! than the table holds. Randomized refinement reads every list once before that, for the
-//! cuts. One worker visits a block, in id order: each of its nodes that is
-//! still alone decides on the state frozen at the start of the sub-round and on the joins
-//! of the block before it, which no other block sees. At the end every join is made, but
-//! one into the community of a node that itself joined another in the sub-round: that is
-//! a node of another block, as in its own block it was no longer alone. The nodes whose
-//! row is too wide for a table decide after that, one after another in id order, each on
-//! the state that the one before left.
+//! than the table holds. It reads every list once before that, for the cuts: the weight
+//! between each refined community and the rest of its community. One worker visits a block, in id
+//! order: each of its nodes that is still alone decides on the state frozen at the start of the
+//! sub-round and on the joins of the block before it, which no other block sees. At the end every
+//! join is made, but one into the community of a node that itself joined another in the sub-round:
+//! that is a node of another block, as in its own block it was no longer alone. The nodes whose
+//! row is too wide for a table decide after that, one after another in id order, each on the state
+//! that the one before left.
 //!
 //! In local moving, neighbours in one block decide together, and pairs of their moves can
 //! undo each other: one node goes from `C` to `D` while another goes from `D` to `C`. Swap
@@ -63,8 +63,8 @@
 //! the tie falls to the label rule. Only cycles of two communities are prevented; longer
 //! cycles (`C` to `D` to `E` to `C`) are not. A node woken by a move that is then
 //! cancelled stays woken: the cancelled node stays active, so its neighbourhood is looked
-//! at again either way. Local moving ends by the tolerance or after [`MAX_SWEEPS`], and a
-//! sweep may end with cancelled nodes still active.
+//! at again either way. Local moving ends when a sweep gains a small share of what the first one
+//! gained, or after [`MAX_SWEEPS`], and a sweep may end with cancelled nodes still active.
 //!
 //! Here `m` is the number of nodes with an entry of positive weight, and every draw is
 //! counted by a node's place among them ([`Ranks`]) or by its block, cut from the
@@ -105,7 +105,7 @@ use everygraph_kernels::edge_map::{EdgeMap, Error, Node, NodeCells, Row, Source,
 use crate::array::{Whole, array};
 use crate::hierarchy::StoredWeights;
 use crate::leiden::{Mode, Options};
-use crate::weights::{power_of_two, quantize};
+use crate::weights::quantize;
 
 pub(crate) use moving::{Moving, local_move};
 pub(crate) use refine::refine;
@@ -269,8 +269,8 @@ impl<'a, 's, 'g, S: Source> LevelGraph<'a, 's, 'g, S> {
 }
 
 /// Where a step runs: the options, the graph's total weight, the objective's
-/// coefficient and the position of the level in the run. The last three name every
-/// random draw (`everygraph_core::rng`).
+/// coefficient and the position of the level in the run, which names every random draw
+/// (`everygraph_core::rng`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Ctx<'o> {
     pub(crate) options: &'o Options,
@@ -282,13 +282,6 @@ pub(crate) struct Ctx<'o> {
     pub(crate) weight_scale: Option<i32>,
     pub(crate) level: u32,
     pub(crate) iteration: u32,
-    /// 0 for the passes of an iteration, 1 for its prolongation.
-    pub(crate) stage: u32,
-    pub(crate) coarsening: crate::leiden::Coarsening,
-    /// The modularity at the start of the level, by the gains.
-    pub(crate) q: f64,
-    /// The levels in a row, up to the one before, where no node moved.
-    pub(crate) still: u32,
 }
 
 impl Ctx<'_> {
@@ -300,13 +293,8 @@ impl Ctx<'_> {
         1.0 / self.total as f64
     }
 
-    /// `2^-s`: one unit of `A` in the units of the input's weights.
-    fn weight_unit(&self) -> f64 {
-        self.weight_scale.map_or(1.0, |s| power_of_two(-s))
-    }
-
     fn counter(&self, entity: u32) -> [u32; 4] {
-        [entity, self.level, self.iteration, self.stage]
+        [entity, self.level, self.iteration, 0]
     }
 }
 

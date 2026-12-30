@@ -25,10 +25,10 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
 
-use everygraph_community::{Arms, Communities, Options, Refinement, hierarchy};
+use everygraph_community::{Communities, Options, hierarchy};
 use everygraph_core::{ByteSource, Memory, MemorySource};
 use everygraph_determinism::{Lists, communities, communities_hash, on, planted};
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex};
@@ -44,44 +44,18 @@ fn run(lists: &Lists, o: &Options) -> Communities {
     on(3, || communities(&csr, Settings::default(), o))
 }
 
-/// The options compared, seed 1: the default, the quality mode (iterations after the
-/// first start from the communities found), randomized refinement, and prolongation
-/// (finer levels start from the communities of coarser ones).
-fn variants() -> [(&'static str, Options); 4] {
+/// The options compared, seed 1: the default, whose iterations after the first start from the
+/// communities found, and one iteration.
+fn variants() -> [(&'static str, Options); 2] {
     let o = Options {
         seed: 1,
         ..Options::default()
     };
-    [
-        ("default", o),
-        (
-            "quality",
-            Options {
-                seed: 1,
-                ..Options::quality()
-            },
-        ),
-        (
-            "randomized",
-            Options {
-                arms: Arms {
-                    refinement: Refinement::Randomized { theta: 0.01 },
-                    ..Arms::default()
-                },
-                ..o
-            },
-        ),
-        (
-            "prolonged",
-            Options {
-                arms: Arms {
-                    prolong: true,
-                    ..Arms::default()
-                },
-                ..o
-            },
-        ),
-    ]
+    let one = Options {
+        iterations: NonZeroU32::MIN,
+        ..o
+    };
+    [("default", o), ("one iteration", one)]
 }
 
 /// `labels` renumbered from 0 in the order of first appearance.

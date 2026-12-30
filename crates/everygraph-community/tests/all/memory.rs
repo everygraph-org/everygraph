@@ -163,8 +163,9 @@ impl Checkpoint for Watched {
 /// counted last it comes to its end too: until its first checkpoint it holds only the exact
 /// holders, and until each later one no more than the least of the count before (P-22). One
 /// byte less is refused at the last count, not before. On rows too wide for a table; on a
-/// community whose lists are cut into pieces; on a planted graph; and on a dense graph
-/// without communities, whose second quotient graph has most of the entries of the first.
+/// community whose lists are cut into pieces; on a planted graph; on a dense graph
+/// without communities, whose second quotient graph has most of the entries of the first; and
+/// on a path, whose iterations have the most levels: what they hold does not grow with them.
 /// Kills a second count that leaves out the first graph, a bound of an iteration that is
 /// not of the graph's while another follows, and a run that takes the most at once.
 #[test]
@@ -179,10 +180,11 @@ fn a_run_holds_what_its_entry_declares() {
         ("clique", clique()),
         ("planted", sparse_planted(64, 128, 8, 2, 7)),
         ("dense", sparse_planted(1, 1500, 100, 0, 4)),
+        ("path", (30_000, (1..30_000).map(|v| (v - 1, v)).collect())),
     ];
     let calls = entry.variants(0).into_iter().flat_map(|call| {
         let iterations = |n| (n, call.with("iterations", Value::Count(n)).unwrap());
-        [1, 2].map(iterations)
+        [1, 3].map(iterations)
     });
     let calls: Vec<_> = calls.collect();
     let (mut late, mut early) = (0, 0);

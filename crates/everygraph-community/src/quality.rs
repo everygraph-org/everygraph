@@ -72,6 +72,11 @@ impl CommunityTable {
         self.volume[c] - 2 * self.internal[c]
     }
 
+    /// Whether no pair of positive weight joins two communities.
+    pub(crate) fn closed(&self) -> bool {
+        (0..self.volume.len()).all(|c| self.cut(c) == 0)
+    }
+
     /// The modularity of the partition at resolution `gamma`: of the undirected
     /// projection for a directed graph.
     #[must_use]

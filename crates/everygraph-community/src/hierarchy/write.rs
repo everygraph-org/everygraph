@@ -46,9 +46,8 @@ struct Level<'c> {
 /// a hierarchy stored under `key` is replaced. Nothing is stored until the writer
 /// commits.
 ///
-/// The levels are those of `communities` when they compose to its membership, and the
-/// membership alone otherwise (after prolongation). Each level is checked as it is
-/// written: its table from the level below equals its quotient's under singletons.
+/// Each level is checked as it is written: its table from the level below equals its quotient's
+/// under singletons.
 ///
 /// # Errors
 ///
@@ -70,7 +69,7 @@ pub fn store<G: Source, K: ByteSink>(
     communities: &Communities,
 ) -> Result<(), HierarchyError> {
     found_with(None, communities)?;
-    let maps = levels_of(source.nodes(), communities);
+    let maps = levels_of(communities);
     store_levels(writer, key, about, source, memory, settings, &maps)
 }
 
@@ -106,7 +105,7 @@ pub fn store_weighted<G: Source, K: ByteSink>(
     let w = scaled(source, weights)?;
     found_with(w.scale, communities)?;
     let about = weighed(writer, key, about, &w)?;
-    let maps = levels_of(source.nodes(), communities);
+    let maps = levels_of(communities);
     let run = StoreInput {
         source,
         w: w.w,
@@ -263,28 +262,13 @@ fn write_levels<G: Source, K: ByteSink>(
     Ok(())
 }
 
-/// The levels of `c`, finest first: its levels when they compose to its membership,
-/// else the membership alone.
-fn levels_of(n: u32, c: &Communities) -> Vec<&[u32]> {
-    let composes = !c.levels.is_empty()
-        && c.levels[0].len() == n as usize
-        && par::map_ranges(n as usize, GRAIN, |r| {
-            r.into_iter().all(|v| {
-                let up = c
-                    .levels
-                    .iter()
-                    .try_fold(u32::try_from(v).expect("a node"), |x, l| {
-                        l.get(x as usize).copied()
-                    });
-                up == c.membership.get(v).copied()
-            })
-        })
-        .into_iter()
-        .all(|ok| ok);
-    if composes {
-        c.levels.iter().map(Whole::whole).collect()
-    } else {
+/// The levels of `c`, finest first: the membership alone on a graph without an edge, where
+/// a run makes none.
+fn levels_of(c: &Communities) -> Vec<&[u32]> {
+    if c.levels.is_empty() {
         vec![c.membership.whole()]
+    } else {
+        c.levels.iter().map(Whole::whole).collect()
     }
 }
 

@@ -18,7 +18,7 @@ use super::{
 };
 use crate::aggregate::Failed;
 use crate::array::{GRAIN, Whole, array};
-use crate::leiden::{Refinement, Stop, step};
+use crate::leiden::step;
 use crate::shared::{Sums, visit};
 use crate::table::Tables;
 
@@ -110,13 +110,8 @@ impl<'g> Moving<'g> {
         self.comm
     }
 
-    /// Gives back what refinement does not read: only a randomized one asks for the volumes
-    /// and the skews of the communities.
-    pub(crate) fn end(&mut self, memory: &Memory, ctx: &Ctx<'_>) -> Result<(), Error> {
-        if ctx.options.arms().refinement == Refinement::Greedy {
-            self.sigma = array(memory, "community volumes", 0, |_| AtomicU64::new(0))?;
-            self.delta = array(memory, "community skews", 0, |_| AtomicI64::new(0))?;
-        }
+    /// Gives back what refinement does not read.
+    pub(crate) fn end(&mut self, memory: &Memory) -> Result<(), Error> {
         self.size = array(memory, "community sizes", 0, |_| AtomicU32::new(0))?;
         self.active = array(memory, "active nodes", 0, |_| AtomicBool::new(false))?;
         Ok(())
@@ -138,26 +133,6 @@ impl<'g> Moving<'g> {
             }
         })
     }
-
-    /// Replaces the communities by `comm`, and their masses, skews and sizes with them.
-    pub(crate) fn relabel<S: Source>(
-        &mut self,
-        plan: &EdgeMap<'_, 'g, S>,
-        k: &Strengths,
-        comm: NodeCells<'g>,
-    ) -> Result<(), Error> {
-        self.comm = comm;
-        par::for_each_chunk_mut(self.sigma.whole_mut(), GRAIN, |_, s| {
-            s.iter_mut().for_each(|x| *x.get_mut() = 0);
-        });
-        par::for_each_chunk_mut(self.delta.whole_mut(), GRAIN, |_, s| {
-            s.iter_mut().for_each(|x| *x.get_mut() = 0);
-        });
-        par::for_each_chunk_mut(self.size.whole_mut(), GRAIN, |_, s| {
-            s.iter_mut().for_each(|x| *x.get_mut() = 0);
-        });
-        self.count(plan, k)
-    }
 }
 
 /// What local moving did.
@@ -168,7 +143,6 @@ pub(crate) struct Moved {
     pub(crate) parallel_rounds: u64,
     pub(crate) serial_rounds: u64,
     pub(crate) heavy: u32,
-    pub(crate) gain: u64,
 }
 
 /// A decision of local moving in the deterministic mode: `node` leaves its community for
@@ -537,7 +511,8 @@ impl<'g, S: Source> Rounds<'_, '_, 'g, S> {
     }
 }
 
-/// Local moving until a sweep gains at most `tol` in modularity, or [`MAX_SWEEPS`].
+/// Local moving until a sweep gains at most the share `stop` of what the first one gained, or
+/// [`MAX_SWEEPS`].
 ///
 /// In the fast mode the heavy nodes ([`heavy`]) are left out of the parallel part of a
 /// sweep and visited after it, one at a time in the sweep's order (on a small graph most
@@ -550,7 +525,7 @@ pub(crate) fn local_move<'g, S: Source>(
     schedule: &Schedule,
     tables: &Tables,
     ctx: &Ctx<'_>,
-    stop: Stop,
+    stop: f64,
 ) -> Result<Moved, Error> {
     let (plan, active) = (g.plan, st.active.whole());
     let mut rounds = Rounds {
@@ -563,26 +538,15 @@ pub(crate) fn local_move<'g, S: Source>(
     done = Moved::default();
     // What a sweep did, and whether it is the last.
     let mut first = None;
-    let mut all = Gain::ZERO;
     let mut ends = |gain: Gain, processed: usize| {
         let first = *first.get_or_insert(gain);
-        all = all.add(gain);
-        let tol = match stop {
-            Stop::First(x) => x * first.0 as f64,
-            Stop::Sum(x) => x * all.0 as f64,
-            Stop::Fixed(x) | Stop::Quality(x) => x * GAIN_SCALE,
-        };
-        processed == 0 || gain.0 as f64 <= tol
-    };
-    let most_sweeps = match ctx.options.arms().sweeps {
-        0 => MAX_SWEEPS,
-        x => x,
+        processed == 0 || gain.0 as f64 <= stop * first.0 as f64
     };
     match schedule {
         Schedule::Rounds { ids, starts } => {
             let most = starts.windows(2).map(|r| r[1] - r[0]).max().unwrap_or(0);
             let mut moves = array(memory, "moves", most, |_| Move::NONE)?;
-            for _ in 0..most_sweeps {
+            for _ in 0..MAX_SWEEPS {
                 step();
                 done.sweeps += 1;
                 (gain, processed) = (Gain::ZERO, 0);
@@ -604,7 +568,6 @@ pub(crate) fn local_move<'g, S: Source>(
                     let made = rounds.decisions(&parts, moves)?;
                     let (sum, m) = commit(g, st, &mut moves[..made]);
                     gain = gain.add(sum);
-                    done.gain += sum.0;
                     done.moves += m;
                 }
                 if ends(gain, processed) {
@@ -618,7 +581,7 @@ pub(crate) fn local_move<'g, S: Source>(
             let light = |v: Node<'g>| heavy.binary_search(&v).is_err();
             let heavy_in_order = take(plan, memory, ids.whole(), |v| !light(v))?;
             done.heavy = u32::try_from(heavy.len()).expect("at most 1,000");
-            for _ in 0..most_sweeps {
+            for _ in 0..MAX_SWEEPS {
                 step();
                 done.sweeps += 1;
                 let frontier = take(plan, memory, ids.whole(), |v| {
@@ -637,7 +600,6 @@ pub(crate) fn local_move<'g, S: Source>(
                 }
                 processed += alone.len();
                 done.moves += sweep.1;
-                done.gain += sweep.0.0;
                 if ends(sweep.0, processed) {
                     break;
                 }
