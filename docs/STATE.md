@@ -27,14 +27,16 @@ the viewer and the documents are on top. One less when the tests of a lane take 
 at the end (#100).
 
 - **A stacked pull request** runs its whole gate only after the lower one is merged.
-- **#984 holds only a graph that is wrong with nothing said,** and closes before the trial (16 boxes on 30
-  December). A right table that is refused with a message, or a note that is missing, is #1216. One general rule or
-  a refusal, and no case for each form.
-- **The order until the trial version:** #1210 (#984); beside it the ingest lane (the boxes of #1022, the disk,
-  #839 with #837), #840 and after it
-  #722, and #434 (it holds #60, #472, #448, #53, #54); #1025; the rest of #298 and #1027; the default of #455;
-  #450; #1045. Then #1126, when #1031, #722 and #1208 are in.
-- **One night with a free host** is for the times of #1134 (#60 waits for them): no lane then.
+- **Only the features of the trial version** are built now: #839, #1022, #1025, #837, #298, #1027, #840, #722,
+  #455 and #450, with #1226 (the memory plan of a build). Nothing else is added to it.
+- **Then development stops for one whole reading** (#1227, the owner's word of 30 December): all the code of the
+  product and all its tests, by readers who did not write them, written again where one would write it otherwise
+  today. Then the pre-release (#1045). #434, with #60, #472, #448, #53 and #54, and the rest of the viewer
+  (#77, #1061, #1127) come after.
+- **No limit on the length of a function,** by a lint or by a list (the owner's word). `CONTRIBUTING.md` has the
+  two rules: "One function, one step" and "The best form known today".
+- **One window with a free host,** at the start of #1227, is for the times of #1134, the quality on twitter-2010,
+  com-friendster and the baseline of speed.
 
 ## In flight
 
@@ -47,14 +49,15 @@ at the end (#100).
     types of node, a build at a budget that the plan admitted is refused in the middle. Then the disk (#1022) from the branch `1022-disk` (design:
     `scratch/lane298/disk-design2.txt`; the page for a person: `design/preview/disk.md` there). Then the open boxes
     of #298.
-  - *Text and identifiers* (`everygraph-ingest`): #984. The rule for a column without a name is closed and in
-    `dev` (#1190): a rare form that is still wrong is a box. The types of node and format 0.3 are in (#1191).
-    The types of each row, `--top N --node-type T` and the question for an end that may be a measure or a date
-    are in (#1207). #1210 has one must-fix left (the way that replaces an arrow, when a column stands before it), which
-    needs no further round: `0 -> 1`, `0: 1`, a header without its last name (read, with a note), hashes of git and
-    codes such as `CSE 101`. It closes #984.
+  - *The memory plan of a build* (#1226): somebody studies whether each stage can declare once what it holds, for the
+    plan and for the run (branch `1226-one-declaration`). The first findings: a ledger that knows the stages of the
+    plan sees the missing ones on small inputs. Its first step comes before the disk.
+  - *Text and identifiers* is done: #984 is closed (#1210). A rare form that is still wrong is a box of #1216.
   - *Results and options* is done (#1024, #1178).
-  - *The trial on three systems*: the default budget is in (#852). #450 is last.
+  - *The trial on three systems*: the default budget is in (#852). The first part of #450 is in work (licences in the
+    wheels, the tests of Python on Windows and macOS); the trial by profiles is last.
+  - *The previews* of #1027, #839, #837, #1025, #722 and #1022 are drawn now, in one pull request (branch
+    `1027-a-plan-and-a-refusal-say`).
   - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both come after
     #1022 on `everygraph-ingest`.
 - **Communities with weights** are kept in the file and checked (#1192, #302 closed). So #722, the map
@@ -66,19 +69,16 @@ at the end (#100).
 - **The map:** the layers and the names of a map are in (#1212, #1031 closed). #70 (the index of the names, format
   0.4 of the map file) has its writer, its readers and its fuzzing; its pull request opens on `dev`. #1209 (paths, rings and grids that cross
   themselves) comes after #455.
-- **#840** (#1214): `everygraph query` with five questions, and the same from Python, is in its fix round (4 must-fixes). Its boxes of
+- **#840** (#1214): `everygraph query` with five questions, and the same from Python, has one must-fix left: the memory of the nodes that the graph does not have. Its boxes of
   times need a free host and the files of `data/` built again.
-- **#434** starts when `everygraph-engine` is free (#1214 and #1210 hold it in review), and a lane that compiles ends:
-  five are the most.
-- **The viewer,** the longest chain to 0.1 (#72, #1039, #76, #462): #1211 is in (#1032 closed, two boxes of #72
-  left). #1217 (#1129: search, colours, a figure) is in the check of its fixes, and closes one of them.
+- **The viewer:** the search by the names of groups, the colours and the figure are in (#1217). Next, on the index of
+  #70: a node is found by its identifier. Then only bugs and what #722 needs.
 - **#455:** three iterations by default and no result below single nodes or below one community are in (#1208). The
-  second pull request (branch `455-the-default-and-the-quality-mode`, worktree `wt-455-quality`) has the same rule for
-  a graph of several parts, `--quality low|normal|high` in place of `--iterations`, the quality beside the other tools
+  second pull request (#1224, a draft; worktree `wt-455-quality`) has the same rule for a graph of several parts, `--quality low|normal|high` in place of `--iterations`, the quality beside the other tools
   and the order of the visits.
 - **Red on `dev`:** the run of #1219 was red for one test of 900 s, which #1221 bounds (22 s now); `main` waits for the
-  next run. #1215 (a limit on the bytes read, too tight for
-  4 threads) closes with #1214.
+  next run. #1215 (a limit on the bytes read, too tight for 4 threads) closes with #1214. #1223: a browser test that
+  read the address after two of three clicks; the repair is the branch `three-clicks-one-place`.
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.
