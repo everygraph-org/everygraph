@@ -315,7 +315,12 @@ def test_the_columns_of_types_are_named_and_checked(tmp_path, form):
                        ("k", "source", "l", "target"))
     with pytest.raises(eg.InvalidInput, match="more than 64 types") as e:
         eg.read(many, source_type="k", target_type="l", progress=False)
-    assert 'leave out source_type="k" and target_type="l"' in str(e.value)
+    assert "types=False" in str(e.value)
+    g = eg.read(many, types=False, progress=False)
+    assert (g.num_nodes, g.num_edges) == (64, 63)
+    for options in ({"source_type": "k", "target_type": "l"}, {"node_types": TYPES}):
+        with pytest.raises(ValueError, match="types=False reads the nodes as one set"):
+            eg.read(many, types=False, progress=False, **options)
     if form == "parquet":
         numbers = write_links(tmp_path / "numbers.parquet", [(1, 1, 2, 1)])
         with pytest.raises(eg.InvalidInput, match="source_type"):

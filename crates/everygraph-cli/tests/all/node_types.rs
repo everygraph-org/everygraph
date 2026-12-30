@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
 use everygraph_core::{ByteSource, MemorySource};
 use everygraph_fixtures::command::words;
 use everygraph_format::container::{Container, Kind, Writer};
@@ -567,6 +567,126 @@ fn a_row_with_no_type_is_not_valid() {
     let out = run(&dir, &[&args[..], &["--skip-invalid"]].concat());
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(edges(&dir)[0], "user,1,film,1");
+
+    // The way that keeps the rows whose type is missing.
+    let args = [&args[..], &["--overwrite"]].concat();
+    let bad = "user,1,,3\n,5,film,1\n";
+    fs::write(dir.join("t.csv"), format!("{head}{bad}")).unwrap();
+    let said = stderr(&run(&dir, &args));
+    let ways = said.split_once("Ways forward:\n").unwrap().1;
+    let expected = "    correct those 2 lines, then run the same command again
+    --no-types              one set: a name that two types have is then one node
+    --skip-invalid          leave them out: the graph has 2 rows fewer
+";
+    assert!(ways.starts_with(expected), "{said}");
+    let out = run(&dir, &[&args[..], &["--no-types"]].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("ignored: source_type, target_type"),
+        "{}",
+        stderr(&out)
+    );
+    // `1,1` is then a loop.
+    assert_eq!(edges(&dir), ["1,3", "5,1"]);
+
+    // Where the options name the columns, it is in their place.
+    let table =
+        format!("{head}{bad}").replacen("source_type,source,target_type,target", "k,a,l,b", 1);
+    fs::write(dir.join("t.csv"), table).unwrap();
+    let asked = [
+        "--source-type",
+        "k",
+        "--target-type",
+        "l",
+        "--source",
+        "2",
+        "--target",
+        "4",
+    ];
+    let said = stderr(&run(&dir, &[&args[..], &asked].concat()));
+    let way = "    --no-types in place of --source-type k and --target-type l";
+    assert!(said.contains(way), "{said}");
+}
+
+/// The same table in Parquet has the same way; and a table of nodes, which does not say the type of
+/// each, is read with it.
+#[test]
+fn a_table_in_parquet_is_read_without_its_types() {
+    let dir = dir("node-types", "one-set-parquet");
+    let write = |name: &str, columns: Vec<(&str, ArrayRef)>| {
+        let rows = RecordBatch::try_from_iter(columns).unwrap();
+        let file = fs::File::create(dir.join(name)).unwrap();
+        let mut writer = ArrowWriter::try_new(file, rows.schema(), None).unwrap();
+        writer.write(&rows).unwrap();
+        writer.close().unwrap();
+    };
+    let ids = |ids: [i64; 3]| Arc::new(Int64Array::from(ids.to_vec())) as ArrayRef;
+    let names = |names: [&str; 3]| Arc::new(StringArray::from(names.to_vec())) as ArrayRef;
+    let table = |types: [&str; 3]| {
+        vec![
+            ("source_type", names(["user"; 3])),
+            ("source", ids([1, 1, 5])),
+            ("target_type", names(types)),
+            ("target", ids([1, 3, 1])),
+        ]
+    };
+    write("t.parquet", table(["film", "", "film"]));
+    write("whole.parquet", table(["film"; 3]));
+    write("nodes.parquet", vec![("id", ids([1, 3, 9]))]);
+    for (input, options, nodes) in [
+        ("t.parquet", &[][..], 3),
+        ("whole.parquet", &["--nodes", "nodes.parquet"], 4),
+    ] {
+        let args = [&["ingest", input, "--out", "g.eg", "--overwrite"], options].concat();
+        let out = run(&dir, &args);
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(3), "{said}");
+        let way = "\n    --no-types  ";
+        assert!(said.contains(way), "{said}");
+        let out = run(&dir, &[&args[..], &["--no-types"]].concat());
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert_eq!(edges(&dir), ["1,3", "5,1"], "{input}");
+        let info = document(&run(&dir, &["info", "g.eg", "--json"]));
+        assert_eq!(info["graph"]["nodes"], nodes, "{input}");
+    }
+}
+
+/// Integers of one type with a sign beside names of the other that start with a zero: as integers
+/// `01` and `1` would be one node, so the way is text.
+#[test]
+fn a_late_sign_beside_names_with_zeros_is_read_as_text() {
+    let rows: String = (1..=120).map(|i| format!("{i},0{i}\n")).collect();
+    let dir = dir("node-types", "late-sign");
+    fs::write(dir.join("t.csv"), format!("user,film\n{rows}-5,1\n")).unwrap();
+    let args = [&["ingest", "t.csv", "--out", "g.eg"][..], &TYPES].concat();
+    let said = stderr(&run(&dir, &args));
+    assert!(said.contains("    --ids string "), "{said}");
+    assert!(!said.contains("--ids int64"), "{said}");
+    let out = run(&dir, &[&args[..], &["--ids", "string"]].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let expected = [("user", 121), ("film", 121)].map(|(name, n)| (name.to_owned(), n));
+    assert_eq!(types(&dir), expected);
+}
+
+/// Whatever says the two types of node of a file, `--no-types` reads its nodes as one set.
+#[test]
+fn without_types_the_nodes_are_one_set() {
+    for (name, text, expected) in [
+        ("columns", LINKS, &["1,2", "2,1"][..]),
+        (
+            "groups",
+            ":START_ID(User),:END_ID(Film)\n1,1\n1,2\n",
+            &["1,2"],
+        ),
+        ("konect", "% bip unweighted\n1 1\n1 2\n", &["1,2"]),
+    ] {
+        let dir = graph(&format!("one-set-{name}"), text, &["--no-types"]);
+        assert_eq!(edges(&dir), expected, "{name}");
+        let info = document(&run(&dir, &["info", "g.eg", "--json"]));
+        assert!(!info["graph"]["node_types"].is_array(), "{name}");
+        let dir = graph(&format!("types-{name}"), text, &[]);
+        assert!(edges(&dir).len() > expected.len(), "{name}");
+    }
 }
 
 /// A table with 64 types is read, and one with 65 is refused with a way that reads it.
@@ -586,15 +706,11 @@ fn a_column_of_more_than_64_types_is_refused() {
     let out = run(&dir, &["verify", "g.eg", "--deep"]);
     assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
     let asked = ["--source-type", "1", "--target-type", "3"];
+    let instead = "--no-types in place of --source-type 1 and --target-type 3";
     for (header, options, way) in [
-        (header, &[][..], "rename the two columns in the header"),
-        // The names say the same columns without the options.
-        (header, &asked, "rename the two columns in the header"),
-        (
-            "k,source,l,target",
-            &asked,
-            "leave out --source-type 1 and --target-type 3",
-        ),
+        (header, &[][..], "--no-types"),
+        (header, &asked, instead),
+        ("k,source,l,target", &asked, instead),
     ] {
         fs::write(dir.join("t.csv"), table(header, 65)).unwrap();
         let args = ["ingest", "t.csv", "--out", "many.eg"];
@@ -625,6 +741,8 @@ fn the_columns_of_types_are_given_both_and_alone() {
             [&both[..], &["--nodes", "n.parquet"]].concat(),
             "give one of them and --nodes",
         ),
+        ([&both[..], &["--no-types"]].concat(), "give one of them"),
+        ([&TYPES[..], &["--no-types"]].concat(), "give one of them"),
     ] {
         let out = run(&dir, &[&["ingest", "t.csv"], &options[..]].concat());
         let said = stderr(&out);

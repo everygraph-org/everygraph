@@ -447,6 +447,7 @@ def same_words(command: str, python: str) -> None:
     for symbol, plain in (("·", "|"), ("→", "->"), ("…", "..."), ("—", "-")):
         command, python = command.replace(symbol, plain), python.replace(symbol, plain)
     for option, keyword in (("--time-unit ms", 'time_unit="ms"'), ("--no-comments", "comments=False"),
+                            ("--no-types", "types=False"),
                             ("--directed", "directed=True"), ("--undirected", "directed=False"),
                             ("--header yes", "header=True"), ("--header no", "header=False"),
                             ("--source NAME --target NAME", 'source="NAME", target="NAME"')):
@@ -459,7 +460,7 @@ def same_words(command: str, python: str) -> None:
     assert not any(ord(c) < 32 and c != "\n" for c in command + python), (command, python)
 
 
-FLAGS = {"comments": "--no-comments", "skip_invalid": "--skip-invalid", "overwrite": "--overwrite"}
+FLAGS = {"types": "--no-types", "comments": "--no-comments", "skip_invalid": "--skip-invalid", "overwrite": "--overwrite"}
 
 
 def options(asked: dict) -> dict[str, str]:
@@ -475,7 +476,7 @@ def keywords(words: list[str]) -> dict[str, str]:
     for word in words:
         if word.startswith("--"):
             key = word[2:].split("=")[0].replace("-", "_")
-            found[{"no_comments": "comments"}.get(key, key)] = word
+            found[key.removeprefix("no_")] = word
         else:
             found[key] += f"={word}"
     return found
@@ -488,7 +489,11 @@ def follow(way: eg.Way, path: str, asked: dict) -> tuple[str, dict] | None:
     command, python = way.command, way.python
     if command.startswith("--"):
         file, kept = eval(python, {"eg": type("", (), {"read": lambda file, **kw: (file, kw)})})  # noqa: S307
-        changed = options(asked) | keywords(shlex.split(command))
+        # `--no-types in place of --source-type k and --target-type l`
+        command, _, left = command.partition(" in place of ")
+        left = keywords(shlex.split(left.replace(" and ", " ")))
+        assert left.items() <= options(asked).items(), way
+        changed = {k: v for k, v in options(asked).items() if k not in left} | keywords(shlex.split(command))
         assert options({"duplicates": "events"} | kept) == options({"duplicates": "events"}) | changed, way
         return file, kept
     if left := re.fullmatch(r"(?:or )?leave out (--.*?)(?:: (?:line \d+ is|those rows are) then .*)?", command):
@@ -562,6 +567,8 @@ REFUSED = {
     "a word among integers": ("1,2\n2,x\n", {"ids": "uint64"}, (1, 2), ["--ids string", "--skip-invalid"]),
     "a negative": ("1,2\n2,-3\n", {"ids": "uint64"}, (1, 2), ["--ids int64", "--skip-invalid"]),
     "zeros": ("".join(f"{i},{i + 1}\n" for i in range(1, 200)) + "200,0201\n", {}, (1, 2), ["--ids string"]),
+    "a type that is missing": ("source_type,source,target_type,target\nuser,1,film,2\nuser,2,,3\n", {}, (2, 4),
+                               ["--no-types", "--skip-invalid"]),
     "a long identifier": (f"a,b\n1,2\n{LONG},3\n", {}, (1, 2), ["--skip-invalid"]),
     "a long identifier of text": (f"a,b\n1,2\n{LONG},3\n", {"ids": "string"}, (1, 2), ["--skip-invalid"]),
     "no column left": ("a,b\n1,2\n", {"weight": "a", "time": "b", "time_unit": "s"}, (1, 2),
@@ -580,7 +587,7 @@ REFUSED = {
     "a title": ("Payments,,\n,,\nfrom,to,w\n1,2,3\n2,3,4\n", {"weight": 3}, (1, 2), ["--skip-lines 2"]),
     "another separator": ("1:2:3\n2:3:4\n3:4:5\n", {}, (1, 2), ["--separator :"]),
     "a title or an edge": ("anna,bruno,,\nbruno,carla,x,y\n", {}, (1, 2),
-                           ["--skip-lines 1", "--header yes", "--header no"]),
+                           ["--skip-lines 1 --header no", "--header yes", "--header no"]),
     "two separators": ("x,1;2\ny,4;5\n", {}, (1, 2), ["--separator ,", "--separator ';'"]),
     "comments alone": ("#ai,#ml\n", {}, None, ["--no-comments"]),
     "utf-16": ("1 2\n".encode("utf-16"), {}, None, ["iconv -f UTF-16 -t UTF-8 'its table' > NEW"]),

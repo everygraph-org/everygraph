@@ -72,6 +72,8 @@ pub(crate) struct Args {
     #[arg(long, value_name = "COLUMN")]
     target_type: Option<String>,
     #[arg(long)]
+    no_types: bool,
+    #[arg(long)]
     directed: bool,
     #[arg(long, conflicts_with = "directed")]
     undirected: bool,
@@ -142,6 +144,11 @@ impl Args {
                 "--source-type and --target-type are the types of the nodes of the edges, and a \
                  table of nodes does not say the type of each: give one of them and --nodes.",
             )
+        } else if self.no_types && (types[0] || self.node_types.is_some()) {
+            Some(
+                "--no-types reads the nodes as one set, and --node-types, or --source-type and \
+                 --target-type, give their types: give one of them.",
+            )
         } else {
             None
         };
@@ -200,7 +207,7 @@ impl Args {
                 ids: self.ids,
                 node_types: self.node_types.clone(),
                 types: (self.source_type.clone().zip(self.target_type.clone())).map(Into::into),
-                one_set: false,
+                one_set: self.no_types,
                 comments: !self.no_comments,
                 on_invalid: match self.skip_invalid {
                     true => OnInvalid::Skip,
@@ -292,6 +299,8 @@ Options
   --source-type COLUMN  the type of node of the source of each row, a name such as
                         user (default: source_type, just before source)
   --target-type COLUMN  that of the target, with --source-type
+  --no-types            the nodes are one set, whatever the file says of their types:
+                        a name that two types have is one node
   --directed            the edges have a direction
   --undirected          they do not (default unless a comment at the head says
                         directed, or the names of the two columns do)

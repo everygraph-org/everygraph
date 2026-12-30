@@ -360,6 +360,8 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   columns is one type, with one set of nodes. In the header that `export` writes, and in any where `X_type`
   is right before the column `X` of each end, they are found without the options. A value that cannot
   be the name of a type makes its row an invalid one.
+- **The types left out.** `types=False`, `--no-types`: the nodes are one set, whatever the file says of
+  their types. A name that two types have is then one node.
 - **In a graph with types of node:**
   - a node is `("film", 1)`, or `film:1` on the command line and in a file of nodes. The type
     may be left out where only one type has the identifier. Where two have it, the call is
@@ -774,6 +776,10 @@ def read(
     time: str | int | None = None,
     time_unit: Literal["s", "ms", "us", "ns"] | None = None,
     time_format: str | None = None,
+    node_types: tuple[str, str] | None = None,
+    source_type: str | int | None = None,
+    target_type: str | int | None = None,
+    types: bool = True,
     header: bool | None = None,
     skip_lines: int = 0,
     separator: str | None = None,
@@ -834,6 +840,7 @@ understood, and the plan and the progress when the read is long.
 | `weight`, `time` | Optional columns, named in the same way. They become the weight and the time of the graph. The other columns are ignored, and listed (all of them: planned #839). |
 | `time_unit` | What the numbers of the time column count since 1970. Without it whole numbers stay as they are written, and a number with a fraction is refused. ISO 8601 dates take no unit. |
 | `time_format` | How dates that are not ISO 8601 are written: `"%d/%m/%Y"`, with `%d %m %b %B %Y %y %H %I %p %M %S %f %z` of `strptime`, the months in English. Without it such a column is refused, with each format that reads it. |
+| `node_types`, `source_type`, `target_type`, `types` | The types of node: the names of the two, or the columns that give the type of each end (§ 2.2). `types=False` reads the nodes as one set, whatever the file says of their types. |
 | `header` | Whether the first line has the names of the columns. `None`: by its words, and the summary says which, with the option for the opposite where they do not decide. |
 | `skip_lines` | The lines above the table that are passed over: a title. |
 | `separator` | The character between the columns, or `"tab"` or `"space"`. `None`: tab, comma, semicolon or `\|`, whichever makes a table, else blanks; where two may, the file is refused with each of them. |
@@ -1718,6 +1725,7 @@ everygraph ingest FILE   [--nodes FILE [--node-id COLUMN]]
                          [--source COLUMN] [--target COLUMN]
                          [--weight COLUMN]
                          [--time COLUMN [--time-unit s|ms|us|ns]]
+                         [--node-types NAME,NAME | --source-type COLUMN --target-type COLUMN | --no-types]
                          [--directed | --undirected]
                          [--self-loops drop|keep]
                          [--duplicates events|collapse|sum]
@@ -1789,7 +1797,7 @@ An option means on every command what § 2.4 says of its parameter.
 
 | Command | Its own options |
 |---|---|
-| `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--time-format FORMAT`, `--header yes\|no`, `--skip-lines N`, `--separator C`, `--decimal .\|,`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
+| `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--time-format FORMAT`, `--node-types NAME,NAME`, `--source-type COLUMN`, `--target-type COLUMN`, `--no-types`, `--header yes\|no`, `--skip-lines N`, `--separator C`, `--decimal .\|,`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
 | `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, a set of nodes (§ 2.2) |
 | `run components` | `--strong` |
 | `run bfs` | `--direction out\|in\|both`, `--max-hops N` |
@@ -2425,7 +2433,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `time_format=`, `header=`, `skip_lines=`, `separator=`, `decimal=`; `--time-format`, `--header`, `--skip-lines`, `--separator`, `--decimal` | yes | — |
 | `self_loops=`, `duplicates=`, `ids=`; `--self-loops`, `--duplicates`, `--ids` | yes | — |
 | `weight=`, `--weight`, `--no-weight` | yes | 2 |
-| `node_types=`, `source_type=`, `target_type=`; `--node-types`, `--source-type`, `--target-type` | yes | — |
+| `node_types=`, `source_type=`, `target_type=`, `types=`; `--node-types`, `--source-type`, `--target-type`, `--no-types` | yes | — |
 | `sources=`, `--sources` of `reach` | planned #440 | — |
 | `damping=`, `tol=`, `max_iter=`, `precision=`; `--damping`, `--tol`, `--max-iter`, `--precision` | yes | — |
 | `personalize=`; `--personalize` | yes | — |

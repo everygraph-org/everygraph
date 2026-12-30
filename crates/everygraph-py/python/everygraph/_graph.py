@@ -188,6 +188,7 @@ def read(
     node_types: tuple[str, str] | None = None,
     source_type: str | int | None = None,
     target_type: str | int | None = None,
+    types: bool = True,
     header: bool | None = None,
     skip_lines: int = 0,
     separator: str | None = None,
@@ -240,6 +241,9 @@ def read(
     `target_type` name these columns; those of a table that `g.export` wrote are found::
 
         >>> g = eg.read("links.csv", source_type="from_kind", target_type="to_kind")
+
+    `types=False` reads the nodes as one set, whatever the file says of their types: a name that
+    two types have is one node.
 
     What the first lines do not say of a text is said here: whether the first names the
     columns (`header`), how many lines above the table to pass over (`skip_lines`), what is
@@ -297,9 +301,12 @@ def read(
     temp, temp_from = temp_dir, "argument"
     if temp is None:
         temp, temp_from = os.environ.get("EVERYGRAPH_TEMP_DIR"), "environment"
-    for name, flag in (("comments", comments), ("skip_invalid", skip_invalid)):
+    for name, flag in (("types", types), ("comments", comments), ("skip_invalid", skip_invalid)):
         if not isinstance(flag, bool):
             raise TypeError(f"{name} takes True or False, not {flag!r}")
+    if not types and (node_types is not None or source_type is not None):
+        raise ValueError("types=False reads the nodes as one set, and node_types=, or source_type= and target_type=, "
+                         "give their types: give one of them.")
 
     # A position is written as on the command line: a name of the header that is that number
     # comes first there too.
@@ -334,6 +341,7 @@ def read(
         "node_types": node_types,
         "source_type": column("source_type", source_type),
         "target_type": column("target_type", target_type),
+        "types": types,
         "comments": comments,
         "skip_invalid": skip_invalid,
         "threads": None if threads is None else pool,

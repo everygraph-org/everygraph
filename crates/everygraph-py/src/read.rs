@@ -86,6 +86,7 @@ pub(crate) struct Arguments {
     node_types: Option<(String, String)>,
     source_type: Option<String>,
     target_type: Option<String>,
+    types: bool,
     time_format: Option<String>,
     header: Option<bool>,
     skip_lines: u64,
@@ -126,7 +127,7 @@ impl Arguments {
                 ids: IdType::named(&self.ids).unwrap_or_default(),
                 node_types: self.node_types.map(Into::into),
                 types: self.source_type.zip(self.target_type).map(Into::into),
-                one_set: false,
+                one_set: !self.types,
                 comments: self.comments,
                 on_invalid: match self.skip_invalid {
                     true => OnInvalid::Skip,
