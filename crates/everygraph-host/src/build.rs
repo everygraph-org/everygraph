@@ -98,24 +98,25 @@ pub fn not_opened(
     root: Option<&Budget>,
     machine: Option<SystemMemory>,
 ) -> Refusal {
-    // Its own budget refused it with all that this has left; else the ledger, with less.
-    let most = opened.peak();
-    let others = root.filter(|_| refused.available < opened.limit().saturating_sub(most));
-    let (held, request) = match others {
-        None => (
-            opened.limit().saturating_sub(refused.available),
-            Request::default(),
-        ),
+    let of_others = |root: &Budget| root.used().saturating_sub(opened.used());
+    // The ledger refused it where the others leave less there than its own budget has.
+    let ledger = root.filter(|root| opened.limit() > root.limit().saturating_sub(of_others(root)));
+    let held = opened.limit().saturating_sub(refused.available);
+    let (held, request) = match ledger {
+        None => (held, Request::default()),
         Some(root) => {
-            let room = most.saturating_add(refused.available) + PROCESS_RESERVE;
+            let others = of_others(root);
+            let elsewhere = others.saturating_sub(PROCESS_RESERVE);
             let given = if from == Origin::Default { 0 } else { memory };
-            let limit = root.limit().max(given);
+            let room = root.limit().max(given).saturating_sub(elsewhere);
             let request = Request {
-                elsewhere: limit.saturating_sub(room),
+                elsewhere,
                 room: Some(room.min(memory)),
                 ..Request::default()
             };
-            (most, request)
+            // What the ledger held then beside the others.
+            let left = refused.available.saturating_add(others);
+            (root.limit().saturating_sub(left), request)
         }
     };
     let work = Fixed {

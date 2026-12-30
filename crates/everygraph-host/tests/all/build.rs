@@ -91,6 +91,8 @@ fn an_input_that_other_calls_leave_too_little_opens_in_the_budget_that_is_named(
         let own = Arc::new(Budget::within(&root, opening(budget), 0).unwrap());
         let memory = Memory::from(Arc::clone(&own));
         let take = |bytes| memory.reserve("Parquet footer", MemoryKind::Anonymous, bytes);
+        // What was given back is no part of what is held when a piece is refused.
+        drop(take(50_000_000).unwrap());
         let taken: Result<Vec<_>, InsufficientBudget> = pieces.into_iter().map(take).collect();
         let asked = (budget, Origin::Argument);
         let refused = taken.err();
