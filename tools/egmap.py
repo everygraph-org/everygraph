@@ -723,10 +723,6 @@ def expected(table, meta, counts):
             "hist": (when(bins is not None), U64, r * (bins or 0)),
         }.items():
             out[f"layers.{name}.{array}"] = rule
-    if full and n > 0:
-        out |= {name: (False, U8, None) for name in counts if LEVEL_NAME.fullmatch(name)}
-    else:
-        out["search.0"] = (None, U8, None)
     return out
 
 
@@ -884,6 +880,16 @@ class MapFile:
             need(required is not None, f"array {name} is not of this map")
             need(here[name].element == element and count in (None, here[name].count),
                  f"array {name} has the wrong type or length")
+        numbers = [int(name[7:]) for name in [*here, *skipped] if LEVEL_NAME.fullmatch(name)]
+        need(not numbers or self.table["nodes"], "a map without nodes has search.*")
+        need(max(numbers, default=0) < 16, "search.* has more than 16 levels")
+        need(all(f"search.{k}" in here for k in range(max(numbers, default=-1) + 1)), "a level of search.* is missing")
+        levels = [here[f"search.{k}"] for k in range(len(numbers))]
+        for a in levels:
+            need(a.element == U8 and a.chunk >= 4096, f"array {a.name} has no pages")
+        pages = [self.table["nodes"] + 1, *(-(-a.count // a.chunk) for a in levels)]
+        need(all(a > b for a, b in zip(pages, pages[1:])) and (not levels or pages[-1] == 1),
+             "search.* is no level of an index")
         for name in self.metadata.layers:
             a = here.get(f"layers.{name}.bins")
             need(a is None or 1 <= a.count <= 256, f"layer {name}: not 1 to 256 bins")
@@ -1813,15 +1819,10 @@ def in_tile(name):
 def check_search(m, tiles):
     """The names of the nodes in the order of the search, and what its pages say of one another
     (§ 5.7)."""
-    numbers = sorted(int(n[7:]) for n in m.arrays if LEVEL_NAME.fullmatch(n))
-    if not numbers:
+    levels = [m.arrays[f"search.{k}"] for k in range(16) if f"search.{k}" in m.arrays]
+    if not levels:
         return None
-    need(numbers[-1] < 16, "search.* has more than 16 levels")
-    need(numbers == [*range(len(numbers))], "a level of search.* is missing")
-    levels = [m.arrays[f"search.{k}"] for k in numbers]
-    need(all(a.chunk >= 4096 for a in levels), "search.* has no pages")
     pages = [m._chunks(a) for a in levels]
-    need(all((len(p) == 1) == (k == len(levels) - 1) for k, p in enumerate(pages)), "search.* is no level of an index")
     names, ends, more = [], [], []
     for raw in pages[0]:
         (before, _, goes_on), texts, steps = page_of(raw, True)

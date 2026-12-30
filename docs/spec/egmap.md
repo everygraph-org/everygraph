@@ -1645,8 +1645,9 @@ letters is then one interval of the table for every kind of identifier.
 | `search.1`, `search.2`, … | u8 | the pages of the index: those of `search.<k>` say what the pages of `search.<k − 1>` hold |
 
 A **page** is a chunk of its array, whose `chunk` is from 4,096 to the cap; a writer uses 16,384.
-The levels have the numbers from 0, without a gap, and are at most 16. The last one, which is the only one with one
-page, is the **root**. A page has its content at its start, then zero bytes to the end of its
+The levels have the numbers from 0, without a gap, and are at most 16. Each has fewer pages than the
+one below it, and `search.0` at most one for each node. The last level, and no other, has one page:
+the **root**. A reader refuses at the open a map whose levels are not so. A page has its content at its start, then zero bytes to the end of its
 chunk. The last chunk of an array ends with its content.
 
 The content is unsigned integers in LEB128, of at most 64 bits, and texts:
@@ -1686,8 +1687,8 @@ gives. The place of a name in the table is `before` and its place in the page.
   ids are of the type (§ 2.2), which are together in the names of `rest`.
 - **Other spellings.** The order is that of the bytes, so `roma` and `Roma` are apart. A reader
   that finds fewer names than it has room for asks again for the text in lower case, in upper case,
-  with its first letter in upper case, and in Unicode's composed form (NFC), and shows what these
-  find after the exact ones, each as it is written. Hexadecimal identifiers and UUIDs are in lower
+  and with only its first letter in upper case, all in Unicode's composed form (NFC), and shows what
+  these find after the exact ones, each as it is written. Hexadecimal identifiers and UUIDs are in lower
   case (`eg-ids.md` § 3).
 
 **What a look-up checks.** It trusts no page, and refuses the item with the page when: an integer or
@@ -1702,7 +1703,6 @@ and not above its own, where a text that goes on may be equal to both.
 
 **The whole-file check** makes these checks of every page, and refuses a map where, besides:
 
-- a level is missing, a level but the last has one page, or the last has more;
 - the pages of a level do not say of all the pages below them, one after the other, the places
   that the chunk index has;
 - a node has no name or two, or `more` is wrong;

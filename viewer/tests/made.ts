@@ -137,7 +137,7 @@ function tilePayload(
 ): Uint8Array {
   const parts: Buffer[] = [Buffer.alloc(24)];
   parts[0]!.write("EGMT");
-  parts[0]!.writeUInt16LE(3, 6);
+  parts[0]!.writeUInt16LE(4, 6);
   parts[0]!.writeUInt8(z, 8);
   for (const [i, value] of [x, y, cover].entries()) parts[0]!.writeUInt32LE(value, 12 + 4 * i);
   const block = (number: number, rows: number, ...columns: Buffer[]): void => {

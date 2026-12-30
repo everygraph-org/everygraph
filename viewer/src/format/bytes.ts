@@ -69,6 +69,43 @@ export const viewOf = (bytes: Uint8Array): DataView =>
  */
 export const u64 = (view: DataView, at: number): number => Number(view.getBigUint64(at, true));
 
+/** Unsigned integers in LEB128, one after the other, from the place `at` of some bytes. */
+export class Varints {
+  at: number;
+  /** The one read last, exactly: its lowest 49 bits, those of seven bytes, and the others. */
+  low = 0;
+  high = 0;
+  readonly #bytes: Uint8Array;
+  readonly #what: string;
+
+  constructor(bytes: Uint8Array, what: string, at = 0) {
+    this.#bytes = bytes;
+    this.#what = what;
+    this.at = at;
+  }
+
+  read(): void {
+    let [low, high] = [0, 0];
+    for (let i = 0; i < 10; i++) {
+      need(this.at < this.#bytes.length, `${this.#what}: it ends inside a number`);
+      const byte = this.#bytes[this.at++]!;
+      if (i < 7) low += (byte & 0x7f) * 2 ** (7 * i);
+      else high += (byte & 0x7f) * 2 ** (7 * (i - 7));
+      if (byte >= 0x80) continue;
+      need(high < 2 ** 15, `${this.#what}: varint above 64 bits`);
+      [this.low, this.high] = [low, high];
+      return;
+    }
+    refuse(`${this.#what}: varint too long`);
+  }
+
+  /** From 2^53 it is rounded, as in `u64`. */
+  next(): number {
+    this.read();
+    return this.high * 2 ** 49 + this.low;
+  }
+}
+
 export const isZero = (bytes: Uint8Array): boolean => bytes.every((b) => b === 0);
 
 /** An item's place among others in the file. */

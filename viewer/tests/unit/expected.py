@@ -6,7 +6,7 @@ One line of JSON for each; a refusal is `{"error": …}` in the place of the val
 - `{"map": NAME, …}` for a map of the fixtures that breaks a rule, and with `"patch":
   [OFFSET, BASE64]` for one of them with other bytes there:
   `error` when the open refuses it, else `names` of its arrays and the `tiles` and `arrays`,
-  each asked for alone. The viewer never makes the whole-file check, so what only that check
+  each asked for alone, and with a search of its nodes `search`, all of them in its order. The viewer never makes the whole-file check, so what only that check
   sees is no refusal here. Of a patched map, what the patch did not change is left out.
 - `{"part": KIND, "map": NAME, "bytes": BASE64, "is": …}` for one part alone: a `payload`, a
   `tile` (a payload in that map), a `directory`, or the `metadata` of that map.
@@ -94,11 +94,14 @@ def told(path, undamaged=({}, {})):
     if isinstance(m, dict):
         return m
     tiles, arrays = items(m)
+    # What only the check of a whole file sees, no viewer sees: here the names that the tiles have.
+    search = tried(lambda: egmap.check_search(m, []))
     m.close()
     # An id past the deepest zoom of any map is one that no tile is asked for by.
     tiles = {k: v for k, v in tiles.items() if k < (4 ** 17 - 1) // 3 and undamaged[0].get(k) != v}
     return {"names": sorted(arrays), "tiles": [[place(k), v] for k, v in tiles.items()],
-            "arrays": {k: v for k, v in arrays.items() if undamaged[1].get(k) != v}}
+            "arrays": {k: v for k, v in arrays.items() if undamaged[1].get(k) != v},
+            **({"search": search} if search else {})}
 
 
 # Damage.
@@ -217,7 +220,7 @@ def edge_tiles():
 def tiles_of_other_versions():
     """What follows the version may have another form in another format."""
     return [b"EGMT" + struct.pack("<HH", *version) + rest
-            for version in ((0, 2), (0, 4), (1, 0), (1, 3), (768, 0)) for rest in (b"", b"\xff" * 40)]
+            for version in ((0, 3), (0, 5), (1, 0), (1, 4), (768, 0)) for rest in (b"", b"\xff" * 40)]
 
 
 def swept_tiles():
@@ -331,6 +334,10 @@ VALUES_OF = {
     # Amounts of integers and decimals, and of floats.
     **dict.fromkeys(("least", "most"), [*INTEGERS, "-" + "9" * 77, "9" * 77, "9" * 78, "0" + "9" * 76, f"{(1 << 255) - 1}",
                                         f"{1 << 255}", f"{-(1 << 255)}", f"{-(1 << 255) - 1}", 1.5, -1e300, 7]),
+    "node_types": [[], [{"name": "a", "nodes": 8}], [{"name": "a", "nodes": 8}, {"name": "a", "nodes": 0}],
+                   [{"name": "a", "nodes": 8}, {"name": "b", "nodes": 1 << 64}], [{"name": "a"}], [8], None],
+    "name": ["", "a" * 255, "a" * 256, "é" * 127, "é" * 128, "a:b", "a,b", "a\x1f", "a\x7f", "a\x9f", "a\xa0b", " ", "film", "user"],
+    "nodes": [0, 3, 4, 5, 1 << 63, (1 << 64) - 1, 4.0, "4"],
     "undrawn_nodes": [0, 1, -1, 1.0, "1", None, 1 << 70],
     "version": ["0.4", "0.3", "0.5", "1.0", "1.4", "00.4", "0.04", "0.4.0", "0.99999", "0.100000", " 0.4", 0.4],
     "legend": [["x" * 1024], ["x" * 1025], ["é" * 512], ["é" * 513], [f"{i}" for i in range(256)], [f"{i}" for i in range(257)]],
@@ -444,7 +451,7 @@ def damage(name):
 
     table_at = 127 + m.header["root"][1]
     # Of another format, and with a header that breaks a rule of this one.
-    for version in ((0, 2), (0, 4), (1, 0), (1, 3), egmap.VERSION):
+    for version in ((0, 3), (0, 5), (1, 0), (1, 4), egmap.VERSION):
         new = bytearray(first[:table_at + 12])
         new[96] = 0
         struct.pack_into("<HH", new, table_at + 8, *version)
@@ -513,7 +520,7 @@ for path in sorted(MAPS.glob("*.egmap")):
         say(map=path.name, **told(path))
     else:
         say(map=path.name, dump=egmap.dump(path))
-for name in ("full.egmap", "later.egmap", "summary.egmap", "two-levels.egmap"):
+for name in ("full.egmap", "later.egmap", "summary.egmap", "two-levels.egmap", "typed.egmap"):
     damage(name)
 for payload in [*(p for tile in edge_tiles() for p in (tile, *reframed(tile))), *map(encoded, swept_tiles()),
                 *tiles_of_other_versions()]:
