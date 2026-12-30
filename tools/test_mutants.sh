@@ -5,7 +5,7 @@
 # an empty one. A mutated crate left in a build directory that others use is fresh to cargo,
 # because the true source is older: the next build there takes it as it is. And a run gives
 # way: it has the CPU weight `idle`, no time limit of a test (the profile
-# `mutants`), every core.
+# `mutants`, which has the order of the tests too), every core.
 #
 #   tools/test_mutants.sh
 set -euo pipefail
@@ -48,10 +48,15 @@ if [ -s "$STUB.idle" ]; then
   expect "its control group is idle" 1 "$(cat "$STUB.idle")"
 fi
 # A test killed for its time is a failed one, and its endless mutant would be caught.
-expect "the profile of the mutants kills no test for its time" "all() ['period']" \
+# The slow tests start last, also those that start first in a gate.
+expect "the profile of the mutants kills no test for its time, and starts the slow ones last" \
+  "{'max-fail': 1, 'terminate': 'immediate'}|priority -100|slow-timeout ['period'], priority 0 for all()" \
   "$(python3 -I -c '
 import sys, tomllib
-for o in tomllib.load(open(sys.argv[1], "rb"))["profile"]["mutants"]["overrides"]: print(o["filter"], list(o["slow-timeout"]))' "$src/.config/nextest.toml")"
+p = tomllib.load(open(sys.argv[1], "rb"))["profile"]["mutants"]
+slow, every = p["overrides"]
+print(p["fail-fast"], "priority {priority}".format(**slow), "slow-timeout {}, priority {priority} for {filter}".format(
+    list(every["slow-timeout"]), **every), sep="|")' "$src/.config/nextest.toml")"
 expect "in a job of the queue it stays in the group of the job" "none mutants none $(nproc)" \
   "$(EVERYGRAPH_LOCK_HELD=long run crate a >/dev/null; cat "$STUB.how")"
 

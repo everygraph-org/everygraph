@@ -79,7 +79,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use everygraph_community::hierarchy::Hierarchy;
+use everygraph_community::hierarchy::{self, Hierarchy, PairWeight};
 use everygraph_community::{
     Communities, EdgeWeights, Mode, Objective, Options, Refinement, STEPS, SplitAt,
     leiden_weighted, weighted_table,
@@ -199,9 +199,10 @@ fn disconnected<S: Source>(source: &S, membership: &[u32]) -> usize {
     roots.values().filter(|&&r| r > 1).count()
 }
 
-/// Stores the hierarchy of `c` in a new container at `path` and reads it back.
-fn hierarchy<S: Source>(
-    source: &S,
+/// Stores the hierarchy of `c` in a new container at `path` and reads it back. The weights of
+/// `--weights` are of no column, so no key names them.
+fn stored<S: Source>(
+    (source, weights): (&S, EdgeWeights<'_>),
     path: &Path,
     o: &Options,
     c: &Communities,
@@ -216,13 +217,19 @@ fn hierarchy<S: Source>(
     } else {
         Writer::create(FileSink::create(path).expect("the hierarchy file")).expect("a container")
     };
-    let key = everygraph_community::hierarchy::key(w.graph_identity().expect("an identity"), o)
-        .expect("a key");
+    let graph = w.graph_identity().expect("an identity");
+    let key = match weights {
+        // An arc of the graph is one edge.
+        EdgeWeights::Directed { .. } => hierarchy::weighted_key(graph, o, PairWeight::Edges),
+        _ => hierarchy::key(graph, o),
+    }
+    .expect("a key");
     let about = Provenance {
         engine: "leiden_bench".into(),
         ..Provenance::default()
     };
-    everygraph_community::hierarchy::store(&mut w, &key, &about, source, &memory, settings, c)
+    let graph = (source, weights);
+    hierarchy::store_weighted(&mut w, &key, &about, graph, &memory, settings, c)
         .expect("the hierarchy is stored");
     w.commit().expect("commit");
     drop(w);
@@ -385,7 +392,7 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
         format!(
             ", \"leiden_peak_reserved\": {}{}",
             budget.peak(),
-            hierarchy(source, Path::new(path), &o, &c, settings)
+            stored((source, w), Path::new(path), &o, &c, settings)
         )
     });
     let all: Vec<String> = secs.iter().map(f64::to_string).collect();

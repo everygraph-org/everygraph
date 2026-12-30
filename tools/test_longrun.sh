@@ -39,14 +39,16 @@ printf '[profile.queue]\n' >.config/nextest.toml
 cp "$src/tools/longrun.sh" "$src/tools/host_lock.sh" "$src/tools/bound.sh" tools/
 # The fake fuzz.sh: a find (status 1) after 100 runs. libFuzzer then prints no Done line.
 printf '#!/bin/sh\nprintf "\\n#2\\tINITED cov: 5\\n#100\\tpulse  cov: 9\\n==1== ERROR: deadly signal\\n"\nexit 1\n' >tools/fuzz.sh
-# The fake mutants.sh: `diff BASE` records BASE; `pr` writes two caught mutants and exits
-# with the status in $tmp/status-mutants.
+# The fake mutants.sh: `diff BASE` records BASE, and gives the count in $tmp/count-mutants or
+# fails without one; `pr` writes two mutants to the list in $tmp/list-mutants and exits with
+# the status in $tmp/status-mutants.
+echo 2 >"$tmp/count-mutants"; echo caught >"$tmp/list-mutants"
 cat >tools/mutants.sh <<EOF
 #!/bin/sh
 case \$1 in
-  diff) echo "\$2" >>"$tmp/bases"; echo 2 ;;
+  diff) echo "\$2" >>"$tmp/bases"; cat "$tmp/count-mutants" ;;
   report) echo "report of \$2: missed, then timed out" ;;
-  pr) mkdir -p target/mutants/mutants.out; printf 'a\\nb\\n' >target/mutants/mutants.out/caught.txt
+  pr) mkdir -p target/mutants/mutants.out; printf 'a\\nb\\n' >"target/mutants/mutants.out/\$(cat "$tmp/list-mutants").txt"
     exit \$(cat "$tmp/status-mutants" 2>/dev/null || echo 0) ;;
 esac
 EOF
@@ -219,6 +221,19 @@ expect "mutants diff last: failed with no earlier run, then counted from what ra
 expect "a run that did not test its mutants is no base; one with missed mutants is" \
   "$first $first $first $(git rev-parse --short HEAD)" "$(paste -sd' ' "$tmp/bases")"
 
+# A run whose mutants were all left untested is a failure, and so is a diff that cannot be
+# counted; a diff without a mutant is nothing to run.
+: >"$tmp/lr/results.txt"; echo 0 >"$tmp/status-mutants"
+mutants() { $lr add mutants diff "$first" >/dev/null; $lr run >/dev/null 2>&1; }
+echo unviable >"$tmp/list-mutants"; mutants
+echo 0 >"$tmp/count-mutants"; mutants
+rm "$tmp/count-mutants"; mutants
+n="caught=0 missed=0 timeout=0"
+expect "a mutant run that tested nothing fails, but for a diff without a mutant" \
+  "mutants diff $first: failed mutants=2 $n unviable=2 exit=1|mutants diff $first: empty mutants=0 $n unviable=0 exit=0|mutants diff $first: failed mutants=0 $n unviable=0 exit=1" \
+  "$(results)"
+echo 2 >"$tmp/count-mutants"; echo caught >"$tmp/list-mutants"; mutants
+
 # matrix: release builds, then the subset with --check; its rows under matrix/.
 : >"$tmp/lr/results.txt"; : >"$tmp/ran"
 $lr add matrix validation --ops pagerank >/dev/null
@@ -232,8 +247,18 @@ expect "the matrix job builds first" "build long none,build long none" "$(paste 
 expect "its arguments, and its rows under the queue's matrix/" "run validation --check 1" \
   "$(head -n 1 "$tmp/matrix-args") $(sed -n 2p "$tmp/matrix-args" | grep -c "^$tmp/lr/matrix/.*-validation\.jsonl$")"
 
+# growth: release builds, then the check; its last line is the evidence.
+: >"$tmp/lr/results.txt"; : >"$tmp/ran"; mkdir -p "$tmp/lr/target/release"
+printf '#!/bin/sh\n[ "$1 $2 $3" = "growth --work %s" ] || exit 2\necho "chain kcore FAILED"\necho "growth: cases=30 failed=1"\nexit 1\n' \
+  "$tmp/lr/tmp" >"$tmp/lr/target/release/everygraph-bench"
+chmod +x "$tmp/lr/target/release/everygraph-bench"
+$lr add growth >/dev/null
+$lr run >/dev/null 2>&1
+expect "growth: builds first, its cases counted; one that grows too fast fails" \
+  "build long none growth: failed cases=30 failed=1 exit=1" "$(cat "$tmp/ran") $(results)"
+
 # A mutant job's log ends with its lists.
-expect "the log of a mutant job ends with its report" "report of mutants diff last: missed, then timed out" \
+expect "the log of a mutant job ends with its report" "report of mutants of $(git rev-parse --short HEAD): missed, then timed out" \
   "$(tail -n 1 "$(find "$tmp/lr/logs" -name '*mutants.log' | sort | tail -n 1)")"
 
 # A measurement of time goes first, on its half, with the compile server on the other, and
@@ -258,11 +283,19 @@ expect "after it the server has every core again" "$(cpus "$(host_half gate),$(h
 expect "its evidence is its output" "ok lines=1 exit=0" "$(results | cut -d'|' -f1 | cut -d' ' -f4-)"
 
 # While someone works in a worktree, it waits and the others run.
-busy() {  # a command at work in a worktree
-  git worktree add -q --detach "$tmp/lane" dev
-  (cd "$tmp/lane" && exec sleep 600) & worker=$!; pids+=("$worker")
-  await "/proc/$worker/comm" sleep  # a shell is nobody at work
+# The command at work waits longer than one look between two bursts of work.
+burst='import time
+while True:
+    t = time.process_time()
+    while time.process_time() - t < 0.05: pass
+    time.sleep(0.5)'
+busy() {  # busy [PROGRAM ARG...]: a command at work in a worktree
+  [ -e "$tmp/lane" ] || git worktree add -q --detach "$tmp/lane" dev
+  [ $# != 0 ] || set -- python3 -c "$burst"
+  (cd "$tmp/lane" && exec "$@") & worker=$!; pids+=("$worker")
+  await "/proc/$worker/comm" python  # a shell is nobody at work
 }
+export EVERYGRAPH_LONGRUN_POLL=0.2
 : >"$tmp/lr/results.txt"; : >"$tmp/ran"
 echo '     Summary [   1.000s] 3 tests run: 3 passed, 0 skipped' >"$tmp/say-nextest"
 busy
@@ -276,6 +309,24 @@ expect "list says so" "running: nothing: what is left waits until nobody works" 
 kill "$worker"
 wait "$runner" || true
 expect "it starts by itself once nobody does" "tier pr|time measure two" "$(order)"
+
+# A command that waits for a child at work elsewhere is at work; one that waits for ever is not.
+: >"$tmp/lr/results.txt"; : >"$tmp/lr/running"
+busy python3 -c 'import subprocess, sys
+p = subprocess.Popen([sys.executable, "-c", sys.argv[1]], cwd="/")
+print(p.pid, file=open(sys.argv[2], "w"), flush=True)
+p.wait()' "$burst" "$tmp/child"
+await "$tmp/child" "[0-9]"; pids+=("$(cat "$tmp/child")")
+$lr add time measure child >/dev/null
+$lr run >/dev/null 2>&1 & runner=$!; pids+=("$runner")
+await "$tmp/lr/running" "waits until nobody works"
+expect "a command is at work while its child is" "" "$(order)"
+kill "$worker" "$(cat "$tmp/child")"
+orphan=$(cd "$tmp/lane" && { sleep 600 >/dev/null 2>&1 & echo $!; }); pids+=("$orphan")
+wait "$runner" || true
+expect "an orphan that sleeps in a worktree holds no measurement" "time measure child, there" \
+  "$(order), $([ -e "/proc/$orphan" ] && echo there)"
+kill "$orphan"
 
 # So it does while a gate runs; with --now it waits for that gate alone.
 git worktree remove --force "$tmp/lane"; busy

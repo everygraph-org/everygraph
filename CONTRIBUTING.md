@@ -35,6 +35,10 @@ hard memory limit: `tools/bound.sh 16G tools/gate.sh changed`. When each check r
 
 ### Tests
 
+- **`cargo nextest run` is the runner,** here and in CI: each test has a process of its own, and
+  some count the memory of the whole process. Under `cargo test`, where the tests of a binary
+  share one, those fail without a defect. `cargo test` is for the doc tests, and where a tool or
+  a workflow names it.
 - **One integration-test binary per crate:** `tests/all/main.rs` declares one module per
   file and the shared helpers (`mod support;`). A file has a binary of its own only when
   it sets a `#[global_allocator]`, has `harness = false`, changes or measures state of the

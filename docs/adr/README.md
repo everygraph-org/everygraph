@@ -48,10 +48,10 @@ would change it. This index is the only list of the decisions.
 
 | ADR | Decision | Status | Open |
 |---|---|---|---|
-| [0044](0044-two-guarantees.md) | **Two guarantees, and no promise of a speed:** a run stays within its memory, and the same question has the same answer | accepted | #439 |
+| [0044](0044-two-guarantees.md) | **Two guarantees, and no promise of a speed:** a run stays within its memory, and the same question has the same answer; an algorithm with no repeatable form says so | accepted | #439 |
 | [0035](0035-what-the-budget-covers.md) | **What the budget covers.** Every byte of the engine is counted; what the system holds for the process is in a reserve of two terms and a margin, checked by runs under a hard limit | accepted | #298, #525, #1028 |
 | [0031](0031-planner-v2.md) | **The planner** counts memory exactly from what each stage declares, takes the obvious choice, names a budget that works when it refuses, and predicts no time | accepted | #448, #435, #434, #447, #464, #525 |
-| [0014](0014-deterministic-by-default.md) | **The same bits by default,** on any machine, thread count, budget and way to read the graph; a fast mode only when the caller asks | accepted | #54, #60, #93 |
+| [0014](0014-deterministic-by-default.md) | **The same bits by default,** on any machine, thread count, budget and way to read the graph; a form that does not repeat only when the caller asks, or when no other exists, and always said | accepted | #54, #60, #93, #259 |
 | [0030](0030-validation-matrix.md) | **A default enters only after the validation matrix** of graph families, sizes, budgets and machines; there are no numeric targets | accepted | #525, #434, #451, #114 |
 
 ### The graph file
@@ -67,7 +67,8 @@ would change it. This index is the only list of the decisions.
 | [0008](0008-id-dictionary.md) | **The identifiers of the user have a type.** Integers are found by a bitmap, all others by a minimal perfect hash | accepted | #439, #500, #752, #111 |
 | [0009](0009-property-columns.md) | **Properties are Arrow columns.** One that a kernel reads lies beside the lists; the others stand once for each edge | accepted | #839, #834 |
 | [0026](0026-ingest-rate-and-the-drive.md) | **A time to read a graph names the state of the drive;** when the writes do not fit in memory, the sustained rate is the one reported | accepted | #439 |
-| [0005](0005-webgraph-optional.md) | **The WebGraph codec is an optional feature,** never the storage | accepted | #720 |
+| [0005](0005-webgraph-files.md) | **WebGraph files are read by our own code,** in every package, and are never the storage | accepted | #720 |
+| [0046](0046-files-read-and-written.md) | **Which files are read and written:** read where graphs live, written where a next step opens, and what a form cannot hold is said | accepted | #85, #1025, #1201, #1144, #720, #839 |
 
 ### How a run reads and works
 
@@ -88,7 +89,7 @@ would change it. This index is the only list of the decisions.
 | [0032](0032-operation-registry.md) | **An operation is one declaration beside its kernel.** The planner, Python, the command line and the checks are derived from it | accepted | #641 |
 | [0033](0033-result-model.md) | **A result is named, typed columns over one of five domains,** known before the run, with a version for each operation | accepted | #1059, #114 |
 | [0015](0015-leiden-visiting-order.md) | **How Leiden runs:** blocks of nodes in a drawn order, one iteration by default, never a community in two parts | accepted | #1134, #60, #455, #61, #259 |
-| [0021](0021-queries-traversal-api.md) | **Questions on nodes are a traversal API with limits.** There is no query language of our own | accepted | #840, #1043, #91, #110 |
+| [0021](0021-queries-traversal-api.md) | **Questions on nodes are a traversal API with limits.** No engine of others goes inside; a small language of our own comes only after a trial | accepted | #840, #1043, #91, #110 |
 
 ### The map
 
@@ -108,7 +109,7 @@ would change it. This index is the only list of the decisions.
 | ADR | Decision | Status | Open |
 |---|---|---|---|
 | [0019](0019-python-pyo3-arrow.md) | **Python through PyO3 on the stable ABI,** two wheels for each platform, and results as Arrow without a copy | accepted | #83 |
-| [0020](0020-networkx-backend.md) | **The NetworkX backend is a way in, not the product:** a package of its own, after 0.1, that converts only when it must | accepted | #86 |
+| [0020](0020-networkx-backend.md) | **The NetworkX backend is a way in, not the product:** a package of its own, after 0.1, with the operations that both have, and one table of what differs | accepted | #86 |
 | [0022](0022-browser-tier.md) | **The browser gets a build of the same core,** after 0.1, with and without threads | accepted | #108 |
 
 ### The product and the project
@@ -118,4 +119,5 @@ would change it. This index is the only list of the decisions.
 | [0038](0038-one-graph-model.md) | **One graph model:** nodes, pairs, events and columns; how each other kind of graph is expressed in it, and what is outside | accepted | #459 |
 | [0039](0039-how-a-default-is-chosen.md) | **How a default is chosen when graphs disagree:** good for both, then the engine chooses, then the smaller harm, then an option | accepted | |
 | [0036](0036-repositories.md) | **This repository holds the product as it is today.** Git is the archive; the site and the public measurements have repositories of their own | accepted | #100, #99 |
+| [0045](0045-programs-to-download.md) | **The programs to download are those of the wheels, and they are not signed:** two ways to check them, and what a signature would take | accepted | #1125, #105 |
 | [0023](0023-licence-and-open-specs.md) | **The code is Apache-2.0 OR MIT, and each file format has a published specification** | accepted | |

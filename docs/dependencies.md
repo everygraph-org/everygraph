@@ -31,5 +31,9 @@ The development packages of the viewer (`viewer/package-lock.json`, ADR 0041) ar
 `npm ci --ignore-scripts`, so no script of theirs runs at that time.
 
 `tools/check_reproducible.sh` checks that the release binaries are reproducible: two clean builds of
-the command line and of the wheel, at the same path, give the same bytes. The workflow
-`reproducible.yml` runs it before each release publishes.
+the wheel, and of the command line in it, give the same bytes. The workflow `reproducible.yml` runs
+it before each release publishes.
+
+Each wheel and each archive carries the licences of the crates that it links, which
+`tools/wheel_inputs.py` gathers from their packages. A crate that comes with no text of its licence
+stops the build, unless the licence is Apache-2.0 alone.

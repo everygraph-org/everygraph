@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The check of growth (`everygraph-bench growth`; bench/README.md, "The check of growth").
+
+cpu_seconds = 240
+
+[families]
+rmat = [
+  { kind = "rmat", scale = 16, edge_factor = 16, a = 570, b = 190, c = 190, seed = 20261229 },
+  { kind = "rmat", scale = 17, edge_factor = 16, a = 570, b = 190, c = 190, seed = 20261229 },
+  { kind = "rmat", scale = 19, edge_factor = 16, a = 570, b = 190, c = 190, seed = 20261229 },
+  { kind = "rmat", scale = 20, edge_factor = 16, a = 570, b = 190, c = 190, seed = 20261229 },
+]
+groups = [
+  { kind = "groups", scale = 16, edge_factor = 8, group = 64, inside = 800, seed = 20261229 },
+  { kind = "groups", scale = 17, edge_factor = 8, group = 64, inside = 800, seed = 20261229 },
+  { kind = "groups", scale = 19, edge_factor = 8, group = 64, inside = 800, seed = 20261229 },
+  { kind = "groups", scale = 20, edge_factor = 8, group = 64, inside = 800, seed = 20261229 },
+]
+chain = [
+  { kind = "path", n = 262144 },
+  { kind = "path", n = 524288 },
+  { kind = "path", n = 2097152 },
+  { kind = "path", n = 4194304 },
+]
+
+# Each limit is the measured exponent, rounded up, plus 0.05: a kernel that costs twice as much
+# at each size adds nothing to it, and the logarithm of the size as one more factor adds 0.07 to
+# 0.08. An exponent below 1 is that of a call with a fixed cost, or of a kernel that skips more
+# on a larger graph.
+# A change that makes only the small graphs cheaper raises it: then measure the limit again.
+# The number of the triangles of an R-MAT graph grows faster than its edges.
+[limits]
+ingest = { rmat = 0.95, groups = 0.93, chain = 0.94 }
+pagerank = { rmat = 1.01, groups = 1.04, chain = 0.82 }
+components = { rmat = 1.00, groups = 1.02, chain = 0.99 }
+"components strong" = { rmat = 1.03, groups = 1.00, chain = 1.08 }
+kcore = { rmat = 1.01, groups = 1.06, chain = 1.06 }
+degrees = { rmat = 0.99, groups = 1.06, chain = 1.06 }
+bfs = { rmat = 0.99, groups = 1.06, chain = 1.06 }
+triangles = { rmat = 1.27, groups = 1.05, chain = 1.05 }
+"triangles use_direction" = { rmat = 1.26, groups = 1.05, chain = 1.05 }
+communities = { rmat = 0.99, groups = 1.15, chain = 1.06 }

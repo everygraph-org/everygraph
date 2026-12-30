@@ -136,6 +136,7 @@ fn stored(csr: &Raw<'_>, c: &crate::Communities, window: u64) -> Vec<u8> {
     let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
     let k = key(w.graph_identity().unwrap(), &Options::default()).unwrap();
     let run = write::StoreInput {
+        w: crate::level::Weights::Unit,
         source: csr,
         memory: &memory,
         settings: Settings::default(),

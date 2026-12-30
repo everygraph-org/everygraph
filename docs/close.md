@@ -14,8 +14,8 @@ the agents (`CLAUDE.md` § 6).
 2. **Baseline, and flaky checks first.** Run `tools/baseline.sh COMMIT` on the head of `dev` and
    commit its file under `bench/results/close/`, in place of the one of the last close. A lane that
    must not change the product keeps it equal. Fix each test or check that failed without a defect
-   before the lanes start: a red gate must mean a defect. Queue the mutants of the baseline commit
-   (step 8).
+   before the lanes start: a red gate must mean a defect. When a version follows this close, queue
+   the mutants of the baseline commit (step 8).
 3. **Lanes a, one per group of crates:** moves, names, visibility and shared helpers, from the
    retrospective and a new reading of each module. Can it be smaller, with fewer types or variants,
    and lose nothing that is needed? No behaviour and no test changes. A rename across crates goes
@@ -43,10 +43,11 @@ the agents (`CLAUDE.md` § 6).
    kernels, the communities, the map and its viewer, the planner's choices, the command line, Python.
    A test that misses a seeded wrong result is a box of the close.
 
-   **Full mutants** of core, io, format, ingest and engine: `mutants crate` in the queue, on the
-   baseline commit and on the closing one, the large crates in shards. Compare the two sets of
-   caught mutants. Kill or explain each missed one. The kernels, community and query crates are the
-   oracle's (`docs/checks.md`, "Mutation testing").
+   **Full mutants,** only at the close that a version follows (`docs/checks.md`, "How strict"):
+   core, io, format, ingest and engine, by `mutants crate` in the queue, on the baseline commit and
+   on the closing one, the large crates in shards. Compare the two sets of caught mutants. Kill or
+   explain each missed one. The kernels, community and query crates are the oracle's
+   (`docs/checks.md`, "Mutation testing").
 9. **The dogfood pass,** beside the lanes: an agent uses the product as a user would, by the command
    line and Python, on real datasets and the stories of `docs/api-sketch.md`. Fix before the close
    what a user meets in the first minutes. The rest becomes boxes. The agent writes no file.

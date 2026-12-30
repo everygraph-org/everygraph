@@ -23,6 +23,7 @@ use clap::{Args, Parser, Subcommand};
 use everygraph_bench::datasets::{
     self, DataRoot, FetchOptions, FileStatus, Outcome, Registry, human_bytes, markdown,
 };
+use everygraph_bench::growth::{self, Growth};
 use everygraph_bench::harness::compare::{self, CompareOptions};
 use everygraph_bench::harness::measure::{MeasureOptions, measure};
 use everygraph_bench::harness::procfs::Host;
@@ -126,12 +127,28 @@ enum Cmd {
     /// (`tools/matrix.py` runs a subset).
     #[command(subcommand)]
     Matrix(MatrixCmd),
+    /// Check how the user instructions of each operation grow with the graph, on the
+    /// families and against the limits of bench/growth.toml. Exit status 1 when an
+    /// operation grows faster than its limit.
+    Growth(GrowthArgs),
     /// Runs inside the systemd-run scope of one repetition (used by `run`).
     #[command(hide = true)]
     Measure(MeasureArgs),
     /// The load of the self-test.
     #[command(hide = true)]
     Burn(BurnArgs),
+}
+
+#[derive(Args, Debug)]
+struct GrowthArgs {
+    /// The command everygraph that is checked (default: the one beside this program).
+    #[arg(long, value_name = "FILE", value_parser = non_empty_path)]
+    program: Option<PathBuf>,
+    /// The threads of each call.
+    #[arg(long, value_name = "N", default_value_t = 1)]
+    threads: usize,
+    #[command(flatten)]
+    place: Where,
 }
 
 #[derive(Subcommand, Debug)]
@@ -480,6 +497,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
         Cmd::Selftest(args) => selftest(registry()?, root, &args),
         Cmd::Clean(args) => clean(registry()?, root, &args),
         Cmd::Matrix(cmd) => matrix(cmd),
+        Cmd::Growth(args) => grow(registry()?, root, args),
         Cmd::Burn(args) => {
             selftest::burn(
                 args.threads,
@@ -1057,6 +1075,28 @@ fn clean(registry: Registry, data: DataRoot, args: &CleanArgs) -> Result<ExitCod
     std::fs::remove_dir_all(&target).map_err(|e| format!("deleting {}: {e}", target.display()))?;
     out!("deleted {} ({})", target.display(), human_size(size));
     Ok(ExitCode::SUCCESS)
+}
+
+fn grow(registry: Registry, data: DataRoot, args: GrowthArgs) -> Result<ExitCode, String> {
+    let ctx = context(registry, data, &args.place)?;
+    let file = ctx.repo.join("bench").join("growth.toml");
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let operations = growth::operations(&everygraph_engine::operations())?;
+    let limits =
+        Growth::parse(&text, &operations).map_err(|e| format!("{}: {e}", file.display()))?;
+    let runner = growth::Runner {
+        program: &args
+            .program
+            .unwrap_or_else(|| ctx.exe.with_file_name("everygraph")),
+        work: ctx.work.join("growth"),
+        threads: args.threads,
+    };
+    let green = growth::run(&limits, &operations, &runner, &mut |line| out!("{line}"))?;
+    Ok(if green {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn matrix(cmd: MatrixCmd) -> Result<ExitCode, String> {
