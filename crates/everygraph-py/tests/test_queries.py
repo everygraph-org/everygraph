@@ -207,11 +207,11 @@ def test_an_answer_cut_by_its_limit_says_so_everywhere(star, tmp_path):
         t = star.neighbors(0, limit=4)
     assert [(w.filename, w.lineno) for w in warned] == [(__file__, line)]
     assert str(warned[0].message) == (
-        "cut short: neighbors stopped at its limit of 4 rows. There are 30. These are the first in the order "
-        "of the graph. To go further: limit=30.")
+        "cut short: neighbors stopped at its limit of 4 rows. There are 30. These are the highest by amount. "
+        "To go further: limit=30.")
     cut = {"by": "limit", "limit": 4, "rows": 4, "where": None, "total": 30}
     assert t.truncated and t.meta["truncated"] == cut
-    assert [r["neighbor"] for r in rows_of(t)] == [1, 2, 3, 4]
+    assert [r["neighbor"] for r in rows_of(t)] == [27, 28, 29, 30]
     assert repr(t).splitlines()[-1] == "cut short at limit=4"
     # What another tool reads says it too: the schema of Arrow, and with it a file of Parquet.
     for schema in (pa.table(t).schema, pq.read_schema(t.write(tmp_path / "cut.parquet"))):
@@ -241,7 +241,7 @@ def test_a_search_says_the_hop_that_it_stopped_in(star):
 def test_the_limit_of_several_nodes_is_for_each(star):
     with pytest.warns(eg.TruncatedWarning, match="for 1 of 3 nodes"):
         t = star.neighbors([5, 0, 6], limit=2)
-    assert [(r["node"], r["neighbor"]) for r in rows_of(t)] == [(5, 6), (0, 1), (0, 2), (6, 7)]
+    assert [(r["node"], r["neighbor"]) for r in rows_of(t)] == [(5, 6), (0, 29), (0, 30), (6, 7)]
     assert t.meta["truncated"]["where"] == "1 of 3 nodes"
 
 

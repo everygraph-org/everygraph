@@ -25,7 +25,7 @@ use everygraph_core::{AccessHint, Budget, Memory, ReadMode, untracked};
 use everygraph_engine::planner::{self, Force, Keep, Origin, Request, Tier};
 use everygraph_engine::run::{self, Call, Column, Follow, RunError, Session, Table};
 use everygraph_format::container::Container;
-use everygraph_host::message::{self, Kept};
+use everygraph_host::message;
 use everygraph_host::render::Surface;
 use everygraph_host::{DataParts, PlanError};
 use everygraph_ingest::graph::OpenError;
@@ -365,7 +365,7 @@ fn computed(
     let by = ranked.map_or(by, |spec| names.name(&schema, spec));
     let first = (schema.first.name(), by.to_owned());
     let cut = output.truncated.map(|cut| {
-        let warning = message::cut_short(Surface::Python, op, &cut, Kept::First);
+        let warning = message::cut_short(Surface::Python, (op, &output, names), &cut, None);
         // On one line, as Python shows a warning.
         let ways: Vec<_> = warning.ways.iter().map(|way| way.python.as_str()).collect();
         let text = format!(

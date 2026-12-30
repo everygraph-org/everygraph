@@ -474,7 +474,8 @@ fn a_long_file_of_nodes_completes_at_the_budget_that_is_named() {
     assert!(last.unwrap() < 3 * least + (64 << 20), "{refusals:?}");
 }
 
-/// A node that the graph does not have is a row too, counted in every column that a graph can have.
+/// A node that the graph does not have is a row too, counted in every column that a graph can have
+/// where every row leaves.
 #[test]
 fn a_file_of_unknown_nodes_completes_at_the_budget_that_is_named() {
     let dir = support::dir("budgets", "unknown-nodes");
@@ -487,7 +488,8 @@ fn a_file_of_unknown_nodes_completes_at_the_budget_that_is_named() {
         std::fs::write(dir.join("unknown"), "zz\n".repeat(lines)).unwrap();
         let nodes = dir.join("unknown").display().to_string();
         let args = ["query", "neighbors", "g.eg", "--nodes-from", &nodes];
-        let args = args.map(str::to_owned).to_vec();
+        let args = [&args[..], &["--out", "rows.csv", "--overwrite"]].concat();
+        let args = args.into_iter().map(str::to_owned).collect();
         let refusals = case(&dir, &lines.to_string(), (args, false), "g.eg").completes(3);
         let last = refusals.last().unwrap()["smallest_budget_bytes"].as_u64();
         assert!(last.unwrap() > 40 * lines as u64, "{lines}: {refusals:?}");
@@ -936,23 +938,24 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
     let buffer = everygraph_io::table::Format::Csv.bound(&[], 0, 0, 0);
     let all = n.to_string();
     let mut after_the_run = 0;
-    // What is printed of `components` is a row for each group, whose table is a holder: 8
-    // bytes for each number a group can have. The graph has this many.
-    let groups = 260;
-    for (call, table, printable) in [
-        (&["kcore"][..], 0, n),
-        (&["pagerank", "--no-weight"], 0, n),
-        (&["components"], 8 * n, groups),
+    // The first rows are told from the others in 8 bytes for each row. What is printed of
+    // `components` is a row for each group, the first of which come first: 8 bytes too, for each
+    // number that a group can have. The graph has this many groups.
+    let (ranked, groups) = (8 * n, 260);
+    for (call, printable) in [
+        (&["kcore"][..], n),
+        (&["pagerank", "--no-weight"], n),
+        (&["components"], groups),
     ] {
-        // The rows ranked, the 10 rows of a document, and every row written to a file:
-        // a batch holds the rows the call shows, not every row of the result. A Parquet
-        // file runs at the smallest budget its plan names.
+        // The rows ranked, the first 10 for a document, and every row written to a file
+        // beside them: a batch holds the rows the call shows, not every row of the result. A
+        // Parquet file runs at the smallest budget its plan names.
         for (rows, printed) in [
-            (&["--top", &all][..], Some(batch + 8 * n)),
-            (&[], Some(10 * 256 + table)),
+            (&["--top", &all][..], Some(batch + ranked)),
+            (&[], Some(10 * 256 + ranked)),
             (
                 &["--out", "rows.csv", "--overwrite"],
-                Some(batch + buffer + table),
+                Some(batch + buffer + ranked),
             ),
             (&["--out", "rows.parquet", "--overwrite"], None),
         ] {
@@ -1082,8 +1085,8 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
         in_a_document["smallest_budget_bytes"].as_u64().unwrap(),
     );
     assert!(
-        whole >= ten + batch - 10 * 256,
-        "{whole} for every row, {ten} for 10"
+        whole + 8 * n >= ten + batch - 10 * 256,
+        "{whole} for every row, {ten} for the first 10"
     );
     // The rows with the result are above the run's own memory in some of these calls,
     // and below it in none would leave the stage unchecked.

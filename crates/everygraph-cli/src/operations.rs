@@ -649,7 +649,7 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
             (
                 "--top N",
                 "the first N rows, ranked: the highest scores, the nearest nodes, or the \
-                 largest communities or components (default: 10 rows on a terminal)",
+                 largest communities or components (default: 10 rows, but in a pipe all)",
             ),
             (
                 "--by COLUMN",
@@ -680,7 +680,7 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         Verb::Query => common.extend([
             (
                 "--top N",
-                "the first N rows (default: 10 on a terminal, all in a pipe): the pairs with the \
+                "the first N rows (default: 10 rows, but in a pipe all): the pairs with the \
                  highest weight, or with the most edges; the nearest nodes",
             ),
             (

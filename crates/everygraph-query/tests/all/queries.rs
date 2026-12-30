@@ -112,6 +112,23 @@ fn limit_cut(limit: u64, rows: usize, total: Option<u64>, reached: Option<Reache
     }
 }
 
+/// The first `n` of `rows` by the column `by` (`edges`, `weight`, `first` or `last`), the highest
+/// or the `lowest`, a tie for the one that comes first; in the order of `rows`.
+fn first_of(rows: Vec<Row>, (by, lowest): (usize, bool), n: usize) -> Vec<Row> {
+    let key = |r: &Row| [r.2 as f64, r.3, r.4 as f64, r.5 as f64][by];
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| {
+        let order = key(&rows[b]).total_cmp(&key(&rows[a]));
+        if lowest { order.reverse() } else { order }
+    });
+    order.truncate(n);
+    order.sort_unstable();
+    order.into_iter().map(|i| rows[i]).collect()
+}
+
+/// The order of the rows that nobody asked for another one of: the highest weight.
+const HIGHEST: (usize, bool) = (1, false);
+
 struct Neighbors {
     nodes: Vec<u32>,
     direction: Direction,
@@ -130,22 +147,20 @@ impl Query for Neighbors {
 }
 
 fn neighbors_of(m: &Model, q: &Neighbors) -> (Vec<Row>, Option<Truncated>) {
-    let (mut out, mut cut, mut done) = (Vec::new(), 0, BTreeSet::new());
+    let (mut out, mut cut, mut done, mut all) = (Vec::new(), 0, BTreeSet::new(), 0);
     for &v in &q.nodes {
         if !done.insert(v) {
             continue;
         }
         let list = near(m, v, q.direction);
         cut += u64::from(list.len() as u64 > q.limit);
-        out.extend(
-            list.into_iter()
-                .take(q.limit as usize)
-                .map(|(u, a)| row(v, u, a)),
-        );
+        all += list.len() as u64;
+        let list = list.into_iter().map(|(u, a)| row(v, u, a)).collect();
+        out.extend(first_of(list, HIGHEST, q.limit as usize));
     }
     let of = q.nodes.len() as u64;
     let nodes = Some(Reached::Nodes { cut, of });
-    let truncated = (cut > 0).then(|| limit_cut(q.limit, out.len(), None, nodes));
+    let truncated = (cut > 0).then(|| limit_cut(q.limit, out.len(), Some(all), nodes));
     (out, truncated)
 }
 
@@ -277,8 +292,9 @@ fn pairs_of(m: &Model, q: &Pairs) -> <Pairs as Query>::Out {
         })
         .map(|(&(u, t), &g)| row(u, t, g))
         .collect();
+    let total = all.len() as u64;
     let between =
-        (all.len() as u64 > q.limit).then(|| limit_cut(q.limit, q.limit as usize, None, None));
+        (total > q.limit).then(|| limit_cut(q.limit, q.limit as usize, Some(total), None));
     let n = q.a.len().min(q.b.len());
     let has = (0..n)
         .map(|i| m.out.contains_key(&(q.a[i], q.b[i])))
@@ -294,8 +310,7 @@ fn pairs_of(m: &Model, q: &Pairs) -> <Pairs as Query>::Out {
         .collect();
     let cut =
         (common.len() as u64 > q.limit).then(|| limit_cut(q.limit, q.limit as usize, None, None));
-    let (mut all, mut common) = (all, common);
-    all.truncate(q.limit as usize);
+    let (all, mut common) = (first_of(all, HIGHEST, q.limit as usize), common);
     common.truncate(q.limit as usize);
     (all, between, has, common, cut)
 }
@@ -510,15 +525,15 @@ fn a_cut_says_what_was_left_out_and_an_unknown_node_is_a_null_row() {
     };
     let one = ask(Asked::One(0), Direction::Out, 3).2;
     assert_eq!(one, Some(limit_cut(3, 3, Some(8), None)));
-    // The two directions share a neighbour: their sum is not its number of neighbours.
+    // The two directions share a neighbour, which is counted once.
     let both = ask(Asked::One(0), Direction::Both, 3).2;
-    assert_eq!(both, Some(limit_cut(3, 3, None, None)));
+    assert_eq!(both, Some(limit_cut(3, 3, Some(8), None)));
     let given = [Asked::UNKNOWN, 0, 3, Asked::UNKNOWN];
     let (all, nulls, cut) = ask(Asked::Many(&given), Direction::Out, 3);
     assert_eq!((all.len(), nulls), (6, vec![0, 5]));
     assert_eq!((all[4].0, all[4].1), (3, 0));
     let nodes = Some(Reached::Nodes { cut: 1, of: 4 });
-    assert_eq!(cut, Some(limit_cut(3, 6, None, nodes)));
+    assert_eq!(cut, Some(limit_cut(3, 6, Some(11), nodes)));
     let none = r.edges_between(&[Asked::UNKNOWN, 3], &[0, Asked::UNKNOWN], 9, &NEVER);
     assert_eq!(rows(&none.unwrap()).len(), 2);
 }
@@ -526,13 +541,14 @@ fn a_cut_says_what_was_left_out_and_an_unknown_node_is_a_null_row() {
 proptest! {
     #![proptest_config(everygraph_oracle::strategies::config(96))]
 
-    /// Rows that are ranked as they are read are the first ones of all the rows sorted, by any
-    /// column and from either end, a tie in the order of the rows; more of them than the buffer
-    /// holds are dropped many times.
+    /// The rows that are kept as they are read are the first ones of all the rows sorted, by any
+    /// column and from either end, a tie in the order of the rows: the first of each node by its
+    /// limit, and of these those that are shown. More of them than the buffer holds are dropped
+    /// many times.
     #[test]
     fn ranked_rows_are_the_first_of_all_the_rows(
         m in hub_graphs(),
-        keep in 1_usize..600,
+        keep in proptest::option::of(0_usize..600),
         by in 0_usize..4,
         lowest in any::<bool>(),
         limit in prop_oneof![Just(u64::MAX), 1_u64..300],
@@ -545,21 +561,27 @@ proptest! {
         let by_column = if lowest { First::Lowest(column) } else { First::Highest(column) };
         let shown = Shown { by: by_column, rows: keep };
         let all: Vec<u32> = std::iter::once(Asked::UNKNOWN).chain(0..f.model.n).collect();
-        let whole = r.neighbors(Asked::Many(&all), Direction::Both, limit, &NEVER).unwrap();
-        let mut want = rows(&whole)[1..].to_vec();
-        let key = |r: &Row| [r.2 as f64, r.3, r.4 as f64, r.5 as f64][by];
-        want.sort_by(|a, b| {
-            let order = key(b).total_cmp(&key(a));
-            if lowest { order.reverse() } else { order }
-        });
-        want.truncate(keep);
+        let of = |v| near(&f.model, v, Direction::Both);
+        let of = |v| of(v).into_iter().map(|(u, a)| row(v, u, a)).collect::<Vec<_>>();
+        let every: Vec<Vec<Row>> = (0..f.model.n).map(of).collect();
+        let (total, most) = (every.iter().map(Vec::len).sum::<usize>(), limit as usize);
+        let cut = every.iter().filter(|rows| rows.len() > most).count() as u64;
+        let left = every.into_iter().flat_map(|rows| first_of(rows, (by, lowest), most));
+        let mut want: Vec<Row> = left.collect();
+        // The node that the graph does not have is a row too, which none that is shown is.
+        let rows_left = want.len() + 1;
+        match keep.filter(|&keep| keep <= most) {
+            Some(keep) => want = first_of(want, (by, lowest), keep),
+            None => want.insert(0, (0, 0, 0, 0.0, 0, 0)),
+        }
+        let reached = Some(Reached::Nodes { cut, of: all.len() as u64 });
+        let want_cut = (cut > 0).then(|| limit_cut(limit, rows_left, Some(total as u64 + 1), reached));
         let mut few = r.rows().showing(shown).unwrap();
         // Rows that are reused rank anew.
         for _ in 0..2 {
             r.neighbors_into(Asked::Many(&all), Direction::Both, limit, &NEVER, &mut few).unwrap();
             prop_assert_eq!(&rows(&few), &want);
-            let cut = few.truncated.map(|t| (t.rows, t.reached));
-            prop_assert_eq!(cut, whole.truncated.map(|t| (t.rows, t.reached)));
+            prop_assert_eq!(few.truncated, want_cut);
         }
     }
 }

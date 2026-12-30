@@ -3757,7 +3757,8 @@ Exit status
 ### 6.6 The first rows
 
 A person who asks for the first rows of a result asks what it is about. So each operation
-declares them, with no default. A terminal, `--top N` and Python's `.top(N)` show them:
+declares them, with no default. A terminal, a `--json` document, `--top N` and Python's `.top(N)`
+show them, and the limit of a query leaves them (`docs/api-sketch.md` § 5.3):
 
 | Operation | First rows |
 |---|---|
@@ -3767,7 +3768,7 @@ declares them, with no default. A terminal, `--top N` and Python's `.top(N)` sho
 | `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
 | `components`, `communities` | a row for each group, with its number and its `nodes`, the largest first |
 | `bfs` | the nearest to the source, the source first |
-| `query neighbors`, `query edges-between` | the highest weight; without a weight the most `edges`. Of all the rows, also of a hub, unless `--limit` cuts before (`docs/api-sketch.md` § 5.3) |
+| `query neighbors`, `query edges-between` | the highest weight; without a weight the most `edges` |
 | `query khop`, `query common-neighbors` | the first in their own order, which says it all: the nearest, or the earliest in the graph. They have no `rank` |
 
 - A tie keeps the order of the graph, and of groups the order of their numbers. A row without a

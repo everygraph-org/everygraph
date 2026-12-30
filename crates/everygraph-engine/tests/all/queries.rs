@@ -337,7 +337,7 @@ fn a_query_holds_nearly_what_its_plan_counts() {
     let cycle = of(true, (0..N).map(|v| (v, (v + 1) % N)).collect());
     let ranked = |rows| operation::Shown {
         by: First::Highest("weight"),
-        rows,
+        rows: Some(rows),
     };
     let near = |nodes, direction, limit| {
         let direction = ("direction", Value::Choice(direction));
@@ -361,13 +361,13 @@ fn a_query_holds_nearly_what_its_plan_counts() {
             near(Value::Node(0), "both", ALL),
         ),
         (
-            "the copy of a column that is ranked",
+            "the rows among which a limit finds the first ones",
             8 * n,
             &two,
-            near(Value::Node(0), "out", ALL).showing(ranked(N as usize)),
+            near(Value::Node(0), "out", Value::Int(third.into())),
         ),
         (
-            "the rows among which the first ones are found",
+            "the rows among which those that are shown are found",
             8 * n,
             &two,
             near(Value::Node(0), "out", ALL).showing(ranked(third as usize)),

@@ -323,34 +323,31 @@ impl<S: Source> Reader<'_, '_, S> {
         out
     }
 
-    /// Calls `f(u, value)` for the first `k` distinct neighbours `u` of `v` in
-    /// `direction` (as [`QueryGraph::lists`] gives it), in graph order, with the columns of
-    /// `want`; returns whether `v` has more. Under `Both` a pair's two directions are one
-    /// row, and a kept loop counts once.
+    /// Calls `f(u, value)` for the distinct neighbours `u` of `v` in `direction` (as
+    /// [`QueryGraph::lists`] gives it), in graph order, with the columns of `want`. Under
+    /// `Both` a pair's two directions are one row, and a kept loop counts once.
     pub(crate) fn gather(
         &mut self,
         v: u32,
         direction: Direction,
-        k: usize,
         want: Has,
         mut f: impl FnMut(u32, Value) -> Result<(), Error>,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         let g = self.graph;
         let out = &g.out;
         let [values, of_inn] = &mut self.values;
         let Some((inn, reader)) = g.inn.as_ref().zip(self.inn.as_mut()) else {
-            return one(out, (&mut self.out, values), v, k, want, f);
+            return one(out, (&mut self.out, values), v, want, f);
         };
         match direction {
-            Direction::Out => one(out, (&mut self.out, values), v, k, want, f),
-            Direction::In => one(inn, (reader, values), v, k, want, f),
+            Direction::Out => one(out, (&mut self.out, values), v, want, f),
+            Direction::In => one(inn, (reader, values), v, want, f),
             Direction::Both => {
                 let mut of_out = ListValues::new(out, values, v, want, VALUES);
                 let mut of_inn = ListValues::new(inn, of_inn, v, want, VALUES);
-                let (lo, more_out) = head(out.lists, &mut self.out, v, k)?;
-                let (li, more_in) = head(inn.lists, reader, v, k)?;
-                let mut union = Union::new(lo, li, v);
-                for (u, i, j) in union.by_ref().take(k) {
+                let lo = whole(out.lists, &mut self.out, v)?;
+                let li = whole(inn.lists, reader, v)?;
+                for (u, i, j) in Union::new(lo, li, v) {
                     let value = match (i, j) {
                         (Some(i), Some(j)) => of_out.at(i)?.and(of_inn.at(j)?),
                         (Some(i), None) => of_out.at(i)?,
@@ -359,7 +356,7 @@ impl<S: Source> Reader<'_, '_, S> {
                     };
                     f(u, value)?;
                 }
-                Ok(more_out || more_in || !union.done())
+                Ok(())
             }
         }
     }
@@ -439,34 +436,26 @@ fn one<S: Source>(
     side: &Side<'_, S>,
     (reader, values): (&mut S::Reader, &mut Values),
     v: u32,
-    k: usize,
     want: Has,
     mut f: impl FnMut(u32, Value) -> Result<(), Error>,
-) -> Result<bool, Error> {
+) -> Result<(), Error> {
     let mut values = ListValues::new(side, values, v, want, VALUES);
-    let (list, more) = head(side.lists, reader, v, k)?;
-    for (i, &u) in list.iter().enumerate() {
+    for (i, &u) in whole(side.lists, reader, v)?.iter().enumerate() {
         f(u, values.at(i)?)?;
     }
-    Ok(more)
+    Ok(())
 }
 
-/// The first `k` entries of the list of `v`, all of them if it has fewer, and whether
-/// it has more.
-fn head<'r, S: Source>(
+/// The list of `v`.
+fn whole<'r, S: Source>(
     lists: &'r S,
     reader: &'r mut S::Reader,
     v: u32,
-    k: usize,
-) -> Result<(&'r [u32], bool), Error> {
-    let degree = usize_of(lists.degree(v));
-    let to = k.min(degree);
-    let list = if to == 0 {
-        &[]
-    } else {
-        lists.list_part(reader, v, (0, 0), to)?
-    };
-    Ok((list, degree > k))
+) -> Result<&'r [u32], Error> {
+    match usize_of(lists.degree(v)) {
+        0 => Ok(&[]),
+        degree => lists.list_part(reader, v, (0, 0), degree),
+    }
 }
 
 /// [`Reader::walk`] on one adjacency.
@@ -641,11 +630,6 @@ impl<'l> Union<'l> {
             i: 0,
             j: 0,
         }
-    }
-
-    /// Whether every node of both lists has been given.
-    pub(crate) fn done(&self) -> bool {
-        self.i == self.out.len() && self.j == self.inn.len()
     }
 }
 

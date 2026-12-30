@@ -507,8 +507,11 @@ The preview is [`preview/operations.md`](preview/operations.md) O9.
   `--by COLUMN` ranks by another one.
 - **No graph file keeps this result.** Its columns follow from what the file holds, and one pass
   over the lists and the weights gives them again.
-- **A terminal shows the first rows of a result, not the first nodes of the graph,** for every
-  operation. A pipe and a file have the order of the graph.
+- **A terminal and a `--json` document show the first rows of a result, not the first nodes of the
+  graph,** for every operation and query, with a column `rank`. A document has ten rows without
+  `--top`, as the terminal has: ten rows that only happen to be first in the graph answer nothing, and
+  the same call gives a person and a script the same ones. A script that wants every row takes a pipe
+  or `--out`, which have the order of the graph.
 - **A table wider than 80 columns leaves columns out and names them under it.** The one that ranks
   stays.
 

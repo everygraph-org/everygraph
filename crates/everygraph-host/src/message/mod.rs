@@ -33,7 +33,7 @@ pub use memory::{
     Shortfall, budget, budget_above_machine, memory_note, not_given, overrun, process,
 };
 pub(crate) use plan::{read_because, regime_because, work};
-pub use query::{Kept, cut_at, cut_short, truncated, unknown_nodes};
+pub use query::{cut_at, cut_short, truncated, unknown_nodes};
 pub(crate) use warning::read_again;
 pub use warning::{AtCounts, Warning, of_plan};
 

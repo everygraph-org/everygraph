@@ -30,16 +30,6 @@ pub struct Common {
     pub truncated: Option<Truncated>,
 }
 
-fn cut_at(limit: u64, rows: usize) -> Option<Truncated> {
-    Some(Truncated {
-        by: Cut::Limit,
-        limit,
-        rows: widen(rows),
-        reached: None,
-        total: None,
-    })
-}
-
 impl<S: Source> Reader<'_, '_, S> {
     /// The neighbours that `a` and `b` share in the undirected projection, in graph
     /// order, at most `limit`; never `a` or `b` themselves. The nodes of the shorter list are
@@ -65,7 +55,7 @@ impl<S: Source> Reader<'_, '_, S> {
         let memory = self.memory.clone();
         let mut near = column_of(&memory, usize_of(few))?;
         let mut events: SegVec<u64> = column_of(&memory, usize_of(few))?;
-        self.gather(short, direction, usize::MAX, Has::default(), |u, value| {
+        self.gather(short, direction, Has::default(), |u, value| {
             // Neither of the two is a neighbour that they share.
             if u != a && u != b {
                 near.try_push(u)?;
@@ -99,7 +89,13 @@ impl<S: Source> Reader<'_, '_, S> {
         };
         for (i, &u) in near.iter().enumerate().filter(|&(i, _)| shared[i] > 0) {
             if out.neighbor.len() == k {
-                out.truncated = cut_at(limit, k);
+                out.truncated = Some(Truncated {
+                    by: Cut::Limit,
+                    limit,
+                    rows: limit,
+                    reached: None,
+                    total: None,
+                });
                 break;
             }
             let (of_a, of_b) = if swapped {
@@ -117,7 +113,8 @@ impl<S: Source> Reader<'_, '_, S> {
     /// The pairs with one end in `a` and the other in `b`: one row per pair, as stored
     /// on a directed graph (`source → target`), once with `source ≤ target` on an
     /// undirected one; a kept loop at `v` when `v` is in both sets. By `source`, then
-    /// `target`, at most `limit`. A node that the graph does not have ([`Asked::UNKNOWN`]) is in
+    /// `target`, at most `limit`: those with the highest weight, or without one the most edges.
+    /// A node that the graph does not have ([`Asked::UNKNOWN`]) is in
     /// no pair. `deadline` is asked between nodes.
     ///
     /// # Errors
@@ -144,7 +141,7 @@ impl<S: Source> Reader<'_, '_, S> {
         deadline: &dyn Deadline,
         out: &mut EdgeRows,
     ) -> Result<(), Error> {
-        let k = rows_of(limit)?;
+        let most = rows_of(limit)?;
         let g = self.graph;
         let memory = self.memory.clone();
         let either = sorted(&memory, a, b)?;
@@ -155,11 +152,12 @@ impl<S: Source> Reader<'_, '_, S> {
             let degree = u64::from(g.degree(g.node(v)?, Direction::Out));
             rows = rows.saturating_add(degree.min(widen(either.len())));
         }
-        out.begin(rows.min(limit))?;
+        out.begin(rows.min(limit), most, rows)?;
         let has = |set: &[u32], v: u32| set.binary_search(&v).is_ok();
-        let (mut found, mut cut) = (0, false);
+        let mut stopped = false;
         for &u in either {
-            if cut || deadline.passed() {
+            stopped = deadline.passed();
+            if stopped {
                 break;
             }
             let others = match (has(a, u), has(b, u)) {
@@ -174,17 +172,19 @@ impl<S: Source> Reader<'_, '_, S> {
             };
             let others = &others[from..];
             self.search(u, Direction::Out, others, g.has(), |i, value| {
-                if found == k {
-                    cut = true;
-                    return Ok(ControlFlow::Break(()));
-                }
-                found += 1;
                 out.push(u, others[i], value)?;
                 Ok(ControlFlow::Continue(()))
             })?;
         }
-        out.finish()?;
-        out.truncated = cut_at(limit, k).filter(|_| cut);
+        let cut = out.end_part()?;
+        let count = out.finish()?;
+        out.truncated = cut.then(|| Truncated {
+            by: Cut::Limit,
+            limit,
+            rows: count.left,
+            reached: None,
+            total: (!stopped).then_some(count.all),
+        });
         Ok(())
     }
 }
@@ -319,10 +319,10 @@ fn between_result(_: &Args, shape: Shape) -> Schema {
 fn between_work(args: &Args, counts: &Counts) -> Work {
     let given = [SET, OTHER_SET].map(|set| widen(args.get(set).nodes().len()));
     let given = given[0] + given[1];
-    let rows = (counts.entries.min(given.saturating_mul(given)))
-        .min(args.get(BETWEEN_MOST).unsigned_abs());
+    let limit = args.get(BETWEEN_MOST).unsigned_abs();
+    let every = counts.entries.min(given.saturating_mul(given));
     let holders = vec![
-        EdgeRows::holder(rows, args.shown()),
+        EdgeRows::holder(every.min(limit), (limit, every), args.shown()),
         // The two sets, and the nodes of either.
         Holder::upper("sets of nodes", Bytes::fixed(8 * given)),
     ];
