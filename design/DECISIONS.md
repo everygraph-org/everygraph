@@ -512,6 +512,19 @@ the opposite. The page is D11 of `preview/own-data.md`.
 
 ---
 
+# Words for no value
+
+- **`NA` at an end is a node only among codes of its form,** as Namibia is beside `ZA` and `BW`; the
+  end of the ingest says how many there are and the option that leaves them out. Among numbers or
+  names its row is not valid, and the refusal has a way for each meaning. A graph with a node `NA` that
+  joins all the rows with nothing in them is wrong, and nothing in it shows that.
+- **`--missing VALUE` (`missing="NA"`) says that such a cell is empty,** as pandas has `na_values` and R
+  `na.strings`. Not an option for the opposite: `--ids string` is that already, "each one as it is
+  written".
+- **`--skip-invalid` never makes a graph of no row:** the file is refused with what is wrong in its rows.
+
+---
+
 # What `degrees` counts
 
 The preview is [`preview/operations.md`](preview/operations.md) O9.

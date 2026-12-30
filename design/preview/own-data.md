@@ -609,3 +609,37 @@ dec.parquet · 495 B · 2 rows
 
 - A column that still cannot be one says its type as the person wrote it:
   `day is DATE, which cannot be a weight.`, not `INT32 (with a logical type)`.
+
+## D18. A word for no value among the nodes
+
+R writes `NA` for a value that is missing, and `NA` is Namibia too. Issue #1216. Among codes of its form
+it is a node, and the end of the ingest says so:
+
+```console
+$ everygraph ingest visitors.csv --weight visitors
+…
+✓ visitors.eg · 135 kB · 4 nodes · 3 edges · 0.3 s
+  weight visitors: sum 161, from 8 to 120
+  ids: 2 such as NA were read as nodes;
+    if NA means that there is no value: --missing NA --skip-invalid
+```
+
+Among numbers or names, or alone in its column, its row is not valid, with a way for each meaning:
+
+```console
+$ everygraph ingest friends.csv
+✗ Cannot read friends.csv: 1 line is not a valid row.
+
+  friends.csv:3    to is NA, which stands for no value
+    "carla",NA,2
+
+  The whole file was checked: 4 lines, 1 of them invalid.
+
+  Ways forward:
+    correct that line, then run the same command again
+    --ids string            read them as text: NA is then a node
+    --skip-invalid          leave it out: the graph has 1 row fewer
+```
+
+- `--missing VALUE`, in Python `missing="NA"`, says that a cell with this value is empty, in every column.
+- A word that comes only late in the file is treated as one in the first lines.
