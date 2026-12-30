@@ -2,7 +2,7 @@
 
     trial.py BENCH OUT --graphs G... --variants "NAME=args" ... --seeds 11:14 --threads T
 """
-import argparse, json, os, subprocess, sys, tempfile, time
+import argparse, ctypes, json, os, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 S = Path(os.environ["EVERYGRAPH_SCRATCH"]) / "lane455"
 D = Path(os.environ["EVERYGRAPH_DATA"]) / "export"
@@ -14,12 +14,28 @@ ap.add_argument("--graphs", nargs="+"); ap.add_argument("--variants", nargs="+")
 ap.add_argument("--seeds", default="11:14"); ap.add_argument("--threads", type=int, default=1)
 ap.add_argument("--count", action="store_true")
 ap.add_argument("--reps", type=int, default=1)
+ap.add_argument("--limit", type=float, default=1800, help="seconds of one run")
 a = ap.parse_args()
 lo, hi = map(int, a.seeds.split(":"))
 done = set()
 if Path(a.out).exists():
     for l in open(a.out):
         r = json.loads(l); done.add((r["graph"], r["variant"], r["seed"]))
+LIBC = ctypes.CDLL(None)
+def child():
+    """A group of its own, which ends with this process."""
+    os.setsid(); LIBC.prctl(1, signal.SIGKILL)
+def run(cmd):
+    """The run, whole or not at all: past the limit its group is killed, with the program that perf started."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, preexec_fn=child)
+    try:
+        out, err = p.communicate(timeout=a.limit + 30)
+    except subprocess.TimeoutExpired:
+        out, err = "", f"more than {a.limit} s"
+    finally:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL); p.wait()
+    return p.returncode, out, err
 def cpu():
     x = [int(v) for v in open("/proc/stat").readline().split()[1:9]]
     return sum(x) - x[3] - x[4], sum(x)
@@ -34,10 +50,10 @@ for g in a.graphs:
             ctl = f"{t}/ctl"; os.mkfifo(ctl); os.mkfifo(ctl + ".ack")
             pre = ["perf", "stat", "-x,", "-e", "instructions:u", "-D", "-1", "--control", f"fifo:{ctl},{ctl}.ack", "-o", f"{t}/perf"] if a.count else []
             b0 = cpu(); t0 = time.time()
-            p = subprocess.run(pre + [a.bench, "run", "--graph", str(d), "--threads", str(a.threads), "--seed", str(seed), "--reps", str(a.reps), *w, *args.split(), *(["--ctl", ctl] if a.count else [])], capture_output=True, text=True)
-            if p.returncode:
-                print(g, name, seed, p.returncode, p.stderr[-500:], file=sys.stderr); continue
-            r = json.loads(p.stdout)
+            status, out, err = run(pre + ["timeout", "-k", "5", str(a.limit), a.bench, "run", "--graph", str(d), "--threads", str(a.threads), "--seed", str(seed), "--reps", str(a.reps), *w, *args.split(), *(["--ctl", ctl] if a.count else [])])
+            if status:
+                print(g, name, seed, status, err[-500:], file=sys.stderr); continue
+            r = json.loads(out)
             b1 = cpu()
             r |= {"graph": g, "variant": name, "args": args, "load": round((b1[0] - b0[0]) / max(1, b1[1] - b0[1]), 3)}
             if a.count:

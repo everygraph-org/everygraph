@@ -140,6 +140,7 @@ fn options(a: &Args) -> Options {
     if a.get("refine").is_some_and(|r| r == "connected") {
         o.arms.refinement = Refinement::Connected;
     }
+    o.arms.prolong_but_last = a.get("but-last").is_some();
     o.arms.flat = a.get("flat").is_some();
     o.arms.prolong_last = a.get("prolong").is_some_and(|p| p == "last");
     o.arms.prolong = a.get("prolong").is_some_and(|p| p == "1");

@@ -566,6 +566,7 @@ mod tests {
                     iteration: 0,
                     stage: 0,
                     coarsening: Coarsening::USUAL,
+                    q: 0.0,
                 };
                 let ranks = Ranks::new(k.of.whole());
                 let one: Vec<u32> = k.of.iter().map(|_| 0).collect();
@@ -662,6 +663,7 @@ mod tests {
                         iteration: 0,
                         stage: 0,
                         coarsening: Coarsening::USUAL,
+                        q: 0.0,
                     };
                     let st = Moving::new(&plan, &memory, &k, &ranks, Some(&[0; 6]), &ctx)?;
                     let r = Refining::new(g, &memory, &st, true)?;

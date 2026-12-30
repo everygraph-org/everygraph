@@ -134,6 +134,7 @@ pub enum SplitAt {
 
 /// When local moving ends on a level.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(feature = "arms"), allow(dead_code))]
 pub enum Stop {
     /// A sweep gains at most this times the fixed table.
     Fixed(f64),
@@ -168,6 +169,8 @@ pub struct Arms {
     pub prolong: bool,
     /// Prolongation in the last iteration only.
     pub prolong_last: bool,
+    /// Prolongation in every iteration but the last.
+    pub prolong_but_last: bool,
     /// Prolongation on level 0 only.
     pub flat: bool,
     /// After the last level by default.
@@ -724,8 +727,8 @@ pub(crate) fn leiden_with<S: Source>(
     let arms = options.arms();
     let tables = Tables::new(memory, n, entries)?;
     for iteration in 0..options.iterations.get() {
-        let prolong =
-            arms.prolong || arms.prolong_last && iteration + 1 == options.iterations.get();
+        let last = iteration + 1 == options.iterations.get();
+        let prolong = arms.prolong && !(arms.prolong_but_last && last) || arms.prolong_last && last;
         result.iterations += 1;
         result.levels.clear();
         // A later iteration starts from the communities of the one before.

@@ -216,6 +216,7 @@ fn refinement_against_a_reference(
     let skews = options.use_direction;
     let theta = match options.arms().refinement {
         Refinement::Greedy => None,
+        Refinement::Connected => Some(0.0),
         Refinement::Randomized { theta } => Some(theta),
     };
     let list = |u: u32| &targets[offsets[u as usize] as usize..offsets[u as usize + 1] as usize];
@@ -254,6 +255,7 @@ fn refinement_against_a_reference(
             iteration: 0,
             stage: 0,
             coarsening: crate::leiden::Coarsening::USUAL,
+            q: 0.0,
         };
         let ranks = Ranks::new(k.of.whole());
         let one: Vec<u32> = (0..n).map(|_| 0).collect();
@@ -499,13 +501,23 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, tol: f64
             iteration: 0,
             stage: 0,
             coarsening: crate::leiden::Coarsening::USUAL,
+            q: 0.0,
         };
         let ranks = Ranks::new(k.of.whole());
         let st = Moving::new(&plan, &memory, &k, &ranks, None, &ctx).unwrap();
         let g = LevelGraph::new(&plan, Weights::Unit, &k);
         let schedule = Schedule::moving(g, &ranks, &memory, &ctx).unwrap();
         let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
-        let moved = local_move(g, &memory, &st, &schedule, &tables, &ctx, tol).unwrap();
+        let moved = local_move(
+            g,
+            &memory,
+            &st,
+            &schedule,
+            &tables,
+            &ctx,
+            crate::leiden::Stop::Fixed(tol),
+        )
+        .unwrap();
         let got: Vec<u32> = (0..plan.nodes())
             .filter_map(|v| plan.node(v))
             .map(|v| st.comm.load(v, Relaxed).get())
@@ -657,6 +669,7 @@ fn commit_case(bound: &[u32], moves: &[(u32, u32, u32, u64)]) -> (Vec<u32>, Vec<
             iteration: 0,
             stage: 0,
             coarsening: crate::leiden::Coarsening::USUAL,
+            q: 0.0,
         };
         let ranks = Ranks::new(k.of.whole());
         let st = Moving::new(&plan, &memory, &k, &ranks, Some(bound), &ctx).unwrap();
@@ -736,6 +749,7 @@ fn moving_rounds(offsets: &[u64], targets: &[u32], weights: &[u64]) -> Vec<(usiz
             iteration: 0,
             stage: 0,
             coarsening: crate::leiden::Coarsening::USUAL,
+            q: 0.0,
         };
         let ranks = Ranks::new(k.of.whole());
         let g = LevelGraph::new(&plan, w, &k);
@@ -788,6 +802,7 @@ fn the_schedule_of_refinement_holds_the_lists_that_it_is_made_from() {
                 iteration: 0,
                 stage: 0,
                 coarsening: crate::leiden::Coarsening::USUAL,
+                q: 0.0,
             };
             let ranks = Ranks::new(k.of.whole());
             let g = LevelGraph::new(&plan, Weights::Unit, &k);
@@ -913,6 +928,7 @@ fn local_moving_skips_a_candidate_with_no_weight() {
             iteration: 0,
             stage: 0,
             coarsening: crate::leiden::Coarsening::USUAL,
+            q: 0.0,
         };
         let ranks = Ranks::new(k.of.whole());
         let bound = [0, 0, 0, 0, 0, 0, 6];
@@ -920,7 +936,16 @@ fn local_moving_skips_a_candidate_with_no_weight() {
         let g = LevelGraph::new(&plan, w, &k);
         let schedule = Schedule::moving(g, &ranks, &memory, &ctx).unwrap();
         let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
-        local_move(g, &memory, &st, &schedule, &tables, &ctx, 0.0).unwrap();
+        local_move(
+            g,
+            &memory,
+            &st,
+            &schedule,
+            &tables,
+            &ctx,
+            crate::leiden::Stop::Fixed(0.0),
+        )
+        .unwrap();
         let zero = plan.node(0).unwrap();
         assert_ne!(st.comm.load(zero, Relaxed).get(), 6);
     });
