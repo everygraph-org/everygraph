@@ -12,6 +12,7 @@ import { caption } from "../tools/caption.ts";
 import { gestures } from "../tools/gestures.ts";
 import { notices } from "../tools/notices.ts";
 import { panel } from "../tools/panel.ts";
+import { tag } from "../tools/tag.ts";
 import * as words from "../words.ts";
 
 /** The tokens of design/system/ and viewer.css, which scripts/build.ts puts here. */
@@ -117,12 +118,17 @@ export async function show(place: HTMLElement, from: string | File, options: Sho
   const limit = setTimeout(() => late.abort(new DOMException("the server is silent", "TimeoutError")), OPEN_MS);
   const until = AbortSignal.any([late.signal, ...(signal === undefined ? [] : [signal])]);
   let source: OpenMap | undefined;
+  let root: HTMLElement | undefined;
+  /** Not what somebody else shows there by now. */
+  const clear = (): void => {
+    if (root?.parentNode) none.stop();
+  };
   try {
-    const root = say(place, "status", words.OPENING, { theme });
+    root = say(place, "status", words.OPENING, { theme });
     // The source has three quarters of it, and the tiles that stand in for others the rest.
     source = await openMap(from, bytes * 0.75, until);
     const drawn = await showMap(root, source, {
-      links, keepBytes: bytes * 0.25, tools: [bar, gestures, notices, caption, panel], signal: until,
+      links, keepBytes: bytes * 0.25, tools: [bar, gestures, tag, notices, caption, panel], signal: until,
     });
     if (drawn === null) {
       source.close();
@@ -135,13 +141,13 @@ export async function show(place: HTMLElement, from: string | File, options: Sho
       stop() {
         stop();
         source!.close();
-        none.stop();
+        clear();
       },
     };
   } catch (e) {
     source?.close();
     if (signal?.aborted) {
-      none.stop();
+      clear();
       throw e;
     }
     // The sentence is for a person, and the rest for who looks further.

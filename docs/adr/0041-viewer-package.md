@@ -2,10 +2,7 @@
 
 - **Status:** accepted
 - **Open:** #77, frame times, the size of the caches, real graphics cards and Safari
-- **Open:** #72, the regions and nodes that a person selects, Back, colours, and the link of a
-  view
-- **Open:** #1032, the viewer as an element of another page
-- **Open:** #1129, a filter and a figure from the view
+- **Open:** #1129, colours, a filter and a figure from the view
 
 ## Context
 
@@ -58,7 +55,8 @@ this record. The licence of `axe-core` is MPL-2.0: no file of it is changed or s
 - The maps of the tests are the fixtures of `everygraph-map`, written when the tests run.
 - **No picture is compared with a stored one,** because letters and edges differ between
   machines. A test reads pixels at places that it computes, and asks the picking buffer.
-- The reader is held to `tools/egmap.py`, which is written from the specification alone.
+- The reader is held to `tools/egmap.py`, which is written from the specification alone, also on
+  every file that the fuzz corpora reach (`tools/check_fuzz_readers.py`).
 
 ### 5. The modules
 
@@ -75,7 +73,7 @@ Each is a directory of `viewer/src/`. A check refuses an import that this table 
 | `draw` | WebGL 2, the canvas of the labels, picking; the one module that knows WebGL | `scene`, `view` |
 | `core` | joins them: the clock, the size, the events, the handle of § 7 | all above |
 | `tools` | what stands on the map or beside it, one file each | the types of `core`, `view`, `source` |
-| `page` | the exports of the module, the page, and what stands there when no map can be drawn | `format`, `source`, `view`, `load`, `links`, `core`, `tools` |
+| `page` | the exports of the module, the page, the element `<everygraph-map>`, the state in an address, and what stands there when no map can be drawn | `format`, `source`, `view`, `load`, `links`, `core`, `tools` |
 
 Every sentence that the viewer shows is in `words.ts`, which any module may import.
 
@@ -127,11 +125,13 @@ the labels.
 - Labels are a 2D canvas above, so the browser shapes the text.
 - A frame is drawn only when the state, the data or the size changed. On a software renderer
   only a view that moves has less detail; a view at rest has everything.
-- Nothing lives only on the graphics card: the renderer can be thrown away and made again.
+- Nothing lives only on the graphics card: the renderer is made again when the browser took the
+  context and gives it back.
 
 **The state of the view** is one plain object, replaced and never changed in place. A preference
 (theme, density) is not in it, and is never in the link of a view
-([ADR 0039](0039-how-a-default-is-chosen.md)).
+([ADR 0039](0039-how-a-default-is-chosen.md)). A change says whether it is a step, which the
+browser's Back undoes, or a move.
 
 ### 7. The seam for tools
 
@@ -144,7 +144,7 @@ reads. So the tools of #504 and #312 are one file each.
 ## Why
 
 - **No dependency** keeps the page one file that opens from a disk and that nobody has to
-  update. The code is 59 KB compressed.
+  update. The code is 74 KB compressed.
 - **The two buffers were tried in both browsers:** the ink at a crossing, under one disc and
   under two agreed with the arithmetic to 0.003 on SwiftShader, on llvmpipe and on a graphics
   card.

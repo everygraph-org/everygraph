@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 OR MIT */
 /* The viewer inside its shadow root, after design/system/tokens.css. */
 :host { display: block; position: relative; overflow: hidden; }
+/* The page around it can give it any other height. */
+:host(everygraph-map) { height: 480px; }
 
 .map {
   position: relative; box-sizing: border-box; width: 100%; height: 100%;
@@ -14,6 +16,16 @@
 .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .gestures { touch-action: none; cursor: grab; }
 .gestures:active { cursor: grabbing; }
+.gestures:focus { outline: none; }
+.gestures:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+/* The name beside a thing. It takes no pointer: what is under it is reached. */
+.over { grid-area: 3 / 1; position: relative; overflow: hidden; min-width: 0; min-height: 0; pointer-events: none; }
+.tag {
+  position: absolute; left: 0; top: 0; margin: 0; box-sizing: border-box; width: max-content; max-width: min(320px, calc(100% - var(--space-2)));
+  padding: var(--space-1) var(--space-2); border: var(--border) solid var(--line-strong); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--ink); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere;
+}
 
 .notices p { margin: 0; }
 .notices .software {
@@ -21,13 +33,26 @@
   padding: var(--space-1) var(--space-3); border-bottom: var(--border) solid var(--line);
   background: var(--surface); color: var(--ink-2); font-size: var(--text-xs); line-height: var(--lh-xs);
 }
-.notices .empty { grid-area: 3 / 1; position: relative; place-self: center; padding: var(--space-3); pointer-events: none; }
+.notices .empty { grid-area: 3 / 1; position: relative; place-self: center; max-width: 46ch; padding: var(--space-3); pointer-events: none; }
+.notices :is(.nothing, .said) {
+  grid-area: 3 / 1; position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); max-width: min(46ch, 100% - 2 * var(--space-3)); box-sizing: border-box;
+  padding: var(--space-2) var(--space-3); border: var(--border) solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); font-size: var(--text-sm); line-height: var(--lh-sm);
+}
+.notices .nothing { place-self: center; }
+.notices .said { place-self: start; margin: var(--space-3); }
+/* Only the buttons are in the way of a hand on the map. */
+.notices :is(.nothing, .said) { pointer-events: none; }
+.notices button, .panel .act {
+  min-height: var(--control-sm); padding: 0 var(--space-2); border: var(--border) solid var(--line-strong); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--ink); font: inherit; font-size: var(--text-sm); pointer-events: auto; cursor: pointer;
+}
+:is(.notices button, .panel .act):hover { background: var(--surface-2); }
 
 /* What is open, where one is, and what changes the picture. It never changes its height, which
    would move the map. */
 .top {
   grid-area: 1 / 1 / 2 / -1; box-sizing: border-box; height: 48px; padding: 0 var(--space-3); min-width: 0;
-  display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; align-items: center; column-gap: var(--space-5);
+  display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto auto; align-items: center; column-gap: var(--space-5);
   background: var(--surface); color: var(--ink); border-bottom: var(--border) solid var(--line); font-size: var(--text-sm); line-height: var(--lh-sm);
 }
 .top .title { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -44,16 +69,24 @@
 }
 .top .step:hover { background: var(--surface-2); }
 .top .step[aria-current] { color: var(--ink); font-weight: var(--weight-semibold); }
+.top .zoom { display: flex; border: var(--border) solid var(--line-strong); border-radius: var(--radius-sm); }
+.top .zoom button { width: 32px; height: 30px; padding: 0; border: 0; border-radius: var(--radius-sm); display: grid; place-items: center; background: none; color: var(--ink); cursor: pointer; }
+.top .zoom button + button { border-left: var(--border) solid var(--line); }
+.top .zoom button:hover { background: var(--surface-2); }
+.top .zoom button[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.top svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
 .top .links {
   height: var(--control-md); max-width: 100%; padding: 0 var(--space-2); border: var(--border) solid var(--line-strong); border-radius: var(--radius-sm);
   background: var(--surface); color: var(--ink); font: inherit; cursor: pointer;
 }
 @container (max-width: 720px) {
-  .top { height: 80px; grid-template: "title links" 40px "way way" 32px / minmax(0, 1fr) auto; column-gap: var(--space-3); padding: var(--space-1) var(--space-3); }
+  .top { height: 80px; grid-template: "title links" 40px "way zoom" 32px / minmax(0, 1fr) auto; column-gap: var(--space-3); padding: var(--space-1) var(--space-3); }
   .top .title { grid-area: title; }
   .top .title span { display: block; margin: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-xs); line-height: var(--lh-xs); }
   .top .way { grid-area: way; margin-left: calc(-1 * var(--space-1)); }
   .top .links { grid-area: links; height: var(--control-sm); }
+  .top .zoom { grid-area: zoom; justify-self: end; }
+  .top .zoom button { height: 26px; }
 }
 
 .caption {
@@ -88,11 +121,18 @@
 .panel .kind { color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
 .panel :is(small, .shown, h3) { color: var(--muted); }
 .panel h2 { font-size: var(--text-xl); line-height: var(--lh-xl); font-weight: var(--weight-semibold); overflow-wrap: anywhere; padding-right: var(--space-6); }
+.panel .said { overflow-wrap: anywhere; }
 .panel .clear {
   position: absolute; right: var(--space-2); top: var(--space-2); width: var(--control-sm); height: var(--control-sm);
   border: 0; border-radius: var(--radius-sm); background: none; color: var(--ink-2); font: inherit; font-size: var(--text-xl); cursor: pointer;
 }
-.panel .clear::before { content: "×" / ""; }
+.panel :is(.clear, .remove)::before { content: "×" / ""; }
+.panel .remove { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--ink-2); font: inherit; font-size: var(--text-lg); line-height: 1; cursor: pointer; }
+.panel :is(.clear, .remove):hover { background: var(--surface-2); }
+.panel li { display: flex; align-items: center; gap: var(--space-2); }
+.panel .acts { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.panel .wire { display: grid; grid-template-columns: 72px 1fr; gap: var(--space-3); align-items: center; padding: var(--space-1) 0; color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.panel .wire i { background: var(--map-ink); }
 .panel h3 { font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-medium); letter-spacing: var(--tracking-wide); }
 .panel h3 { display: flex; justify-content: space-between; margin-bottom: var(--space-2); }
 .panel .said:empty { display: none; }
@@ -114,7 +154,7 @@
 .panel .bar i { display: block; height: 100%; min-width: 1px; background: var(--ink-2); }
 .panel .shown { margin-top: var(--space-2); font-size: var(--text-xs); line-height: var(--lh-xs); }
 .panel .more { margin-top: var(--space-2); padding: 0; min-height: 24px; border: 0; background: none; color: var(--accent-ink); font: inherit; font-size: var(--text-sm); text-decoration: underline; cursor: pointer; }
-.map :is(.toggle, .panel button, .top button, .top select):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.map :is(.toggle, .panel button, .notices button, .top button, .top select):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 .state {
   grid-area: 1 / 1 / -1 / -1; place-self: center; display: grid; justify-items: center; gap: var(--space-3);

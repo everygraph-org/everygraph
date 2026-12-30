@@ -5,7 +5,8 @@ import { expect, type Page } from "@playwright/test";
 import type { MapHandle } from "../../src/core/map.ts";
 import type { Line, LineRule, Lit } from "../../src/links/line.ts";
 import type { Showing } from "../../src/page/viewer.ts";
-import type { Camera } from "../../src/view/view.ts";
+import { oneOf, only } from "../../src/view/selection.ts";
+import type { Camera, Entity } from "../../src/view/view.ts";
 import type { Server } from "../server.ts";
 
 declare global {
@@ -41,7 +42,7 @@ export async function shown(
     const place = document.createElement("div");
     place.style.cssText = css;
     document.body.replaceChildren(place);
-    const given: LineRule = () => ({ of: () => ({ lines, bandsEnd: new Map(), loops: [] }), isSettled: true, isMissing: false, failure: undefined, lit: (what) => (what && lit) ?? null, sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, split: () => undefined, way: () => [], overview: null, retry() {}, sweep() {}, stop() {} });
+    const given: LineRule = () => ({ of: () => ({ lines, bandsEnd: new Map(), loops: [] }), isSettled: true, isMissing: false, failure: undefined, lit: (what) => (what && lit) ?? null, sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, split: () => undefined, way: () => [], thing: () => undefined, together: () => undefined, next: async () => null, beside: async () => [], find: async () => null, overview: null, retry() {}, sweep: () => false, stop() {} });
     window.showing = await window.viewer.show(place, url, { theme, ...(hasOwnLines ? {} : { links: given }) });
     if (window.showing.map !== null) window.map = window.showing.map;
     const toggle = place.shadowRoot!.querySelector<HTMLElement>(".toggle[aria-expanded=true]");
@@ -57,6 +58,12 @@ export async function drawn(viewer: Page, server: Server, name: string, drawing:
   await shown(viewer, server, name, drawing);
   await atRest(viewer);
 }
+
+/** The one thing that is selected; null for none and for several. */
+export const selection = async (viewer: Page): Promise<Entity | null> => oneOf(await viewer.evaluate(() => window.map.state.selection));
+/** Selects one thing or none, as a step. */
+export const select = (viewer: Page, entity: Entity | null): Promise<void> =>
+  viewer.evaluate((selection) => window.map.set({ selection }, "step"), entity === null ? [] : only(entity));
 
 /** Moves the view, and waits until it is whole. */
 export async function moved(viewer: Page, camera: Camera): Promise<Camera> {
@@ -77,9 +84,9 @@ export async function atRest(viewer: Page): Promise<void> {
     const end = map.on(() => { isDrawn = map.shown.isSettled; });
     for (;;) {
       // Another pointer is another picture of the same view.
-      const { pointer } = map.state;
+      const { pointer, isFocus } = map.state;
       map.set({ pointer: pointer === null ? { kind: "node", id: -1 } : null }, "move");
-      map.set({ pointer }, "move");
+      map.set({ pointer, isFocus }, "move");
       // The map has asked for its frame before this one, so it draws first.
       await new Promise(requestAnimationFrame);
       // A map learns that a line above or below it made it smaller only after this frame.
@@ -97,9 +104,9 @@ const pictureOf = (
 ): Promise<{ colours: number[][]; isEmpty: boolean }> =>
   viewer.evaluate(([points, canvases]) => new Promise<{ colours: number[][]; isEmpty: boolean }>((resolve) => {
     const all = [...document.querySelector("div")!.shadowRoot!.querySelectorAll<HTMLCanvasElement>(canvases)];
-    const { pointer } = window.map.state;
+    const { pointer, isFocus } = window.map.state;
     window.map.set({ pointer: pointer === null ? { kind: "node", id: -1 } : null }, "move");
-    window.map.set({ pointer }, "move");
+    window.map.set({ pointer, isFocus }, "move");
     // In the same frame, after the map: later its canvas has nothing to read.
     requestAnimationFrame(() => {
       const copy = document.createElement("canvas");
@@ -135,4 +142,17 @@ export const isEmpty = async (viewer: Page): Promise<boolean> => (await pictureO
 export const text = (viewer: Page, part: string): Promise<string | null> =>
   viewer.evaluate((part) => document.querySelector("div")!.shadowRoot!.querySelector(part)?.textContent ?? null, part);
 
+/** What the caption says of the names in view: those of the main nodes, or in the fixture `full` some that a user gave. */
+export const LABELS = {
+  main: "bold: the main node of the group · light: how many nodes it has", given: "bold: the name of the group, or of its main node · light: how many nodes it has",
+} as const;
 export const captionIs = async (viewer: Page, said: string): Promise<void> => expect.poll(() => text(viewer, ".caption")).toBe(said);
+
+/** The browser takes the graphics away from the map, and gives them back when `back` is asked. */
+export const lose = (viewer: Page): Promise<void> => viewer.evaluate(() => {
+  const ground = document.querySelector("div")!.shadowRoot!.querySelector<HTMLCanvasElement>(".ground")!;
+  const extension = ground.getContext("webgl2")!.getExtension("WEBGL_lose_context")!;
+  Object.assign(window, { back: () => extension.restoreContext() });
+  extension.loseContext();
+});
+export const back = (viewer: Page): Promise<void> => viewer.evaluate(() => (window as unknown as { back: () => void }).back());
