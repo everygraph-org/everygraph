@@ -10,6 +10,7 @@ use everygraph_format::columns::{ColumnLayout, ColumnType, SectionNames};
 use everygraph_format::container::{Container, ContainerError};
 
 use super::{BuildError, invalid};
+use crate::egmap::names::cut_from;
 use crate::egmap::sums::split;
 
 /// Rows of a column that a task reads.
@@ -206,11 +207,6 @@ impl<'f> Column<'f> {
         })
     }
 
-    /// The text of the kind `kind`.
-    pub(super) fn text(&self, kind: u32) -> Result<&'f str, BuildError> {
-        Ok(self.text_within(kind, usize::MAX)?.unwrap_or_default())
-    }
-
     /// The text of the kind `kind`; `None`, and nothing of it is read, where it has more than
     /// `most` bytes.
     pub(super) fn text_within(
@@ -218,10 +214,34 @@ impl<'f> Column<'f> {
         kind: u32,
         most: usize,
     ) -> Result<Option<&'f str>, BuildError> {
-        if self.ty() == ColumnType::Bool {
-            return Ok(Some(if kind == 0 { "false" } else { "true" }));
+        let text = self.text(kind)?;
+        if text.len() > most {
+            return Ok(None);
         }
-        let broken = || self.wrong("is damaged: its dictionary has not a text for each code");
+        let text = std::str::from_utf8(text);
+        text.map(Some).map_err(|_| self.without_text())
+    }
+
+    /// Whether the kind `kind` has another text than the empty one, of which nothing is read.
+    pub(super) fn has_text(&self, kind: u32) -> Result<bool, BuildError> {
+        Ok(!self.text(kind)?.is_empty())
+    }
+
+    /// The text of the kind `kind` as a name of at most `most` bytes ([`cut_from`]).
+    pub(super) fn name(&self, kind: u32, most: usize) -> Result<String, BuildError> {
+        cut_from(self.text(kind)?, most).ok_or_else(|| self.without_text())
+    }
+
+    fn without_text(&self) -> BuildError {
+        self.wrong("is damaged: its dictionary has not a text for each code")
+    }
+
+    /// The bytes of the text of the kind `kind`.
+    fn text(&self, kind: u32) -> Result<&'f [u8], BuildError> {
+        if self.ty() == ColumnType::Bool {
+            return Ok(if kind == 0 { b"false" } else { b"true" });
+        }
+        let broken = || self.without_text();
         let dictionary = self.layout.dictionary();
         let dictionary = dictionary.filter(|d| u64::from(kind) < d.values);
         let dictionary = dictionary.ok_or_else(broken)?;
@@ -232,12 +252,8 @@ impl<'f> Column<'f> {
         let (from, to): (u64, u64) = (at(kind.into()), at(u64::from(kind) + 1));
         let data = &self.bytes[index(dictionary.data.start)..index(dictionary.data.end)];
         let text = usize::try_from(from).ok().zip(usize::try_from(to).ok());
-        let text = text.and_then(|(from, to)| data.get(from..to));
-        let text = text.ok_or_else(broken)?;
-        if text.len() > most {
-            return Ok(None);
-        }
-        std::str::from_utf8(text).map(Some).map_err(|_| broken())
+        text.and_then(|(from, to)| data.get(from..to))
+            .ok_or_else(broken)
     }
 
     /// What a pass over a column of floats finds. A null row is 0.
