@@ -332,6 +332,9 @@ pub(crate) struct Settled {
     /// Of the first rows of a text, those that are valid and those that are not; none of a table
     /// in Parquet.
     first_rows: [u64; 2],
+    /// Whether the ends are those of `layout`: not of a table that is refused for what one of them
+    /// may be.
+    pub(crate) has_ends: bool,
 }
 
 impl Settled {
@@ -340,6 +343,7 @@ impl Settled {
         let (TextError::FractionOfTime { layout, .. }
         | TextError::OtherDates { layout, .. }
         | TextError::Nameless { layout, .. }
+        | TextError::Doubtful { layout, .. }
         | TextError::UnclearNumbers { layout, .. }) = e
         else {
             return None;
@@ -347,6 +351,7 @@ impl Settled {
         Some(Self {
             layout: Layout::clone(layout),
             first_rows: [1, 0],
+            has_ends: !matches!(e, TextError::Doubtful { .. }),
         })
     }
 
@@ -379,6 +384,7 @@ pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
         Some(Settled {
             layout,
             first_rows: [0; 2],
+            has_ends: true,
         })
     };
     if Place::of(&asked.path).is_some() {
@@ -392,6 +398,7 @@ pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
         Ok(reader) => Some(Settled {
             layout: reader.layout().clone(),
             first_rows: reader.first_rows(),
+            has_ends: true,
         }),
         Err(e) => Settled::of(&e),
     }

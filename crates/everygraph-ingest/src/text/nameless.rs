@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What the column of a table is that its first line leaves without a name.
+//! What the column of a table is that its first line leaves without a name, and what an end of the
+//! edges is that only its place says ([`of_doubtful`]).
 //!
 //! Programs write the names of the columns, and leave out that of the first when it names the rows;
 //! a mark may end each row and not the names; a person leaves a cell of the header blank, or writes
@@ -64,6 +65,31 @@ pub struct Reading {
     pub node_types: Option<[String; 2]>,
     /// Positions of the columns that give the type of each of the two.
     pub types: Option<[usize; 2]>,
+}
+
+/// A column of a table that is one of its first two, and that no name and no option calls an end:
+/// what it has, or its name, is seldom that of a node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Doubt {
+    /// Its name, or its place where it has none.
+    pub column: String,
+    /// Why it may be none.
+    pub sign: NoEnd,
+    /// The table by each answer to whether it has the nodes.
+    pub readings: Vec<Reading>,
+    /// The names of the columns, where the table has them.
+    pub names: Vec<String>,
+}
+
+/// The sign that a column is no end of the edges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoEnd {
+    /// Its name, such as `id`, `rating` or `date`.
+    Name,
+    /// Its values are numbers with a fraction, or dates: the first of them.
+    Value(String),
+    /// No identifier has its type in Parquet, which is this one.
+    Type(String),
 }
 
 /// What every value of a column is, but for the empty ones.
@@ -156,6 +182,20 @@ impl Head<'_> {
     /// The first `columns` columns.
     pub(super) fn columns(self, columns: usize) -> Vec<Column> {
         self.gather(columns, |at| Some(at).filter(|&at| at < columns))
+    }
+
+    /// The first value of a column that is not empty.
+    pub(super) fn value(self, at: usize) -> Option<String> {
+        self.rows.iter().find_map(|Line { text: row, .. }| {
+            let (mut found, mut value) = (0, None);
+            let _ = each_field(row, self.delimiter, |field| {
+                if found == at {
+                    value = Some(field.value(row)).filter(|value| !value.is_empty());
+                }
+                found += 1;
+            });
+            value.map(|value| String::from_utf8_lossy(value).into_owned())
+        })
     }
 
     pub(super) fn column(self, at: usize) -> Column {
@@ -333,6 +373,80 @@ pub(crate) fn of_whole<T, E>(
         (nameless, table)
     };
     Ok((tables.into_iter().map(answer).collect(), is_read))
+}
+
+/// Whether a column of this name seldom has nodes: it numbers the rows, or says when or how much.
+pub(crate) fn is_of_no_nodes(name: &str) -> bool {
+    const NAMES: [&str; 14] = [
+        "id",
+        "index",
+        "weight",
+        "score",
+        "rating",
+        "amount",
+        "price",
+        "quantity",
+        "count",
+        "time",
+        "timestamp",
+        "date",
+        "datetime",
+        "year",
+    ];
+    NAMES.iter().any(|no| name.trim().eq_ignore_ascii_case(no))
+}
+
+/// The table `read`, whose ends its columns have by their places alone, or the tables that it may
+/// be. The columns `doubtful` are those that seldom have nodes, and `passed` those passed over
+/// before. An end among the doubtful may be none: the table is then that of the first two columns
+/// that are left without them. Where fewer than two are left, `read` is the only answer, and it is
+/// read where it `is_only`: the table has no other column. `passing` and `ends` are those of
+/// [`of_whole`].
+///
+/// The answer whose ends are both of columns that may have nodes is before the other, but where both
+/// ends of `read` are doubtful: these are alike, as codes with a point at both ends are.
+pub(crate) fn of_doubtful<T, E>(
+    read: T,
+    [doubtful, passed]: [&[usize]; 2],
+    is_only: bool,
+    passing: impl Fn(&[usize]) -> Result<T, E>,
+    ends: impl Fn(&T) -> [usize; 2],
+) -> Result<T, Vec<(Nameless, T)>> {
+    let doubted = ends(&read)
+        .iter()
+        .filter(|at| doubtful.contains(at))
+        .count();
+    if doubted == 0 {
+        return Ok(read);
+    }
+    let other = passing(&[passed, doubtful].concat()).ok();
+    if other.is_none() && is_only {
+        return Ok(read);
+    }
+    let answer = |table: T| {
+        let ends = ends(&table);
+        let is_before = |at: &&usize| **at < ends[0].max(ends[1]);
+        let (with, without) = (doubtful.iter().filter(is_before).copied())
+            .chain(ends.into_iter().filter(|at| doubtful.contains(at)))
+            .partition::<Vec<usize>, _>(|at| ends.contains(at));
+        let sorted = |mut columns: Vec<usize>| {
+            columns.sort_unstable();
+            columns.dedup();
+            columns
+        };
+        (
+            Nameless::Ends {
+                with: sorted(with),
+                without: sorted(without),
+            },
+            table,
+        )
+    };
+    let mut tables: Vec<T> = other.into_iter().chain([read]).collect();
+    if doubted == 2 {
+        tables.reverse();
+    }
+    Err(tables.into_iter().map(answer).collect())
 }
 
 /// The answers that may be true of a first line with one name fewer than each row has fields.

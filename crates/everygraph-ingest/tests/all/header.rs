@@ -33,7 +33,7 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
         ),
         ("From Account;To Account\na;b\n", &auto, true, Sure),
         ("src_ip src_port dst_ip\na b c\n", &auto, true, Sure),
-        ("note,Weight,x\na,b,c\n", &auto, true, Sure),
+        ("note,x,Weight\na,b,c\n", &auto, true, Sure),
         ("who,whom,amount\na,b,c\n", &weighted, true, Sure),
         ("payer,payee\n", &auto, true, Sure),
         // `parent` alone, or with another word, is a word.
@@ -243,6 +243,9 @@ fn read_by_names(text: &str, options: &TextOptions) -> Read {
         Err(TextError::Nameless { readings, .. }) => Err((readings.into_iter())
             .map(|reading| (reading.nameless, [reading.source, reading.target]))
             .collect()),
+        Err(TextError::Doubtful { doubt, .. }) => Err((doubt.readings.into_iter())
+            .map(|reading| (reading.nameless, [reading.source, reading.target]))
+            .collect()),
         Err(error) => panic!("{text}: {error:?}"),
     }
 }
@@ -438,20 +441,23 @@ fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
         (",who,whom\n,a,b\n", Ok([1, 2])),
         ("who,,whom\na,0.5,b\nb,1.5,c\n", Ok([0, 2])),
         ("who,,whom\na,2026-01-05,b\n", Ok([0, 2])),
-        // One that has a name is never passed over: codes with a point, and dates, are nodes as
-        // they are in a table whose columns all have a name.
+        // One that has a name is never passed over: codes with a point, and dates, may be nodes, as
+        // in a table whose columns all have a name.
         (
             ",icd_a,icd_b,patients,year\n0,250.00,401.9,12,2010\n1,401.9,272.4,7,2011\n",
-            Ok([1, 2]),
+            Err(vec![(ends(&[1, 2], &[]), [1, 2])]),
         ),
         (
             "icd_a,icd_b,patients,year,\n250.00,401.9,12,2010,\n401.9,272.4,7,2011,\n",
-            Ok([0, 1]),
+            Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
         ),
-        (",user,score,item\n0,5,0.5,a\n1,6,0.7,b\n", Ok([1, 2])),
+        (
+            ",user,score,item\n0,5,0.5,a\n1,6,0.7,b\n",
+            Err(vec![(ends(&[], &[2]), [1, 3]), (ends(&[2], &[]), [1, 2])]),
+        ),
         (
             ",date,store,customer\n0,2026-01-05,rome,anna\n1,2026-01-06,rome,bruno\n",
-            Ok([1, 2]),
+            Err(vec![(ends(&[], &[1]), [2, 3]), (ends(&[1], &[]), [1, 2])]),
         ),
         (
             ",icd_a,icd_b\nr,250.00,401.9\ns,401.9,272.4\n",
@@ -492,10 +498,11 @@ fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
 #[test]
 fn the_types_of_node_go_with_the_ends_of_each_answer() {
     type Typed = ([usize; 2], [&'static str; 2]);
+    type Case = (&'static str, [&'static str; 2], Result<Typed, Vec<Typed>>);
     let film = |ends| (ends, ["film", "user"]);
     let user = |ends| (ends, ["user", "film"]);
     let reader = |ends| (ends, ["reader", "book"]);
-    let cases: [(&str, [&str; 2], Result<Typed, Vec<Typed>>); 9] = [
+    let cases: [Case; 9] = [
         // The rows are numbered, and the ends are of integers and of text.
         (
             ",user,film\n33,4598,a\n12,77,b\n",
@@ -572,6 +579,95 @@ fn the_types_of_node_go_with_the_ends_of_each_answer() {
         let expected = (expected.map(owned))
             .map_err(|answers| answers.into_iter().map(owned).collect::<Vec<_>>());
         assert_eq!(found, expected, "{text} {types:?}");
+    }
+}
+
+/// An end that no name and no option says is refused where it has numbers with a fraction or dates, or
+/// the name of a column that seldom has nodes, with the table by each answer: also without a
+/// header. It is read where the table has no other column, and where a name or an option says it. The
+/// source of truth is the same section.
+#[test]
+fn an_end_that_only_its_place_says_may_be_none() {
+    use Nameless::Ends;
+    let ends = |with: &[usize], without: &[usize]| Ends {
+        with: with.to_vec(),
+        without: without.to_vec(),
+    };
+    let asked = |source: Option<&str>, weight: Option<&str>| TextOptions {
+        source: source.map(str::to_owned),
+        weight: weight.map(str::to_owned),
+        ..TextOptions::default()
+    };
+    let auto = asked(None, None);
+    let second = Err(vec![(ends(&[], &[1]), [0, 2]), (ends(&[1], &[]), [0, 1])]);
+    let first = Err(vec![(ends(&[], &[0]), [1, 2]), (ends(&[0], &[]), [0, 1])]);
+    for (text, options, expected) in [
+        ("user,score,item\n5,0.5,a\n6,0.7,b\n", &auto, second.clone()),
+        (
+            "user\tscore\titem\n5\t0.5\t7\n6\t1\t8\n",
+            &auto,
+            second.clone(),
+        ),
+        (
+            "date,who,whom\n2026-01-05,a,b\n2026-01-06,b,c\n",
+            &auto,
+            first.clone(),
+        ),
+        ("id,user_id,item_id\n1,5,7\n2,5,8\n", &auto, first.clone()),
+        ("Time,who,whom\n1700000000,5,7\n", &auto, first.clone()),
+        ("index,who,whom\n0,a,b\n", &auto, first.clone()),
+        ("user,rating,item\n5,4,7\n", &auto, second.clone()),
+        // Three columns that say no node, of which the pair that is left passes over all.
+        (
+            "id,when,who,score,whom\n1,2026-01-05,a,0.5,b\n2,2026-01-06,b,0.7,c\n",
+            &auto,
+            Err(vec![
+                (ends(&[0, 1], &[]), [0, 1]),
+                (ends(&[], &[0, 1, 3]), [2, 4]),
+            ]),
+        ),
+        // Fewer than two columns are left without them: the pair is not surely the edge.
+        (
+            "lat,lon,city\n1.5,2.5,rome\n",
+            &auto,
+            Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
+        ),
+        // The table has no other column, or a name or an option says the ends.
+        ("user,score\n5,0.5\n6,0.7\n", &auto, Ok(Some([0, 1]))),
+        ("from,to,x\n1.5,2.5,7\n", &auto, Ok(Some([0, 1]))),
+        ("id,from,to\n1,5,7\n2,5,8\n", &auto, Ok(Some([1, 2]))),
+        (
+            "user,score,item\n5,0.5,a\n",
+            &asked(None, Some("score")),
+            Ok(Some([0, 2])),
+        ),
+        (
+            "score,user\n0.5,5\n",
+            &asked(Some("user"), None),
+            Ok(Some([1, 0])),
+        ),
+        (
+            "score,user,item\n0.5,5,7\n",
+            &asked(Some("score"), None),
+            Ok(Some([0, 1])),
+        ),
+        (
+            "user,score,item\n5,0.5,a\n",
+            &asked(Some("user"), None),
+            second.clone(),
+        ),
+        // Identifiers that pandas wrote as decimals are integers.
+        (
+            "user,item,score\n5.0,7.0,0.5\n6.0,8.0,0.7\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        // Without a header only the values say it, those of the first row too.
+        ("5,0.5,7\n", &auto, second.clone()),
+        ("2026-01-05 a b\n2026-01-06 b c\n", &auto, first.clone()),
+        ("5,7,0.5\n6,8,0.7\n", &auto, Ok(None)),
+    ] {
+        assert_eq!(read_by_names(text, options), expected, "{text}");
     }
 }
 

@@ -6,8 +6,9 @@
 use super::meta::{Field, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
-    IdType, Nameless, Reading, TimeUnit, Times, column_at, column_of_nodes, ends_of_types,
-    has_no_name, of_whole, source_and_target, types_before, types_by_role, types_in_order,
+    Doubt, IdType, Nameless, NoEnd, Reading, TimeUnit, Times, column_at, column_of_nodes,
+    ends_of_types, has_no_name, is_of_no_nodes, of_doubtful, of_whole, say_direction,
+    source_and_target, types_before, types_by_role, types_in_order,
 };
 
 /// What was picked in the columns of a file: how they are read, and where each one is among
@@ -289,7 +290,7 @@ impl Table<'_> {
         let is_free =
             |at: &usize| is_nameless[*at] && !asked.contains(&Some(*at)) && !has_role(*at);
         let nameless: Vec<usize> = (0..columns).filter(is_free).collect();
-        if columns < 2 || nameless.is_empty() {
+        if columns < 2 {
             return Ok(ends(&[]));
         }
         let passing = |passed: &[usize]| {
@@ -322,21 +323,55 @@ impl Table<'_> {
             }),
             types: of_types,
         };
-        match of_whole(&nameless, [&out, &numbers], passing, |ends| *ends) {
-            Ok((tables, is_read))
-                if is_read
-                    || tables
-                        .iter()
-                        .all(|(_, ends)| self.ids(*ends, types.is_some()).is_err()) =>
-            {
-                Ok(tables[0].1)
+        let is_graph = |ends: &[usize; 2]| self.ids(*ends, types.is_some()).is_ok();
+        let read = if nameless.is_empty() {
+            ends(&[])
+        } else {
+            match of_whole(&nameless, [&out, &numbers], passing, |ends| *ends) {
+                Ok((tables, is_read))
+                    if is_read || !tables.iter().any(|(_, ends)| is_graph(ends)) =>
+                {
+                    tables[0].1
+                }
+                Ok((tables, _)) => {
+                    let readings = tables.into_iter().map(reading).collect();
+                    return Err(ParquetError::Nameless(readings));
+                }
+                // Fewer than two columns are left: the refusal of the one that is not there says it.
+                Err(()) => return Ok(ends(&out)),
             }
-            Ok((tables, _)) => {
-                let readings = tables.into_iter().map(reading).collect();
-                Err(ParquetError::Nameless(readings))
+        };
+        let name = |at: usize| names.clone().nth(at).unwrap_or_default();
+        if say_direction(name(read[0]), name(read[1])) {
+            return Ok(read);
+        }
+        // An end that only its place says may be none, where its name is seldom that of nodes; and it
+        // is none where no identifier has its type.
+        let is_free = |at: &usize| !asked.contains(&Some(*at)) && !has_role(*at);
+        let sign = |at: usize| match self.id(at, "an end") {
+            Err(ParquetError::WrongType { of, .. }) => Some(NoEnd::Type(of)),
+            _ => is_of_no_nodes(name(at)).then_some(NoEnd::Name),
+        };
+        let doubtful = (0..columns).filter(|at| is_free(at) && sign(*at).is_some());
+        let doubtful: Vec<usize> = doubtful.collect();
+        let mut passed = nameless;
+        passed.retain(|at| !read.contains(at));
+        let is_left = |at: &usize| read.contains(at) || is_free(at) && !passed.contains(at);
+        let is_only = (0..columns).filter(is_left).count() == 2;
+        let mut signs = read.into_iter().filter(|at| doubtful.contains(at));
+        let first = signs.find_map(|at| Some((self.name(at), sign(at)?)));
+        match of_doubtful(read, [&doubtful, &passed], is_only, passing, |ends| *ends) {
+            Err(tables) if tables.iter().any(|(_, ends)| is_graph(ends)) => {
+                let (column, sign) = first.expect("an end is doubtful");
+                Err(ParquetError::Doubtful(Box::new(Doubt {
+                    column,
+                    sign,
+                    readings: tables.into_iter().map(reading).collect(),
+                    names: names.map(str::to_owned).collect(),
+                })))
             }
-            // Fewer than two columns are left: the refusal of the one that is not there says it.
-            Err(()) => Ok(ends(&out)),
+            // It is one table; or no answer is a graph by its types, and the ends are refused.
+            _ => Ok(read),
         }
     }
 }

@@ -306,6 +306,11 @@ the opposite. The page is D11 of `preview/own-data.md`.
   (`250.00`) and dates are nodes in real tables of pairs, and the index that `to_csv()` writes
   before them must not change the graph. Only a column without a name is passed over for its
   fractions, its dates or its lack of values.
+- **An end that only its place says is refused where it has numbers with a fraction, dates, or a name
+  such as `id` or `rating`.** `user,score,item` was read from the user to the score, with nothing
+  said. Codes with a point are nodes in some tables, so the column is not passed over either: the
+  refusal has both options. Integers under any other name are read, for nothing tells them from nodes,
+  and the summary says how to choose.
 - **Where fewer than two columns that have a name are left, a column without a name is an end only
   when the two are all that is left.** With a third column, each pair of the first three is
   offered. The condition of an option names every column without a name that it counts on (`if

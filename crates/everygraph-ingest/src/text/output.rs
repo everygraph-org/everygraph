@@ -11,8 +11,8 @@ use everygraph_core::{InsufficientBudget, ReadError};
 use super::header::CrossedType;
 use super::parse::EXCERPT;
 use super::{
-    Comments, Compression, Delimiter, Format, Ids, Layout, Reading, Strings, TimeFormat, Unclear,
-    digits,
+    Comments, Compression, Delimiter, Doubt, Format, Ids, Layout, NoEnd, Reading, Strings,
+    TimeFormat, Unclear, digits,
 };
 #[cfg(doc)]
 use super::{IdType, OnInvalid, TextOptions, TextReader};
@@ -251,6 +251,18 @@ pub(crate) fn nameless(names: Option<usize>, columns: usize) -> String {
             format!("its first line names {names} columns, and each row has {columns} fields")
         }
         None => "a column without a name may be an end of each edge, or not".to_owned(),
+    }
+}
+
+/// What is said of an end of the edges that may be none.
+pub(crate) fn doubtful(doubt: &Doubt) -> String {
+    let Doubt { column, sign, .. } = doubt;
+    match sign {
+        NoEnd::Name => format!("{column} may have the nodes of an edge, or not"),
+        NoEnd::Value(value) => {
+            format!("{column} has {value}, which may be a node of an edge, or not")
+        }
+        NoEnd::Type(of) => format!("{column} is {of}, which cannot be an end of an edge"),
     }
 }
 
@@ -505,6 +517,15 @@ pub enum TextError {
         /// The line that names them all, from 1.
         line: u64,
     },
+    /// An end of the edges is one only by its place, and it seldom has nodes.
+    Doubtful {
+        /// What the table may be.
+        doubt: Box<Doubt>,
+        /// The first line, from 1, where it has one name fewer than each row has fields.
+        short: Option<u64>,
+        /// How the text is read by the first answer.
+        layout: Box<Layout>,
+    },
     /// The first line leaves a column without a name, and the table is one of two or more by what
     /// that column is.
     Nameless {
@@ -600,6 +621,7 @@ impl fmt::Display for TextError {
                 f,
                 "its first line names {named} of {columns} columns, and line {line} all of them"
             ),
+            Self::Doubtful { doubt, .. } => f.write_str(&doubtful(doubt)),
             Self::Nameless { names, layout, .. } => f.write_str(&nameless(*names, layout.columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),

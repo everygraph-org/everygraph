@@ -1791,6 +1791,81 @@ fn each_number_type_reads_as_a_weight_or_a_time() {
     }
 }
 
+/// An end that no name and no option says is refused where its name is seldom that of nodes, or where
+/// no identifier has its type, with each answer whose types make a graph beside it. The source of
+/// truth is `docs/spec/graph-semantics.md` § 2.3.
+#[test]
+fn an_end_that_only_its_place_says_may_be_none_in_parquet() {
+    use everygraph_ingest::text::NoEnd;
+    let of_type = |of: Of| {
+        let (physical, logical) = of.types();
+        move |name| (name, physical, logical.clone())
+    };
+    let [integers, fractions, dates] = [Of::Integers, Of::Fractions, Of::Dates].map(of_type);
+    let texts = of_type(Of::Texts);
+    let asked = |source: Option<&str>, weight: Option<&str>| ParquetOptions {
+        source: source.map(str::to_owned),
+        weight: weight.map(str::to_owned),
+        ..ParquetOptions::default()
+    };
+    let auto = asked(None, None);
+    let user = || integers("user");
+    let score = || vec![user(), fractions("score"), integers("item")];
+    let by_score = asked(None, Some("score"));
+    let by_rating = asked(Some("rating"), None);
+    let double = NoEnd::Type("DOUBLE".into());
+    let date = NoEnd::Type("INT32 (date)".into());
+    for (columns, options, expected) in [
+        (score(), &auto, Err(("score", double, vec![[0, 2], [0, 1]]))),
+        (score(), &by_score, Ok([0, 2])),
+        (
+            vec![dates("day"), texts("who"), texts("whom")],
+            &auto,
+            Err(("day", date, vec![[1, 2], [0, 1]])),
+        ),
+        (
+            vec![user(), integers("rating"), integers("item")],
+            &auto,
+            Err(("rating", NoEnd::Name, vec![[0, 2], [0, 1]])),
+        ),
+        (
+            vec![integers("rating"), user(), integers("item")],
+            &by_rating,
+            Ok([0, 1]),
+        ),
+        // No other column, or a pair of names.
+        (vec![user(), integers("rating")], &auto, Ok([0, 1])),
+        (
+            vec![integers("id"), integers("from"), integers("to")],
+            &auto,
+            Ok([1, 2]),
+        ),
+    ] {
+        match (
+            support::parquet::open(empty_of(&columns), options),
+            expected,
+        ) {
+            (Ok(table), Ok(ends)) => {
+                assert_eq!([table.layout().source, table.layout().target], ends);
+            }
+            (Err(ParquetError::Doubtful(doubt)), Err((column, sign, ends))) => {
+                let found = doubt.readings.iter();
+                let found: Vec<_> = found.map(|read| [read.source, read.target]).collect();
+                assert_eq!((&*doubt.column, doubt.sign, found), (column, sign, ends));
+            }
+            (Ok(_), expected) => panic!("{columns:?}: read, and not {expected:?}"),
+            (Err(e), expected) => panic!("{columns:?}: {e}, and not {expected:?}"),
+        }
+    }
+    // Where no answer is a graph by its types, the refusal is of the type of the first ends.
+    let columns = [user(), fractions("score"), texts("item")];
+    let refused = support::parquet::open(empty_of(&columns), &auto).unwrap_err();
+    assert!(
+        matches!(refused, ParquetError::WrongType { .. }),
+        "{refused}"
+    );
+}
+
 /// The type of a column, for the files of
 /// [`columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal`].
 #[derive(Clone, Copy, Debug, PartialEq)]

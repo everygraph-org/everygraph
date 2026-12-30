@@ -13,8 +13,8 @@ use crate::table;
 #[cfg(doc)]
 use crate::text::OnInvalid;
 use crate::text::{
-    CrossedType, NOT_A_TYPE, Reading, beyond_columns, nameless, no_column_left, same_column,
-    table_of_nodes,
+    CrossedType, Doubt, NOT_A_TYPE, Reading, beyond_columns, doubtful, nameless, no_column_left,
+    same_column, table_of_nodes,
 };
 
 /// Why a row is not valid.
@@ -178,6 +178,8 @@ pub enum ParquetError {
     /// Fewer than two of so many columns are left for the source and the target: the others
     /// were asked for in another role.
     NoColumnLeft(usize),
+    /// An end of the edges is one only by its place, and it seldom has nodes.
+    Doubtful(Box<Doubt>),
     /// A column without a name may be an end of each edge, or not: the table by each.
     Nameless(Vec<Reading>),
     /// This column was asked for as the source and as the target: every row would be a
@@ -261,6 +263,7 @@ impl fmt::Display for ParquetError {
                 position, columns, ..
             } => f.write_str(&beyond_columns(*position, *columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
+            Self::Doubtful(doubt) => f.write_str(&doubtful(doubt)),
             Self::Nameless(_) => f.write_str(&nameless(None, 0)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::CrossedType(crossed) => crossed.fmt(f),

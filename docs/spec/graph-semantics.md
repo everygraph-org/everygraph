@@ -212,8 +212,20 @@ leaves one answer (`text/nameless.rs`). Else it is refused, with an option for e
 The option says the columns by their positions, and keeps what the names say of the weight, the time and
 the direction. A pair of names of § 2.2, or the columns that the caller asks for, decide before all of
 this. Where the first line has a name or a blank for each column, a column that has a name is never
-passed over for what it holds: codes with a point (`250.00`) and dates are nodes under a name, as they
-are in a table whose columns all have one.
+passed over for what it holds: codes with a point (`250.00`) and dates may be nodes, and what such an
+end is, is the question of the next rule.
+
+**An end that only its place says.** Where no pair of names of § 2.2 and no option says an end, it is one
+of the first two columns that are left. Such a column may be no end where it has numbers with a fraction or
+dates in the first 100 lines, or where its name, in any case, is one of `id`, `index`, `weight`, `score`,
+`rating`, `amount`, `price`, `quantity`, `count`, `time`, `timestamp`, `date`, `datetime`, `year`. The
+table is then refused, with an option for each answer: the first two columns that have no such sign, and
+the first two of all (`user,score,item` over `5,0.5,a`: `--source user --target item`, or `--source user
+--target score`). Where both of the first two have such a sign, as codes with a point do, that pair is
+the first option. A table whose only columns are these two is read, and its summary has them. In Parquet
+the names are the same signs, and a type that no identifier has is one: that column is in no option. A
+column with another name and with integers or text is an end by its place, and the line `columns` of the
+summary says which are the ends and how to choose others.
 
 | The first line | The column without a name | Where |
 |---|---|---|

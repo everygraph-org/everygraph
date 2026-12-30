@@ -351,6 +351,8 @@ TABLES = {
                          {"source_type": "k", "target_type": 3, "source": 2, "target": "b"}, True),
     "no type": ("k,a,l,b\nuser,1,film:x,1\nfilm,1,,2\nuser,1,film,2\n",
                 {"source_type": "k", "target_type": "l", "source": "a", "target": "b"}, False),
+    "an end that may be none": ("user,score,item\n5,0.5,a\n6,0.7,b\n", {}, False),
+    "a name that seldom has nodes": ("id,who,whom\n1,a,b\n2,b,c\n", {}, False),
     "too many types": ("k,a,l,b\n" + "".join(f"type{i},{i},film,1\n" for i in range(64)),
                        {"source_type": "k", "target_type": 3, "source": "a", "target": "b"}, False),
     "a unit": ("a,b,when\n1,2,1.5\n2,3,1.0000001\n", {"time": "when", "time_unit": "s"}, True),

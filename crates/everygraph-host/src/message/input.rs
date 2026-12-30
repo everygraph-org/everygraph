@@ -14,9 +14,9 @@ use everygraph_ingest::build::{BuildError, Duplicates};
 use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
-    Compression, Decimal, Delimiter, FirstLine, Format, Header, IdType, Layout, Nameless,
-    OnInvalid, Problem, ProblemKind, Reading as TableReading, Summary, TextError, TextOptions,
-    TimeFormat, TimeUnit, Unclear, integer_of,
+    Compression, Decimal, Delimiter, Doubt, FirstLine, Format, Header, IdType, Layout, Nameless,
+    NoEnd, OnInvalid, Problem, ProblemKind, Reading as TableReading, Summary, TextError,
+    TextOptions, TimeFormat, TimeUnit, Unclear, integer_of,
 };
 use everygraph_kernels::operation::{Call, Literal, Value as Arg};
 use everygraph_kernels::result::{Fact, FactSpec};
@@ -334,12 +334,13 @@ impl<'a> Read<'a> {
     }
 
     /// The call that was made, `change`d: what a way forward asks for. `None` where that is no
-    /// way: the file is then refused from its first lines, or other columns are its source and
-    /// its target, or its header is a row or a row its header, so that the graph is another.
+    /// way: the file is then refused from its first lines, or for what an end may be; or other
+    /// columns are its source and its target, or its header is a row or a row its header, so that
+    /// the graph is another.
     fn changed_to(&self, change: impl FnOnce(&mut Asked)) -> Option<(String, Settled)> {
         let mut asked = self.asked.clone();
         change(&mut asked);
-        let then = settled(&asked, self.budget)?;
+        let then = settled(&asked, self.budget).filter(|then| then.has_ends)?;
         let table = |l: &Layout| (l.source, l.target, l.header.is_some());
         let same = (self.layout.as_ref()).is_none_or(|layout| table(layout) == table(&then.layout));
         same.then(|| (asked.again(), then))
@@ -415,13 +416,29 @@ impl<'a> Read<'a> {
         Some((lines, Way::new(&command, &asked.again(), &note)))
     }
 
-    /// The options that read a table by one of the answers to what its column without a name is. The
-    /// two ends are given by their positions. Where the first line, at `short`, has one name fewer
+    /// The options that read a table by one of the answers to what one of its columns is. The two
+    /// ends are given by their `names`, else by their positions. Where the first line, at `short`, has one name fewer
     /// than each row has fields, no name says its column: then the rows are read without it, and
     /// what it says of the direction is an option.
-    fn as_reading(&self, reading: &TableReading, short: Option<u64>) -> Option<Way> {
+    fn as_reading(
+        &self,
+        reading: &TableReading,
+        names: &[String],
+        short: Option<u64>,
+    ) -> Option<Way> {
         let place = |at: usize| Some((at + 1).to_string());
-        let ends = [place(reading.source), place(reading.target)];
+        // A name that is there twice, or that is a position, says no column.
+        let name = |at: usize| {
+            let name = names
+                .get(at)
+                .filter(|name| name.parse::<usize>().is_err())?;
+            let mut same = names
+                .iter()
+                .filter(|other| other.eq_ignore_ascii_case(name));
+            (same.nth(1).is_none() && !name.trim().is_empty()).then(|| name.clone())
+        };
+        let place_or_name = |at: usize| name(at).or_else(|| place(at));
+        let ends = [place_or_name(reading.source), place_or_name(reading.target)];
         let mut asked = self.asked.clone();
         [asked.text.source, asked.text.target] = ends;
         if self.asked.text.node_types.is_some() || short.is_some() {
@@ -471,7 +488,8 @@ impl<'a> Read<'a> {
             Nameless::LastOrTitle => "if it is a title, or the last column has no name",
             Nameless::Ends { with, without } => {
                 let none = if with.is_empty() { "no nodes" } else { "none" };
-                let conditions = [have(with, "nodes"), have(without, none)];
+                let called = |at: usize| name(at).map(|name| printable(&name));
+                let conditions = [have(with, called, "nodes"), have(without, called, none)];
                 let conditions: Vec<_> = conditions.into_iter().flatten().collect();
                 &format!("if {}", conditions.join(" and "))
             }
@@ -484,8 +502,32 @@ impl<'a> Read<'a> {
         let name = Way::phrase(NAME_EACH, "");
         let ways = readings
             .iter()
-            .filter_map(|reading| self.as_reading(reading, short));
+            .filter_map(|reading| self.as_reading(reading, &[], short));
         (self.cannot(e).key("reason", e.to_string())).ways(ways.chain([name]).collect())
+    }
+
+    /// An end of the edges may be none: the options of the table by each answer.
+    fn doubtful(&self, e: &dyn Display, doubt: &Doubt, short: Option<u64>) -> Message {
+        // Past a first line that lacks a name the columns have none.
+        let names = if short.is_some() {
+            &[]
+        } else {
+            &doubt.names[..]
+        };
+        let ways = (doubt.readings.iter())
+            .filter_map(|reading| self.as_reading(reading, names, short))
+            .chain([name_ends()]);
+        // A column of integers that lacks one, as pandas writes it, has nodes.
+        let as_integers = matches!(&doubt.sign, NoEnd::Type(of) if of == "DOUBLE")
+            .then(|| as_integers(&doubt.column));
+        let ways = ways.chain(as_integers);
+        self.cannot(e)
+            .key("column", doubt.column.as_str())
+            .key("reason", e.to_string())
+            .why(vec![
+                "No name says the ends, and the first two columns are not surely those.".to_owned(),
+            ])
+            .ways(ways.collect())
     }
 
     /// The ways past a first line that is a title of rows: one where what is under it says whether
@@ -870,6 +912,7 @@ impl<'a> Read<'a> {
                 }
                 self.cannot(e).key("reason", e.to_string()).ways(ways)
             }
+            TextError::Doubtful { doubt, short, .. } => self.doubtful(e, doubt, *short),
             TextError::Nameless {
                 names,
                 line,
@@ -946,11 +989,6 @@ impl<'a> Read<'a> {
             ]),
             TextError::NoColumnLeft(columns) => {
                 // Of more than two columns none can be left out that is known to be an end.
-                let ends = Way::new(
-                    "name the two columns of an edge with --source and --target",
-                    "name the two columns of an edge with source= and target=",
-                    "",
-                );
                 let way = match columns {
                     2 => self.leave_out(&[Role::Weight, Role::Time]),
                     _ => None,
@@ -961,7 +999,7 @@ impl<'a> Read<'a> {
                 }
                 self.cannot(e)
                     .key("reason", e.to_string())
-                    .ways(or(ways, way.unwrap_or(ends)))
+                    .ways(or(ways, way.unwrap_or_else(name_ends)))
             }
             e => {
                 (self.cannot(e).key("reason", e.to_string())).ways(vec![again("correct the file")])
@@ -1021,6 +1059,7 @@ impl<'a> Read<'a> {
                 position: *position,
                 columns: *columns,
             },
+            ParquetError::Doubtful(doubt) => return self.doubtful(e, doubt, None),
             ParquetError::Nameless(readings) => return self.nameless(e, readings, None),
             ParquetError::NoColumnLeft(columns) => TextError::NoColumnLeft(*columns),
             ParquetError::SameColumn(name) => TextError::SameColumn(name.clone()),
@@ -1641,14 +1680,29 @@ impl Role {
 /// Why a column of integers has decimals.
 const MISSING: &str = "pandas writes a column of integers as decimals when one of them is missing.";
 
+/// The way of a table whose ends are not known.
+fn name_ends() -> Way {
+    Way::new(
+        "name the two columns of an edge with --source and --target",
+        "name the two columns of an edge with source= and target=",
+        "",
+    )
+}
+
 /// What is true of the columns at the places `at`, from 0: `column 2 has nodes`, `columns 2 and 3
-/// have nodes`. `None` for no column.
-fn have(at: &[usize], what: &str) -> Option<String> {
-    let places: Vec<_> = at.iter().map(|at| (at + 1).to_string()).collect();
-    let (last, before) = places.split_last()?;
+/// have nodes`, or `score has nodes` where every one is `called` so. `None` for no column.
+fn have(at: &[usize], called: impl Fn(usize) -> Option<String>, what: &str) -> Option<String> {
+    let names: Option<Vec<_>> = at.iter().map(|&at| called(at)).collect();
+    let [column, columns] = if names.is_some() {
+        [""; 2]
+    } else {
+        ["column ", "columns "]
+    };
+    let names = names.unwrap_or_else(|| at.iter().map(|at| (at + 1).to_string()).collect());
+    let (last, before) = names.split_last()?;
     Some(match before {
-        [] => format!("column {last} has {what}"),
-        _ => format!("columns {} and {last} have {what}", before.join(", ")),
+        [] => format!("{column}{last} has {what}"),
+        _ => format!("{columns}{} and {last} have {what}", before.join(", ")),
     })
 }
 

@@ -135,11 +135,11 @@ use everygraph_core::{
 pub use format::Format;
 pub use header::CrossedType;
 pub(crate) use header::{
-    ends_of_types, of_nodes as column_of_nodes, source_and_target, types_before, types_by_role,
-    types_in_order, types_of_ends,
+    ends_of_types, of_nodes as column_of_nodes, say_direction, source_and_target, types_before,
+    types_by_role, types_in_order, types_of_ends,
 };
-pub(crate) use nameless::of_whole;
-pub use nameless::{Nameless, Reading};
+pub use nameless::{Doubt, Nameless, NoEnd, Reading};
+pub(crate) use nameless::{is_of_no_nodes, of_doubtful, of_whole};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{
     Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout,
@@ -150,7 +150,8 @@ pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
 pub(crate) use output::{
-    NOT_A_TYPE, beyond_columns, nameless, no_column_left, same_column, table_of_nodes, type_of_node,
+    NOT_A_TYPE, beyond_columns, doubtful, nameless, no_column_left, same_column, table_of_nodes,
+    type_of_node,
 };
 pub(crate) use parse::is_rounded;
 pub use parse::{Ids, Strings};

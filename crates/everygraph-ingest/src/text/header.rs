@@ -120,7 +120,7 @@ pub(crate) fn of_nodes<'n>(names: impl Iterator<Item = &'n str> + Clone) -> Opti
 }
 
 /// Whether two columns of these names say a direction, from the source to the target.
-pub(super) fn say_direction(source: &str, target: &str) -> bool {
+pub(crate) fn say_direction(source: &str, target: &str) -> bool {
     if ends_by_role([source, target].into_iter()) == Some([0, 1]) {
         return true;
     }
