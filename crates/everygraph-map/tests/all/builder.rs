@@ -746,7 +746,9 @@ fn a_leaf_of_any_size_is_built_within_the_plan() {
     let n = tier().pick(100_001, 100_001, 1_000_001);
     // On the directed graph each list has one entry, and the hub is in all of them: its row holds
     // all that the lists do. With so many nodes, on one thread, it is what the least budget is for,
-    // and the part of the links has room for it: 8 bytes a neighbour.
+    // and the part of the links is that row: 8 bytes a neighbour, of which a file without the
+    // statistics of its lists may have as many as nodes, and one more; and its start, its end and
+    // their number.
     for (directed, n, workers) in [(false, n, 4), (true, 3 * n, 1)] {
         let star: Vec<_> = (1..n)
             .map(|v| if directed { (v, 0, 1) } else { (0, v, 1) })
@@ -756,8 +758,8 @@ fn a_leaf_of_any_size_is_built_within_the_plan() {
             let ledger = Arc::new(Budget::new(least(request, workers)));
             let memory = Memory::from(ledger.clone());
             let mut plan = Plan::new(request, &memory, workers).unwrap();
-            let row = 8 * u64::from(n - 1);
-            assert!(!directed || links(&mut plan).part >= row, "{row}: {plan:?}");
+            let row = 8 * u64::from(n + 1) + 20;
+            assert!(!directed || links(&mut plan).part == row, "{row}: {plan:?}");
             let (mut sink, mut scratch) = (Mem::new(vec![]), Mem::new(vec![]));
             let made = par::with_threads(NonZeroUsize::new(workers).unwrap(), || {
                 build(request, &memory, &plan, &mut sink, Some(&mut scratch))

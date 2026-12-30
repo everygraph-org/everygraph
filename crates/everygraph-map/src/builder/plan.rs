@@ -15,7 +15,7 @@ use everygraph_kernels::edge_map::{Compressed, Settings, blocks};
 use super::amounts::{Amounts, Known, repeats};
 use super::frame::Shape;
 use super::layers;
-use super::links::{BATCH, ROW, VALUES, chunk, columns, record_bytes};
+use super::links::{BATCH, VALUES, chunk, columns, record_bytes, rows_bytes};
 use super::outer::Outer;
 use super::regions::{SIBLING_BATCH, StoredMeasure};
 use super::runs::{LEAST_BUFFER, PIECE, Records};
@@ -352,9 +352,9 @@ impl Sizes {
         let longest = lists.degrees(0..lists.nodes()).max().unwrap_or(0);
         let entries = lists.entries().saturating_mul(widen(ways));
         let (record, spilled) = record_bytes(&amounts, directed);
-        let all = entries * record + ROW * self.nodes + 8;
+        let all = rows_bytes(self.nodes, entries, record);
         let row = u64::from(longest) + longest_in(request, directed)?;
-        let row = row.min(entries) * record + ROW + 8;
+        let row = rows_bytes(1, row.min(entries), record);
 
         // The arrays of the links: one after another, or all at once.
         let arrays = columns(&amounts, directed).into_iter();
