@@ -33,6 +33,8 @@ test("a text is found whatever its case and the way its accents are written, and
   assert.equal(matchOf("Re\u0301gion", "r\u00e9g")!.nearness, NEARNESS.begins);
   // The letters of this name are not at the places of those that were compared: nothing is marked, rather than another part.
   assert.deepEqual(matchOf("Re\u0301gion", "gion")!.part, [0, 0]);
+  // One letter is longer in lower case and another one shorter with its accent: the two names have one length, and other places.
+  assert.deepEqual([matchOf("\u0130e\u0301x", "\u00e9")!.part, matchOf("\u0130e\u0301x", "x")!.part], [[0, 0], [3, 4]]);
   // It is a text and no pattern.
   assert.equal(matchOf("abc", "a.c"), null);
 });

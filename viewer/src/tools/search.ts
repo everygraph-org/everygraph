@@ -59,12 +59,13 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
   const field = make("div", "find", "", input, lens, make("kbd", "", "/"), hits);
   field.setAttribute("role", "search");
 
-  /** What was found for the text that is in the field, or before it for the one that was there; null for none. */
+  /** What was found for the text that is in the field, or while one looks for that, for the one before it; null for none. */
   let found: Hits | null = null;
-  let isUnread = false;
+  let [isLooking, isUnread] = [false, false];
   let [active, last] = [0, ""];
   let looking = new AbortController();
-  let turn: Promise<void> = Promise.resolve();
+  /** The hits of the last text, or null when another one came. */
+  let turn: Promise<Hits | null> = Promise.resolve(null);
 
   const show = (): void => {
     const isOpen = input.value.trim() !== "" && field.contains((field.getRootNode() as ShadowRoot).activeElement);
@@ -75,7 +76,7 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
       return;
     }
     const rows = found.hits.map((hit) => ({ hit, ...rowOf(map, hit) }));
-    const text = JSON.stringify([active, rows, found.total, input.value]);
+    const text = JSON.stringify([active, rows, found.total, input.value, isLooking]);
     if (text === last) return;
     last = text;
     list.replaceChildren(...rows.map(({ hit: { text, part: [from, to] }, where, size }, i) => {
@@ -88,7 +89,8 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
     }));
     // A list of nothing is none for a screen reader.
     list.hidden = rows.length === 0;
-    said.textContent = isUnread ? FIND.unread : rows.length === 0 ? FIND.nothing(input.value.trim(), map.named) : FIND.shown(rows.length, found.total);
+    // Of the text before nothing is said.
+    said.textContent = isLooking ? "" : isUnread ? FIND.unread : rows.length === 0 ? FIND.nothing(input.value.trim(), map.named) : FIND.shown(rows.length, found.total);
     if (rows.length === 0) input.removeAttribute("aria-activedescendant");
     else input.setAttribute("aria-activedescendant", `hit${active}`);
     // Not `scrollIntoView`, which moves the page around the map too.
@@ -101,20 +103,21 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
     looking = new AbortController();
     const [{ signal }, text] = [looking, input.value.trim()];
     if (text === "") {
-      [found, last, said.textContent] = [null, "", ""];
+      [found, isLooking, last, said.textContent] = [null, false, "", ""];
+      turn = Promise.resolve(null);
       list.replaceChildren();
       return show();
     }
-    turn = map.search(text, ROWS, signal).then((all) => {
-      if (signal.aborted) return;
-      [found, active, isUnread] = [all, 0, false];
+    // The first hit of a new text is chosen before it is there.
+    [active, isLooking] = [0, true];
+    const have = (all: Hits, isFailed: boolean): Hits | null => {
+      if (signal.aborted) return null;
+      [found, isLooking, isUnread, last] = [all, false, isFailed, ""];
       show();
-    }, () => {
-      if (signal.aborted) return;
-      // The caption does not say it: nothing else asks for these names.
-      [found, isUnread, last] = [{ hits: [], total: 0 }, true, ""];
-      show();
-    });
+      return all;
+    };
+    // The caption does not say that it failed: nothing else asks for these names.
+    turn = map.search(text, ROWS, signal).then((all) => have(all, false), () => have({ hits: [], total: 0 }, true));
     show();
   };
 
@@ -124,11 +127,10 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
     focusMap(field);
   };
   /** Selects a hit and goes there, or adds it to what is selected. */
-  const choose = (at: number, isMore: boolean): Promise<void> => {
-    // Who types faster than the file is read means the hits of what they typed.
+  const choose = (hit: Promise<Hit | undefined>, isMore: boolean): Promise<void> => {
     const text = input.value;
-    const reading = turn.then(async () => {
-      const name: Entity | undefined = found?.hits[at]?.name;
+    const reading = hit.then(async (hit) => {
+      const name: Entity | undefined = hit?.name;
       return name === undefined ? null : { name, place: await whenKnown(map, () => map.disc(name)) };
     });
     return whenRead(map, "step", reading, (to) => {
@@ -150,9 +152,10 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
     const { key, shiftKey, isComposing } = event;
     // A key that ends a letter of an input method is no order.
     if (isComposing) return;
-    const count = found?.hits.length ?? 0;
+    const count = isLooking ? 0 : found?.hits.length ?? 0;
     if (key === "Escape") leave();
-    else if (key === "Enter") void choose(active, shiftKey);
+    // Who types faster than the file is read means the hits of what they typed.
+    else if (key === "Enter") void choose(turn.then((all) => all?.hits[active]), shiftKey);
     else if ((key === "ArrowDown" || key === "ArrowUp") && count > 0) {
       active = (active + (key === "ArrowDown" ? 1 : count - 1)) % count;
       show();
@@ -163,7 +166,7 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
   hits.addEventListener("pointerdown", (event) => event.preventDefault());
   list.addEventListener("click", (event) => {
     const row = (event.target as Element).closest("li");
-    if (row !== null) void choose([...list.children].indexOf(row), event.shiftKey);
+    if (row !== null) void choose(Promise.resolve(found?.hits[[...list.children].indexOf(row)]), event.shiftKey);
   });
   const end = map.on(show);
   return {

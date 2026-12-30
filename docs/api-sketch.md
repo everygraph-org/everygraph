@@ -1495,7 +1495,7 @@ the other way.
 Beside the clauses the URL has `view=X,Y,ZOOM`, the place on the map and the zoom, where the
 view is not the whole map; `links=selection` or `links=none`; `level=N` where the groups of a
 deeper level have the hues, or `layer=TITLE` where a layer has them (its name in the file, if two have
-one title); and `of=`, eight digits of the
+one title or the title is the name of another); and `of=`, eight digits of the
 map that the link was made on. They come from the graph and from what its tree was made with, so
 a map that was written again with other names keeps its links. A link of another map shows the
 whole map and says why. With several clauses the view is widened until each is in it.

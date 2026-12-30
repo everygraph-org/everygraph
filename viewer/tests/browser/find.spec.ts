@@ -118,6 +118,51 @@ test("Shift and Enter adds the hit and leaves the field open, a click does as En
   expect(await selected()).toEqual(["or region 2"]);
 });
 
+test("a new text means its first hit at once, and nothing is said of it before the names are read", async ({ viewer, server }) => {
+  await serves(server, TREE, NAMED);
+  await drawn(viewer, server, "meeting", open);
+  /** From now on a search waits until it is let go. */
+  const hold = (): Promise<void> => viewer.evaluate(() => {
+    const { map } = window;
+    const search = Object.getPrototypeOf(map).search as typeof map.search;
+    const gate = Promise.withResolvers<void>();
+    map.search = async (...asked) => {
+      await gate.promise;
+      return search.apply(map, asked);
+    };
+    Object.assign(window, { letGo: gate.resolve });
+  });
+  const letGo = (): Promise<void> => viewer.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+  await field(viewer).fill("h");
+  await expect(status(viewer)).toHaveText("4 found.");
+  for (const _ of [1, 2]) await viewer.keyboard.press("ArrowDown");
+  const chosen = viewer.locator(".hits").getByRole("option", { selected: true });
+  await expect(chosen).toHaveText(/^harbour8/);
+  await hold();
+  await viewer.keyboard.type("arbour");
+  await expect(chosen).toHaveText(/^Harbour30/);
+  await expect(status(viewer)).toHaveText("");
+  // The rows are still those of the text before, and mean nothing for this one.
+  await viewer.keyboard.press("ArrowDown");
+  await viewer.keyboard.press("Enter");
+  await letGo();
+  await expect.poll(() => selection(viewer)).toEqual({ kind: "region", id: 1 });
+
+  await field(viewer).fill("nowhere");
+  await expect(status(viewer)).toHaveText(FIND.nothing("nowhere", ["groups"]));
+  await hold();
+  await field(viewer).fill("harbour");
+  await atRest(viewer);
+  await expect(status(viewer)).toHaveText("");
+  await letGo();
+  await expect(status(viewer)).toHaveText("4 found.");
+  // A row that one presses is what one sees, also while other names are read.
+  await hold();
+  await field(viewer).fill("quay");
+  await viewer.locator(".hits").getByRole("option", { name: /^Harbour east/ }).click();
+  await expect.poll(() => selection(viewer)).toEqual({ kind: "region", id: 4 });
+});
+
 test("no hit is a sentence that says what was searched, and a map without names of groups or nodes has no field", async ({ viewer, server }) => {
   await serves(server, TREE, NAMED);
   await drawn(viewer, server, "meeting", open);

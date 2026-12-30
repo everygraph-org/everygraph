@@ -679,26 +679,32 @@ const DENSE: Graph = {
 for (const [entity, graph] of [[{ kind: "region", id: 1 }, WHEEL], [{ kind: "region", id: 40 }, WHEEL], [{ kind: "node", id: 30 }, DENSE]] as const) {
   test(`what one leaves is not waited for, whatever of it never comes: ${entity.kind} ${entity.id}`, async ({ viewer, server }) => {
     const map = await graphFile(graph);
-    /** Whether something of it was asked for after so many answers; then it is left. */
-    const isLeft = async (answered: number, there: Partial<ViewState>, gone: Partial<ViewState>): Promise<boolean> => {
+    /** Whether something of it was asked for after so many answers, and got none or an error; then it is left. */
+    const isLeft = async (answered: number, there: Partial<ViewState>, gone: Partial<ViewState>, isError: boolean): Promise<boolean> => {
       answersWith(server, map);
       await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
       const before = await text(viewer, ".caption");
       const isHeld = new Promise<boolean>((resolve) => {
-        server.answer = (request, response) => (answered-- > 0 ? answerRange(request, response, map) : resolve(true));
+        server.answer = (request, response) => {
+          if (answered-- > 0) return answerRange(request, response, map);
+          if (isError) response.writeHead(404).end();
+          resolve(true);
+        };
       });
       await viewer.evaluate((state) => window.map.set(state, "move"), there);
-      if (!await Promise.race([isHeld, atRest(viewer).then(() => false)])) return false;
-      await expect.poll(() => text(viewer, ".caption")).toContain(CAPTION.loading);
+      if (!await Promise.race([isHeld, atRest(viewer).then(() => new Promise<boolean>((resolve) => { setTimeout(resolve, 0, false); }))])) return false;
+      await expect.poll(() => text(viewer, ".caption")).toContain(isError ? CAPTION.failed : CAPTION.loading);
       await viewer.evaluate((state) => window.map.set(state, "move"), gone);
       await expect.poll(() => text(viewer, ".caption")).toBe(before);
       return true;
     };
-    expect(await isLeft(0, { selection: [{ kind: "point", value: entity, join: "or" }] }, { selection: [] })).toBe(true);
-    // An answer can ask for another: each time one more comes, until all of them do.
-    let answered = 0;
-    while (await test.step(`${answered} answers`, () => isLeft(answered, { pointer: entity }, { pointer: null }))) answered++;
-    expect(answered).toBeGreaterThan(0);
+    for (const isError of [false, true]) {
+      expect(await isLeft(0, { selection: [{ kind: "point", value: entity, join: "or" }] }, { selection: [] }, isError)).toBe(true);
+      // An answer can ask for another: each time one more comes, until all of them do.
+      let answered = 0;
+      while (await test.step(`${answered} answers`, () => isLeft(answered, { pointer: entity }, { pointer: null }, isError))) answered++;
+      expect(answered).toBeGreaterThan(0);
+    }
   });
 }
 

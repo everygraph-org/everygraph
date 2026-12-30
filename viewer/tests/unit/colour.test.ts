@@ -6,13 +6,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Colours, type Key } from "../../src/links/colour.ts";
+import type { MapHandle } from "../../src/core/map.ts";
 import { huesOf, NEUTRAL, touch } from "../../src/links/hues.ts";
 import { thingOf, type Thing } from "../../src/links/things.ts";
 import { Tree } from "../../src/links/tree.ts";
 import { colourOfSummed, colourOfValue, cutsOf, entriesOf, joined, NO_VALUE, positionsIn, scaleOf, summedOf, type Entry } from "../../src/links/values.ts";
 import { openMap } from "../../src/source/static.ts";
 import type { Source } from "../../src/source/source.ts";
+import type { Layer as LayerInfo } from "../../src/format/metadata.ts";
+import { valueSaid } from "../../src/tools/key.ts";
 import { resolved } from "../../src/view/selection.ts";
+import { COLOUR } from "../../src/words.ts";
 import { dumpOf, mapFile } from "./expected.ts";
 import { broken, graphSource } from "./graph.ts";
 
@@ -243,6 +247,18 @@ test("a node is found among those of its region in a run of any length, and a fi
   assert.deepEqual(await positionsIn(source, [30], 0, nodes, signal), [10]);
   assert.ok(read < 65_000, `${read} values were read`);
   await assert.rejects(positionsIn(source, [31], 0, nodes, signal), /array order.map: node 31 is not among those of its region/);
+});
+
+test("the share of a kind is its own, also where the kinds that share a colour have more nodes together", () => {
+  const legend = Array.from({ length: 12 }, (_, i) => `kind ${i}`);
+  const summed = { nodes: 10, count: 10, sum: null, least: null, most: null, parts: [4, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2] };
+  const layer = { title: "kind", type: "category", legend } as unknown as LayerInfo;
+  const scale = { name: "l1", layer, steps: [], stepOf: [], whole: summed };
+  const entries = entriesOf(scale, summed);
+  assert.equal(entries.at(-1)!.nodes, 6);
+  const key: Key = { scale, summed, entries, most: entries.at(-1)! };
+  const map = { state: { colour: "l1" }, source: { about: { metadata: { layers: new Map([["l1", layer]]) } } }, key: () => key } as unknown as MapHandle;
+  assert.equal(valueSaid(map, { kind: "region", id: 1 }), COLOUR.mostly("kind 0", "40 %"));
 });
 
 test("a kind that the legend does not have is refused", async () => {

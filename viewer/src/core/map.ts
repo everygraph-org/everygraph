@@ -79,6 +79,8 @@ export interface Shown {
   readonly markers: readonly Marker[];
   /** Whether all that the view needs is there, or failed. */
   readonly isSettled: boolean;
+  /** Whether the last picture was of this state: until then the labels are those of the one before. */
+  readonly isDrawn: boolean;
   /** Why a part of it is not there. */
   readonly failure: unknown;
 }
@@ -394,9 +396,9 @@ class DrawnMap implements MapHandle {
       this.#forgetPointed();
       if (this.#state.links !== "automatic") this.#scene = null;
     }
-    // An answer that is late, or never comes, is not waited for when one left what it was asked for:
+    // An answer that is late, never comes or is an error means nothing when one left what it was asked for:
     // after the next picture only what the tools ask for then is kept.
-    if ((this.#state.pointer !== before.pointer || this.#state.selection !== before.selection) && this.#links?.isSettled === false) {
+    if ((this.#state.pointer !== before.pointer || this.#state.selection !== before.selection) && this.#links !== undefined && (!this.#links.isSettled || this.#links.failure !== undefined)) {
       this.#links.begin();
       this.#isLeft = true;
     }
@@ -626,6 +628,7 @@ class DrawnMap implements MapHandle {
   /** Draws the next picture, one for all that changes before it. */
   #draw(): void {
     this.#isStale = true;
+    this.#shown = null;
     this.#next();
   }
 
@@ -832,7 +835,7 @@ class DrawnMap implements MapHandle {
     return {
       regions: seen(regions, "region"), nodes: seen(nodes, "node"), labels: this.#placed, plates: this.#labels.plates,
       lines: lines.list.filter(({ first, last, isDash, ends }) => first <= zoom && zoom < last && !isDash && ends.every(isEndIn)),
-      degree: this.#theLit()?.degree ?? null, selected, markers: this.#theMarkers(), isSettled, failure,
+      degree: this.#theLit()?.degree ?? null, selected, markers: this.#theMarkers(), isSettled, isDrawn: !this.#isStale, failure,
       sums: isSettled && failure === undefined && this.#flight === null ? sums : null,
     };
   }

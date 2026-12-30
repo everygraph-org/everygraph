@@ -6,7 +6,7 @@ import { oneOf } from "../view/selection.ts";
 import { scaleOf } from "../view/view.ts";
 import { BAR, FIGURE, isolated, linkCount, NODES, NOTICE } from "../words.ts";
 import { captionOf, JOIN, weakIn } from "./caption.ts";
-import { keySection } from "./key.ts";
+import { keySection, layerOf } from "./key.ts";
 import { button, make, whenKnown, whenRead } from "./parts.ts";
 
 /** The rules of the fonts, with their files in them. */
@@ -51,12 +51,12 @@ function scaleItems(map: MapHandle): readonly Item[] | undefined {
   return circles.length === 0 ? [] : [{ text: FIGURE.scale(called) }, ...circles.map(({ nodes, r }) => ({ text: NODES(nodes), r }))];
 }
 
-/** What stands around the picture; undefined while a part of it is not known, or a label still comes or goes. */
+/** What stands around the picture; undefined while a part of it is not known, a label still comes or goes, or the view changed since its last picture. */
 function saidOf(map: MapHandle): Said | undefined {
-  const { shown: { isSettled, labels }, state: { camera, goal, selection, colour }, source: { about } } = map;
+  const { shown: { isSettled, isDrawn, labels }, state: { camera, goal, selection, colour }, source: { about } } = map;
   const { nodes, edges, metadata: { name, attribution } } = about;
   const isStill = camera.x === goal.x && camera.y === goal.y && camera.zoom === goal.zoom;
-  if (!isSettled || !isStill || weakIn(map) === undefined || labels.some(({ part }) => part < 1) || (oneOf(selection) !== null && map.called(oneOf(selection)!) === undefined)) return undefined;
+  if (!isSettled || !isDrawn || !isStill || weakIn(map) === undefined || labels.some(({ part }) => part < 1) || (oneOf(selection) !== null && map.called(oneOf(selection)!) === undefined)) return undefined;
   const scale = scaleItems(map);
   const isKeyed = typeof colour === "string";
   if (scale === undefined || (isKeyed && (map.key() === undefined || (selection.length > 0 && map.key("selection") === undefined)))) return undefined;
@@ -65,8 +65,8 @@ function saidOf(map: MapHandle): Said | undefined {
     title: isolated(name) || BAR.noName, counts: BAR.counts(nodes, linkCount(edges)),
     rows: [
       ...(isKeyed ? [[
-        { text: FIGURE.key(title, selection.length > 0) },
-        ...keys.map(({ hue, name, amount, small }) => ({ hue, text: [name, amount, small && `(${small})`].filter((part) => part !== "").join(" ") })), { text: shown },
+        { text: FIGURE.key(title, layerOf(map)?.unit, selection.length > 0) },
+        ...keys.map(({ hue, name, amount, small }) => ({ hue, text: amount === "" ? name : `${name}: ${amount} (${small})` })), { text: shown },
       ]] : []),
       ...(scale.length > 0 ? [scale] : []),
     ],
@@ -90,9 +90,16 @@ async function pngOf({ svg, width, height }: ReturnType<MapHandle["figure"]>): P
 
 async function save(map: MapHandle, kind: "png" | "svg", faces: Faces): Promise<void> {
   const file = FIGURE.file(map.source.about.metadata.name, kind);
-  await whenRead(map, "move", Promise.all([whenKnown(map, () => saidOf(map)), kind === "png" ? faces() : ""]), async ([said, rules]) => {
+  // The view can move while the fonts are read: the picture and what is said of it are made in one go after that.
+  const reading = (async () => {
+    const rules = kind === "png" ? await faces() : "";
+    return whenKnown(map, () => {
+      const said = saidOf(map);
+      return said && map.figure(said, rules);
+    });
+  })();
+  await whenRead(map, "move", reading, async (sheet) => {
     try {
-      const sheet = map.figure(said, rules);
       const url = URL.createObjectURL(kind === "png" ? await pngOf(sheet) : new Blob([sheet.svg], { type: "image/svg+xml" }));
       Object.assign(document.createElement("a"), { href: url, download: file }).click();
       // The browser reads it after the click.

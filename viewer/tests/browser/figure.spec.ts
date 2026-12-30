@@ -2,7 +2,7 @@
 // The view saved as a figure, as an SVG and as a picture of it, against what is on the screen.
 
 import { readFile } from "node:fs/promises";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 import { CAPTION, COLOUR, FIGURE, NOTICE } from "../../src/words.ts";
 import { dumpOf } from "../unit/expected.ts";
 import type { Graph } from "../unit/graph.ts";
@@ -43,6 +43,7 @@ const readSvg = (viewer: Page, svg: string) => viewer.evaluate((svg) => {
     edges: [...picture.querySelectorAll(".regions > g"), ...picture.querySelectorAll(".nodes > circle")].map((one) => numbers(one.lastElementChild ?? one, "cx", "cy", "r")) as [number, number, number][],
     lines: [...picture.querySelectorAll(".lines path[stroke-width]")].map((one) => one.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number)),
     labels: [...picture.querySelectorAll(".labels > g")].map((one) => [...one.children].filter(({ tagName }) => tagName === "text").map(({ textContent }) => textContent)),
+    places: [...picture.querySelectorAll(".labels text")].map((one) => numbers(one, "x", "y")),
     amounts: [...picture.querySelectorAll(".amounts text")].map(({ textContent }) => textContent.replaceAll("\u00a0", " ")),
     texts, marks: [...root.children].filter(({ tagName }) => tagName === "circle").map((one) => ({ at: numbers(one, "cx", "cy", "r"), fill: one.getAttribute("fill") })),
   };
@@ -93,26 +94,33 @@ test("the figure has the groups, the nodes, the names and the counts that are on
 test("the key of the colour is in the figure with the counts of the panel, and names that a file could turn into elements stay text", async ({ viewer, server }) => {
   const { arrays } = await dumpOf("full") as unknown as { arrays: Record<string, bigint[]> };
   await drawn(viewer, server, "full", open);
+  // A layer of numbers has its unit, and its counts are no part of its steps.
+  await viewer.getByRole("combobox", { name: COLOUR.choice }).selectOption({ label: COLOUR.layer("layer l1") });
+  await atRest(viewer);
+  const ofNumbers = said((await readSvg(viewer, (await saved(viewer, "svg")).bytes.toString())).texts);
+  expect(ofNumbers).toContain("Colour: layer l1 (EUR), nodes of the whole map: 0 to 9: 4 (9 %) 10 to 94: 23 (49 %) from 95: 20 (43 %)");
   await viewer.getByRole("combobox", { name: COLOUR.choice }).selectOption({ label: COLOUR.layer("layer l11") });
   for (const id of [0, 2]) {
     await select(viewer, id === 0 ? null : { kind: "region", id });
     await atRest(viewer);
     const { texts, marks } = await readSvg(viewer, (await saved(viewer, "svg")).bytes.toString());
     const text = said(texts);
-    expect(text).toContain(FIGURE.key(COLOUR.layer("layer l11"), id !== 0));
+    expect(text).toContain(FIGURE.key(COLOUR.layer("layer l11"), undefined, id !== 0));
     const [bank, exchange, empty] = [0, 1, 2].map((kind) => Number(arrays["layers.l11.hist"]![3 * id + kind]));
-    for (const [name, count] of [["bank", bank], ["exchange", exchange], [COLOUR.noName, empty], [COLOUR.none, Number(arrays["regions.nodes"]![id]) - Number(arrays["layers.l11.region.count"]![id])]]) expect(text).toContain(`${name} ${count} (`);
+    for (const [name, count] of [["bank", bank], ["exchange", exchange], [COLOUR.noName, empty], [COLOUR.none, Number(arrays["regions.nodes"]![id]) - Number(arrays["layers.l11.region.count"]![id])]]) expect(text).toContain(`${name}: ${count} (`);
     expect(marks.map(({ fill }) => fill === "none")).toEqual([false, false, false, true]);
     expect(new Set(marks.map(({ fill }) => fill)).size).toBe(4);
   }
 
-  await serves(server, GROUPS, { map: "<b>&\u202e]]> \u0001 x", groups: { 1: "<script>alert(1)</script>", 2: '"&amp;"' } });
+  await serves(server, GROUPS, { map: "<b>&\u202e]]> \u0001 x\ufffe\uffff", groups: { 1: "<script>alert(1)</script>", 2: '"&amp;"', 3: "a\uffffb" } });
   await drawn(viewer, server, "meeting", open);
   const { name, bytes } = await saved(viewer, "svg");
   expect(name).toBe("b-x-map.svg");
   const { labels, title } = await readSvg(viewer, bytes.toString());
   expect(labels.flat()).toEqual(expect.arrayContaining(["<scrip…ipt>", '"&amp;"']));
   expect(title).toContain("<b>&");
+  // What XML cannot have is another character, and the file opens.
+  expect(title).toContain("x\ufffd\ufffd");
 });
 
 /** Groups whose areas are as their nodes, as a layout makes them, and in the largest one two more. */
@@ -148,6 +156,67 @@ test("the scale has the area of a group for its nodes, of the groups that one lo
   await serves(server, { ...GROUPS, regions: GROUPS.regions.map((one, i) => (i === 2 ? { ...one, r: 1.1 * one.r } : one)) });
   await drawn(viewer, server, "meeting", { ...open, height: 900 });
   expect((await scaleNow()).text).not.toContain("Size of the groups");
+});
+
+test("what is said of a picture is that of its own view, however the map moves until the picture is made", async ({ viewer, server }) => {
+  await serves(server, GROUPS);
+  await drawn(viewer, server, "meeting", { ...open, height: 900 });
+  await viewer.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL);
+    Object.assign(window, { made: [] as Promise<string>[] });
+    URL.createObjectURL = (blob: Blob) => {
+      if (blob.type === "image/svg+xml") (window as unknown as { made: Promise<string>[] }).made.push(blob.text());
+      return create(blob);
+    };
+  });
+  const lastMade = (): Promise<string> => viewer.evaluate(() => (window as unknown as { made: Promise<string>[] }).made.at(-1)!);
+  /** The sheet of the view as it is at rest now. */
+  const atThisView = async (): ReturnType<typeof readSvg> => {
+    await atRest(viewer);
+    return readSvg(viewer, (await saved(viewer, "svg")).bytes.toString());
+  };
+  // The view moves while the fonts are read.
+  const fonts = Promise.withResolvers<void>();
+  const isAsked = Promise.withResolvers<void>();
+  await viewer.route("**/*.woff2", async (route) => {
+    isAsked.resolve();
+    await fonts.promise;
+    await route.continue();
+  });
+  const first = await atThisView();
+  await summary(viewer).click();
+  const downloading = viewer.waitForEvent("download");
+  await viewer.getByRole("button", { name: FIGURE.kinds.png }).click();
+  await isAsked.promise;
+  await moved(viewer, { x: 0.3, y: 0.5, zoom: 3 });
+  fonts.resolve();
+  await downloading;
+  const later = await readSvg(viewer, await lastMade());
+  expect(later).not.toEqual(first);
+  expect(later).toEqual(await atThisView());
+
+  // The view moved, and its picture is not there yet: to other tiles, and to a place of the same ones.
+  for (const camera of [{ x: 0.4, y: 0.5, zoom: 2.5 }, { x: 0.41, y: 0.5, zoom: 2.5 }]) {
+    const [download] = await Promise.all([viewer.waitForEvent("download"), viewer.evaluate(([name, camera]) => {
+      window.map.set({ camera }, "move");
+      [...document.querySelector("div")!.shadowRoot!.querySelectorAll<HTMLButtonElement>(".save button")].find(({ textContent }) => textContent === name)!.click();
+    }, [FIGURE.kinds.svg, camera] as const)]);
+    expect(await readSvg(viewer, (await readFile(await download.path())).toString())).toEqual(await atThisView());
+  }
+});
+
+test("a font that could not be read once is read again by the next picture", async ({ viewer, server }) => {
+  await drawn(viewer, server, "full", open);
+  for (const fails of [(route: Route) => route.abort(), (route: Route) => route.fulfill({ status: 503, body: "no font" })]) {
+    await viewer.route("**/*.woff2", fails);
+    await summary(viewer).click();
+    await viewer.getByRole("button", { name: FIGURE.kinds.png }).click();
+    await expect(viewer.locator(".notices .said")).toContainText(NOTICE.unread);
+    await viewer.evaluate(() => window.map.set({ notice: null }, "move"));
+    await expect(viewer.locator(".notices .said")).toHaveCount(0);
+    await viewer.unroute("**/*.woff2", fails);
+  }
+  expect((await saved(viewer, "png")).name).toBe("test-graph-map.png");
 });
 
 test("the picture is the drawing at twice its size, with the fonts of the page in it, and a view that moves is saved where it comes to rest", async ({ viewer, server }) => {

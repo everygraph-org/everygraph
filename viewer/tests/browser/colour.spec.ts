@@ -6,7 +6,9 @@ import { expect, type Page } from "@playwright/test";
 import type { Layer } from "../../src/format/metadata.ts";
 import type { EverygraphMap } from "../../src/page/viewer.ts";
 import { CAPTION, COLOUR, meanOf, NOTICE, percent, valueOf, written } from "../../src/words.ts";
-import type { Server } from "../server.ts";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { withMetadata } from "../made.ts";
+import { answerRange, mapBytes, type Server } from "../server.ts";
 import { dumpOf } from "../unit/expected.ts";
 import { atRest, drawn, seenColours, select, text } from "./map.ts";
 import { test } from "./page.ts";
@@ -150,6 +152,27 @@ test("the colour is in the address and comes back from it, Back and Forward go t
   await visited(page, server, "placed", "#layer=layer%20l11");
   await expect(page.locator(".notices .said")).toHaveText(NOTICE.noColour + NOTICE.dismiss);
   await expect(choice(page).locator("option:checked")).toHaveText(COLOUR.level(1));
+});
+
+test("a page that is loaded again after the map lost its layer has the colour of the groups, and says why", async ({ page, server }) => {
+  await visited(page, server, "full");
+  await choice(page).selectOption({ label: COLOUR.layer("layer l11") });
+  await expect(page).toHaveURL(/layer=layer%20l11/);
+  const map = mapBytes("full.egmap");
+  const [from, length] = [24, 32].map((at) => Number(map.readBigUInt64LE(at))) as [number, number];
+  const { layers: _, ...others } = JSON.parse(gunzipSync(map.subarray(from, from + length)).toString()) as Record<string, unknown>;
+  const without = withMetadata(map, gzipSync(JSON.stringify(others)));
+  server.answer = (request, response) => answerRange(request, response, without);
+  const isOfGroups = async (): Promise<void> => {
+    await page.reload();
+    await expect(page.locator(".notices .said")).toHaveText(NOTICE.noColour + NOTICE.dismiss);
+    await expect(choice(page).locator("option:checked")).toHaveText(COLOUR.level(1));
+    await expect(page.locator(".panel h2")).toHaveText("3 groups");
+  };
+  await isOfGroups();
+  // A level that the map does not have, too.
+  await page.evaluate(() => history.replaceState({ ...history.state as object, colour: 9 }, ""));
+  await isOfGroups();
 });
 
 test("an element has its colour from its attributes", async ({ page, server }) => {

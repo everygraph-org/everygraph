@@ -244,7 +244,7 @@ export const FIGURE = {
   kinds: { png: "PNG, a picture", svg: "SVG, a drawing" },
   file: (name: string, kind: string): string => `${name.replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-").replace(/^[-.]+|-+$/g, "").slice(0, 60) || "everygraph"}-map.${kind}`,
   /** Of which nodes the counts of the key are. */
-  key: (title: string, isSelection: boolean): string => `${title}, nodes of ${isSelection ? "what is selected" : "the whole map"}:`,
+  key: (title: string, unit: string | undefined, isSelection: boolean): string => `${title}${unit === undefined || unit === "" ? "" : ` (${isolated(unit)})`}, nodes of ${isSelection ? "what is selected" : "the whole map"}:`,
   /** Only the circles beside each other can be measured with one scale; null for those at the top. */
   scale: (around: Called | null): string => `Size of the groups ${around === null ? "at the top" : `in ${said(around)}`}:`,
 };

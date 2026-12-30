@@ -31,17 +31,13 @@ export function valueSaid(map: MapHandle, entity: Entity): string | null {
 
 /** What nodes have together: their value, their mean, or the kind of most of them. */
 function saidOf(layer: LayerSaid, key: Key): string {
-  const { summed: { nodes, count, sum }, most } = key;
+  const { nodes, count, sum, parts } = key.summed;
   if (count === 0) return COLOUR.none;
   if (sum !== null) return nodes === 1 ? valueOf(layer, sum, true) : COLOUR.ofCircle(meanOf(layer, sum, count, true));
-  const kind = kindOfMost(layer, key);
-  return nodes === 1 || most === null ? kind : COLOUR.mostly(kind, percent(most.nodes!, nodes - most.nodes!));
-}
-
-/** The kind that most of the nodes have, by its own name also where it has the colour of many. */
-function kindOfMost({ legend }: LayerSaid, { summed: { parts } }: Key): string {
+  // One kind alone, also where all the kinds that share its colour have more nodes than any other.
   const most = Math.max(...parts!);
-  return kindName(legend![parts!.indexOf(most)]!);
+  const kind = kindName(layer.legend![parts!.indexOf(most)]!);
+  return nodes === 1 ? kind : COLOUR.mostly(kind, percent(most, nodes - most));
 }
 
 /** The key as a part of the panel: of a layer first, since the counts are what one asked for. */

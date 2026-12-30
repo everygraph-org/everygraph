@@ -42,9 +42,11 @@ export function matchOf(name: string, text: string): Pick<Hit, "part" | "nearnes
   const [all, asked] = [folded(name), folded(text)];
   const at = all.indexOf(asked);
   if (at < 0) return null;
+  // Another case or another way to write an accent can have another length.
+  const to = at + asked.length;
   return {
     nearness: all.length === asked.length ? NEARNESS.same : at === 0 ? NEARNESS.begins : NEARNESS.has,
-    part: all.length === name.length ? [at, at + asked.length] : [0, 0],
+    part: folded(name.slice(at, to)) === asked ? [at, to] : [0, 0],
   };
 }
 

@@ -3,12 +3,13 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { idOf } from "../../src/page/state.ts";
+import type { MapHandle } from "../../src/core/map.ts";
+import { coloured, idOf, writtenColour } from "../../src/page/state.ts";
 import type { About } from "../../src/source/source.ts";
 import { readAddress, writeAddress, type Address } from "../../src/view/address.ts";
 import { clean, only, resolved, toggled, without, type Clause, type Span } from "../../src/view/selection.ts";
 import type { Entity } from "../../src/view/view.ts";
-import { sentenceOf, severalOf, type Called } from "../../src/words.ts";
+import { NOTICE, sentenceOf, severalOf, type Called } from "../../src/words.ts";
 
 const NONE: Address = { of: null, view: null, clauses: [], links: "automatic", colour: 1 };
 
@@ -32,6 +33,17 @@ test("a link has each clause in its order, and is read as it was written", () =>
     assert.equal(readAddress(text).colour, colour);
   }
   assert.equal(readAddress("level=1").colour, 1);
+});
+
+test("a layer comes back from what an address calls it, whatever the titles are, and a colour that the map has not is that of the groups", () => {
+  // Two layers have one title, and a third one has the name of the second as its title.
+  const layers = new Map([["l1", { title: "risk" }], ["l2", { title: "risk" }], ["l3", { title: "l2" }], ["l4", { title: "l4" }], ["l5", { title: "age" }]]);
+  const map = { source: { about: { metadata: { layers, levels: [{}, {}] } } } } as unknown as MapHandle;
+  for (const colour of [...layers.keys(), 1, 2]) assert.deepEqual(coloured(map, writtenColour(map, colour)), { colour, notice: null });
+  assert.deepEqual([...layers.keys()].map((name) => writtenColour(map, name)), ["risk", "l2", "l3", "l4", "age"]);
+  for (const colour of [0, 1.5, 3, "speed"]) assert.deepEqual(coloured(map, colour), { colour: 1, notice: NOTICE.noColour });
+  // Why the rest of a link does not hold says more.
+  assert.equal(coloured(map, 3, NOTICE.otherMap).notice, NOTICE.otherMap);
 });
 
 test("a view in a link is that of the screen to a tenth of a pixel, at every zoom", () => {

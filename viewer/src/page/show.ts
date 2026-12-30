@@ -51,9 +51,11 @@ const loadFonts = (): Promise<unknown> => fonts ??= Promise.allSettled(FONTS.map
 }));
 
 let written: Promise<string> | undefined;
-/** The fonts as rules with the files in them: a picture that is made of an SVG can load nothing. */
+/** The fonts as rules with the files in them: a picture that is made of an SVG can load nothing. What failed is read again by the next one. */
 const faces = (): Promise<string> => written ??= Promise.all(FONTS.map(async ({ family, weight, from }) => {
-  const file = await (await fetch(new URL(from, import.meta.url))).blob();
+  const response = await fetch(new URL(from, import.meta.url));
+  if (!response.ok) throw new Error(`the font ${family}: status ${response.status}`);
+  const file = await response.blob();
   const reader = new FileReader();
   const read = new Promise((resolve, reject) => {
     reader.addEventListener("load", resolve);
@@ -62,7 +64,10 @@ const faces = (): Promise<string> => written ??= Promise.all(FONTS.map(async ({ 
   reader.readAsDataURL(file);
   await read;
   return `@font-face{font-family:"${family}";font-weight:${weight};src:url(${String(reader.result)}) format("woff2")}`;
-})).then((all) => all.join(""));
+})).then((all) => all.join(""), (e: unknown) => {
+  written = undefined;
+  throw e;
+});
 
 /** The element inside, in the theme, with nothing in it. */
 function inside(place: HTMLElement, theme: string): HTMLElement {

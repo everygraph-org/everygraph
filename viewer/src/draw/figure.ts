@@ -11,8 +11,9 @@ import type { Frame, Rgb } from "./renderer.ts";
 const LEAST_INK = 0.35;
 const MORE_INK = 0.1;
 
+/** As text of XML, which cannot have every character: not U+FFFE, U+FFFF or most of those that control. */
 export const escaped = (text: string): string =>
-  text.replace(/[^\t\n\r\x20-\ud7ff\ue000-\u{10ffff}]/gu, "\ufffd").replace(/[&<>"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]!);
+  text.replace(/[^\t\n\r\x20-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, "\ufffd").replace(/[&<>"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]!);
 /** Hundredths of a pixel, and no 0.30000000000000004. */
 export const px = (value: number): string => String(Math.round(value * 100) / 100);
 export const cssOf = (colour: Rgb): string => `#${colour.map((part) => Math.round(255 * part).toString(16).padStart(2, "0")).join("")}`;
