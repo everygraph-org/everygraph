@@ -550,16 +550,16 @@ The maps of the builder, with its default options, one node a name of its number
 wiki-clickstream the title of its page. Counts (`map_bench` of `everygraph-map`).
 
 - **The level of the gzip is 9.** Against 6, the default of zlib, a map is 5.5 to 13.3 % smaller,
-  for 33 to 47 % more instructions of its build. To check the whole file takes the same
+  for 40 to 57 % more instructions of its build. To check the whole file takes the same
   instructions within 0.6 %, so a reader pays nothing. The levels 7 and 8 save at most 0.8 %.
 
   | Graph | Level 6 | Level 9 | Smaller | Instructions of the build |
   |---|--:|--:|--:|--:|
-  | roadNet-CA | 111.6 MB | 96.7 MB | 13.3 % | 176 → 240 G |
-  | web-google | 67.4 MB | 63.7 MB | 5.5 % | 104 → 153 G |
-  | wiki-clickstream, names as text | 37.4 MB | 34.2 MB | 8.6 % | 48 → 71 G |
-  | com-livejournal | 410.4 MB | 371.6 MB | 9.5 % | 549 → 730 G |
-  | com-orkut | 742.8 MB | 682.7 MB | 8.1 % | 608 → 867 G |
+  | roadNet-CA | 111.6 MB | 96.7 MB | 13.3 % | 144 → 208 G |
+  | web-google | 67.4 MB | 63.7 MB | 5.5 % | 86 → 134 G |
+  | wiki-clickstream, names as text | 37.4 MB | 34.2 MB | 8.6 % | 42 → 64 G |
+  | com-livejournal | 410.4 MB | 371.6 MB | 9.5 % | 452 → 633 G |
+  | com-orkut | 742.8 MB | 682.7 MB | 8.1 % | 541 → 800 G |
 
 - **A measure is 1.5 to 1.9 % of a map.** The one of com-livejournal, the pairs, takes 66.7 MB in
   its arrays and 7.1 MB in the file; that of com-orkut 68.9 and 10.2 MB. Most of it is the amounts
