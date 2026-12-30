@@ -1089,7 +1089,7 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
         ("cut", ANY, (0, 7), |p| p.beside.clear()),
         ("names-order", "not in order", (0, 0), |p| p.texts[0] = b'z'),
         ("below-its-page", "not in order", (0, 1), |p| {
-            p.texts[0] = b'!'
+            p.texts[0] = b'!';
         }),
         ("past-its-bound", ANY, (0, 0), |p| p.texts[1] = b'S'),
         // Of three nodes of one name.

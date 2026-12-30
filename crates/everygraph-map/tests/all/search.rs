@@ -446,7 +446,7 @@ fn a_look_up_refuses_a_wrong_page_and_shifts_no_name() {
         for (place, own) in (0..).zip(&good) {
             let mut search = reader.search().unwrap();
             if let Ok(found) = search.names(place..place + 1) {
-                assert_eq!(plain(found), [own.clone()], "{name}: {place}");
+                assert_eq!(plain(found), std::slice::from_ref(own), "{name}: {place}");
             }
         }
     }
