@@ -226,8 +226,8 @@ rounded to a fixed point (`graph-semantics.md` § 5.5), and they do not know dir
 **measure** holds what a map shows of the same tree (ADR 0037, `egmap.md` § 5.3): one
 exact amount for every region and for every pair of siblings. It is read from the graph's
 own lists and columns, whatever weight Leiden read. It is the result
-`results/measure/<key>` (operation `measure`, version 1). Its key holds these parameters and no other;
-the first three are the reserved ones (`eg-container.md` § 6):
+`results/measure/<key>` (operation `measure`, version 1). Its key holds these parameters and no
+other; the first three are the reserved ones (`eg-container.md` § 6):
 
 | Parameter | Value |
 |---|---|
