@@ -14,7 +14,8 @@ pub struct Table {
     /// The columns that the user asks for, as options of `everygraph ingest`.
     pub asked: &'static [&'static str],
     /// The options without which the table is refused, in the order in which a refusal names
-    /// each; empty where it is read as it is.
+    /// each; empty where it is read as it is. One that is no option is the only way that the
+    /// refusal has: no option reads the table, and `edges` are what it has for a person.
     pub ways: &'static [&'static [&'static str]],
     /// Whether the graph is directed.
     pub directed: bool,
@@ -558,6 +559,62 @@ pub const TABLES: &[Table] = &[
         ways: &[],
         directed: true,
         edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", ""), ("carla", "anna", "", "")],
+    },
+    Table {
+        name: "A sheet: a count that nobody named between the two ends, and a mark at the end of every row",
+        text: b"who,,whom\nanna,3,bruno,\nanna,4,carla,\n",
+        asked: &[],
+        ways: &[&["give each column a name"]],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("anna", "carla", "", "")],
+    },
+    Table {
+        name: "A sheet: a relation that nobody named, as pandas names it, and a mark at the end of every row",
+        text: b"who,Unnamed: 1,whom\nanna,knows,bruno,\nanna,likes,carla,\nbruno,likes,carla,\n",
+        asked: &[],
+        ways: &[&["give each column a name"]],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("anna", "carla", "", ""), ("bruno", "carla", "", "")],
+    },
+    Table {
+        name: "A sheet with tabs: groups that nobody named before the two ends, and a tab at the end of every row",
+        text: b"\twho\twhom\ng1\tanna\tbruno\t\ng1\tbruno\tcarla\t\n",
+        asked: &[],
+        ways: &[&["give each column a name"]],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", "")],
+    },
+    Table {
+        name: "R, write.table of a table of pandas with a relation that nobody named",
+        text: b"\"who\" \"Unnamed: 1\" \"whom\"\n\"1\" \"anna\" \"knows\" \"bruno\"\n\"2\" \"bruno\" \"likes\" \"carla\"\n",
+        asked: &[],
+        ways: &[&["give each column a name"]],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", "")],
+    },
+    Table {
+        name: "R, write.table of a table that pandas wrote with its index",
+        text: b"\"Unnamed: 0\" \"who\" \"whom\"\n\"1\" 0 \"anna\" \"bruno\"\n\"2\" 1 \"bruno\" \"carla\"\n",
+        asked: &[],
+        ways: &[&["give each column a name"]],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", "")],
+    },
+    Table {
+        name: "pandas, to_csv with its index, and a mark at the end of every row",
+        text: b",who,whom\n0,anna,bruno,\n1,bruno,carla,\n",
+        asked: &[],
+        ways: &[&["give each column a name"]],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", "")],
+    },
+    Table {
+        name: "A sheet: a count that nobody named between two names that say a direction, and a mark at the end of every row",
+        text: b"source,,target\nanna,3,bruno,\nbruno,4,carla,\n",
+        asked: &[],
+        ways: &[],
+        directed: true,
+        edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", "")],
     },
     Table {
         name: "A program: a mark at the end of every row, and none at the end of the names",

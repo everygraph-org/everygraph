@@ -337,6 +337,85 @@ fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
     assert_same_everywhere(b"who whom\n1 a b\n2 b c\n", &TextOptions::default());
 }
 
+/// A first line with one name fewer than each row has fields, and with a name that is blank too,
+/// leaves two columns without a name. Where the blank one is an end by an answer, the table is
+/// refused with no answer: no form of the list is looked for there. Two names that say a
+/// direction, the columns that are asked for, and a blank after both ends leave the answers as
+/// they are. The source of truth is `docs/spec/graph-semantics.md` § 2.3.
+#[test]
+fn a_blank_name_in_a_first_line_that_is_one_name_short_is_no_end() {
+    use Nameless::{Last, Rows};
+    let auto = TextOptions::default();
+    let refused = Err(Vec::new());
+    for (text, expected) in [
+        // A mark ends each row, after a blank cell between the names, or before them.
+        ("who,,whom\nanna,3,bruno,\nanna,4,carla,\n", refused.clone()),
+        (
+            "who,Unnamed: 1,whom\nanna,knows,bruno,\nanna,likes,carla,\nbruno,likes,carla,\n",
+            refused.clone(),
+        ),
+        (
+            "\twho\twhom\ng1\tanna\tbruno\t\ng1\tbruno\tcarla\t\n",
+            refused.clone(),
+        ),
+        (
+            ",who,whom\n0,anna,bruno,\n1,bruno,carla,\n",
+            refused.clone(),
+        ),
+        (
+            "who,,whom\nanna,3,bruno,\nbruno,4,carla,\n",
+            refused.clone(),
+        ),
+        // `write.table()` of R, of a table that has a column without a name.
+        (
+            "\"who\" \"Unnamed: 1\" \"whom\"\n\"1\" \"anna\" \"knows\" \"bruno\"\n\"2\" \"bruno\" \"likes\" \"carla\"\n",
+            refused.clone(),
+        ),
+        (
+            "\"Unnamed: 0\" \"who\" \"whom\"\n\"1\" 0 \"anna\" \"bruno\"\n\"2\" 1 \"bruno\" \"carla\"\n",
+            refused.clone(),
+        ),
+        // It has no value: no form of the list is looked for.
+        ("who,,whom\nanna,,bruno,\nbruno,,carla,\n", refused.clone()),
+        // Two names that say a direction are the ends, by each answer.
+        (
+            "source,,target\nanna,3,bruno,\nbruno,4,carla,\n",
+            Ok(Some([0, 2])),
+        ),
+        (
+            "\"source\" \"Unnamed: 1\" \"target\"\n\"1\" \"anna\" \"knows\" \"bruno\"\n\"2\" \"bruno\" \"likes\" \"carla\"\n",
+            Ok(Some([1, 3])),
+        ),
+        (
+            "source,,target\nx,anna,3,bruno\ny,bruno,4,carla\n",
+            Err(vec![(Rows, [1, 3]), (Last, [0, 2])]),
+        ),
+        // After both ends it changes nothing.
+        (
+            "who,whom,\nanna,bruno,3,\nanna,carla,4,\n",
+            Ok(Some([0, 1])),
+        ),
+        (
+            "who,whom,\nanna,bruno,3,\nbruno,carla,4,\n",
+            Err(vec![(Rows, [1, 2]), (Last, [0, 1])]),
+        ),
+        (
+            "\"who\" \"whom\" \"Unnamed: 2\"\n\"1\" \"anna\" \"bruno\" 3\n\"2\" \"bruno\" \"carla\" 4\n",
+            Ok(Some([1, 2])),
+        ),
+    ] {
+        assert_eq!(read_by_names(text, &auto), expected, "{text}");
+    }
+    // The columns that are asked for are no question.
+    let asked = TextOptions {
+        source: Some("who".to_owned()),
+        target: Some("whom".to_owned()),
+        ..TextOptions::default()
+    };
+    let text = "who,,whom\nanna,3,bruno,\nanna,4,carla,\n";
+    assert_eq!(read_by_names(text, &asked), Ok(Some([0, 2])));
+}
+
 /// A cell of the header that is blank, or `Unnamed: 0` as pandas calls it, is passed over only in
 /// the forms of a closed list: its column is the first and counts from 0 or 1, or R wrote it, or it
 /// has no value. It is an end only where two columns are all that is left. Every other table that

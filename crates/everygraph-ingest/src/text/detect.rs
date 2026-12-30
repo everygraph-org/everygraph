@@ -219,7 +219,8 @@ pub(super) fn detect(
     } = if is_short {
         let is_header =
             options.header == Header::Present || is_of_names(line, delimiter, false, &named);
-        short_header(first, is_header, columns, direction, &places)?
+        let names = header.as_deref().unwrap_or_default();
+        short_header(first, is_header, names, direction, &places)?
     } else {
         whole_header(
             first,
@@ -1089,23 +1090,36 @@ struct Answer {
 /// passed over.
 type FindPlaces<'a> = dyn Fn(Option<Nameless>, &[usize]) -> Result<Places, TextError> + 'a;
 
-/// The answer of a first line with one name fewer than the `columns` of each row.
+/// The answer of a first line with these `names`, one fewer than the `columns` of each row. Where
+/// one of them is blank too, and its column is an end by an answer that nobody asked for it, the
+/// table is refused with no answer: two columns are then without a name, and no form of the list of
+/// [`nameless::of_whole`] is looked for. Two names that say a direction, and a blank after both
+/// ends, leave the answers as they are.
 fn short_header(
     head: nameless::Head<'_>,
     is_header: bool,
-    columns: usize,
+    names: &[String],
     direction: Option<Direction>,
     places: &FindPlaces<'_>,
 ) -> Result<Answer, TextError> {
+    let columns = names.len() + 1;
     let rows = places(Some(Nameless::Rows), &[0]);
     let last = places(Some(Nameless::Last), &[columns - 1]);
     let ends = [&rows, &last].map(|places| Some(places.as_ref().ok()?.ends));
     let (left, is_read) = nameless::of_short(head, is_header, ends);
+    // The first name is of the second column where the first names the rows.
+    let has_blank_end = |places: &Result<Places, TextError>, first: usize| {
+        let is_end = |at: usize| places.as_ref().is_ok_and(|places| places.finds(at));
+        (0..names.len()).any(|at| has_no_name(&names[at]) && is_end(at + first))
+    };
+    let is_open = has_blank_end(&rows, 1) || has_blank_end(&last, 0);
+    let is_read = is_read && !is_open;
     let of = |at: &Nameless| {
         let places = if *at == Nameless::Rows { &rows } else { &last };
         Some(places.as_ref().ok()?.reading(at.clone(), direction))
     };
-    let others = (!is_read).then(|| left.iter().filter_map(of).collect());
+    let answers = left.iter().filter(|_| !is_open).filter_map(of);
+    let others = (!is_read).then(|| answers.collect());
     let is_last = match left.first() {
         Some(first) => *first != Nameless::Rows,
         None => rows.is_err() && last.is_ok(),

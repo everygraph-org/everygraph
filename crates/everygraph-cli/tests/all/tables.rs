@@ -27,10 +27,11 @@ fn sorted<'a>(
 }
 
 /// Each of the [`TABLES`]: with the options that the user knows to give, and then each way that
-/// a refusal names, it is the graph that a person reads in it. No other graph is ever made.
+/// a refusal names, it is the graph that a person reads in it. Where the only way is no option,
+/// the refusal has it alone. No other graph is ever made.
 #[test]
 fn a_table_as_a_program_saves_it_gives_its_graph_or_the_option_that_reads_it() {
-    for (n, table) in TABLES.iter().enumerate() {
+    'tables: for (n, table) in TABLES.iter().enumerate() {
         let Table { name, asked, .. } = table;
         let dir = dir("tables", &n.to_string());
         fs::write(dir.join("table.csv"), table.text).unwrap();
@@ -40,11 +41,17 @@ fn a_table_as_a_program_saves_it_gives_its_graph_or_the_option_that_reads_it() {
             let said = stderr(&out);
             let way_said: Vec<String> = way.iter().map(|word| quoted(word)).collect();
             assert_eq!(out.status.code(), Some(3), "{name}: {args:?}: {said}");
+            assert!(!dir.join("g.eg").exists(), "{name}");
+            if !way[0].starts_with("--") {
+                let ways = said.split_once("Ways forward:\n").unwrap().1;
+                let ways: Vec<_> = ways.lines().take_while(|line| !line.is_empty()).collect();
+                assert_eq!(ways, [format!("    {}", way[0])], "{name}");
+                continue 'tables;
+            }
             assert!(
                 said.contains(&format!("    {}", way_said.join(" "))),
                 "{name}: {said}"
             );
-            assert!(!dir.join("g.eg").exists(), "{name}");
             args.extend(*way);
         }
         let out = run(&dir, &[&args[..], &["--json"]].concat());
