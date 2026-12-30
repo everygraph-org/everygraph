@@ -191,13 +191,13 @@ fn a_map_of_the_same_format_holds_the_same() {
     let text: serde_json::Value = serde_json::from_str(&maps[0].metadata.to_text()).unwrap();
     let format = text["version"].clone();
     let expected = [
-        0x8252_A846_B568_DFE2,
-        0xD75C_6BE6_4316_72F9,
-        0x8580_B059_EE9C_A44D,
+        0x6DC5_7A70_A085_39D6,
+        0x61C7_CDB9_59EA_A65A,
+        0xDA3F_6178_8665_52D3,
     ];
     assert_eq!(
         (format, maps.map(|m| digest(m.write(64)))),
-        ("0.3".into(), expected)
+        ("0.4".into(), expected)
     );
 }
 

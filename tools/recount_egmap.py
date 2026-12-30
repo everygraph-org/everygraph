@@ -443,6 +443,9 @@ def recount(path, graph):
     for name, layer in said.get("layers", {}).items():
         colours(graph, f"layers.{name}", layer, tree, digests, vals, same)
     places(graph, name_of_layout(graph, source), tree, vals)
+    # The names are those that the caller of the builder gave: `egmap.py` compared them with the tiles.
+    for name in [name for name in vals if name.startswith("search.")]:
+        del vals[name]
     need(not vals, f"arrays that nothing gives: {sorted(vals)}")
     count = sum(1 for _ in pairs)
     need(m.table["edges"] == count and source["edges"] == all_events, "the pairs, or the stored edges")

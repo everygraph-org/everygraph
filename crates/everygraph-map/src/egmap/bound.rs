@@ -9,7 +9,7 @@
 
 use std::mem::size_of;
 
-use super::metadata::{Extent, KnownLayer, Layer, Level, Measure, Step, Window};
+use super::metadata::{Extent, KnownLayer, Layer, Level, Measure, NodeType, Step, Window};
 use super::pmtiles::{Entry, Span};
 use super::sections::{ENTRY, NAME, Section, TABLE_ENTRIES, TABLE_HEADER};
 use super::{HEAD_LEN, MAX_DECODED_BYTES, pmtiles};
@@ -29,7 +29,7 @@ const STRING: usize = size_of::<String>();
 /// Each kind of element of the metadata of which there can be many: its least text, with
 /// the comma, and what the reader holds of it. A longer text adds at most two bytes for
 /// each of its own: a name is held twice at most.
-const ELEMENTS: [(&str, usize); 11] = [
+const ELEMENTS: [(&str, usize); 12] = [
     // A step to come: what it is, `step `, and its text.
     (r#"{"":0},"#, size_of::<Step>() + 5 + 6),
     (r#"{"edges":""},"#, size_of::<Step>()),
@@ -69,6 +69,11 @@ const ELEMENTS: [(&str, usize); 11] = [
     ),
     // A kind of a legend. One of them may be empty, and has no more for a byte than a step.
     (r#""a","#, STRING + 1),
+    // The names of the types are in a set while they are read.
+    (
+        r#"{"name":"a","nodes":0},"#,
+        size_of::<NodeType>() + 1 + in_tree::<String>() + 1,
+    ),
 ];
 
 const fn largest<const N: usize>(of: [usize; N]) -> usize {
@@ -183,7 +188,8 @@ mod tests {
                 (131, 460),
                 (16, 129),
                 (53, 315),
-                (4, 25)
+                (4, 25),
+                (23, 110)
             ]
         );
         let (root, steps) = (16_384 + 262_144 * 32, 10_036_371);

@@ -2,6 +2,7 @@
 // The page's side of the worker: a source like any other.
 
 import type { Values } from "../format/arrays.ts";
+import type { NodeHits } from "../format/search.ts";
 import type { Tile } from "../format/tile.ts";
 import type { About, Source } from "../source/source.ts";
 import { toError, type Answer, type Answered, type Asked, type Question } from "./protocol.ts";
@@ -30,6 +31,9 @@ export async function openMap(from: string | Blob, cacheBytes: number, signal?: 
       about,
       tile: (z, x, y, signal) => link.ask({ ask: "tile", at: [z, x, y] }, signal) as Promise<Tile | null>,
       values: (array, from, to, signal) => link.ask({ ask: "values", array, from, to }, signal) as Promise<Values>,
+      ...(about.arrays.has("search.0") && {
+        find: (text: string, most: number, signal?: AbortSignal) => link.ask({ ask: "find", text, most }, signal) as Promise<NodeHits>,
+      }),
       close: () => link.end(new Error("the map was closed")),
     };
   } catch (e) {

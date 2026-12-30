@@ -170,17 +170,27 @@ viewer:
 
 ## The search
 
-Built for the names of groups; the nodes wait for their index (#70).
+Built.
 
 - **A field in the bar, and `/` from the map.** On a map of at most 1,120 px it is a lens, and opens
   over the bar. A map that has no name to search has no field: one that says "not found" of
   a name that stands on the map would be false.
-- **It finds a group by a name that a user gave it, drawn or not, and a node by its identifier**
-  (#70). A group that has the name of its main node is found with that node. It asks each of the two
+- **It finds a group by a name that a user gave it, drawn or not, and a node by its identifier,**
+  where the map file has the index of them. A group that has the name of its main node is found with that node. It asks each of the two
   for its hits and its total, and knows nothing else of them.
 - **The same name comes first, then the names that begin so, then those that have it inside;** of
   equals the larger group. Upper and lower case are one. A node that gives its group a name says so:
   who looks for the group finds it there.
+- **A node comes first as it is written.** The index has the identifiers by their bytes, so the same
+  letters in lower case, in upper case and with a first capital come after it. The total counts them
+  too, also where the list has no room for them. What only stands inside an identifier is not found:
+  that would read all of them.
+- **A space at an end of the text counts for a node** as long as an identifier has it there, and is left
+  out where none has. A group is found without it.
+- **Where the nodes cannot be read, the groups are still there,** and the sentence for it is beside
+  them: a search that failed for one of the two has not failed for the other.
+- **An identifier of more than 1,024 bytes ends with "…",** and is never the first as the same name:
+  the map has no more of it, and another one may begin alike.
 - **A hit says where it is and how large the group is that it opens,** so that two of one name are
   told apart before one goes there.
 - **Eight rows and the exact total:** "Showing 8 of 214. More letters show fewer." No button for more:

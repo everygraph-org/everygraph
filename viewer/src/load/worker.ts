@@ -15,8 +15,11 @@ async function answer(question: Question, signal: AbortSignal): Promise<Answer> 
     return (await source).about;
   }
   const map = await source!;
-  return question.ask === "tile" ? map.tile(...question.at, signal)
-    : map.values(question.array, question.from, question.to, signal);
+  switch (question.ask) {
+    case "tile": return map.tile(...question.at, signal);
+    case "values": return map.values(question.array, question.from, question.to, signal);
+    case "find": return map.find!(question.text, question.most, signal);
+  }
 }
 
 async function take({ id, question }: Asked): Promise<void> {

@@ -37,7 +37,16 @@ export function assertAgrees(is: Said | EgmapError, said: Said, at: string): voi
   }
 }
 
-export async function assertItems(map: Source, { names, tiles, arrays }: Items, at: string): Promise<void> {
+/** What is wrong with a search and no look-up sees: a node that has the place of another, a border of two pages that hides a name, and the numbers of the pages and the chunk indexes, which it does not read. */
+const UNSEEN = /^(?:a node is twice in search\.0|a page of search\.\*: (?:it is not about the pages below it|a bound is not between|whether its last text goes on)|array search\.\d+: the chunk)/;
+
+/** All names, one page after the other: a page that breaks a rule is refused with what it says. */
+async function assertSearch(map: Source, search: Said, at: string): Promise<void> {
+  const is = await tried(async () => (await map.find!("", Infinity)).hits.map(({ text, node }): Said => [text, node]));
+  if (is instanceof EgmapError || !UNSEEN.test(errorOf(search) ?? "")) assertAgrees(is, search, `${at} search`);
+}
+
+export async function assertItems(map: Source, { names, tiles, arrays, search }: Items, at: string): Promise<void> {
   assert.deepEqual([...map.about.arrays.keys()].sort(), names, `${at}: its arrays`);
   const step = Math.ceil(tiles.length / MOST_TILES);
   for (const [place, said] of tiles.filter((_, i) => i % step === 0 || i === tiles.length - 1)) {
@@ -53,6 +62,8 @@ export async function assertItems(map: Source, { names, tiles, arrays }: Items, 
     const array = map.about.arrays.get(name)!;
     assertAgrees(await tried(async () => saidValues(array, await map.values(name, 0, array.count))), said, `${at} ${name}`);
   }
+  assert.equal(map.find === undefined, search === undefined, `${at}: whether its nodes can be searched`);
+  if (search !== undefined) await assertSearch(map, search, at);
 }
 
 /** The whole dump of a map that breaks no rule. */
@@ -75,7 +86,8 @@ export async function assertDump(map: Source, dump: { [key: string]: Said }, at:
   const tiles = (dump["tiles"] as { z: bigint; x: bigint; y: bigint }[]).map((tile): Items["tiles"][number] =>
     [[tile.z, tile.x, tile.y], tile as unknown as Said]);
   const values = dump["arrays"] as { [name: string]: Said };
-  await assertItems(map, { names: Object.keys(values).sort(), tiles, arrays: values }, at);
+  const search = dump["search"] ?? undefined;
+  await assertItems(map, { names: Object.keys(values).sort(), tiles, arrays: values, ...(search !== undefined && { search }) }, at);
   const there = new Set(tiles.map(([place]) => place.join("/")));
   for (let z = 0; z <= Math.min(maxZoom + 1, 3); z++) {
     for (let x = 0; x < 2 ** z; x++) {
