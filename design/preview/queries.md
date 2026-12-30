@@ -18,7 +18,7 @@ everygraph query common-neighbors GRAPH NODE NODE    what two nodes share
 everygraph query edges-between GRAPH NODE NODE       by which edges two nodes are joined
 
   --direction out|in|both   neighbors, khop: the edges that are followed (default: out)
-  --limit N                 the most rows (default: 100000); has-edge has none
+  --limit N                 the most rows (default: 100000, after a ranking); has-edge has none
   --timeout SECONDS         khop: the most time (default: 10)
   --nodes-from FILE         neighbors, edges-between: a set of nodes, in place of a NODE
   --top N, --by COLUMN, --out FILE, --overwrite, --memory SIZE, --json   as in run
@@ -53,6 +53,22 @@ carla	2	50	2024-03-02	2024-03-06
 - A terminal shows ten rows, those with the highest weight first; without a weight, with the most
   `edges`. This is the rule of `run` (`docs/ux-contract.md` § 6.6). A pipe, `--out` and Python
   have every row, in the order of the graph.
+- **The rows shown are the highest of all the neighbours, also of a hub.** Who types this on a
+  terminal asks who counts the most. So without `--limit` the ranking reads every neighbour and
+  holds the rows shown only, and the footer has the whole count. The default limit cuts what is
+  written whole: a pipe, `--out`, and the table of Python. `edges-between` does the same.
+
+```text
+$ everygraph query neighbors transfers.eg 0x28c6…1d60 --top 2
+neighbor        edges          value        first         last   rank
+0x7a25…488d     4,031   1,204,118.02   2024-01-01   2024-12-31      1
+0x21a3…5549     3,877     990,204.11   2024-01-02   2024-12-30      2
+
+2 of 1,203,771 rows shown, the highest value first · direction out
+```
+
+- With `--by COLUMN` in a pipe and no `--top`, the ranking comes first too, and the default limit
+  then keeps the 100,000 highest rows.
 - **The footer of a directed graph has the direction.** Elio pays and receives nothing. An empty
   table alone would read as "nobody":
 
@@ -82,6 +98,8 @@ dora           1
 
 - The rows stay in their own order, the nearest first, so there is no `rank`: it would count the
   lines. The same holds for `common-neighbors`. `--by COLUMN` still ranks.
+- The limit of `khop` holds on a terminal too. It bounds the search, and it cuts in the order of the
+  rows, so the ten that are shown are the nearest with it and without it.
 - `--k` has no default. In a social network two hops can be a million people.
 
 ## Q4. `has-edge`
@@ -173,6 +191,9 @@ dora   carla          1     5.00   2024-03-08   2024-03-08      1
 
 ## Q8. An answer cut short
 
+A `--limit` that a person gives cuts first, in the order of the graph, and the ranking is of what is
+left. It bounds the work, and the warning says what it costs:
+
 ```text
 $ everygraph query neighbors transfers.eg 0x28c6…1d60 --limit 1000 --top 2
 neighbor        edges         value        first         last   rank
@@ -204,8 +225,7 @@ $ everygraph query khop transfers.eg 0x28c6…1d60 --k 3 --timeout 2 --out near.
 - The exit status is 0. The document of `--json` and the metadata of `near.parquet` say it too:
   `"truncated": {"by": "timeout", "limit": 100000, "rows": 48211, "where": "hop 3", "total": null,
   "timeout_seconds": 2.0}`.
-- **The ranking of a cut answer is that of the rows that it has,** and the warning says so. Without
-  that sentence the first row reads as the largest counterparty.
+- Without that warning the first row would read as the largest counterparty.
 - The number to go further is exact where the graph knows it, else ten times the one before.
 - With several nodes `where` is `3 of 40 nodes`: those with more rows than the limit.
 

@@ -1676,7 +1676,7 @@ everygraph export GRAPH  [--topology-only] --out FILE
 everygraph verify FILE   [--quick | --deep]
 everygraph compact FILE  [--drop-results] [--drop-lost] [--out NEW]
 
-everygraph query NAME GRAPH NODE [NODE] [options of NAME] [--out FILE]
+everygraph query NAME GRAPH NODE...   [options of NAME] [--top N] [--by COLUMN] [--out FILE]
 everygraph map GRAPH     [--out FILE --reveal full|summary]
 everygraph open GRAPH
 everygraph doctor
@@ -1692,7 +1692,7 @@ everygraph completions SHELL
 | `export GRAPH --out FILE` | Writes one row for each stored edge, in the format of the extension: `.parquet`, `.arrow`, `.csv` or `.json`. It says what it leaves out: today the property columns (planned #839) and the nodes without an edge. `--topology-only` writes each connected pair once and no column, to share a failing case. That output is **not anonymized**, and the command says so: the structure alone can identify people. | `g.save(path)` (planned #1025) | yes |
 | `verify FILE` | Reads every byte of a `.eg` and says whether it is what was written. With `--deep`, also whether its parts agree with each other. With `--quick`, only the header and the table of contents, and it does not say that the file is intact. A `.egmap`: planned #247. | | yes |
 | `compact FILE` | Writes a copy that holds only what the newest commit uses, and so reclaims the bytes of replaced results. Without `--out` the copy replaces `FILE` once it is complete, so a stop leaves `FILE` as it was. `info` says how much it would reclaim. With `--drop-results` it leaves out every kept result too. It refuses a file that lost its newest commit (`CorruptFile`), because it would remove what is left of that commit; `--drop-lost` goes on. | | yes |
-| `query NAME GRAPH NODE …` | A question about particular nodes: `neighbors`, `khop`, `path` (two nodes). | `g.NAME(…)` | planned #840; `path`, planned #1043 |
+| `query NAME GRAPH NODE …` | A question about particular nodes: `neighbors` (one or more), `khop`, `has-edge`, `common-neighbors`, `edges-between` and `path` (two nodes). `--nodes-from FILE` stands in place of a NODE where Python takes a set. | `g.NAME(…)` | planned #840; `path`, planned #1043 |
 | `map GRAPH` | Builds what is missing and writes the working map beside the graph. With `--out FILE`, a map to share, and `--reveal` is required. A map of a view needs `--out`. | `g.map()`, `m.export(…)` | planned #722; `--out`, planned #75 |
 | `open GRAPH` | Serves the map to a browser on this computer only (`127.0.0.1`), until `Ctrl-C`. | `m.show()` | planned #722 |
 | `doctor` | What this machine offers (cores, memory, limits, read modes, graphics) and the default memory budget. | | planned #247 |
@@ -1722,7 +1722,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `--no-keep`, `--recompute` | `keep=False`, `recompute=True` | `run` and `explain` of the operations whose result the graph's file keeps |
 | `--edges EXPRESSION`, `--nodes EXPRESSION` | `g.filter(…)` | `run`, `query`, `map`, `export` (planned #1037) |
 | `--window START END` | `g.window(…)` | the same (planned #1037) |
-| `--limit N`, `--timeout SECONDS` | `limit=`, `timeout=` | `query` (planned #840) |
+| `--limit N`, `--timeout SECONDS` | `limit=`, `timeout=` | `query` (planned #840). Without `--limit`, `neighbors` and `edges-between` rank before they cut (§ 5.3) |
 | `-h`, `--help`; `--version` | | everywhere |
 
 `-o`, `-m`, `-t` and `-h` are the only short forms.
@@ -1740,6 +1740,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `compact` | `--drop-lost`: a file that lost its newest commit is refused without it |
 | `verify` | `--quick` or `--deep` |
 | `query neighbors`, `query khop` | `--direction out\|in\|both`; `--k N` for `khop` (planned #840) |
+| `query neighbors`, `query edges-between` | `--nodes-from FILE`: a set of nodes (§ 2.2), in place of a NODE; `-` is the standard input (planned #840) |
 | `query path` | `--weight NAME`, `--max-hops N` (planned #1043); `--avoid-hubs N`, which is `avoid=g.top("degree", N)` (planned #91) |
 | `map` | `--reveal full\|summary`, required with `--out` (planned #75); `--layer NAME`, a result or a column to colour by, and `--label COLUMN` (planned #1033) |
 
@@ -1793,6 +1794,15 @@ pipe without `--top` it gives every row that has a value, in that order. `compon
 and `communities` print a row for each group, the largest first, with and without `--top`:
 the group of each node leaves through `--out`. `--node-type film`, the first rows of one
 type, is planned #984.
+
+**The first rows of a query** (planned #840). `neighbors` and `edges-between` show the highest
+weight first, without a weight the most `edges`. When rows are ranked (a terminal, `--json`, `--top`,
+`--by`) and no `--limit` is given, the ranking is over every row of the answer, and only the rows
+shown are held in memory. The default limit then cuts only what is written whole: a pipe, `--out`,
+the table of Python; with `--by` in a pipe it keeps the highest rows. A `--limit` that is given cuts
+first, in the order of § 2.12, and the warning says that a higher value may be among the rows left
+out. The rows of `khop` and `common-neighbors` stay in their own order, with no `rank`, and the limit
+of `khop` always holds, for it bounds the search.
 
 **The result document** holds the summary and the first rows, never the whole table. Its
 schema is closed, under the rules of compatibility of `docs/ux-contract.md` § 3.6. The
