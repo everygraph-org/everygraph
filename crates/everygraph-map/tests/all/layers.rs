@@ -539,7 +539,7 @@ fn what_is_not_there_is_an_error() {
         });
         let error = made.err().map(|e| e.to_string());
         let says = "the most common value of a region is that of no node";
-        assert_eq!(error.as_deref(), Some(says).filter(|_| count > 0));
+        assert_eq!(error.as_deref(), (count > 0).then_some(says));
     }
 }
 
@@ -736,7 +736,7 @@ fn a_map_has_as_many_layers_as_its_table_has_room_for() {
     let m = Mapped::new(Graph::new(2, false, &[(0, 1, 1)]), None, &small());
     let one = |v: u32| (v > 0).then_some(1);
     let one = |w: &mut Writer<Mem>| {
-        Rows::U8((0..2).map(one).collect()).of_nodes(w, "one", ColumnType::UInt8)
+        Rows::U8((0..2).map(one).collect()).of_nodes(w, "one", ColumnType::UInt8);
     };
     let (file, left) = made(&m.with(one), &of_columns(&["one"; 1_821]), None);
     let what = left.iter().map(|l| (&l.what, l.why));

@@ -83,7 +83,7 @@ impl<'f> Given<'f> {
         // No summary keeps 0 values.
         let k = kept.k.max(1) as usize;
         let len = regions.count();
-        if [valued, category, count].map(|part| part.len()) != [len, len * k, len * k] {
+        if [valued, category, count].map(NodeArray::len) != [len, len * k, len * k] {
             return Err(missing());
         }
         // A file may say anything.
