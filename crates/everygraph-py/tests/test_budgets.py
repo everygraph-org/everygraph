@@ -69,6 +69,12 @@ def refused(call, memory):
     return None
 
 
+def named(error) -> int:
+    """The least budget that `error`, a refusal, names."""
+    ways = [way.needs_bytes for way in error.ways_forward if way.needs_bytes is not None]
+    return error.smallest_budget_bytes or min(ways)
+
+
 def followed(call, what: str) -> int:
     """How many budgets were refused from one byte until `call`, a function of its `memory`, completed.
     Each refusal names it, in its document and in its text; there the call goes on, and is refused at
@@ -83,12 +89,12 @@ def followed(call, what: str) -> int:
             assert f'"{typed}"' in str(error) and eg._graph._parse_size(typed) >= way.needs_bytes, f"{what}: {error}"
             if way.note.startswith("enough"):
                 assert refused(call, way.needs_bytes) is None, f"{what}: {error}"
-        named = error.smallest_budget_bytes or min(way.needs_bytes for way in ways)
-        assert budget < named and tries < 6, f"{what}: {error}"
+        least = named(error)
+        assert budget < least and tries < 6, f"{what}: {error}"
         if error.smallest_budget_bytes is not None:
-            below = refused(call, named - 1)
-            assert below is not None and below.smallest_budget_bytes == named, f"{what}: {below}"
-        budget = named
+            below = refused(call, least - 1)
+            assert below is not None and below.smallest_budget_bytes == least, f"{what}: {below}"
+        budget = least
     return tries
 
 
@@ -212,6 +218,21 @@ def test_a_read_of_many_row_groups_is_refused_for_its_opening_once(tmp_path):
     asked = {"out": tmp_path / "e.eg", "threads": 2, "progress": False}
     read = lambda memory: eg.read(tmp_path / "e.parquet", **asked, memory=memory)
     assert followed(read, "row groups") <= 2
+
+
+def test_a_read_opens_its_graph_in_a_process_that_has_the_least_of_the_read(files):
+    """The budget of the build is all that this process has, and the lists of a Parquet file are held in it:
+    both are given back before the graph is opened. It kills a reader that is kept until the read ends."""
+    path = files / "e.parquet"
+    script = "import sys, everygraph as eg; print(eg.read(sys.argv[1], threads=1, progress=False).num_edges)"
+    budget = 1
+    while error := refused(lambda memory: eg.read(path, threads=1, progress=False, memory=memory), budget):
+        assert budget < named(error), error
+        budget = named(error)
+    done = subprocess.run([sys.executable, "-c", script, str(path)],
+                          env={**os.environ, "EVERYGRAPH_MEMORY": str(budget)}, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert int(done.stdout) == eg.read(path, progress=False).num_edges
 
 
 def test_the_nodes_of_a_call_are_held_in_the_budget_of_the_call(graph):
