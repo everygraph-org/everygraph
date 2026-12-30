@@ -294,7 +294,8 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
     };
     let (on, file) = graph::map(&args.graph)?;
     let opening = opening(args, machine, (&on, &file), &budgeted)?;
-    if let Some(refused) = budgeted.refusal(&opening, &args.graph) {
+    let python = message::opening(Some(&args.graph.display().to_string()));
+    if let Some(refused) = budgeted.refusal(&opening, &args.graph, &python) {
         return Err(refused);
     }
     let root = planner::process_ledger(process, everygraph_io::PAGES)
@@ -1365,7 +1366,8 @@ fn dry_run(
 
 /// The failure of the refusal of `op` on `graph`, with its error document.
 fn refused(r: &Refusal, op: &Call, graph: &Path) -> Failure {
-    failure::refused(r, message::PythonCall::Call(op), graph).on_existing_file()
+    let document = message::refused_call(r, op, Some(&graph.display().to_string()));
+    failure::refusal(r, &document, graph).on_existing_file()
 }
 
 /// What a kernel's failure means for the person who ran it within `limits`.

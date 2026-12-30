@@ -498,7 +498,7 @@ fn a_file_of_unknown_nodes_completes_at_the_budget_that_is_named() {
 
 /// The rows of a query are held by the query, by what orders them and by what prints or writes
 /// them, together: each command runs at the budget that its refusal names, as a document and as
-/// it is typed.
+/// it is typed. In Python the opening of the graph takes that budget: a query takes none.
 #[test]
 fn the_rows_of_a_query_leave_in_the_budget_that_is_named() {
     let dir = support::dir("budgets", "rows-of-a-query");
@@ -567,6 +567,12 @@ fn the_rows_of_a_query_leave_in_the_budget_that_is_named() {
         let args = args.into_iter().map(str::to_owned).collect();
         let case = case(&dir, &i.to_string(), (args, false), graph);
         let refusals = case.completes(3);
+        for refusal in &refusals {
+            let way = &refusal["ways_forward"][0];
+            let budget = way["command"].as_str().unwrap().replace("--memory ", "");
+            let python = format!("eg.open(\"g.eg\", memory=\"{budget}\")");
+            assert_eq!(way["python"], python, "{case}: {refusal}");
+        }
         let last = refusals.last().unwrap()["smallest_budget_bytes"].as_u64();
         let memory = |size: &str| ["--memory".to_owned(), size.to_owned()];
         let mut typed = case.at(&memory(&format!("{}B", last.unwrap())), &[]);

@@ -138,7 +138,8 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let batch = lists.batch(memory.available());
     // All that the export holds beside its open graph is counted before a row is written.
     let needs = lists.needs(budget.used(), graph.container());
-    if let Some(refused) = asked.refusal(&needs, path) {
+    // An export has no form in Python.
+    if let Some(refused) = asked.refusal(&needs, path, "") {
         return Err(refused);
     }
     // Every list is read once; an undirected graph writes about half of its entries.

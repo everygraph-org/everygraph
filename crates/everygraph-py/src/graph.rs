@@ -396,19 +396,14 @@ impl Shared {
     /// query, or a table that is written.
     fn opening(&self) -> String {
         let path = self.path().map(|path| path.display().to_string());
-        path.map_or("eg.read(path)".to_owned(), |path| {
-            format!("eg.open({})", everygraph_host::text::python_string(&path))
-        })
+        message::opening(path.as_deref())
     }
 
     /// The error document of the refusal `r` of `op`, whose ways forward are calls that take a
     /// budget.
     pub(crate) fn refused(&self, r: &planner::Refusal, op: &Call) -> serde_json::Value {
-        if op.entry().is_query() {
-            message::refused_document(r, PythonCall::Written(&self.opening()))
-        } else {
-            message::refused_document(r, PythonCall::Call(op))
-        }
+        let path = self.path().map(|path| path.display().to_string());
+        message::refused_call(r, op, path.as_deref())
     }
 
     /// What `work`, which writes a table of this graph from what it `holds`, gives in the budget that

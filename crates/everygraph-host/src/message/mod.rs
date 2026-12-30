@@ -19,8 +19,8 @@ mod warning;
 pub use disk::no_room;
 pub(crate) use disk::will_not_keep;
 pub use engine::{
-    PlainCopy, PythonCall, Refused, because, call_error, cannot, refusal, refused,
-    refused_document, refused_read, threads_note, unsupported,
+    PlainCopy, PythonCall, Refused, because, call_error, cannot, opening, refusal, refused,
+    refused_call, refused_document, refused_read, threads_note, unsupported,
 };
 pub(crate) use input::if_last_has_no_name;
 pub use input::{
