@@ -261,14 +261,14 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
     });
 }
 
-/// The opening of a table holds no heap beyond its ledger, on one thread and on more: of a file whose
-/// names take megabytes, of four of them, and of row groups of many blocks, whose lists grow, with
-/// long names too; of thousands of files, with a table of nodes and without; and of a schema with
-/// thousands of groups, one inside the other. What the table says that it keeps is what its ledger
-/// counts then, and what it says of its opening, of one file on one thread, is the most that this
-/// had. It fails when the names are in no budget, in none of the two or in one of them alone, when a
-/// list that grows gives back more than it had, and when a list with an element for each file has no
-/// room for one more, or one of the open groups of a schema is in no budget.
+/// The opening of a table holds no heap beyond its ledger, on one thread and on more: of a file
+/// whose names take megabytes, of four of them, and of row groups of many blocks, whose lists grow,
+/// with long names too; of thousands of files, with a table of nodes and without; and of a schema
+/// with thousands of groups, one inside the other. What the table says that it keeps is what its
+/// ledger counts then, and what it says of its opening, of one file on one thread, is the most that
+/// this had. It fails when the names are in no budget, in none of the two or in one of them alone,
+/// when a list that grows gives back more than it had, and when a list with an element for each
+/// file has no room for one more, or one of the open groups of a schema is in no budget.
 #[test]
 fn the_opening_of_a_table_holds_no_heap_beyond_its_ledger() {
     let _alone = alone();
@@ -320,8 +320,8 @@ fn the_opening_of_a_table_holds_no_heap_beyond_its_ledger() {
     ] {
         let files: Vec<_> = files.into_iter().map(MemorySource::new).collect();
         let alone = files.len() == 1;
-        // A file that is opened has small lists, of the columns read, until it is added: at most 256
-        // files are open at once.
+        // A file that is opened has small lists, of the columns read, until it is added: at most
+        // 256 files are open at once.
         let unreserved = crate::build::UNRESERVED + 256 * files.len().min(256) as u64;
         let tuning = ParquetTuning {
             step: 1 << 15,
@@ -363,8 +363,8 @@ fn the_opening_of_a_table_holds_no_heap_beyond_its_ledger() {
 /// blocks in flight with what is found of the values of their dictionaries, the tallies with the
 /// problems of their invalid rows, and what the build makes of the rows; of a file of many row
 /// groups, what the table keeps of each, and of one of long names, these. It fails when a buffer of
-/// rows, what is found of a dictionary, or the lists of the table are in no budget, these also while
-/// the build takes them.
+/// rows, what is found of a dictionary, or the lists of the table are in no budget, these also
+/// while the build takes them.
 #[test]
 fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
     let _alone = alone();

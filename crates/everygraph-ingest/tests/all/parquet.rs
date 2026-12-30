@@ -850,16 +850,17 @@ fn long_fixed_length_values_are_reserved_as_they_are_held() {
 
 /// The opening of a table is refused twice at the most: for the length of a footer, and then for
 /// all that the counts of the footers say. So it is for a file of many columns, at the top of its
-/// schema or in one of them, or of long names; of a column in many groups, one inside the other; of many row groups, of the two columns that are read
-/// and of more, whose footer takes more than the walk over its pages; of many blocks, in one row
-/// group and in many; of long page headers; and of a footer that declares more than its bytes hold.
-/// So it is for a folder of files, with a table of nodes and without, whose lists the table keeps,
-/// with the names of the first; and for long names in every row group. The source of truth is the table, opened in the budget that was
-/// named; on one thread, a twentieth less refuses it. It kills an opening that is refused for one
-/// of its lists after the other, for one of its files after the other, or before it has read how
-/// large its row groups are, and a count without the schema, the names, the chunks, the walk over
-/// their pages or the blocks, or with what is not kept: the columns inside others, the headers, and the
-/// pages of a size that no codec makes of the bytes of the file.
+/// schema or in one of them, or of long names; of a column in many groups, one inside the other; of
+/// many row groups, of the two columns that are read and of more, whose footer takes more than the
+/// walk over its pages; of many blocks, in one row group and in many; of long page headers; and of
+/// a footer that declares more than its bytes hold. So it is for a folder of files, with a table of
+/// nodes and without, whose lists the table keeps, with the names of the first; and for long names
+/// in every row group. The source of truth is the table, opened in the budget that was named; on
+/// one thread, a twentieth less refuses it. It kills an opening that is refused for one of its
+/// lists after the other, for one of its files after the other, or before it has read how large its
+/// row groups are, and a count without the schema, the names, the chunks, the walk over their pages
+/// or the blocks, or with what is not kept: the columns inside others, the headers, and the pages
+/// of a size that no codec makes of the bytes of the file.
 #[test]
 fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
     let table = |rows: i64, more: bool| {

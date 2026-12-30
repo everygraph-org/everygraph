@@ -643,11 +643,11 @@ impl Files for Listed {
     }
 }
 
-/// The plan counts what opening its input takes too, where that is more than its sample: the
-/// list of the files, the footers of Parquet files of many columns or row groups, of nodes and of
-/// edges, the names of the edges while the nodes are opened, and the walk over their pages. The source of truth is the input, opened and sampled on
-/// one thread in the budget that the plan counts for it, and refused in a hundredth less. It kills
-/// a count without any one of them.
+/// The plan counts what opening its input takes too, where that is more than its sample: the list
+/// of the files, the footers of Parquet files of many columns or row groups, of nodes and of edges,
+/// the names of the edges while the nodes are opened, and the walk over their pages. The source of
+/// truth is the input, opened and sampled on one thread in the budget that the plan counts for it,
+/// and refused in a hundredth less. It kills a count without any one of them.
 #[test]
 fn the_plan_counts_what_opened_its_input() {
     // A row group for each row, whose footer holds the smallest and the largest value of each of

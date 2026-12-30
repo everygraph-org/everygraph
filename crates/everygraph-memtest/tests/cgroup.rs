@@ -587,8 +587,8 @@ fn ingest_folder(dir: &Path, budget: u64) -> Result<(), u64> {
     Ok(())
 }
 
-/// An ingest completes within the budget that it names, less what the reserve has beyond [`OWN`]: of
-/// a table of 180,000 row groups in six files, of which it holds what is in its ledger, and the
+/// An ingest completes within the budget that it names, less what the reserve has beyond [`OWN`]:
+/// of a table of 180,000 row groups in six files, of which it holds what is in its ledger, and the
 /// allocator keeps nothing of what it held for one; and of one whose columns have names of 10 MB in
 /// all. The source of truth is the control group, which kills a process that takes more. A list
 /// with an element for each row group that no budget has breaks it, also between the opening and

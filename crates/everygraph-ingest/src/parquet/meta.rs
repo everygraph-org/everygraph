@@ -604,9 +604,9 @@ fn integer(input: &mut Input<&[u8]>, t: u8) -> Result<Logical, Malformed> {
 }
 
 /// Reads the footer of `source`, a file in `folders`, within the memory of `takes`, and the chunks
-/// of the columns that `select` picks (each a leaf), with what else `select` returns. `walk` is what
-/// the table keeps of such row groups, of so many columns each, and what walking them takes, beside
-/// the lists of the footer.
+/// of the columns that `select` picks (each a leaf), with what else `select` returns. `walk` is
+/// what the table keeps of such row groups, of so many columns each, and what walking them takes,
+/// beside the lists of the footer.
 pub(super) fn footer<S: ByteSource, T>(
     source: &S,
     folders: &[(String, String)],

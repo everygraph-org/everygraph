@@ -540,9 +540,9 @@ fn out_adjacency<K: ByteSink>(
     Ok((index, data))
 }
 
-/// What [`count_in_lists`] holds beside the `held` bytes of the build, for `nodes` nodes and `items`
-/// entries at the most, whose longest list has `longest`: every holder is exact but the block, which
-/// is the largest that such lists can have.
+/// What [`count_in_lists`] holds beside the `held` bytes of the build, for `nodes` nodes and
+/// `items` entries at the most, whose longest list has `longest`: every holder is exact but the
+/// block, which is the largest that such lists can have.
 pub(super) fn counting_in_lists(
     held: u64,
     (nodes, items): (u32, u64),

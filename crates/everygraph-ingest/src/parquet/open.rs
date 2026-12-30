@@ -449,8 +449,8 @@ fn for_all<F: Files>(e: ParquetError, files: &F, within: Within<'_>) -> ParquetE
     InsufficientBudget::new(meta::FOOTER, most - held, refused.available).into()
 }
 
-/// Whether file `file` is the first of the nodes, of which there are `of_nodes`, or of the edges: it
-/// settles the columns of the others.
+/// Whether file `file` is the first of the nodes, of which there are `of_nodes`, or of the edges:
+/// it settles the columns of the others.
 fn is_first(file: usize, of_nodes: usize) -> bool {
     file == 0 || file == of_nodes
 }
