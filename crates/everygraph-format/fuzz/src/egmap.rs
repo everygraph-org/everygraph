@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The `.egmap` reader on untrusted bytes (`docs/spec/egmap.md` § 9): decoding
-//! a tile payload, opening a map, finding tiles, reading chunks and verifying all of it
-//! must never panic, read out of bounds or allocate past the caps. A payload that decodes
-//! encodes back to the same bytes, apart from the optional blocks it skipped (§ 4.3).
+//! a tile payload, opening a map, finding tiles, reading chunks, looking nodes up and
+//! verifying all of it must never panic, read out of bounds or allocate past the caps. A payload that decodes
+//! encodes back to the same bytes, apart from the optional blocks it skipped (§ 4.3). A
+//! look-up finds names of the text that it is for, or is an error; and all of them, in a
+//! map that breaks no rule.
 //!
 //! The first byte picks the mode, its remainder by 6, and the map that the mode edits,
 //! its quotient ([`maps`]). A hit is 4 bytes: a position in 3 bytes, and a byte to xor.
@@ -22,11 +24,12 @@
 //! rules behind gzip's check are reached.
 
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use everygraph_core::{Budget, Memory, MemorySource};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
-use everygraph_map::egmap::{MapReader, Tile};
+use everygraph_map::egmap::{MapReader, Search, Tile};
 
 #[path = "../../../everygraph-map/tests/support/mod.rs"]
 mod support;
@@ -52,6 +55,9 @@ pub const TARGET: Target = Target {
     },
     file: Some(whole_file),
 };
+
+/// The names that a look-up reads at most.
+const FIRST: u64 = 16;
 
 /// The budget of `verify`: a file that declares more nodes or regions is refused.
 const BUDGET: u64 = 16 << 20;
@@ -85,15 +91,57 @@ fn file(bytes: Vec<u8>, seen: &mut Outcome) {
         seen.see(&reader.chunk(s, 0));
     }
     let budget = Arc::new(Budget::new(BUDGET));
-    seen.see(&reader.verify(&Memory::from(Arc::clone(&budget))));
+    let verified = reader.verify(&Memory::from(Arc::clone(&budget)));
+    seen.see(&verified);
     seen.counted(budget.peak());
+    if let Some(search) = reader.search() {
+        look_up(search, verified.is_ok(), seen);
+    }
+}
+
+/// Looks up some of the first names of the table, and a name after its type. `right` says that
+/// the map breaks no rule.
+fn look_up(mut search: Search<'_, MemorySource>, right: bool, seen: &mut Outcome) {
+    let listed = search.names(0..FIRST);
+    seen.see(&listed);
+    let listed = listed.unwrap_or_default();
+    let first = listed.iter().zip(0..).step_by(5);
+    let mut texts: Vec<_> = first.map(|(name, at)| (&name.text[..], Some(at))).collect();
+    texts.push(("film:1", None));
+    for (text, at) in texts {
+        seen.work(1);
+        let beginning = search.beginning(text);
+        let exact = search.exact(text);
+        seen.see(&beginning);
+        seen.see(&exact);
+        let has = |places: &Range<u64>| at.is_none_or(|at| places.contains(&at));
+        if right {
+            assert!(beginning.as_ref().is_ok_and(has), "a name is not found");
+            assert!(exact.as_ref().is_ok_and(|e| has(&e[0])), "nor whole");
+        }
+        let found = |search: &mut Search<'_, _>, places: Range<u64>| {
+            let end = places.end.min(places.start.saturating_add(FIRST));
+            search.names(places.start..end).unwrap_or_default()
+        };
+        if let Ok(places) = beginning {
+            for name in found(&mut search, places) {
+                assert!(name.text.starts_with(text), "a name of another text");
+            }
+        }
+        if let Ok([all, _]) = exact {
+            for name in found(&mut search, all) {
+                assert_eq!(name.text, text, "a name of another text");
+            }
+        }
+    }
 }
 
 /// The maps that the modes edit, each array one chunk: of a graph, of a view of a
-/// directed graph, by a grouping, of nodes at coordinates, a summary, and one with names
-/// that the reader does not know.
-fn maps() -> &'static [Vec<u8>; 6] {
-    static MAPS: OnceLock<[Vec<u8>; 6]> = OnceLock::new();
+/// directed graph, by a grouping, of nodes at coordinates, a summary, one with names
+/// that the reader does not know, one with a search in one page, of nodes with types, and
+/// one with a search of three levels, the pages its chunks.
+fn maps() -> &'static [Vec<u8>; 8] {
+    static MAPS: OnceLock<[Vec<u8>; 8]> = OnceLock::new();
     MAPS.get_or_init(|| {
         let whole = |m: &map::Map| Raw::of(m, 16_384).build();
         let mut later = fixtures::later();
@@ -105,6 +153,10 @@ fn maps() -> &'static [Vec<u8>; 6] {
             whole(&fixtures::placed()),
             whole(&map::summary(fixtures::full(), 5)),
             later.build(),
+            fixtures::typed(16_384)
+                .searched(&fixtures::numbers(), 8, |_, _, _| ())
+                .build(),
+            fixtures::searched(16_384, |_, _, _| ()).build(),
         ]
     })
 }
@@ -156,25 +208,42 @@ fn entries(map: &[u8]) -> std::ops::Range<usize> {
     start..start + ENTRY * usize::try_from(count).expect("few")
 }
 
-/// The values of the array of `entry`: its one chunk.
+/// How many chunks the array of `entry` has.
+fn chunks(entry: &[u8]) -> usize {
+    let chunk = u32::from_le_bytes(entry[36..40].try_into().expect("4 bytes"));
+    at(entry, 40).div_ceil(usize::try_from(chunk).expect("a size of the harness's own map"))
+}
+
+/// The values of the array of `entry`, one chunk after the other.
 fn values(map: &[u8], entry: &[u8]) -> Vec<u8> {
     let mut values = Vec::new();
-    let mut gz = flate2::read::GzDecoder::new(&map[at(entry, 48)..]);
-    if at(entry, 40) > 0 {
+    let packed = &map[at(entry, 48)..][..at(entry, 56) - 8 * (chunks(entry) + 1)];
+    let mut gz = flate2::read::MultiGzDecoder::new(packed);
+    if !packed.is_empty() {
         gz.read_to_end(&mut values).expect("a map of the harness");
     }
     values
 }
 
-/// Writes `values` at the end of the file, as the one chunk of the array of `entry`.
+/// Writes `values` at the end of the file, as those of the array of `entry`. Only an array of
+/// bytes, a level of a search, has more than one chunk.
 fn place(map: &mut Vec<u8>, entry: &mut [u8], values: &[u8]) {
-    let packed = gzip(values);
-    let start = append(map, &packed);
-    map.extend_from_slice(&[0; 8]);
-    append(
-        map,
-        &u64::try_from(packed.len()).expect("small").to_le_bytes(),
-    );
+    let start = map.len();
+    let mut index = Vec::from([0; 8]);
+    let size = if chunks(entry) > 1 {
+        support::search::PAGE
+    } else {
+        values.len().max(1)
+    };
+    for chunk in values.chunks(size) {
+        append(map, &gzip(chunk));
+        index.extend_from_slice(
+            &u64::try_from(map.len() - start)
+                .expect("small")
+                .to_le_bytes(),
+        );
+    }
+    append(map, &index);
     put(entry, 48, start);
     put(entry, 56, map.len() - start);
 }

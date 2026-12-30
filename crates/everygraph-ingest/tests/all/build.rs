@@ -37,7 +37,7 @@ use everygraph_oracle::tier::tier;
 use support::build::{
     FailingSink, SMALL, SPILLING, all_options, read_back, section_of, transposed,
 };
-use support::parquet::{Crafted, Ids, Table, Values, Writing, columns};
+use support::parquet::{Ids, Table, Values, Writing, columns, wide};
 use support::{Changing, text_of};
 
 /// How one test build runs.
@@ -643,11 +643,11 @@ impl Files for Listed {
     }
 }
 
-/// The plan counts what opening its input takes too, where that is more than its sample: the
-/// list of the files, the footers of Parquet files of many columns or row groups, of nodes and of
-/// edges, and the walk over their pages. The source of truth is the input, opened and sampled on
-/// one thread in the budget that the plan counts for it, and refused in a hundredth less. It kills
-/// a count without any one of them.
+/// The plan counts what opening its input takes too, where that is more than its sample: the list
+/// of the files, the footers of Parquet files of many columns or row groups, of nodes and of edges,
+/// the names of the edges while the nodes are opened, and the walk over their pages. The source of
+/// truth is the input, opened and sampled on one thread in the budget that the plan counts for it,
+/// and refused in a hundredth less. It kills a count without any one of them.
 #[test]
 fn the_plan_counts_what_opened_its_input() {
     // A row group for each row, whose footer holds the smallest and the largest value of each of
@@ -680,21 +680,12 @@ fn the_plan_counts_what_opened_its_input() {
         node_id: Some("src".into()),
         ..ParquetOptions::default()
     };
-    let wide: String = (0..30_000)
-        .map(|i| format!("required int32 c{i}; "))
-        .collect();
-    let one_row: Vec<_> = (0..30_000).map(|i| Values::Int32(vec![i])).collect();
-    let wide = columns(&format!("message m {{ {wide} }}"), &one_row);
     let of_groups = |rows: &[i64]| rows.iter().map(|&rows| table(rows, false)).collect();
     // The walk over one column takes less than these.
     let long = vec![table(10_000, true), table(100, true)];
-    let header = Crafted {
-        header_padding: 3 << 20,
-        ..Crafted::of(&[1, 2, 3])
-    };
     let any = ParquetOptions::default();
     for (name, files, listed, options) in [
-        ("many columns", vec![wide], 0, any.clone()),
+        ("many columns", vec![wide(30_000, "c")], 0, any.clone()),
         (
             "many row groups",
             of_groups(&[10_000, 20_000]),
@@ -708,7 +699,15 @@ fn the_plan_counts_what_opened_its_input() {
             any.clone(),
         ),
         ("a long footer", long, 0, nodes(1)),
-        ("a long page header", vec![header.bytes()], 0, any),
+        (
+            "long names of nodes and of edges",
+            vec![wide(1_000, &"c".repeat(1_000)); 2],
+            0,
+            ParquetOptions {
+                node_id: Some("1".into()),
+                ..nodes(1)
+            },
+        ),
         (
             "nodes, then edges",
             of_groups(&[1_000, 20_000, 3_000, 1_000]),

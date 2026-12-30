@@ -2,7 +2,7 @@
 // The PMTiles container: its header, its directories and the ids of tiles (§ 2.1, § 2.3).
 
 import { needTableFormat, needTableMagic } from "./arrays.ts";
-import { hasMagic, need, needInFile, refuse, u64, viewOf, type Span } from "./bytes.ts";
+import { hasMagic, need, needInFile, u64, Varints, viewOf, type Span } from "./bytes.ts";
 
 /** The first request holds the header, the root directory and the section table. */
 export const HEAD_BYTES = 16384;
@@ -68,38 +68,21 @@ export function readHeader(first: Uint8Array, size: number): Header {
 }
 
 export function readDirectory(bytes: Uint8Array, what: string): Directory {
-  let at = 0;
-  // The number read last, exactly: its lowest 49 bits, those of seven bytes, and the others.
-  let [low, high] = [0, 0];
-  const read = (): void => {
-    [low, high] = [0, 0];
-    for (let i = 0; i < 10; i++) {
-      need(at < bytes.length, `${what}: it ends inside a number`);
-      const byte = bytes[at++]!;
-      if (i < 7) low += (byte & 0x7f) * 2 ** (7 * i);
-      else high += (byte & 0x7f) * 2 ** (7 * (i - 7));
-      if (byte < 0x80) return need(high < 2 ** 15, `${what}: varint above 64 bits`);
-    }
-    refuse(`${what}: varint too long`);
-  };
-  // From 2^53 a value is rounded, as in `u64`.
-  const varint = (): number => {
-    read();
-    return high * 2 ** 49 + low;
-  };
-  const count = varint();
+  const numbers = new Varints(bytes, what);
+  const count = numbers.next();
   need(count * 4 <= bytes.length, `${what}: ${bytes.length} bytes cannot hold ${count} entries`);
-  const column = (): Float64Array => new Float64Array(count).map(varint);
+  const column = (): Float64Array => new Float64Array(count).map(() => numbers.next());
   let id = 0n;
   const ids = new BigUint64Array(count).map((_, i) => {
-    read();
+    numbers.read();
+    const { low, high } = numbers;
     need(i === 0 || low + high >= 1, `${what}: ids do not increase strictly`);
     id += (BigInt(high) << 49n) + BigInt(low);
     need(id < IDS_END, `${what}: a tile id does not fit in 64 bits`);
     return id;
   });
   const [runs, lengths, offsets] = [column(), column(), column()];
-  need(at === bytes.length, `${what}: bytes follow the entries`);
+  need(numbers.at === bytes.length, `${what}: bytes follow the entries`);
   for (let i = 0; i < count; i++) {
     need(lengths[i]! >= 1, `${what}: an entry of 0 bytes`);
     need(i > 0 || offsets[i]! > 0, `${what}: first entry has no offset`);

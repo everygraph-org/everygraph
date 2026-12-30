@@ -188,7 +188,7 @@ impl Known {
                 codes[usize::from(place)] = code;
             }
             let codes = codes[..self.legend()].iter();
-            let texts = codes.map(|&code| values.text(code).map(str::to_owned));
+            let texts = codes.map(|&code| values.name(code, MAX_TEXT));
             *legend = texts.collect::<Result<_, _>>()?;
         }
         Ok(KnownLayer {

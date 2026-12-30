@@ -13,7 +13,7 @@ use super::metadata::{Layer, LayerType, MAX_BINS, MeasureKind, Metadata};
 use super::pmtiles::Span;
 use super::sections::Section;
 use super::write::MapInfo;
-use super::{EgmapError, Element, malformed};
+use super::{EgmapError, Element, malformed, search};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Need {
@@ -230,6 +230,11 @@ pub(super) fn check(
     {
         return Err(malformed(format!("a summary map holds the array {name}")));
     }
+    let known = sections.iter().map(|s| s.name.as_str());
+    let levels = known.chain(skipped.iter().copied());
+    let levels = levels.filter_map(|name| name.strip_prefix("search."));
+    let last = levels.filter_map(|k| k.parse::<usize>().ok().filter(|n| n.to_string() == k));
+    search::check(info, find, last.max())?;
     let count = |name: &str| find(name).map(|s| s.count);
     each_rule(info, metadata, count, |name, rule| {
         if skipped.contains(name) {

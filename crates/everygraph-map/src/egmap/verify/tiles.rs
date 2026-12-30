@@ -117,8 +117,9 @@ fn first_from(tiles: &NodeArray<[u64; 2]>, mut from: usize, id: u64) -> usize {
 
 impl<S: ByteSource> MapReader<S> {
     /// Reads every tile. Sets the bit of each map position whose node a tile has, and gives
-    /// the sum of the digests of these nodes, as [`check_nodes`](Self::check_nodes) takes it.
-    pub(super) fn check_tiles(&self, dense: &mut Dense) -> Result<u64, EgmapError> {
+    /// the sums of the digests of these nodes, as [`check_nodes`](Self::check_nodes) and
+    /// [`check_search`](Self::check_search) take them.
+    pub(super) fn check_tiles(&self, dense: &mut Dense) -> Result<(u64, u64), EgmapError> {
         // A region without a name of its own has that of its main node. A summary map has no main
         // nodes (§ 7).
         let mut main = self.optional("regions.main");
@@ -149,7 +150,7 @@ impl<S: ByteSource> MapReader<S> {
             Ok(())
         })?;
         dense.bits.0.fill(0);
-        let mut drawn = 0_u64;
+        let (mut drawn, mut named) = (0_u64, 0_u64);
         // The marks of what begins in the tiles, less those of the tiles where it should.
         let mut begins = 0_u64;
         let mut above: Vec<Above> = Vec::new();
@@ -188,6 +189,8 @@ impl<S: ByteSource> MapReader<S> {
                     dense.bits.set(p);
                     *print = own;
                     drawn = drawn.wrapping_add(digest_of(p, v.x, v.y, v.degree));
+                    let name = &t.strings[usize_of(v.name)];
+                    named = named.wrapping_add(name_digest(v.id, name));
                     g.z_first = g.z_first.min(v.zmin);
                     for tile in rules.around("node", v.id, v.disc(), v.zmin)? {
                         if placed_at(v.disc(), tile) {
@@ -228,7 +231,7 @@ impl<S: ByteSource> MapReader<S> {
         if nodes - dense.bits.ones(0..nodes) != metadata.undrawn_nodes {
             return Err(malformed("undrawn_nodes is not the nodes that no tile has"));
         }
-        Ok(drawn)
+        Ok((drawn, named))
     }
 }
 
@@ -237,6 +240,11 @@ fn beginnings(t: &Tile) -> impl Iterator<Item = (What, u32)> + '_ {
     let regions = t.regions.iter().filter(|g| g.zmin == t.z);
     let nodes = t.nodes.iter().filter(|v| v.zmin == t.z);
     (regions.map(|g| (What::Region, g.id))).chain(nodes.map(|v| (What::Node, v.id)))
+}
+
+/// The digest of the name of node `v`, as a tile has it.
+pub(super) fn name_digest(v: u32, name: &str) -> u64 {
+    digest(&[v.into(), says(name, 0)])
 }
 
 /// The digest of a node at map position `p`, as a tile has it and as the arrays do.

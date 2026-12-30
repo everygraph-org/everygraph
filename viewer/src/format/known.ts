@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// The arrays that this format has, one row each (§ 5.3, § 5.5, § 5.6). An array of another
+// The arrays that this format has, one row each (§ 5.3, § 5.5 to § 5.7). An array of another
 // name is left alone.
 
-import type { ArrayEntry, Element, SectionTable, SkippedArray } from "./arrays.ts";
+import { chunksOf, type ArrayEntry, type Element, type SectionTable, type SkippedArray } from "./arrays.ts";
 import { need } from "./bytes.ts";
 import { AMOUNTS, LAYER_VALUES, type Metadata } from "./metadata.ts";
 
@@ -93,11 +93,35 @@ function rules(
   return out;
 }
 
+/** The levels of the search of the nodes, from that of the names up; none in a map without one (§ 5.7). */
+export function searchLevels(arrays: ReadonlyMap<string, ArrayEntry>): ArrayEntry[] {
+  const levels: ArrayEntry[] = [];
+  for (let level; (level = arrays.get(`search.${levels.length}`)) !== undefined;) levels.push(level);
+  return levels;
+}
+
+/** Refuses levels that are no index: each has fewer pages than the one below it, and the last has one. */
+function checkSearch(nodes: number, arrays: ReadonlyMap<string, ArrayEntry>, unread: ReadonlySet<string>): void {
+  const named = [...arrays.keys(), ...unread].filter((name) => /^search\.(?:0|[1-9][0-9]*)$/.test(name));
+  if (named.length === 0) return;
+  need(nodes > 0, "a map without nodes has search.*");
+  need(named.every((name) => name.length < 10 && Number(name.slice(7)) < 16), "search.* has more than 16 levels");
+  const levels = searchLevels(arrays);
+  need(levels.length === named.length, "a level of search.* is missing");
+  let below = nodes + 1;
+  for (const [k, level] of levels.entries()) {
+    const pages = chunksOf(level);
+    need(level.element === "u8" && level.chunk >= 4096, `array ${level.name} has no pages`);
+    need(pages < below && (pages === 1) === (k === levels.length - 1), "search.* is no level of an index");
+    below = pages;
+  }
+}
+
 /** What a summary map never has, also under a name that the reader does not know (§ 7). */
 const OF_NODES =
   /^(?:(?:adjacency|search|order)(?:\..*)?|positions|nodes\.graph|regions\.(?:first|main)|measures\.[^.]*\.links(?:\..*)?|layers\.[^.]*\.(?:node|valid))$/;
 
-/** Refuses a map whose arrays are not those that § 5.3 to § 5.6 give it. */
+/** Refuses a map whose arrays are not those that § 5.3 to § 5.7 give it. */
 export function checkArrays(
   table: SectionTable, metadata: Metadata, arrays: ReadonlyMap<string, ArrayEntry>,
   skipped: readonly SkippedArray[],
@@ -118,6 +142,7 @@ export function checkArrays(
     need(array.element === element && (count === null || array.count === count),
       `${what} has the wrong type or length`);
   }
+  checkSearch(table.nodes, arrays, unread);
   for (const name of metadata.layers.keys()) {
     const bins = arrays.get(`layers.${name}.bins`)?.count ?? 1;
     need(1 <= bins && bins <= 256, `layer ${name}: not 1 to 256 bins`);

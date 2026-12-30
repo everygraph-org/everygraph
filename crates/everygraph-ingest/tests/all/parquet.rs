@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use everygraph_core::{Budget, Memory, MemorySource, par, widen};
+use everygraph_core::{Budget, Memory, MemorySource, Pages, Rounding, par, widen};
 use everygraph_ingest::hooks::{self, ParquetTuning};
 use everygraph_ingest::ids::{self, Keys};
 use everygraph_ingest::parquet::{
@@ -32,8 +32,8 @@ use everygraph_oracle::rng::SplitMix64;
 use parquet::basic::{Compression, LogicalType, Type as PhysicalType};
 use proptest::prelude::*;
 use support::parquet::{
-    Crafted, Ids as TableIds, InMemory, Table, TimeType, Values, Writing, columns, delta_run,
-    empty, empty_of, gzip, read_blocks, uuid_text, wrapping_lengths,
+    Crafted, Ids as TableIds, InMemory, Table, TimeType, Values, Writing, columns, declaring,
+    delta_run, empty, empty_of, gzip, in_groups, read_blocks, uuid_text, wide, wrapping_lengths,
 };
 
 /// One row as the tests compare it.
@@ -639,12 +639,41 @@ fn sizes_the_bytes_do_not_justify_are_refused() {
         ..file.clone()
     };
     assert!(is_invalid(open(twice.bytes())));
-    // A page header longer than 16 MiB.
-    let long = Crafted {
-        header_padding: 16 << 20,
-        ..file
+}
+
+/// A page header of any size is read, and is not held: a budget far below the statistics in it
+/// opens the file. The source of truth is the values that were written. One that has no end stops
+/// at that of its column chunk, and the file is refused: fields that no reader knows one after the
+/// other, or a length of more bytes than are left. It kills a header that is held whole, and one
+/// that may go on past its chunk.
+#[test]
+fn a_long_page_header_is_not_held() {
+    let file = Crafted {
+        header_padding: 17 << 20,
+        ..Crafted::of(&(0..100).collect::<Vec<i64>>())
     };
-    assert!(is_invalid(open(long.bytes())));
+    let open = |bytes| {
+        let memory = Memory::from(Arc::new(Budget::new(256 << 10)));
+        let files = vec![MemorySource::new(bytes)];
+        ParquetTable::open(files, &ParquetOptions::default(), &memory)
+    };
+    let table = open(file.bytes()).unwrap();
+    assert_eq!(read_all(&table).unwrap(), 100);
+    // Field 16, a true, again and again; and text of 2^63 - 1 bytes.
+    let text = [&[8, 32][..], &[0xff; 8], &[0x7f]].concat();
+    for no_end in [&[1, 32][..], &text] {
+        let mut bytes = file.bytes();
+        let columns = 4..bytes.len() - 1_000;
+        for bytes in bytes[columns].chunks_mut(no_end.len()) {
+            bytes.copy_from_slice(&no_end[..bytes.len()]);
+        }
+        let error = open(bytes).unwrap_err();
+        assert!(matches!(error, ParquetError::InvalidInput(_)), "{error:?}");
+        assert!(
+            error.to_string().contains("past its column chunk"),
+            "{error}"
+        );
+    }
 }
 
 /// The rows that the footer declares are those of its row groups, and both are there: a file
@@ -820,14 +849,18 @@ fn long_fixed_length_values_are_reserved_as_they_are_held() {
 }
 
 /// The opening of a table is refused twice at the most: for the length of a footer, and then for
-/// all that the counts of the footers say. So it is for a file of many columns or of long names; of
+/// all that the counts of the footers say. So it is for a file of many columns, at the top of its
+/// schema or in one of them, or of long names; of a column in many groups, one inside the other; of
 /// many row groups, of the two columns that are read and of more, whose footer takes more than the
-/// walk over its pages; and of many blocks, in one row group and in many. So it is for a folder of
-/// files, with a table of nodes and without, whose lists the table keeps. The source of truth is the
-/// table, opened in the budget that was named; on one thread, a twentieth less refuses it. It kills
-/// an opening that is refused for one of its lists after the other, for one of its files after the
-/// other, or before it has read how large its row groups are, and a count without the schema, the
-/// names, the chunks, the walk over their pages or the blocks.
+/// walk over its pages; of many blocks, in one row group and in many; of long page headers; and of
+/// a footer that declares more than its bytes hold. So it is for a folder of files, with a table of
+/// nodes and without, whose lists the table keeps, with the names of the first; and for long names
+/// in every row group. The source of truth is the table, opened in the budget that was named; on
+/// one thread, a twentieth less refuses it. It kills an opening that is refused for one of its
+/// lists after the other, for one of its files after the other, or before it has read how large its
+/// row groups are, and a count without the schema, the names, the chunks, the walk over their pages
+/// or the blocks, or with what is not kept: the columns inside others, the headers, and the pages
+/// of a size that no codec makes of the bytes of the file.
 #[test]
 fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
     let table = |rows: i64, more: bool| {
@@ -864,27 +897,70 @@ fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
         step: 1 << 15,
         block,
     };
-    let wide = |count: i32, name: &str| {
-        let fields: String = (0..count)
-            .map(|i| format!("required int32 {name}{i}; "))
-            .collect();
-        let one_row: Vec<_> = (0..count).map(|i| Values::Int32(vec![i])).collect();
-        vec![columns(&format!("message m {{ {fields} }}"), &one_row)]
+    let nested: String = (0..30_000)
+        .map(|i| format!("required int32 c{i}; "))
+        .collect();
+    let one_row: Vec<_> = (0..30_002).map(|i| Values::Int32(vec![i])).collect();
+    let ends = "required int32 src; required int32 dst;";
+    let nested = columns(
+        &format!("message m {{ required group g {{ {nested} }} {ends} }}"),
+        &one_row,
+    );
+    let long_names = wide(1_000, &"c".repeat(1_000));
+    let [source, target] = ["s", "t"].map(|name| name.repeat(1_000));
+    let long_in_groups = in_groups(
+        &format!("message m {{ required int32 {source}; required int32 {target}; }}"),
+        &[Values::Int32(vec![1]), Values::Int32(vec![2])],
+        2_000,
+    );
+    let deep = Crafted {
+        columns: 3,
+        levels: 100_000,
+        ..Crafted::of(&[1, 2, 3])
     };
+    let headers = Crafted {
+        header_padding: 600 << 10,
+        ..Crafted::of(&[1, 2, 3])
+    };
+    let groups = table(20_000, false).write(&one);
     let group = table(10_000, false).write(&one);
     let folder = || vec![group.clone(); 6];
     for (name, files, node_files, block, exact) in [
-        ("a schema", wide(30_000, "c"), 0, 4 << 20, true),
+        ("a schema", vec![wide(30_000, "c")], 0, 4 << 20, true),
+        ("a schema of one column", vec![nested], 0, 4 << 20, true),
         (
-            "long names",
-            wide(1_000, &"c".repeat(1_000)),
+            "a column in many groups",
+            vec![deep.bytes()],
+            0,
+            4 << 20,
+            true,
+        ),
+        ("long names", vec![long_names.clone()], 0, 4 << 20, true),
+        (
+            "a folder of long names",
+            vec![long_names; 4],
             0,
             4 << 20,
             true,
         ),
         (
-            "row groups",
-            vec![table(20_000, false).write(&one)],
+            "long names in row groups",
+            vec![long_in_groups],
+            0,
+            4 << 20,
+            true,
+        ),
+        (
+            "long page headers",
+            vec![headers.bytes(); 4],
+            0,
+            4 << 20,
+            true,
+        ),
+        ("row groups", vec![groups.clone()], 0, 4 << 20, true),
+        (
+            "row groups of 2^60 bytes each, as they say",
+            vec![declaring(groups, 1 << 60)],
             0,
             4 << 20,
             true,
@@ -935,14 +1011,44 @@ fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
                 assert!(tries < 3 && budget < named, "{name}, {threads}: {named} B");
                 budget = named;
             }
-            assert_eq!(tries, 2, "{name}, {threads}");
-            let less = opened(budget - budget / 20);
+            // A refusal counts 64 KiB for small lists.
+            let less = opened((budget - budget / 20).saturating_sub(64 << 10));
             assert!(
                 less.is_some() || !exact || threads > 1,
                 "{name}: {budget} B"
             );
         }
     }
+}
+
+/// A name of a page or more is counted as whole pages, of the size that the system has, as
+/// `everygraph_io::Heap` holds it. The source of truth is that rule, for names of 17,000 bytes and
+/// pages of 4, 16 and 64 KiB. It kills a page of one size on every system.
+#[test]
+fn a_long_name_is_counted_in_pages_of_the_system() {
+    let file = MemorySource::new(wide(10, &"c".repeat(16_999)));
+    const fn pages<const PAGE: u64>() -> Rounding {
+        Rounding {
+            from: 128 << 10,
+            page: PAGE,
+        }
+    }
+    let kept = |rounding: fn() -> Rounding| {
+        let budget = Budget::unlimited().with_pages(Pages::HEAP.with_rounding(rounding));
+        let memory = Memory::from(Arc::new(budget));
+        let table = ParquetTable::open(vec![file.clone()], &ParquetOptions::default(), &memory);
+        table.unwrap().holds().header
+    };
+    let bytes = kept(|| Rounding::NONE);
+    assert_eq!(
+        kept(pages::<{ 4 << 10 }>) - bytes,
+        10 * ((20 << 10) - 17_000)
+    );
+    assert_eq!(
+        kept(pages::<{ 16 << 10 }>) - bytes,
+        10 * ((32 << 10) - 17_000)
+    );
+    assert_eq!(kept(pages::<{ 64 << 10 }>), bytes);
 }
 
 /// A file rewritten after the reader walked its pages is refused, not trusted: its

@@ -290,7 +290,7 @@ where
         cut.holders(threads, ledger, cut.mapped(threads, ledger, rows)),
         "the cut is the one its checkpoint planned"
     );
-    cut.check_transposition(threads, ledger)?;
+    cut.check_what_follows(threads, ledger)?;
     let cx = &Context { resources, ..*cx };
     par::with_threads(resources.threads, || {
         let layout = laid_out(counts, sizing, memory)?;

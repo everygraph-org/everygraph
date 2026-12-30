@@ -29,6 +29,7 @@ use everygraph_oracle::tier::tier;
 use crate::mapped::{Graph, Mapped, Rows, TEXT, by, least, name, random, tiles};
 use crate::support::labels::short;
 use crate::support::map::Map;
+use crate::support::search::in_order;
 use crate::support::{Disc, size};
 use crate::writer::digest;
 use crate::{Mem, bounded, open, read_array};
@@ -42,9 +43,17 @@ fn floats(bytes: &[u8]) -> Vec<f32> {
 /// what no name of the test has.
 fn same(name: &str, file: &[u8], map: &Map) {
     let reader = open(file.to_vec()).unwrap();
-    let found: Vec<&str> = reader.sections().iter().map(|s| &s.name[..]).collect();
+    let found = reader.sections().iter().map(|s| &s.name[..]);
+    let found: Vec<&str> = found.filter(|name| !name.starts_with("search.")).collect();
     let expected: Vec<&String> = map.arrays.keys().collect();
     assert_eq!(found, expected, "{name}");
+    let nodes = reader.info().nodes;
+    let names: Vec<String> = (0..nodes as usize).map(crate::mapped::name).collect();
+    let found = reader.search().map(|mut search| {
+        let names = search.names(0..nodes).unwrap();
+        names.into_iter().map(|n| (n.text, n.node)).collect()
+    });
+    assert_eq!(found, (nodes > 0).then(|| in_order(&names)), "{name}");
     for (array, data) in &map.arrays {
         let section = reader.section(array).unwrap();
         assert_eq!(section.element, data.element(), "{name}: {array}");
@@ -319,7 +328,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0x1FB5_4DAD_39BC_B77B, 0x4838_D653_CB90_A1A7];
+    let expected = [0x5899_0A65_09BA_ECCB, 0x53C8_58AD_E62A_44DD];
     assert_eq!([false, true].map(of), expected);
     // And with layers and names, of which one has fractions.
     let (m, label) = (
@@ -343,7 +352,7 @@ fn a_map_holds_the_same_on_each_platform() {
         build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
         sink.into_inner()
     });
-    assert_eq!(digest(made), 0x3612_267F_A244_9F07);
+    assert_eq!(digest(made), 0x58A6_BB9E_1809_AED7);
 }
 
 /// What is stored for one graph is not taken for another, and an error gives its cause.
@@ -652,7 +661,8 @@ fn ranges_scratch_and_threads_change_no_byte() {
                         let memory = Memory::unlimited();
                         let mut plan = Plan::new(request, &memory, threads).unwrap();
                         assert_eq!((plan.scratch, plan.ranges), (0, 1), "{name}");
-                        plan.scratch = u64::MAX;
+                        (plan.scratch, plan.ranges) = (u64::MAX, 2);
+                        let names = plan.stages[0].part > bytes;
                         for stage in &mut plan.stages {
                             stage.part = stage.part.min(bytes);
                         }
@@ -661,12 +671,12 @@ fn ranges_scratch_and_threads_change_no_byte() {
                         let made = par::with_threads(threads, || {
                             build(request, &memory, &plan, &mut sink, Some(&mut scratch)).unwrap()
                         });
-                        (sink.into_inner(), made.unwrap())
+                        (sink.into_inner(), made.unwrap(), names)
                     });
                     let what = format!("{name}, directed {directed}, {bytes} bytes, {threads}");
                     assert!(built.0 == whole && built.1 == left, "{what}");
                     let rows = m.graph.pairs.iter().any(|p| p.u != p.v);
-                    assert_eq!(!scratch.is_empty(), rows, "{what}");
+                    assert_eq!(!scratch.is_empty(), rows || built.2, "{what}");
                 }
             }
         }
@@ -803,7 +813,8 @@ fn faulty<S: ByteSource + Sync>(
         Ok(plan) => plan,
         Err(e) => return (Err(e), Vec::new()),
     };
-    plan.scratch = u64::MAX;
+    (plan.scratch, plan.ranges) = (u64::MAX, 2);
+    plan.stages[0].part = 0;
     links(&mut plan).part = 5000;
     let [mut sink, mut scratch] =
         [0; 2].map(|_| Faulty::sharing(Mem::new(Vec::new()), Arc::clone(faults)));
@@ -975,8 +986,8 @@ fn colourful(m: Mapped, k: u32) -> Mapped {
 /// each purpose in: the state, the threads, what the budget cuts, and the directory of the tiles.
 /// A stage starts with an array of its own.
 #[derive(Default)]
-struct Stages {
-    held: Mutex<(usize, [u64; 4], [[u64; 4]; 7])>,
+pub struct Stages {
+    held: Mutex<(usize, [u64; 4], [[u64; 4]; 8])>,
     /// Whether its arrays are of whole pages.
     paged: bool,
 }
@@ -997,6 +1008,12 @@ fn counted_in(purpose: &str) -> usize {
     }
 }
 
+impl Stages {
+    pub fn peaks(&self) -> [[u64; 4]; 8] {
+        self.held.lock().unwrap().2
+    }
+}
+
 impl MemoryAccountant for Stages {
     fn try_reserve(
         &self,
@@ -1006,12 +1023,13 @@ impl MemoryAccountant for Stages {
     ) -> Result<(), InsufficientBudget> {
         let (stage, held, peaks) = &mut *self.held.lock().unwrap();
         *stage = match purpose {
-            "map layer regions" | "map layer bars" => 1,
-            "map events" | "map degrees" => 2,
-            "map matrix" => 3,
-            "map discs" => 4,
-            "map tile pairs" => 5,
-            "map metadata" => 6,
+            "map order" => 1,
+            "map layer regions" | "map layer bars" => 2,
+            "map events" | "map degrees" => 3,
+            "map matrix" => 4,
+            "map discs" => 5,
+            "map tile pairs" => 6,
+            "map metadata" => 7,
             _ => *stage,
         };
         held[counted_in(purpose)] += bytes;
@@ -1044,7 +1062,8 @@ impl MemoryAccountant for Stages {
 /// Of one part of a stage the plan is not exact, so that a byte a region too few does not fail: of
 /// the matrix, which is more than the table of the tree only under a parent of thousands of
 /// children. What the plan has for the stored sibling graph is there up to two bytes a region more
-/// than its index takes.
+/// than its index takes. And of the names of the nodes: the bytes that their pages take follow from
+/// what they share, which the plan bounds.
 /// Where each array is of whole pages, the plan has room for these.
 #[test]
 fn each_stage_holds_what_the_plan_says() {
@@ -1089,7 +1108,7 @@ fn each_stage_holds_what_the_plan_says() {
                 let parents = read_array(&map, "regions.parent");
                 let parents: BTreeSet<&[u8; 4]> = parents.as_chunks().0.iter().collect();
                 let no_leaves = 4 * parents.len() as u64;
-                let peaks = ledger.held.lock().unwrap().2;
+                let peaks = ledger.peaks();
                 for (stage, held) in plan.stages.iter().zip(peaks) {
                     let what =
                         format!("{regions} regions, directed {directed}: {held:?}, {stage:?}");
@@ -1101,7 +1120,11 @@ fn each_stage_holds_what_the_plan_says() {
                     // A byte a region, or an eighth of one a node, too many or too few fails in one of
                     // the two trees.
                     let spare = held[0] + no_leaves..held[0] + no_leaves + u64::from(n / 8);
-                    assert!(paged || spare.contains(&planned[0]), "{what}: {spare:?}");
+                    let is_exact = !paged && stage.name != "names";
+                    assert!(
+                        !is_exact || spare.contains(&planned[0]),
+                        "{what}: {spare:?}"
+                    );
                 }
             }
         }
