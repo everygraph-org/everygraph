@@ -233,9 +233,11 @@ impl<E: EdgeTable> KeySource for SetKeys<'_, '_, E> {
         let keys = self.keys;
         let mut sets = self.before.to_vec();
         sets.push(Known::Collected(*collected));
+        all_sets(self.set, &mut sets);
         let memory = &keys.in_flight.memory;
         let read = Identifiers {
             sets: &sets,
+            set: self.set,
             blocks: widen(keys.blocks),
             rows: keys.rows.load(Ordering::Relaxed),
             loops: keys.loops(),
@@ -249,6 +251,27 @@ impl<E: EdgeTable> KeySource for SetKeys<'_, '_, E> {
 
     fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         self.keys.read_chunk(chunk, (self.sets, self.set), f)
+    }
+}
+
+/// PROTOTYPE of #1226: what a run with the fault 40 finds of each set, which one with the fault 41
+/// says at its first checkpoint, as if one read had found it.
+fn all_sets(set: usize, sets: &mut Vec<Known>) {
+    static READ: Mutex<Vec<Known>> = Mutex::new(Vec::new());
+    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    if everygraph_core::stage::fault(40) {
+        read.truncate(set);
+        read.extend(sets.last());
+    }
+    if everygraph_core::stage::fault(41) {
+        sets.extend(read.iter().skip(set + 1));
+    }
+    if everygraph_core::stage::fault(42) {
+        let of = read.iter().skip(set + 1).map(|known| match known {
+            Known::Collected(keys) => Known::Collected(keys.counted_alone()),
+            Known::Kept { .. } => *known,
+        });
+        sets.extend(of);
     }
 }
 

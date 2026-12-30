@@ -56,7 +56,7 @@ stage! {
             Sealing.. => at_most(of.shape.digests());
         Reader = "lists of the reader", Reading..=Copying => exactly(of.held.reader),
             Sealing.. => at_most(of.held.reader);
-        Tallies = TALLIES, Reading..=Building => at_most(of.tallies(at.threads));
+        Tallies = TALLIES, Reading..=Building => exactly(of.tallies(at.threads));
         Scratch = SCRATCH_IN_MEMORY, Reading..=Building => at_most(at.building),
             Counting..=Copying => exactly(of.held.scratch.unwrap_or(0)),
             Sealing.. => at_most(of.held.scratch.unwrap_or(0));
@@ -65,7 +65,7 @@ stage! {
             Counting..=Copying => exactly(of.held.dictionary),
             Sealing.. => at_most(of.held.dictionary);
         Blocks = "input blocks in flight", Reading..=Reading => at_most(at.read),
-            Counting..=Filling => at_most(of.shape.reading(at.threads, of.sizes)),
+            Counting..=Filling => exactly(of.shape.reading(at.threads, of.sizes)),
             Finishing.. => unreserved(of.heap(at.threads));
         Rows = MAPPED, Counting..=Counting => elastic(at.mapped[0]),
             Cutting..=Filling => exactly(at.mapped[1]);
@@ -84,7 +84,7 @@ stage! {
         Written = "writer of the graph file", Finishing.. => at_most(of.written()),
             Copying..=Copying => at_most(at.cut.steps.copy - COPY);
         Encoded = "events section", Encoding..=Encoding => at_most(at.cut.steps.events);
-        Copied = "dictionary copy", Copying..=Copying => at_most(COPY);
+        Copied = "dictionary copy", Copying..=Copying => exactly(COPY);
         Identity = "graph identity", Sealing..=Sealing => at_most(at.cut.steps.identity);
         Free = "kept free", Loading.. => unreserved(at.cut.steps.free);
         Spilled = SPILLED, Filling..=Filling => at_most(of.in_memory(at.cut.spilled)),

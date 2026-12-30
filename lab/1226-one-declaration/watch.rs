@@ -382,6 +382,9 @@ fn lab_1226_who_sees_a_fault_in_a_row() {
 #[test]
 fn lab_1226_who_sees_a_fault_in_the_run() {
     let faults_of_the_run = [
+        (32, "the pages left out of the plan, on a host that has them"),
+        (30, "the bitmap of a set already built counted as in `dev`"),
+        (31, "the window and the buffer of a bitmap left out as in `dev`"),
         (20, "64 KiB more in the memory of the list buffers"),
         (21, "the tallies never given back"),
         (22, "half of the bucket directory reserved"),
@@ -399,7 +402,11 @@ fn lab_1226_who_sees_a_fault_in_the_run() {
     println!(
         "| fault | builds | refused at the least | the ledger sees it | one of the two or refused in the room of its pass |"
     );
-    let built: Vec<_> = cases(&[false]).collect();
+    let paged = match env("LAB_PAGED", 0) {
+        0 => &[false],
+        _ => &[true],
+    };
+    let built: Vec<_> = cases(paged).collect();
     let least: Vec<_> = built.iter().map(|b| *b.named().last().unwrap()).collect();
     let clean = |b: &Built, budget| faults(&b.as_it_is(budget, false), &|_| ());
     for (k, name) in faults_of_the_run {
@@ -427,5 +434,53 @@ fn lab_1226_who_sees_a_fault_in_the_run() {
         }
         let [all, refused, seen, found] = row;
         println!("| {name} | {all} | {refused} | {seen} | {found} |");
+    }
+}
+
+/// Inputs whose rows give the types: how often one is refused before its last budget, today and if
+/// the first checkpoint knew what the read of each type finds.
+#[test]
+fn lab_1226_one_refusal_for_all_types() {
+    println!("| rows | types | how | refusals | first | last |");
+    for (rows, nodes) in [(2_000, 20_000), (40_000, 4_000), (100_000, 50_000)] {
+        for types in [2, 5, 23, 64_u64] {
+            if rows * types * types > 200_000_000 {
+                continue;
+            }
+            let case = Case {
+                rows,
+                nodes,
+                block: 1 << 16,
+                directed: true,
+                in_adjacency: true,
+                names: Names::TypesOfRows(types),
+                shape: InputShape::PLAIN,
+                cores: 1,
+            };
+            let (text, input) = case.input();
+            let (block, host) = (case.block, Host::from(1));
+            let built = Built {
+                text,
+                block,
+                input,
+                host,
+            };
+            let mut last = Vec::new();
+            for (how, then) in [("as it is", 41), ("all known", 42), ("all counted", 0)] {
+                let named = built.named();
+                let budget = *named.last().unwrap();
+                assert!(matches!(built.as_it_is(budget, false).ended, Ended::Done));
+                println!(
+                    "| {rows} | {types} | {how} | {} | {} | {budget} |",
+                    named.len() - 1,
+                    named[0]
+                );
+                last.push(budget);
+                FAULT.store(40, Relaxed);
+                built.as_it_is(1 << 30, false);
+                FAULT.store(then, Relaxed);
+            }
+            FAULT.store(0, Relaxed);
+        }
     }
 }

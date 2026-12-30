@@ -322,6 +322,7 @@ impl<'a, D: ByteSource> Keys<'a, D> {
             .collect();
         let read = Identifiers {
             sets: &sets,
+            set: sets.len().saturating_sub(1),
             blocks: widen(self.fingerprints.blocks()),
             rows: self.counts.rows,
             loops: self.counts.loops,
@@ -820,7 +821,7 @@ where
             block: sizes,
             rows: input.rows,
             node_rows: input.table.node_rows(),
-            rounding: memory.pages().rounding(),
+            rounding: needs::of_plan(memory.pages().rounding()),
             cache_rows: cx.tuning.cache_rows,
         },
         row,

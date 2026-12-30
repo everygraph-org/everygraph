@@ -653,6 +653,20 @@ impl Collected {
         }
     }
 
+    /// PROTOTYPE of #1226: what a sketch and the largest key say of them, with no set and no sample.
+    pub(crate) fn counted_alone(&self) -> Self {
+        let sample = Sampled::Unknown;
+        let form = match self.form {
+            Form::Dense { largest, .. } => Form::Dense {
+                largest,
+                held: Held::AtMost,
+                sample,
+            },
+            Form::Hashed { .. } => Form::Hashed { sample },
+        };
+        Self { form, ..*self }
+    }
+
     /// The same keys counted by what holds whatever they are: every key read, as often
     /// as it was, where a sketch counted them, and wherever their hashes put them. A
     /// bitmap's keys are exact.

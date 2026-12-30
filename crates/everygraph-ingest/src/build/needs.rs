@@ -833,6 +833,15 @@ pub(super) struct Shape {
     pub(super) cache_rows: bool,
 }
 
+/// PROTOTYPE of #1226: `rounding`, that the plan leaves out with the fault 32.
+pub(super) fn of_plan(rounding: Rounding) -> Rounding {
+    if everygraph_core::stage::fault(32) {
+        Rounding::NONE
+    } else {
+        rounding
+    }
+}
+
 impl Shape {
     /// The digests of its blocks (`rows::Fingerprints`).
     fn digests(&self) -> u64 {
@@ -968,6 +977,8 @@ pub struct Identifiers<'a> {
     /// The sets built before, and the one that is made now; what is not here is as its sample
     /// says.
     pub(super) sets: &'a [Known],
+    /// The one that is made now.
+    pub(super) set: usize,
     pub(super) blocks: u64,
     pub(super) rows: u64,
     /// The rows from an identifier to itself.
@@ -993,7 +1004,7 @@ impl Identifiers<'_> {
     /// Which set of the dictionary is made now, from 0.
     #[must_use]
     pub fn set(&self) -> usize {
-        self.sets.len().saturating_sub(1)
+        self.set
     }
 
     /// Bytes free in the build's ledger now.
@@ -1201,7 +1212,7 @@ fn staged_in(
         block: sample.block,
         rows: sample.rows,
         node_rows: sample.node_rows,
-        rounding,
+        rounding: of_plan(rounding),
         cache_rows: TUNING.cache_rows,
     };
     // Before the read, the holders that grow with the nodes have no bound.
@@ -1882,6 +1893,7 @@ mod tests {
                 sets: &[Known::Collected(Collected::of_read(KeyLengths::uniform(
                     nodes, 8,
                 )))],
+                set: 0,
                 blocks,
                 rows,
                 loops: 0,
