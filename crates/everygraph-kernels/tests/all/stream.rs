@@ -154,19 +154,32 @@ fn scan_reads(
     counted
 }
 
-/// One full scan reads at most 1.05 times the data part: the tail a window holds is
-/// moved, not read again, and a task starts at most 4 KiB before its first record.
+/// The most bytes that a full scan of `stream`, of `size` bytes, reads on `threads` threads,
+/// however they share its tasks: each page once; for each task after the first the page that the
+/// one before ends in; and for each reader 6 pages, since its buffer, when it grows from 1 page to
+/// 2, to 4 and to its usual size, reads again what it held of one batch of lists: at most 1, 2 and
+/// 3 pages here. A second read of a task is above it: a task has about 64 pages.
+fn most_read(stream: &Compressed<'_>, size: usize, threads: usize) -> u64 {
+    // Every task but the last has its entries or more.
+    let tasks = stream.entries().div_ceil(stream.settings().chunk_entries);
+    let again = tasks - 1 + 6 * threads as u64;
+    assert!(again < 50, "{again} pages");
+    size as u64 + 4096 * again
+}
+
+/// One full scan reads the data part about once: the tail a window holds is moved, not
+/// read again, and a task starts at most 4 KiB before its first record.
 #[test]
 fn a_full_scan_reads_the_data_part_about_once() {
     let (records, index) = encoded(20_000);
     let data = Counted::new(&records);
-    let size = records.len() as f64;
+    let size = records.len();
     for window in [0, 64 << 10] {
         let stream = Compressed::streamed(&index, &data, window).unwrap();
         for threads in [1, 4] {
-            let read = scan_reads(&stream, Some(&data), threads, |_| true) as f64;
+            let read = scan_reads(&stream, Some(&data), threads, |_| true);
             assert!(
-                read >= size && read <= 1.05 * size,
+                read >= size as u64 && read <= most_read(&stream, size, threads),
                 "window {window}, {threads} threads: {read} B for {size} B"
             );
         }
@@ -253,9 +266,9 @@ fn components_read_each_list_once() {
             counted.take();
             let got = run(&stream, stream.settings(), threads, symmetric);
             assert_eq!(got, expected, "{name}, {threads} threads, streamed");
-            let (read, size) = (counted.take() as f64, data.len() as f64);
+            let (read, size) = (counted.take(), data.len());
             assert!(
-                read >= size && read <= 1.02 * size + 4096.0,
+                read >= size as u64 && read <= most_read(&stream, size, threads),
                 "{name}, {threads} threads: {read} B for {size} B"
             );
         }

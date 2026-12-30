@@ -439,8 +439,8 @@ impl Shared {
     }
 
     /// The dense id of `key`, a text, bytes or an integer, or the name of a type and one of those, in
-    /// `dictionary`, the graph's; `None` when no node has it, as none has Python's `None`. One that nodes of several types
-    /// have is refused.
+    /// `dictionary`, the graph's; `None` when no node has it, as none has Python's `None`. One that
+    /// nodes of several types have is refused.
     fn lookup(
         &self,
         dictionary: &Dictionary<'_, Section<'_, Bytes>>,

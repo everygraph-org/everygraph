@@ -317,6 +317,12 @@ def test_a_node_of_two_types_comes_from_a_table_with_its_type(tmp_path):
     # What a call gives names the same nodes to the next one.
     assert rows_of(g.neighbors(g.khop(("film", 2), k=0))) == got[:1]
     assert g.has_edge(("user", 1), ("film", 2)) and not g.has_edge(("user", 2), ("film", 2))
+    # The nearest nodes of a type, in the order of the search.
+    near = g.khop(("film", 2), k=3, direction="both")
+    assert [r["node"] for r in rows_of(near.top(9, node_type="user"))] == [
+        r["node"] for r in rows_of(near) if r["node_type"] == "user"]
+    with pytest.raises(ValueError, match="node_type"):
+        g.common_neighbors(("film", 1), ("film", 2)).top(1, node_type="user")
 
 
 def test_an_unknown_node_of_many_is_a_row_of_nulls_and_alone_an_error(both):
