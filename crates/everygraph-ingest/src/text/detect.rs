@@ -1285,6 +1285,12 @@ fn whole_header(
         |(nameless, places): &(Nameless, Places)| places.reading(nameless.clone(), direction);
     let others = (!is_read).then(|| tables.iter().map(reading).collect());
     let (_, places) = tables.swap_remove(0);
+    // No answer has looked at a column without a name after the first of them.
+    let is_unseen = |at: usize| at >= looked_at && has_no_name(&names[at]) && places.finds(at);
+    let others = match places.ends.into_iter().any(is_unseen) {
+        true => Some(Vec::new()),
+        false => others,
+    };
     // One name alone, before or among blank cells, is a title of more columns.
     let is_blank = |at: usize| names.get(at).is_some_and(|name| name.trim().is_empty());
     let blanks = (0..names.len()).filter(|&at| is_blank(at)).count();

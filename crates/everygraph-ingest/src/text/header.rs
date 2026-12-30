@@ -333,7 +333,8 @@ pub(crate) fn types_in_order<'n>(
 /// 4. One of its ends is an end of a row too: a row.
 /// 5. It has a word in a column where every row has a figure, or no digit where every row has
 ///    one: a header.
-/// 6. An end of it has a digit where that end of a row has one, as in `user1`: a row.
+/// 6. An end of it has a digit where that end of a row has one, as in `user1`, and none of its
+///    ends is empty: a row.
 /// 7. It has a figure: a row.
 /// 8. Else its words do not say it: a header where a mark separates the fields, which is what a
 ///    program writes, and a row where blanks do, which is what a person writes.
@@ -378,7 +379,9 @@ pub(super) fn first_line<'a>(
     }
     let words_over_figures =
         (first.iter().zip(&figures)).any(|(name, &(every, some))| every && some && is_word(name));
-    if end_again || end_digit && !words_over_figures {
+    // Without an end it is no valid row, and `user1,,` may be names.
+    let lacks_end = (ends.iter()).any(|&end| first.get(end).is_some_and(|value| value.is_empty()));
+    if end_again || end_digit && !words_over_figures && !lacks_end {
         (false, FirstLine::Guessed)
     } else if has_figure {
         (words_over_figures, FirstLine::Guessed)

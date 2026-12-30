@@ -94,6 +94,17 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
             false,
             Guessed,
         ),
+        // 6. An end that is empty is of no valid row.
+        (
+            "Person 1,,mark\nbruno1,elena2,x\n",
+            &TextOptions {
+                source: Some("1".into()),
+                target: Some("2".into()),
+                ..TextOptions::default()
+            },
+            true,
+            Guessed,
+        ),
         // 8. Words over words: the separator says who wrote it.
         (
             "person,friend\nanna,bruno\ncarla,dora\n",
@@ -599,6 +610,10 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
     ] {
         assert_eq!(read_by_names(text, &auto), expected.map(Some), "{text}");
     }
+    // No answer has looked at a column after the 128th.
+    let line = |first: &str, last: &str| format!("{first}{}{last}\n", ",".repeat(128));
+    let text = [line("name", ",friend"), line("anna", "3,bruno")].concat();
+    assert_eq!(read_by_names(&text, &auto), Err(Vec::new()));
     // What the caller asks for is no question, as an end or as a weight.
     let asked = |source: Option<&str>, weight: Option<&str>| TextOptions {
         source: source.map(str::to_owned),

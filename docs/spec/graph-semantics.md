@@ -190,7 +190,7 @@ first of these cases that holds decides what the first line is, by the first 100
 | 3 | is the only line, or has a quote out of its place, or a figure at an end, the source or the target | a row | a guess |
 | 4 | has at an end what an end of another line is | a row | a guess |
 | 5 | has a word over a column of figures, or no digit where every other line has one | a header | its words; a guess when it has a figure too, as the year in `who;whom;amount;2025` |
-| 6 | has a digit at an end where that end of another line has one (`user1`) | a row | a guess |
+| 6 | has a digit at an end where that end of another line has one (`user1`), and no empty end | a row | a guess |
 | 7 | has a figure | a row | a guess |
 | 8 | is words over words | a header where a mark separates the fields, which is what a program writes; a row where blanks do, which is what a person writes | a guess |
 
@@ -262,7 +262,8 @@ every column without a name that it counts on, the ones that are ends and the on
 that are none, also a first column that the list passes over: `if column 3 has nodes and column 2 has
 none`, and `if column 1 numbers or names the rows` where the first column alone is passed over. So an
 option whose condition is true gives the graph. Where more than three columns are left, the pair may be in no option: the last way is
-always to give each column a name. A column without a name that was passed over
+always to give each column a name. It is the only one where such an end is after column 128, since the
+answers count on the first 128 columns. A column without a name that was passed over
 for no value must be empty in every row: a later row with a value there, or after the mark that ends each
 row, is not valid, and the refusal has no option that leaves such rows out. One name alone among two blank
 cells or more is a title. Where a first line that has one name fewer has a blank cell too, and that
