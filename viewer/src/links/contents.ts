@@ -5,9 +5,9 @@
 import type { Values } from "../format/arrays.ts";
 import { need } from "../format/bytes.ts";
 import type { Source } from "../source/source.ts";
-import { positionOf } from "./ids.ts";
 import { add, plus, turned, type Amounts, type Both, type Joint, type Ways } from "./amounts.ts";
 import { linkCount } from "../words.ts";
+import { positionOf } from "./ids.ts";
 import type { Amount, Member, Pair } from "./rule.ts";
 import type { Inside, Region, Tree } from "./tree.ts";
 

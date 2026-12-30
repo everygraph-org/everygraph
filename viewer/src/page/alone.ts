@@ -2,10 +2,10 @@
 // viewer.html: the map that its address names (`?map=`), or one that the user chooses. What one
 // looks at is after the `#` (view/address.ts), and each step is an entry of the browser's history.
 
+import { whenRead } from "../tools/parts.ts";
 import { readAddress } from "../view/address.ts";
 import type { ViewState } from "../view/view.ts";
 import { FOLDER, NO_MAP } from "../words.ts";
-import { whenRead } from "../tools/parts.ts";
 import { sayInstead, show, type Showing } from "./show.ts";
 import { addressOf, follow, idOf, isHome } from "./state.ts";
 
