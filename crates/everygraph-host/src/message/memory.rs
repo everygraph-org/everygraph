@@ -166,8 +166,6 @@ pub(super) fn on_disk(python: &str) -> Way {
     Way::new("--temp-dir DIR", python, note)
 }
 
-/// A run that needs more than its plan counted, on `surface`: a reservation past its
-/// plan `s` that the ledger refused during the run (P-22). `s.step` names the operation.
 /// What the plan of a run counted, which held more.
 #[derive(Clone, Copy, Debug)]
 pub struct Counted {
@@ -178,12 +176,14 @@ pub struct Counted {
     pub by_wrong_statistics: bool,
 }
 
+/// A run that needs more than its plan counted, on `surface`: a reservation past its
+/// plan `s` that the ledger refused during the run (P-22). `s.step` names the operation.
 /// The run needs at least what it held and asked for; `counted` is what its plan counted,
 /// when the plan has a bound: then the graph's statistics are wrong, and `verify --deep`
-/// on `graph` checks them, or the plan is, which is ours to repair. The least that works is not
-/// known, so `smallest_budget_bytes`
-/// is null; and where the scratch is held in memory, what the run still writes there
-/// would ask for more, so that the way forward is a disk (P-18).
+/// on `graph` checks them, or the plan is, which is ours to repair. The least that works is
+/// not known, so `smallest_budget_bytes` is null; and where the scratch is held in memory,
+/// what the run still writes there would ask for more, so that the way forward is a disk
+/// (P-18).
 #[must_use]
 pub fn overrun(
     surface: Surface,
