@@ -7,7 +7,7 @@
 
 use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, Reservation, widen};
 
-use super::thrift::{END, Input, Malformed, ty};
+use super::thrift::{Input, Malformed, ty};
 use super::{ParquetError, invalid, unsupported};
 
 /// `PAR1`, at both ends of a file.
@@ -198,7 +198,15 @@ pub(super) struct Footer {
     pub(super) held: Reservation,
     /// The most that reading it held, with its bytes.
     pub(super) most: u64,
-    /// The bytes of the pages of its chunks once they are decompressed, as it declares them.
+    pub(super) sizes: Sizes,
+}
+
+/// What the row groups of a footer are in all.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Sizes {
+    pub(super) groups: usize,
+    pub(super) rows: u64,
+    /// The bytes of the pages of the chunks read once they are decompressed, as it declares them.
     pub(super) decompressed: u64,
 }
 
@@ -216,26 +224,27 @@ impl Footer {
     }
 }
 
-/// What a refusal counts for the small lists of a file, whose sizes are not known yet, and for the
-/// name of a column.
+/// What the opening of a table reserves for its footers, and its refusal for all that it takes.
+pub(super) const FOOTER: &str = "Parquet footer";
+
+/// What a refusal counts for the small lists of a file, whose sizes are not known yet.
 const LISTS: u64 = 64 << 10;
-const NAME: u64 = 64;
 
 /// What the opening of a file takes in all, as far as is known: the refusal of a piece of it is
 /// for that, so that the budget that the second one names opens the file.
 pub(super) struct Takes<'m> {
     memory: &'m Memory,
-    /// What the budget had left before it.
-    before: u64,
-    bytes: u64,
+    pub(super) bytes: u64,
+    /// Of that, what the table keeps.
+    pub(super) kept: u64,
 }
 
 impl<'m> Takes<'m> {
     pub(super) fn new(memory: &'m Memory) -> Self {
         Self {
             memory,
-            before: memory.accountant().available(),
             bytes: 0,
+            kept: 0,
         }
     }
 
@@ -243,50 +252,53 @@ impl<'m> Takes<'m> {
     pub(super) fn at_least(&mut self, bytes: u64) {
         self.bytes = self.bytes.max(bytes);
     }
-
-    /// The error of a piece of it that failed for `e`.
-    pub(super) fn failed(&self, e: ParquetError) -> ParquetError {
-        let ParquetError::Budget(refused) = e else {
-            return e;
-        };
-        let held = self.before.saturating_sub(refused.available);
-        let left = self.bytes.saturating_sub(held).max(refused.needed);
-        InsufficientBudget::new("Parquet footer", left, refused.available).into()
-    }
 }
 
-/// The ledger's count of the lists of a footer, and the most that they took at once.
-struct Lists {
-    held: Reservation,
-    most: u64,
+/// The ledger's count of lists that grow, and the most that they took at once.
+pub(super) struct Lists {
+    pub(super) held: Reservation,
+    pub(super) most: u64,
 }
 
 impl Lists {
-    fn new(memory: &Memory) -> Self {
+    pub(super) fn new(memory: &Memory, purpose: &'static str) -> Self {
         Self {
-            held: Reservation::empty(memory, "Parquet footer", MemoryKind::Anonymous),
+            held: Reservation::empty(memory, purpose, MemoryKind::Anonymous),
             most: 0,
         }
     }
 
-    fn try_grow(&mut self, bytes: u64) -> Result<(), InsufficientBudget> {
+    pub(super) fn try_grow(&mut self, bytes: u64) -> Result<(), InsufficientBudget> {
         self.held.try_grow(bytes)?;
         self.most = self.most.max(self.held.bytes());
         Ok(())
     }
+
+    /// Makes room in `v` for `more` elements, and for twice what it has at the least: that is
+    /// reserved before the vector takes it, beside what it moves its elements from.
+    pub(super) fn make_room<T>(
+        &mut self,
+        v: &mut Vec<T>,
+        more: usize,
+    ) -> Result<(), InsufficientBudget> {
+        let (needed, before) = (v.len() + more, v.capacity());
+        if needed > before {
+            let room = needed.max(2 * before);
+            let bytes = |elements: usize| widen(elements) * widen(size_of::<T>());
+            self.try_grow(bytes(room))?;
+            v.reserve_exact(room - v.len());
+            self.held.shrink(bytes(before));
+        }
+        Ok(())
+    }
 }
 
-/// Grows `v` by one element within `lists`: room for more elements is reserved before
-/// the vector takes it, beside what it moves its elements from.
+/// Grows `v` by one element within `lists`.
 fn push<T>(lists: &mut Lists, v: &mut Vec<T>, x: T) -> Result<(), InsufficientBudget> {
-    if v.len() == v.capacity() {
-        let more = v.capacity().max(4);
-        let bytes = |elements: usize| widen(elements * size_of::<T>());
-        let before = v.capacity();
-        lists.try_grow(bytes(before + more))?;
-        v.reserve_exact(more);
-        lists.held.shrink(bytes(before));
+    if v.is_empty() {
+        lists.make_room(v, 4)?;
     }
+    lists.make_room(v, 1)?;
     v.push(x);
     Ok(())
 }
@@ -360,8 +372,22 @@ fn schema(
             return input.skip(t).map_err(ParquetError::from);
         }
         found = true;
-        let (_, columns) = input.clone().list(t)?;
-        takes.at_least(buffer + widen(columns) * (widen(size_of::<Field>()) + NAME) + LISTS);
+        // What they take is counted before any is kept: beside the bytes of the footer, and then
+        // beside the names that the table keeps.
+        let (mut columns, mut names) = (0_usize, 0_u64);
+        input.clone().elements(t, |input, t| {
+            columns += 1;
+            names += widen(
+                kept(Element::read(input, t)?.name)
+                    .map(str::len)
+                    .sum::<usize>(),
+            );
+            Ok::<_, ParquetError>(())
+        })?;
+        let [fields_bytes, of_table] = [size_of::<Field>(), size_of::<String>()]
+            .map(|each| widen(columns) * widen(each) + names);
+        takes.at_least(fields_bytes + buffer.max(of_table) + LISTS);
+        lists.make_room(&mut fields, columns)?;
         input.elements(t, |input, t| {
             let e = Element::read(input, t)?;
             let Some(left) = open.last_mut() else {
@@ -390,7 +416,7 @@ fn schema(
             };
             if top {
                 let name = name(lists, e.name)?;
-                push(lists, &mut fields, Field { name, leaf })?;
+                fields.push(Field { name, leaf });
             }
             while open.last() == Some(&0) {
                 open.pop();
@@ -404,25 +430,24 @@ fn schema(
     Ok(fields)
 }
 
-/// A column's name, each sequence of `bytes` that is not UTF-8 replaced with U+FFFD.
-fn name(lists: &mut Lists, bytes: &[u8]) -> Result<String, InsufficientBudget> {
-    let replaced = |c: &std::str::Utf8Chunk<'_>| {
-        if c.invalid().is_empty() {
+/// The parts of a column's name, each sequence of `bytes` that is not UTF-8 replaced with U+FFFD.
+fn kept(bytes: &[u8]) -> impl Iterator<Item = &str> {
+    bytes.utf8_chunks().flat_map(|c| {
+        let replaced = if c.invalid().is_empty() {
             ""
         } else {
             "\u{FFFD}"
-        }
-    };
-    let len: usize = bytes
-        .utf8_chunks()
-        .map(|c| c.valid().len() + replaced(&c).len())
-        .sum();
+        };
+        [c.valid(), replaced]
+    })
+}
+
+/// The name of a column that is kept.
+fn name(lists: &mut Lists, bytes: &[u8]) -> Result<String, InsufficientBudget> {
+    let len = kept(bytes).map(str::len).sum();
     lists.try_grow(widen(len))?;
     let mut name = String::with_capacity(len);
-    for c in bytes.utf8_chunks() {
-        name.push_str(c.valid());
-        name.push_str(replaced(&c));
-    }
+    name.extend(kept(bytes));
     Ok(name)
 }
 
@@ -546,25 +571,19 @@ fn integer(input: &mut Input<'_>, t: u8) -> Result<Logical, Malformed> {
     })
 }
 
-/// The fewest bytes of a row group in a footer, of a file whose schema has `leaves`, of which `read`
-/// are read: its fields and its lists have headers, and a chunk that is read has five numbers.
-const fn least_of_group(leaves: usize, read: usize) -> usize {
-    5 + leaves + 12 * read
-}
-
 /// Reads the footer of `source` within the memory of `takes`, and the chunks of the columns that
 /// `select` picks among its fields (indices into them, each a leaf), with what else
-/// `select` returns. `walk` is what walking so many row groups takes, of so many columns each,
-/// beside the lists of the footer.
+/// `select` returns. `walk` is what the table keeps of such row groups, of so many columns each, and
+/// what walking them takes, beside the lists of the footer.
 pub(super) fn footer<S: ByteSource, T>(
     source: &S,
     takes: &mut Takes<'_>,
     select: impl FnOnce(&[Field]) -> Result<(T, Vec<usize>), ParquetError>,
-    walk: impl Fn(usize, usize) -> u64,
+    walk: impl Fn(&Sizes, usize) -> (u64, u64),
 ) -> Result<(Footer, T), ParquetError> {
     let memory = takes.memory;
-    let mut lists = Lists::new(memory);
-    let mut buffer = Reservation::empty(memory, "Parquet footer", MemoryKind::Anonymous);
+    let mut lists = Lists::new(memory, FOOTER);
+    let mut buffer = Reservation::empty(memory, FOOTER, MemoryKind::Anonymous);
     let (bytes, data_end) = footer_bytes(source, &mut buffer, takes)?;
     let fields = schema(&mut Input::new(&bytes), &mut lists, takes)?;
     let (selection, selected) = select(&fields)?;
@@ -583,7 +602,7 @@ pub(super) fn footer<S: ByteSource, T>(
     let all_leaves = fields.iter().filter(|f| f.leaf.is_some()).count();
     let mut row_groups = Vec::new();
     let mut chunks = Vec::new();
-    let (mut rows, mut decompressed) = (0_u64, 0_u64);
+    let mut sizes = Sizes::default();
     let (mut seen, mut declared) = (false, None);
     Input::new(&bytes).fields(|input, id, t| {
         if id == 3 {
@@ -594,23 +613,22 @@ pub(super) fn footer<S: ByteSource, T>(
             return input.skip(t).map_err(ParquetError::from);
         }
         seen = true;
-        // Their number is known before any of them is read: the lists have room for all.
+        // The lists have room for all of them: the walk to the schema read as many as it declares.
         let (_, groups) = input.clone().list(t)?;
-        if groups > input.left() / least_of_group(all_leaves, leaves.len()) {
-            return Err(Malformed(END).into());
-        }
         let count = groups * leaves.len();
         let of_groups = widen(groups) * widen(size_of::<RowGroup>());
         let each = of_groups + widen(count) * widen(size_of::<Chunk>());
         let with = lists.held.bytes() + each;
-        takes.at_least(buffer.bytes() + with + ranges_bytes(count));
-        takes.at_least(with + walk(groups, leaves.len()));
-        lists.try_grow(each)?;
-        row_groups.reserve_exact(groups);
-        chunks.reserve_exact(count);
+        // Where they do not fit, their sizes are still read, for the walk over them is refused too.
+        let fit = lists.try_grow(each);
+        if fit.is_ok() {
+            row_groups.reserve_exact(groups);
+            chunks.reserve_exact(count);
+        }
+        sizes.groups = groups;
         input.elements(t, |input, t| {
             let group = row_group(input, t, &leaves, data_end, &mut found)?;
-            decompressed = decompressed.saturating_add(group.decompressed);
+            sizes.decompressed = sizes.decompressed.saturating_add(group.decompressed);
             if group.columns < all_leaves {
                 return Err(invalid(
                     "a row group has fewer column chunks than the schema",
@@ -624,14 +642,22 @@ pub(super) fn footer<S: ByteSource, T>(
                         chunk.values, group.rows
                     )));
                 }
-                chunks.push(chunk);
+                if fit.is_ok() {
+                    chunks.push(chunk);
+                }
             }
-            rows = rows
-                .checked_add(group.rows)
-                .ok_or_else(|| invalid("the row groups hold more than 2^64 rows"))?;
-            row_groups.push(RowGroup { rows: group.rows });
-            Ok(())
-        })
+            let rows = sizes.rows.checked_add(group.rows);
+            sizes.rows = rows.ok_or_else(|| invalid("the row groups hold more than 2^64 rows"))?;
+            if fit.is_ok() {
+                row_groups.push(RowGroup { rows: group.rows });
+            }
+            Ok::<_, ParquetError>(())
+        })?;
+        let (kept, walked) = walk(&sizes, leaves.len());
+        takes.at_least(buffer.bytes() + with + ranges_bytes(count));
+        takes.at_least(with + walked);
+        takes.kept = kept;
+        Ok(fit?)
     })?;
     if !seen {
         return Err(invalid("the footer has no list of row groups"));
@@ -639,9 +665,10 @@ pub(super) fn footer<S: ByteSource, T>(
     match declared.map(u64::try_from) {
         None => return Err(invalid("the footer has no number of rows")),
         Some(Err(_)) => return Err(invalid("the footer has a negative number of rows")),
-        Some(Ok(declared)) if declared != rows => {
+        Some(Ok(declared)) if declared != sizes.rows => {
             return Err(ParquetError::InvalidInput(format!(
-                "the footer declares {declared} rows and its row groups have {rows}"
+                "the footer declares {declared} rows and its row groups have {}",
+                sizes.rows
             )));
         }
         Some(Ok(_)) => {}
@@ -657,7 +684,7 @@ pub(super) fn footer<S: ByteSource, T>(
         read,
         most: buffer.bytes() + most.max(held.bytes() + ranges),
         held,
-        decompressed,
+        sizes,
     };
     Ok((footer, selection))
 }
@@ -671,7 +698,7 @@ fn ranges_bytes(chunks: usize) -> u64 {
 /// the bytes that this took.
 fn disjoint(chunks: &[Chunk], memory: &Memory) -> Result<u64, ParquetError> {
     let bytes = ranges_bytes(chunks.len());
-    let _held = memory.reserve("Parquet footer", MemoryKind::Anonymous, bytes)?;
+    let _held = memory.reserve(FOOTER, MemoryKind::Anonymous, bytes)?;
     let mut ranges = Vec::with_capacity(chunks.len());
     ranges.extend(
         chunks
@@ -868,7 +895,7 @@ mod tests {
             b"\xe2\x82",
             b"\xf0\x9f\x98\x80!",
         ] {
-            let mut lists = Lists::new(&memory);
+            let mut lists = Lists::new(&memory, FOOTER);
             let kept = name(&mut lists, bytes).unwrap();
             assert_eq!(kept, String::from_utf8_lossy(bytes));
             assert_eq!(lists.held.bytes(), widen(kept.capacity()));

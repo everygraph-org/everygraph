@@ -510,9 +510,9 @@ pub fn write<E: EdgeTable, Sc: Scratch, F: Store>(
         keep()
     };
     let keys = || -> Result<Keys<'_, F::Source>, WriteError> {
-        let header = table.holds().header;
         if job.kept(BuildPhase::Identifiers) {
-            let mut keys = job.keys(header, options.threads, memory)?;
+            table.hold_in(memory).map_err(BuildError::from)?;
+            let mut keys = job.keys(options.threads, memory)?;
             keys.decide(memory, progress)?;
             return Ok(keys);
         }
@@ -520,7 +520,7 @@ pub fn write<E: EdgeTable, Sc: Scratch, F: Store>(
         let threads = keys.threads();
         let kept = job.keep_keys(&keys, memory)?;
         drop((keys, kept));
-        job.keys(header, threads, memory)
+        job.keys(threads, memory)
     };
 
     match output {

@@ -129,7 +129,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use everygraph_core::{
-    ByteSource, Memory, MemoryKind, Pages, ReadError, Reservation, index, par, widen,
+    ByteSource, InsufficientBudget, Memory, MemoryKind, Pages, ReadError, Reservation, index, par,
+    widen,
 };
 
 pub use format::Format;
@@ -277,9 +278,9 @@ pub struct TextReader<S> {
     tuning: Tuning,
     /// The budget the reader was opened within.
     memory: Memory,
-    /// What the names of the layout's header hold, reserved until
-    /// [`release`](Self::release).
-    names: Reservation,
+    /// What the names of the layout's header hold, in the budget that the reader was opened in
+    /// or in that of its build.
+    names: Mutex<Reservation>,
     /// What the header's names hold.
     header_bytes: u64,
     /// The most that decompressing the source has held at once: while its layout was
@@ -549,7 +550,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             tuning,
             memory: memory.clone(),
             header_bytes: names.bytes(),
-            names,
+            names: Mutex::new(names),
             decoder,
             first_lines,
             copy: None,
@@ -557,26 +558,20 @@ impl<S: ByteSource + Sync> TextReader<S> {
         })
     }
 
-    /// Gives back what the reader reserved of what it [holds](Self::holds), and the budget it
-    /// was reserved in: the build it is read by reserves that in its own.
+    /// Gives back to its budget what the reader reserved of what it [holds](EdgeTable::holds),
+    /// until the build that it is read by [holds it](EdgeTable::hold_in). The names stay counted,
+    /// in a budget without a limit; a copy held in memory is of the scratch, which the build
+    /// reserves.
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "a budget without a limit refuses nothing"
+    )]
     pub fn release(&mut self) {
-        self.names = Reservation::empty(&self.memory, SAMPLED, MemoryKind::Anonymous);
+        self.hold_in(&Memory::unlimited())
+            .expect("a budget without a limit");
         if let Some(copy) = &mut self.copy {
             copy.held = Reservation::empty(&self.memory, SCRATCH_IN_MEMORY, MemoryKind::Anonymous);
         }
-    }
-
-    /// Reserves the names of the header in `memory` until the next
-    /// [`release`](Self::release): the budget in which the source is decompressed.
-    ///
-    /// # Errors
-    ///
-    /// [`TextError::Budget`] when `memory` does not hold them.
-    pub fn hold_in(&mut self, memory: &Memory) -> Result<(), TextError> {
-        self.names = memory
-            .reserve(HEADER, MemoryKind::Anonymous, self.header_bytes)
-            .map_err(TextError::Budget)?;
-        Ok(())
     }
 
     /// What the reader holds for as long as it lives.
@@ -1394,6 +1389,12 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
 
     fn holds(&self) -> ReaderBytes {
         Self::holds(self)
+    }
+
+    fn hold_in(&self, memory: &Memory) -> Result<(), InsufficientBudget> {
+        let names = memory.reserve(HEADER, MemoryKind::Anonymous, self.header_bytes)?;
+        *self.names.lock().unwrap_or_else(PoisonError::into_inner) = names;
+        Ok(())
     }
 
     /// A row is at least `0 0` and a line end, so a text of `b` bytes holds at most `b / 2 + 1`

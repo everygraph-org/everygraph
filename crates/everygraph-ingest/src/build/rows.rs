@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use everygraph_core::{
-    ByteSource, InsufficientBudget, Memory, MemoryError, MemoryKind, NodeArray, Reservation,
-    Rounding, par, usize_of, widen,
+    ByteSource, InsufficientBudget, Memory, MemoryError, MemoryKind, NodeArray, ReadError,
+    Reservation, Rounding, par, usize_of, widen,
 };
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -27,7 +27,7 @@ use crate::ids::{
 #[cfg(doc)]
 use crate::table::BlockSizes;
 use crate::table::{Columns, Counts, EdgeTable, Edges, Say, Tallies, Tally as _};
-use crate::text::{HEADER, IdType, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY};
+use crate::text::{IdType, OnInvalid, SCRATCH_IN_MEMORY};
 
 /// The input as the sets of the dictionary read it ([`SetKeys`]). It
 /// keeps each block's tally, reserved for the whole first pass, and fingerprint, and
@@ -383,10 +383,9 @@ impl<E: EdgeTable> TableKeys<'_, E> {
 /// A digest of each block's identifiers, taken the first time the block is read and
 /// compared every later time: a block that changed between passes would send other
 /// items, and a key that is not in the dictionary maps to some other node's id.
-/// Beside them, what the reader of the input holds for as long, since every pass reads it.
+/// Beside them, the scratch that is there before the build, where that is held in memory.
 pub(super) struct Fingerprints {
     digests: NodeArray<AtomicU64>,
-    header: Reservation,
     scratch: Option<Reservation>,
 }
 
@@ -394,29 +393,17 @@ pub(super) struct Fingerprints {
 const DIGESTS: &str = "block digests";
 
 impl Fingerprints {
-    /// Of `blocks` blocks, none read yet, of an input whose reader holds `reader`.
+    /// Of `blocks` blocks, none read yet, beside `scratch` bytes of scratch held in memory.
     pub(super) fn new(
         memory: &Memory,
         blocks: usize,
-        reader: ReaderBytes,
-    ) -> Result<Self, MemoryError> {
-        Self::of(memory, blocks, reader, |_| 0)
-    }
-
-    fn of(
-        memory: &Memory,
-        blocks: usize,
-        reader: ReaderBytes,
-        digest: impl Fn(usize) -> u64 + Sync,
+        scratch: Option<u64>,
     ) -> Result<Self, MemoryError> {
         Ok(Self {
-            header: memory.reserve(HEADER, MemoryKind::Anonymous, reader.header)?,
-            scratch: (reader.scratch)
+            scratch: scratch
                 .map(|b| memory.reserve(SCRATCH_IN_MEMORY, MemoryKind::Anonymous, b))
                 .transpose()?,
-            digests: NodeArray::try_from_fn(memory, DIGESTS, blocks, |b| {
-                AtomicU64::new(digest(b))
-            })?,
+            digests: NodeArray::try_from_fn(memory, DIGESTS, blocks, |_| AtomicU64::new(0))?,
         })
     }
 
@@ -426,7 +413,7 @@ impl Fingerprints {
 
     /// Bytes they reserve.
     pub(super) fn reserved_bytes(&self) -> u64 {
-        self.digests.reserved_bytes() + self.header.bytes() + self.scratch().unwrap_or(0)
+        self.digests.reserved_bytes() + self.scratch().unwrap_or(0)
     }
 
     /// Of these bytes, those of the scratch where that is held in memory.
@@ -434,35 +421,39 @@ impl Fingerprints {
         self.scratch.as_ref().map(Reservation::bytes)
     }
 
-    /// The digests, 8 bytes each, little-endian.
-    pub(super) fn to_le_bytes(&self) -> Vec<u8> {
-        self.digests
-            .iter()
-            .flat_map(|d| d.load(Ordering::Relaxed).to_le_bytes())
-            .collect()
-    }
-
-    /// The digests that [`to_le_bytes`](Self::to_le_bytes) wrote, in `memory`, as
-    /// [`new`](Self::new).
+    /// The digests of `file`, which was written as these are read ([`ByteSource`]), in `memory`,
+    /// as [`new`](Self::new).
     ///
     /// # Errors
     ///
-    /// [`BuildError::InputChanged`] unless `bytes` holds a whole number of digests, none
-    /// of them 0 (a block never read); [`BuildError::Budget`] if they do not fit.
+    /// [`BuildError::InputChanged`] unless it holds a whole number of digests, none of them 0 (a
+    /// block never read); [`BuildError::Budget`] if they do not fit; [`BuildError::Scratch`] if it
+    /// cannot be read.
     #[cfg(feature = "native")]
-    pub(super) fn from_le_bytes(
+    pub(super) fn read(
         memory: &Memory,
-        bytes: &[u8],
-        reader: ReaderBytes,
+        file: &impl ByteSource,
+        scratch: Option<u64>,
     ) -> Result<Self, BuildError> {
-        let (digests, rest) = bytes.as_chunks::<8>();
-        let digest = |d: &[u8; 8]| u64::from_le_bytes(*d);
-        if !rest.is_empty() || digests.iter().any(|d| digest(d) == 0) {
-            return Err(BuildError::InputChanged);
+        let blocks = file.len() / widen(size_of::<u64>());
+        let whole = file.len().is_multiple_of(widen(size_of::<u64>()));
+        let blocks = usize::try_from(blocks).ok().filter(|_| whole);
+        let blocks = blocks.ok_or(BuildError::InputChanged)?;
+        let read = Self::new(memory, blocks, scratch)?;
+        let mut piece = [0; 512 * size_of::<u64>()];
+        for start in (0..blocks).step_by(512) {
+            let piece = &mut piece[..size_of::<u64>() * (blocks - start).min(512)];
+            (file.read_at(widen(start * size_of::<u64>()), piece))
+                .map_err(BuildError::scratch_read)?;
+            for (block, digest) in (start..).zip(piece.as_chunks().0) {
+                let digest = u64::from_le_bytes(*digest);
+                if digest == 0 {
+                    return Err(BuildError::InputChanged);
+                }
+                read.digests[block].store(digest, Ordering::Relaxed);
+            }
         }
-        Ok(Self::of(memory, digests.len(), reader, |b| {
-            digest(&digests[b])
-        })?)
+        Ok(read)
     }
 
     /// Records `digest`, of block `block`, or compares it with the one recorded;
@@ -474,6 +465,32 @@ impl Fingerprints {
             Ok(_) => true,
             Err(earlier) => earlier == digest,
         }
+    }
+}
+
+/// The digests as they are kept, 8 bytes each, little-endian.
+impl ByteSource for Fingerprints {
+    fn len(&self) -> u64 {
+        widen(self.digests.len() * size_of::<u64>())
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        let len = widen(buf.len());
+        let start = usize::try_from(offset).ok();
+        let last = start.and_then(|start| start.checked_add(buf.len()));
+        let (Some(start), true) = (start, last.is_some_and(|last| widen(last) <= self.len()))
+        else {
+            return Err(ReadError::OutOfBounds {
+                offset,
+                len,
+                source_len: self.len(),
+            });
+        };
+        for (byte, at) in buf.iter_mut().zip(start..) {
+            let digest = self.digests[at / size_of::<u64>()].load(Ordering::Relaxed);
+            *byte = digest.to_le_bytes()[at % size_of::<u64>()];
+        }
+        Ok(())
     }
 }
 
@@ -568,6 +585,14 @@ pub(super) struct BlockCounts {
     pub(super) rejected: u64,
     /// Loop rows, dropped under `self_loops="drop"`.
     pub(super) dropped_loops: u64,
+}
+
+impl BlockCounts {
+    fn add(&mut self, of: Self) {
+        self.rows += of.rows;
+        self.rejected += of.rejected;
+        self.dropped_loops += of.dropped_loops;
+    }
 }
 
 /// The rows of the input as pairs of node ids, with what their items carry (`T`),
@@ -1128,20 +1153,26 @@ pub(super) fn low(x: u64) -> u32 {
 }
 
 /// Runs `f` on every block, in parallel, and adds up what it counted; the first error
-/// in block order is returned.
+/// in block order is returned. It keeps nothing for each block: an input may have as many as rows.
 pub(super) fn each_block(
     blocks: usize,
     f: impl Fn(usize) -> Result<BlockCounts, BuildError> + Send + Sync,
 ) -> Result<BlockCounts, BuildError> {
-    let results = par::map_ranges(blocks, ONE, |range| f(range.start));
-    let mut total = BlockCounts::default();
-    for result in results {
-        let counts = result?;
-        total.rows += counts.rows;
-        total.rejected += counts.rejected;
-        total.dropped_loops += counts.dropped_loops;
-    }
-    Ok(total)
+    let done = Mutex::new((BlockCounts::default(), None::<(usize, BuildError)>));
+    par::for_each_range(blocks, ONE, |range| {
+        let block = range.start;
+        let counted = f(block);
+        let (sum, failed) = &mut *lock(&done);
+        match counted {
+            Ok(counts) => sum.add(counts),
+            Err(e) if failed.as_ref().is_none_or(|&(first, _)| block < first) => {
+                *failed = Some((block, e));
+            }
+            Err(_) => {}
+        }
+    });
+    let (sum, failed) = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    failed.map_or(Ok(sum), |(_, e)| Err(e))
 }
 
 /// What the counts of a directed graph keep of the nodes items end at
@@ -1353,6 +1384,72 @@ mod tests {
                 .iter()
                 .for_each(|&key| count[usize::try_from(key - 10).unwrap()] += 1);
             assert_eq!(count, [1 + 2, 1 + 1, 1 + 2, 1 + 1], "{looked:?}");
+        }
+    }
+
+    /// The digests of more blocks than a piece of their file holds are read as they were kept; a
+    /// file with a part of one, or with that of a block never read, is of another input. The source
+    /// of truth is each digest, by its block. It fails when a piece is read from the place of
+    /// another.
+    #[cfg(feature = "native")]
+    #[test]
+    fn digests_are_read_as_they_are_kept() {
+        let digests: Vec<u64> = (1..=1_300_u64)
+            .map(|block| block.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            .collect();
+        let mut bytes: Vec<u8> = digests.iter().flat_map(|d| d.to_le_bytes()).collect();
+        let memory = Memory::unlimited();
+        let kept = Fingerprints::new(&memory, digests.len(), None).unwrap();
+        for (kept, &digest) in kept.digests.iter().zip(&digests) {
+            kept.store(digest, Ordering::Relaxed);
+        }
+        let mut written = vec![0; bytes.len()];
+        for (piece, written) in written.chunks_mut(1_001).enumerate() {
+            kept.read_at(widen(piece) * 1_001, written).unwrap();
+        }
+        assert!(written == bytes);
+        assert!(kept.read_at(kept.len() - 3, &mut [0; 4]).is_err());
+
+        let read = |bytes: &[u8]| Fingerprints::read(&memory, &MemorySource::new(bytes), None);
+        let again = read(&bytes).unwrap();
+        let again = again.digests.iter().map(|d| d.load(Ordering::Relaxed));
+        assert!(again.eq(digests));
+        let changed = |bytes: &[u8]| matches!(read(bytes), Err(BuildError::InputChanged));
+        assert!(changed(&bytes[1..]));
+        bytes[8 * 700..][..8].fill(0);
+        assert!(changed(&bytes));
+    }
+
+    /// Of the blocks that fail, the error is that of the first in their order, on one thread and on
+    /// more; where none does, the counts are those of all. It fails when the error is that of the
+    /// block that ends first, or last.
+    #[test]
+    fn the_first_block_that_fails_gives_the_error() {
+        let failed = [70_usize, 31, 90];
+        let run = |threads: usize, failed: &[usize]| {
+            let block = |block: usize| {
+                if failed.contains(&block) {
+                    let refused = InsufficientBudget::new("a block", widen(block), 0);
+                    return Err(BuildError::Budget(refused));
+                }
+                Ok(BlockCounts {
+                    rows: widen(block),
+                    rejected: 2,
+                    dropped_loops: 1,
+                })
+            };
+            let threads = NonZeroUsize::new(threads).unwrap();
+            par::with_threads(threads, || each_block(100, block)).unwrap()
+        };
+        for threads in [1, 4] {
+            let counts = run(threads, &[]).unwrap();
+            let counts = [counts.rows, counts.rejected, counts.dropped_loops];
+            assert_eq!(counts, [4_950, 200, 100]);
+            let error = run(threads, &failed).unwrap_err();
+            assert!(
+                matches!(&error, BuildError::Budget(e) if e.needed == 31),
+                "{error:?}"
+            );
         }
     }
 
