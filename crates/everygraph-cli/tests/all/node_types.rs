@@ -80,7 +80,8 @@ fn two_types_that_share_their_numbers_are_two_sets_of_nodes() {
     // The one set of today, and what the summary says of it.
     let out = run(&dir, &["ingest", "t.csv", "--out", "one.eg"]);
     let said = stdout(&out) + &stderr(&out);
-    assert!(said.contains("--node-types user,film"), "{said}");
+    let option = format!("--node-types {}", quoted("user,film"));
+    assert!(said.contains(&option), "{said}");
 }
 
 /// A file of KONECT that says `% bip` has two types with no option: the 5 women and the 5 events
@@ -240,7 +241,7 @@ fn the_types_are_those_of_the_columns_of_their_names() {
         (10, given("user,film", &["--target", "user"]), "film,user"),
     ] {
         let refused = ends(&format!("columns-{at}"), films, &asked).unwrap_err();
-        assert_eq!(refused, format!("--node-types {way}"));
+        assert_eq!(refused, format!("--node-types {}", quoted(way)));
     }
     // The name of a column that is no end: that of another role is refused, and no way forward has
     // it.
@@ -248,7 +249,10 @@ fn the_types_are_those_of_the_columns_of_their_names() {
         let text = "film,user,when,day\n1,7,5,2\n2,7,4,2\n";
         let options = ["--node-types", names[0], role[0], role[1]];
         let refused = ends(&format!("columns-{}-{}", role[0], names[0]), text, &options);
-        assert_eq!(refused.unwrap_err(), format!("--node-types {}", names[1]));
+        assert_eq!(
+            refused.unwrap_err(),
+            format!("--node-types {}", quoted(names[1]))
+        );
     };
     for role in ["--time", "--weight"] {
         other(["film,When", "film,user"], [role, "when"]);
@@ -569,7 +573,10 @@ fn the_first_rows_are_those_of_one_type() {
             &plain,
             "pagerank",
             "film",
-            "read its table again with --node-types NAME,NAME",
+            &*format!(
+                "read its table again with --node-types {}",
+                quoted("NAME,NAME")
+            ),
         ),
     ] {
         for verb in ["run", "explain"] {

@@ -2042,7 +2042,10 @@ pub fn no_node_type(asked: &str, types: Option<&[&str]>) -> Message {
         Some([]) => (
             "This graph has no types of node.".to_owned(),
             vec![Way::new(
-                "read its table again with --node-types NAME,NAME",
+                &format!(
+                    "read its table again with {}",
+                    option("node-types", "NAME,NAME")
+                ),
                 "read its table again with node_types=(NAME, NAME)",
                 "",
             )],
