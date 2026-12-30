@@ -41,6 +41,7 @@ everygraph ingest messages.csv
 everygraph run pagerank messages.eg --top 3
 everygraph run communities messages.eg --out communities.csv
 everygraph query neighbors messages.eg Eva
+everygraph map messages.eg
 everygraph info messages.eg
 ```
 
@@ -48,7 +49,8 @@ everygraph info messages.eg
 column. `run` prints a table, or writes the whole result to the file that `--out` names:
 Parquet, Arrow, CSV or JSON. The result stays in the graph file too, and the same call
 reads it from there. `query` asks about nodes: who Eva writes to, who is within some steps, what
-two nodes share. `info` lists what the file holds.
+two nodes share. `map` draws the graph into `messages.egmap`, and `everygraph open messages.eg`
+shows that in your browser, from your computer only. `info` lists what the file holds.
 
 `run degrees` says who receives most, and how much. It counts three things, each with its
 word: `degree` is the distinct neighbours of a node, `edges` is each edge, and `weight` is the

@@ -164,7 +164,7 @@ The working map `transfers.egmap` is full, for this computer. The shared one hol
 regions and counts and no identifier, and it has `viewer.html` beside it. `reveal` has no
 default: a map that somebody shares always says what it reveals.
 
-Issues: #722, #1033, #1039, #75, #76, #467.
+Issues: #1033, #1039, #75, #76, #467.
 
 ### Story 6: a result joined with my own table
 
@@ -1732,7 +1732,9 @@ everygraph verify FILE   [--quick | --deep]
 everygraph compact FILE  [--drop-results] [--drop-lost] [--out NEW]
 
 everygraph query NAME GRAPH NODE...   [options of NAME] [--top N] [--by COLUMN] [--out FILE]
-everygraph map GRAPH     [--out FILE --reveal full|summary]
+everygraph map GRAPH     [--name TEXT] [--description TEXT] [--credit TEXT]
+                         [--no-weight] [--recompute]
+                         [--out FILE --reveal full|summary]
 everygraph open GRAPH
 everygraph doctor
 everygraph completions SHELL
@@ -1748,8 +1750,8 @@ everygraph completions SHELL
 | `verify FILE` | Reads every byte of a `.eg` and says whether it is what was written. With `--deep`, also whether its parts agree with each other. With `--quick`, only the header and the table of contents, and it does not say that the file is intact. A `.egmap`: planned #247. | | yes |
 | `compact FILE` | Writes a copy that holds only what the newest commit uses, and so reclaims the bytes of replaced results. Without `--out` the copy replaces `FILE` once it is complete, so a stop leaves `FILE` as it was. `info` says how much it would reclaim. With `--drop-results` it leaves out every kept result too. It refuses a file that lost its newest commit (`CorruptFile`), because it would remove what is left of that commit; `--drop-lost` goes on. | | yes |
 | `query NAME GRAPH NODE …` | A question about particular nodes: `neighbors` (one or more), `khop`, `has-edge`, `common-neighbors`, `edges-between` and `path` (two nodes). `--nodes-from FILE` stands in place of a NODE where Python takes a set. | `g.NAME(…)` | yes; `path`, planned #1043 |
-| `map GRAPH` | Builds what is missing and writes the working map beside the graph. With `--out FILE`, a map to share, and `--reveal` is required. A map of a view needs `--out`. | `g.map()`, `m.export(…)` | planned #722; `--out`, planned #75 |
-| `open GRAPH` | Serves the map to a browser on this computer only (`127.0.0.1`), until `Ctrl-C`. | `m.show()` | planned #722 |
+| `map GRAPH` | Builds what is missing and writes the working map beside the graph. With `--out FILE`, a map to share, and `--reveal` is required. A map of a view needs `--out`. | `g.map()`, `m.export(…)` | yes; `--out`, planned #75 |
+| `open GRAPH` | Serves the map to a browser on this computer only (`127.0.0.1`), at an address with a secret that is another one at each start, until `Ctrl-C`. Who has the address can read the map. The browser is started with another address, which leads to the page once: the other users of the computer can list the arguments of a program. With `--json` no browser is started. | `m.show()` | yes |
 | `doctor` | What this machine offers (cores, memory, limits, read modes, graphics) and the default memory budget. | | planned #247 |
 | `completions SHELL` | The completion script of `bash`, `zsh`, `fish` or `powershell`. | | planned #247 |
 
@@ -1766,21 +1768,21 @@ An option means on every command what § 2.4 says of its parameter.
 
 | Option | Python | On |
 |---|---|---|
-| `--memory SIZE`, `-m` | `memory=` | `ingest`, `run`, `explain`, `query`, `export` |
-| `--threads N`, `-t` | `threads=` | `ingest`, `run`, `explain` |
+| `--memory SIZE`, `-m` | `memory=` | `ingest`, `run`, `explain`, `query`, `export`, `map` |
+| `--threads N`, `-t` | `threads=` | `ingest`, `run`, `explain`, `map` |
 | `--out FILE`, `-o` | `out=`, `t.write()`, `g.save()`, `m.export()` | `ingest`, `run`, `explain` (which plans it), `query`, `export`, `compact` |
-| `--overwrite` | `overwrite=True` | `ingest`, `run`, `query`, `export`, `compact` |
-| `--dry-run` | `dry_run=True`, `g.explain()` | `ingest`, `run` |
+| `--overwrite` | `overwrite=True` | `ingest`, `run`, `query`, `export`, `compact`; `map`, for a file that is no map |
+| `--dry-run` | `dry_run=True`, `g.explain()` | `ingest`, `run`, `map` |
 | `--json` | `.to_dict()`, Arrow | every command |
-| `--progress plain` | none; `TERM=dumb` in the environment | `ingest`, `run`, `export`, `compact` |
+| `--progress plain` | none; `TERM=dumb` in the environment | `ingest`, `run`, `export`, `compact`, `map` |
 | `--events` | `progress=f` | the commands that show progress (planned #247): each event as one JSON line on standard error |
 | `--top N` | `.top(n)` | `run`, `explain`, `query` |
 | `--by COLUMN` | `by=` of `.top()` | `run`, `explain`, `query`: what ranks the rows printed |
 | `--node-type TYPE` | `node_type=` of `.top()` | `run`, `explain`: the type of node whose rows are printed |
-| `--weight NAME`, `--no-weight` | `weight=` | `run` and `explain` of `pagerank`, `communities`, `degrees`; on `ingest`, `--weight` names the weight column |
-| `--deterministic`, `--fast`, `--seed N` | `deterministic=`, `seed=` | `run communities`; `map` (planned #722) |
-| `--temp-dir DIR` | `temp_dir=` | `ingest`; `run`, `export` (planned #247); `map` (planned #722) |
-| `--no-keep`, `--recompute` | `keep=False`, `recompute=True` | `run` and `explain` of the operations whose result the graph's file keeps |
+| `--weight NAME`, `--no-weight` | `weight=` | `run` and `explain` of `pagerank`, `communities`, `degrees`; on `ingest`, `--weight` names the weight column; on `map`, `--no-weight` |
+| `--deterministic`, `--fast`, `--seed N` | `deterministic=`, `seed=` | `run communities` |
+| `--temp-dir DIR` | `temp_dir=` | `ingest`; `run`, `export` (planned #247) |
+| `--no-keep`, `--recompute` | `keep=False`, `recompute=True` | `run` and `explain` of the operations whose result the graph's file keeps; `map`, `--recompute` |
 | `--edges EXPRESSION`, `--nodes EXPRESSION` | `g.filter(…)` | `run`, `query`, `map`, `export` (planned #1037) |
 | `--window START END` | `g.window(…)` | the same (planned #1037) |
 | `--limit N`, `--timeout SECONDS` | `limit=`, `timeout=` | `query`. What a limit leaves: § 5.3 |
@@ -1803,7 +1805,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `query neighbors`, `query khop` | `--direction out\|in\|both`; `--k N` for `khop` |
 | `query neighbors`, `query edges-between` | `--nodes-from FILE`: a set of nodes (§ 2.2), in place of a NODE; `-` is the standard input |
 | `query path` | `--weight NAME`, `--max-hops N` (planned #1043); `--avoid-hubs N`, which is `avoid=g.top("degree", N)` (planned #91) |
-| `map` | `--reveal full\|summary`, required with `--out` (planned #75); `--layer NAME`, a result or a column to colour by, and `--label COLUMN` (planned #1033) |
+| `map` | `--name TEXT`, `--description TEXT`, `--credit TEXT`: what the map says of itself, each one line; `--reveal full\|summary`, required with `--out` (planned #75); `--layer NAME`, a result or a column to colour by, and `--label COLUMN` (planned #1033) |
 
 `map --out` without `--reveal` is a usage error that gives the two ways forward.
 
@@ -2460,7 +2462,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | the exit statuses | yes | 8, 9 |
 | `everygraph query` with `neighbors`, `khop`, `has-edge`, `common-neighbors`, `edges-between` | yes | 3 |
 | `query path` | planned #1043 | 3 |
-| `everygraph map`, `everygraph open` | planned #722 | 5 |
+| `everygraph map`, `everygraph open` | yes | 5 |
 | `everygraph doctor`, `everygraph completions` | planned #247 | — |
 
 **What each story still waits for**, by milestone:
@@ -2471,7 +2473,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | 2 Larger than memory | | #53, #1132 | | | | #467 | |
 | 3 Neighbours and a path | | | #1043 | | | #467 | #91 |
 | 4 Between two dates | | | #1037 | #281 | | #467 | |
-| 5 Map and share | | | | | #722, #1033, #1039, #75, #76 | #467 | |
+| 5 Map and share | | | | | #1033, #1039, #75, #76 | #467 | |
 | 6 Joined with my table | #83 | | | | | #467 | |
 | 7 A piece to NetworkX | #85 | | #1037 | #281 | | #467 | |
 | 8 Does not fit | | #53, #1027 | | #60 | | #467 | |

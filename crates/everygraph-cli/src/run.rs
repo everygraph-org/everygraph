@@ -1367,7 +1367,7 @@ fn refused(r: &Refusal, op: &Call, graph: &Path) -> Failure {
 }
 
 /// What a kernel's failure means for the person who ran it within `limits`.
-fn kernel_failure(e: RunError, op: &Call, graph: &Path, limits: Limits) -> Failure {
+pub(crate) fn kernel_failure(e: RunError, op: &Call, graph: &Path, limits: Limits) -> Failure {
     match e {
         RunError::Unsupported(why) => {
             let name = graph.display().to_string();

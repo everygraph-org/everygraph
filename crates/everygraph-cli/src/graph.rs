@@ -30,10 +30,15 @@ use crate::render::count;
 ///
 /// `IoError` when the file cannot be read; `CorruptFile` when it is not a container.
 pub(crate) fn map(path: &Path) -> Result<(File, Container<MmapSource>), Failure> {
-    everygraph_host::map(path).map_err(|e| match e {
+    everygraph_host::map(path).map_err(|e| unmapped(path, e))
+}
+
+/// The failure for a graph file that cannot be mapped.
+pub(crate) fn unmapped(path: &Path, e: MapError) -> Failure {
+    match e {
         MapError::Io(e) => failure::io("read", path, &e).on_existing_file(),
         MapError::Container(e) => container_error(path, &e),
-    })
+    }
 }
 
 /// The newest commit of a file, as a reader that no writer knows of finds it.

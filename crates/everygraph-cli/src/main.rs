@@ -18,7 +18,9 @@ mod graph;
 mod info;
 mod ingest;
 mod machine;
+mod map;
 mod node_set;
+mod open;
 mod operations;
 mod output;
 mod plan;
@@ -56,6 +58,8 @@ Commands
   explain NAME GRAPH    how run NAME GRAPH would run, without running it
   query NAME GRAPH NODE...
                         ask about nodes: neighbors, khop, has-edge, …
+  map GRAPH             build the map of a graph
+  open GRAPH            show its map in your browser
   info GRAPH            what a graph file holds and what was computed so far
   export GRAPH          write the graph's edges in another format
   verify FILE           check that a graph file is intact
@@ -89,6 +93,8 @@ fn main() -> ExitCode {
             Command::Run(a) => run::main(&a.0),
             Command::Explain(a) => run::main(&a.0),
             Command::Query(a) => run::main(&a.0),
+            Command::Map(a) => map::main(&a),
+            Command::Open(a) => open::main(&a),
             Command::Info(a) => info::main(&a),
             Command::Export(a) => export::main(&a),
             Command::Verify(a) => verify::main(&a),

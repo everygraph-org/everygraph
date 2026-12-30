@@ -45,9 +45,9 @@ one place: from a file of links to an answer, and from the answer to a map.
 Two of these are guarantees, and every change is tested against them: the memory and the answer.
 
 > **Early development.** Nothing is released yet, and three of these parts cannot be used yet: the
-> map, the Rust crates, and algorithms of your own. [What works today](#what-works-today) and
-> [what comes next](#what-comes-next) say where each one is. What this page shows builds from the
-> source and runs.
+> map in Python, the Rust crates, and algorithms of your own.
+> [What works today](#what-works-today) and [what comes next](#what-comes-next) say where each one
+> is. What this page shows builds from the source and runs.
 
 ## Install from the source
 
@@ -86,6 +86,7 @@ everygraph ingest messages.csv
 everygraph run pagerank messages.eg --top 3
 everygraph run communities messages.eg --out communities.csv
 everygraph query neighbors messages.eg Eva
+everygraph map messages.eg
 everygraph info messages.eg
 ```
 
@@ -93,7 +94,8 @@ everygraph info messages.eg
 column. `run` prints a table, or writes the whole result to the file that `--out` names:
 Parquet, Arrow, CSV or JSON. The result stays in the graph file too, and the same call
 reads it from there. `query` asks about nodes: who Eva writes to, who is within some steps, what
-two nodes share. `info` lists what the file holds.
+two nodes share. `map` draws the graph into `messages.egmap`, and `everygraph open messages.eg`
+shows that in your browser, from your computer only. `info` lists what the file holds.
 
 `run degrees` says who receives most, and how much. It counts three things, each with its
 word: `degree` is the distinct neighbours of a node, `edges` is each edge, and `weight` is the
@@ -153,6 +155,8 @@ in Python; without one the engine takes a default from the memory that the proce
   (`everygraph explain`). `everygraph run --help` lists them.
 - **Questions on single nodes:** the neighbours of a node, who is within some steps, whether two
   are joined, by which edges, and what they share. `everygraph query --help` lists them.
+- **A map of the graph** in the browser, from the command line: its groups at each level, down to
+  one node and its links. `everygraph map --help` says what it can be told.
 - **Results** as a table, or as Parquet, Arrow, CSV and JSON; in Python, as Arrow and
   pandas. They stay in the graph file, and the same call reads them from there.
 - **The memory budget,** on the command line and in Python, on graphs larger than the
@@ -160,8 +164,8 @@ in Python; without one the engine takes a default from the memory that the proce
 
 ## What comes next
 
-The map in the command line and in Python, paths between nodes, communities on graphs larger
-than the memory, the engine as a Rust library on which you write your own algorithm, and
+The map in Python and one to share, paths between nodes, communities on graphs larger than the
+memory, the engine as a Rust library on which you write your own algorithm, and
 packages that you install with one command. After them, more algorithms, graphs that change,
 and graphs of a trillion links.
 [docs/ROADMAP.md](docs/ROADMAP.md) has the whole plan and its order.

@@ -329,7 +329,8 @@ fn case(dir: &Path, name: &str, (args, variable): (Vec<String>, bool), graph: &s
 
 /// `info`, `export` to each format, `verify`, shallow and deep, `compact`: each command that
 /// works on a graph and runs no operation completes at the second try, for what it takes is
-/// known before it starts: of an export, from the statistics and the dictionary of its graph.
+/// known before it starts: of an export, from the statistics and the dictionary of its graph. A
+/// map checks each of its phases when it starts: it can be refused once at each of them too.
 #[test]
 fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
     let dir = support::dir("budgets", "commands");
@@ -337,7 +338,8 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
     let mut seen = BTreeSet::new();
     for (words, variable) in commands_of(&dir) {
         // The operations and the queries, with their plans, and the ingests have tables of their own.
-        if ["run", "explain", "query", "ingest"].contains(&words[0].as_str()) {
+        // `open` works on no graph: it serves a map from its file.
+        if ["run", "explain", "query", "ingest", "open"].contains(&words[0].as_str()) {
             continue;
         }
         let outputs = match words.iter().any(|word| word == "--out") {
@@ -357,9 +359,15 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
             if out.is_some() {
                 args.push("--overwrite".to_owned());
             }
+            let mut tries = 2;
+            if words[0] == "map" {
+                // The phases of the try before are not kept.
+                args.push("--recompute".to_owned());
+                tries += 4;
+            }
             let name = format!("{}{output}-{graph}", words.join(""));
             let case = case(&dir, &name, (args, variable), graph);
-            let refusals = case.completes(2);
+            let refusals = case.completes(tries);
             // It says all that it says in any budget: the identifiers of the graph too.
             if words[0] == "info" {
                 let named = named(&refusals[0], variable).swap_remove(0).words;

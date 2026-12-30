@@ -339,7 +339,7 @@ pay.csv · 151 B · 4 rows
 ✓ pay.eg · 168 kB · 3 nodes · 4 edges · 288 ms
   types of edge: 2 card, 1 cash, 1 transfer
   weight value: sum 40.75, from 3 to 20
-  next: everygraph info pay.eg
+  next: everygraph map pay.eg
 ```
 
 - **`types of edge`** has the three with the most edges, then `and 14 more`. It shows a column that
@@ -407,7 +407,7 @@ $ everygraph ingest bad2.csv --weight value --invalid-rows left-out.csv
 ✓ bad2.eg · 135 kB · 123 nodes · 62 edges · 276 ms
   dropped: 17 invalid rows, in left-out.csv
   weight value: sum 1,847.75, from 1 to 60
-  next: everygraph info bad2.eg
+  next: everygraph map bad2.eg
 ```
 
 ```text
@@ -464,7 +464,7 @@ d · 2 Parquet files · 946 B · 4 rows
   columns   from → source · to → target · ignored: value, day
 
 ✓ d.eg · 77.8 kB · 3 nodes · 4 edges · 358 ms
-  next: everygraph info d.eg
+  next: everygraph map d.eg
 ```
 
 - **It is the graph of the pattern in quotes:** the same rows, the same name beside the same folder,
@@ -586,7 +586,7 @@ dec.parquet · 495 B · 2 rows
 
 ✓ dec.eg · 69.6 kB · 3 nodes · 2 edges · 290 ms
   weight amount: sum 15.60, from 3.10 to 12.50
-  next: everygraph info dec.eg
+  next: everygraph map dec.eg
 ```
 
 - **The sum and the range have the decimals of the column,** every digit exact: `15.60`, not `15.6`.

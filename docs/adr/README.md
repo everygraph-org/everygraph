@@ -97,7 +97,7 @@ would change it. This index is the only list of the decisions.
 |---|---|---|---|
 | [0016](0016-two-community-outputs.md) | **The communities stay exact inside the tree of the map.** A region has at most 64 children on every graph, and one that has no groups is never cut | accepted | #1034, #1052, #456, #78 |
 | [0017](0017-layout-disc-packing.md) | **The layout is nested discs at every size,** solved region by region and turned toward their links, with no option and no seed; distance between large regions means little | accepted | #1034, #1053 |
-| [0018](0018-data-tiles.md) | **A map is one file of data tiles, with every link beside them** in arrays; no pixels, no empty tile, a builder that keeps to a budget | accepted | #722, #1034, #77, #74 |
+| [0018](0018-data-tiles.md) | **A map is one file of data tiles, with every link beside them** in arrays; no pixels, no empty tile, a builder that keeps to a budget | accepted | #1034, #77, #74 |
 | [0037](0037-what-a-map-says-of-its-data.md) | **A map says what its numbers count and where its parts come from:** exact named measures, any grouping, the view, layers from outside | accepted | #1037, #1126 |
 | [0043](0043-what-a-tile-shows.md) | **From far, a region shows the name of its main node.** The least size of what is drawn is the only limit of a tile | accepted | #77 |
 | [0040](0040-every-link-has-one-mark.md) | **Every link has one mark at every zoom:** a line, a band, inside a closed region, or counted as left out | accepted | #1145, #77 |

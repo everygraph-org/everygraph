@@ -19,7 +19,8 @@
 #   cd "$PLAYWRIGHT_BROWSERS_PATH" && apt-get download xvfb && dpkg-deb -x xvfb_*.deb xvfb
 #
 # The maps are the fixtures of crates/everygraph-map, written by its example `egmap_sample`
-# to viewer/out/maps/. A failed browser test leaves its trace in viewer/out/browser/.
+# to viewer/out/maps/; the tests in Chromium also run `everygraph` itself. A failed browser test
+# leaves its trace in viewer/out/browser/.
 set -euo pipefail
 cd "$(dirname "$0")"
 if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
@@ -65,7 +66,8 @@ case ${1:-} in
     node scripts/build.ts
     cmp dist/viewer.html "$PAGE" ||
       { echo "FAILED: crates/everygraph-host has another page than viewer/ builds: viewer/check.sh page" >&2; exit 1; }
-    node_modules/.bin/playwright test --project=chromium
+    cargo build --locked -p everygraph-cli
+    EVERYGRAPH_PROGRAM=$(target)/debug/everygraph node_modules/.bin/playwright test --project=chromium
     ;;
   firefox)
     display=$(xvfb) || { echo "no Xvfb: Firefox has WebGL only with a display" >&2; exit 1; }
