@@ -108,6 +108,14 @@ fn block_bytes(entries: u64, lists: u64, read: u64, columns: u64, rounding: Roun
     decoded + rounding.block(read) + pieces
 }
 
+/// The entries, the lists and the bytes of the largest [`part`] of the lists of `nodes` nodes, at
+/// the most, when the longest of them has `longest` of their `items` entries.
+fn largest_bound(nodes: u32, items: u64, longest: u64) -> (u64, u64, u64) {
+    let entries = items.min(BATCH_ENTRIES.max(longest.min(nodes.into())));
+    let lists = nodes.min(BATCH_NODES);
+    (entries, lists.into(), window_bytes_bound(entries))
+}
+
 /// A column of the out-adjacency, as the transposition reads it: 8-byte values without
 /// nulls (`docs/spec/eg-columns.md` § 3), batch after batch.
 struct OutColumn {
@@ -532,6 +540,30 @@ fn out_adjacency<K: ByteSink>(
     Ok((index, data))
 }
 
+/// What [`count_in_lists`] holds beside the `held` bytes of the build, for `nodes` nodes and
+/// `items` entries at the most, whose longest list has `longest`: every holder is exact but the
+/// block, which is the largest that such lists can have.
+pub(super) fn counting_in_lists(
+    held: u64,
+    (nodes, items): (u32, u64),
+    longest: u64,
+    rounding: Rounding,
+) -> BuildStage {
+    let (entries, lists, read) = largest_bound(nodes, items, longest);
+    let block = block_bytes(entries, lists, read, 0, rounding);
+    BuildStage {
+        name: "counting",
+        needs: vec![
+            BuildNeed::exact(HELD, held),
+            BuildNeed::exact(OUT, index_bytes_bound(nodes.into(), items)),
+            BuildNeed::exact(IN_FLIGHT, block),
+            BuildNeed::exact(COUNTS, InListsCounter::bytes_for(nodes)),
+        ],
+        // Those of its counter.
+        arrays: 2,
+    }
+}
+
 /// The size of the in-lists of the out-adjacency that `writer` holds, for a directed
 /// graph built without them: its lists read in node order, on one thread
 /// ([`InListsCounter`]).
@@ -899,9 +931,7 @@ impl<'a> Transposition<'a> {
         // the mean of the most parts there are.
         let list = out.longest.first().map_or(0, |&list| list.min(nodes));
         let (entries, lists, read) = if events {
-            let entries = out.items.min(BATCH_ENTRIES.max(list));
-            let lists = nodes.min(BATCH_NODES.into());
-            (entries, lists, window_bytes_bound(entries))
+            largest_bound(out.nodes, out.items, list)
         } else {
             let parts = 2 * out.items / BATCH_ENTRIES + nodes / u64::from(BATCH_NODES) + 1;
             let entries = (out.items / parts).max(list);
@@ -1214,7 +1244,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use everygraph_core::{InsufficientBudget, MemorySource, ReadError, WriteError};
+    use everygraph_core::{Budget, InsufficientBudget, MemorySource, ReadError, WriteError};
     use everygraph_format::adjacency::ListWriter;
     use parquet::data_type::Int64Type;
     use parquet::file::writer::SerializedFileWriter;
@@ -1273,7 +1303,7 @@ mod tests {
             *self.ahead.lock().unwrap() = ledgers
                 .take_while(|&ledger| ledger < 1 << 26)
                 .map(|ledger| {
-                    let stages = cut.transposition(self.threads, ledger);
+                    let stages = cut.after_the_lists(self.threads, ledger);
                     let fits = |stage: &BuildStage| stage.held(Rounding::NONE) <= ledger;
                     (ledger, stages.iter().all(fits))
                 })
@@ -1389,6 +1419,78 @@ mod tests {
             (largest..largest + 16).contains(&block),
             "{block} B for a block of {largest} B"
         );
+    }
+
+    /// The sizes of the in-lists are counted in what their stage says: a list of more entries than
+    /// a part has is read whole. The source of truth is the index of the lists. It kills a stage
+    /// that does not know the longest list.
+    #[test]
+    fn the_in_lists_are_counted_in_a_block_that_holds_the_longest_list() {
+        let nodes = 200_000_u32;
+        let mut writer = ListWriter::new(&Memory::unlimited(), 0).unwrap();
+        let mut data = Vec::new();
+        writer.push((0..nodes).map(|v| 300 * v), &mut data).unwrap();
+        for v in 1..nodes {
+            writer.push(v - 1..v, &mut data).unwrap();
+        }
+        let index = writer.finish(true, &mut data).unwrap();
+        let (entries, lists, read) = largest(&index, 0..nodes);
+        let largest = block_bytes(entries, lists, read, 0, Rounding::NONE);
+        let of = (nodes, index.entries());
+        let stage = counting_in_lists(0, of, nodes.into(), Rounding::NONE);
+        let block = stage.needs.iter().find(|need| need.name == IN_FLIGHT);
+        let block = block.map(|need| need.least);
+        assert!(block >= Some(largest), "{block:?} for {largest} B");
+    }
+
+    /// What counting the in-lists needs is refused at the cut, before a list is written, in one
+    /// byte less than its stage has, and all of it completes: of rows with two nodes each, the
+    /// counts take the most. It kills a cut that does not check what follows it.
+    #[test]
+    fn a_cut_refuses_what_counting_the_in_lists_needs() {
+        /// Keeps what the stages after the lists need.
+        #[derive(Default)]
+        struct Followed {
+            needs: Mutex<Vec<u64>>,
+        }
+        impl Progress for Followed {
+            fn checkpoint(
+                &self,
+                cut: &Cut<'_>,
+            ) -> Result<(Resources, MappedRows), InsufficientBudget> {
+                let stages = cut.after_the_lists(1, cut.resources().ledger);
+                let held = stages.iter().map(|stage| stage.held(Rounding::NONE));
+                *self.needs.lock().unwrap() = held.collect();
+                Ok((cut.resources(), MappedRows::GiveBack))
+            }
+        }
+        let rows = (0..400_000).map(|i| format!("{i} {}\n", i + 400_000));
+        let text = MemorySource::new(rows.collect::<String>().into_bytes());
+        let table = TextReader::open_with_chunk(text, &TextOptions::default(), 10_000).unwrap();
+        let graph = GraphOptions {
+            directed: true,
+            ..GraphOptions::default()
+        };
+        let mut options = BuildOptions::new(graph, NonZeroUsize::MIN);
+        options.in_adjacency = false;
+        let built = |budget: Budget| {
+            let (memory, followed) = (Memory::from(Arc::new(budget)), Followed::default());
+            let sink = OnDisk(MemorySource::new(Vec::new()));
+            let built = build(&table, &options, &memory, &MemoryScratch, sink, &followed);
+            let needs = followed.needs.into_inner().unwrap();
+            (built.map(|_| ()), needs)
+        };
+        let (_, needs) = built(Budget::unlimited());
+        let [needed] = needs[..] else {
+            panic!("{needs:?}");
+        };
+        match built(Budget::new(needed - 1)).0 {
+            Err(BuildError::Budget(e)) => {
+                assert_eq!((e.purpose, e.needed), ("the sizes of the in-lists", needed));
+            }
+            other => panic!("{other:?}"),
+        }
+        built(Budget::new(needed)).0.unwrap();
     }
 
     /// Where pairs are collapsed or summed, the first cut refuses no budget that holds the

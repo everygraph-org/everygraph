@@ -62,21 +62,22 @@ impl Reading {
         from: DirectedFrom,
     ) -> Self {
         let if_last = layout.if_last.as_ref();
+        // One character past those that are kept says that there are more.
         let names = layout.header.as_ref().map(|names| {
             let shown = names.iter().map(|name| match name.trim() {
                 "" => "(no name)",
                 _ => name,
             });
-            shown.collect::<Vec<_>>().join(", ")
+            let joined = shown.flat_map(|name| [", ", name]).skip(1);
+            joined.flat_map(str::chars).take(KEPT + 1).collect()
         });
-        let has_header = names.is_some();
         let first_line = names.or_else(|| layout.first_row.clone());
         Self {
             first_line: first_line
                 .filter(|_| is_text)
                 .map(|line| cut(&printable(&line), KEPT)),
             header_from: layout.first_line.name().to_owned(),
-            has_header,
+            has_header: layout.header.is_some(),
             directed,
             directed_from: from.name().to_owned(),
             comment: match from {
