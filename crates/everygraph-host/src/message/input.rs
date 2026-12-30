@@ -303,6 +303,11 @@ fn name_of(names: &[String], at: usize) -> Option<&String> {
     (same.nth(1).is_none() && !name.trim().is_empty()).then_some(name)
 }
 
+/// The option for the column at `at`, from 0, of `names`: its name, else its place from 1.
+fn column_at(names: &[String], at: usize) -> String {
+    name_of(names, at).map_or_else(|| (at + 1).to_string(), Clone::clone)
+}
+
 /// The call `asked` for, changed so that it reads the table `reading`; its direction is as it was.
 /// The two ends are given by their `names`, else by their positions. Where the first line, at
 /// `short`, has one name fewer than each row has fields, no name says its column: then the rows are
@@ -314,11 +319,10 @@ fn as_answered(
     short: Option<u64>,
 ) -> Asked {
     let place = |at: usize| Some((at + 1).to_string());
-    let place_or_name = |at: usize| name_of(names, at).cloned().or_else(|| place(at));
     let mut asked = asked.clone();
     let text = &mut asked.text;
-    text.source = place_or_name(reading.source);
-    text.target = place_or_name(reading.target);
+    text.source = Some(column_at(names, reading.source));
+    text.target = Some(column_at(names, reading.target));
     if text.node_types.is_some() || short.is_some() {
         text.node_types.clone_from(&reading.node_types);
     }
@@ -1049,16 +1053,34 @@ impl<'a> Read<'a> {
                     )])
             }
             TextError::CrossedType(crossed) => {
-                let mut asked = self.asked.clone();
+                // A column that is no end may have the name of the type by chance.
+                let by_chance = crossed.role.is_none();
+                let at = crossed.ends[usize::from(!crossed.of_source)];
+                let nodes = format!("nodes of type {}", printable(&crossed.column));
+                let called = |at| name_of(&crossed.names, at).map(|name| printable(name));
+                let when = |what: &str| {
+                    let has = have(&[at], called, what).filter(|_| by_chance);
+                    has.map(|has| format!("if {has}")).unwrap_or_default()
+                };
                 let way = crossed.right.clone().map(|types| {
                     let (_, command) = types_option(&types);
+                    let mut asked = self.asked.clone();
                     asked.text.node_types = Some(types);
-                    Way::new(&command, &asked.again(), "")
+                    Way::new(&command, &asked.again(), &when(&format!("no {nodes}")))
                 });
                 let other = || Way::phrase("name the types as no other column", "");
+                let as_given = by_chance.then(|| {
+                    let mut asked = self.asked.clone();
+                    let [source, target] = crossed.ends.map(|at| column_at(&crossed.names, at));
+                    (asked.text.source, asked.text.target) = (Some(source), Some(target));
+                    let options = options_of(self.asked, &asked, None).into_iter();
+                    let command: Vec<_> = options.map(|(_, command)| command).collect();
+                    Way::new(&command.join(" "), &asked.again(), &when(&nodes))
+                });
+                let ways = [way.unwrap_or_else(other)].into_iter().chain(as_given);
                 self.cannot(e)
                     .key("column", crossed.column.as_str())
-                    .ways(vec![way.unwrap_or_else(other)])
+                    .ways(ways.collect())
             }
             TextError::OfNodes(column) => self.cannot(e).key("column", column.as_str()).ways(vec![
                 Way::phrase(

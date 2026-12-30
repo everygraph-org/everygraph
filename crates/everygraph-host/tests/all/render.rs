@@ -286,9 +286,11 @@ fn refused_parquet() -> Vec<BuildError> {
             ParquetError::SameColumn(column.clone()),
             ParquetError::CrossedType(CrossedType {
                 column: column.clone(),
-                role: "source",
+                role: Some("source"),
                 of_source: false,
                 right: None,
+                ends: [0, 1],
+                names: Vec::new(),
             }),
             ParquetError::FractionOfTime(column.clone()),
             ParquetError::UnitOfDates(column.clone()),
@@ -454,9 +456,19 @@ fn refused_inputs() -> Vec<BuildError> {
         TextError::SameColumn(name.clone()),
         TextError::CrossedType(CrossedType {
             column: name.clone(),
-            role: "target",
+            role: Some("target"),
             of_source: true,
             right: None,
+            ends: [0, 1],
+            names: Vec::new(),
+        }),
+        TextError::CrossedType(CrossedType {
+            column: name.clone(),
+            role: None,
+            of_source: false,
+            right: Some(["film", "user"].map(str::to_owned)),
+            ends: [0, 1],
+            names: ["film", "user"].map(str::to_owned).into(),
         }),
     ]);
     let mut out: Vec<BuildError> = texts.into_iter().map(BuildError::Text).collect();
@@ -680,7 +692,10 @@ fn both_surfaces_say_each_error_with_the_same_ways() {
 fn a_refused_input_has_a_way_forward_that_can_be_typed() {
     let mut asked = asked();
     asked.text.node_types = Some(["user", "film"].map(str::to_owned));
-    let call = "eg.read(\"my data/calls.csv\", weight=\"minutes\", time=3, ";
+    let (call, given) = (
+        "eg.read(\"my data/calls.csv\", ",
+        "weight=\"minutes\", time=3, ",
+    );
     let end = ", threads=2, memory=\"8GB\", temp_dir=\"tmp\", overwrite=True)";
     for e in refused_inputs() {
         let message = message::invalid_input(&e, &asked, u64::MAX).unwrap();
@@ -692,6 +707,7 @@ fn a_refused_input_has_a_way_forward_that_can_be_typed() {
         for way in &message.ways {
             if way.command.starts_with("--") {
                 assert!(way.python.starts_with(call), "{way:?}");
+                assert_eq!(way.python.matches(given).count(), 1, "{way:?}");
                 assert!(way.python.ends_with(end), "{way:?}");
                 assert_eq!(way.python.matches("time_unit").count(), 1, "{way:?}");
             }

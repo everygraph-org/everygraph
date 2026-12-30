@@ -309,7 +309,7 @@ fn grow<T>(v: &mut Vec<T>, more: usize) {
 fn layout(edges: &Opened, options: &ParquetOptions) -> Result<Layout, ParquetError> {
     let picked = &edges.picked;
     let ends = [picked.source, picked.target].map(|at| edges.names[at].as_str());
-    let is_asked = options.source.is_some() || options.target.is_some();
+    let is_asked = [options.source.is_some(), options.target.is_some()];
     let node_types = match &options.node_types {
         Some(types) => Some(NodeTypes {
             names: types_of_ends(

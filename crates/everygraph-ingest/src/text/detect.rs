@@ -285,8 +285,10 @@ pub(super) fn detect(
     }
     let names = header.as_deref().unwrap_or_default();
     let ends = ids_at.map(|at| names.get(at).map_or("", String::as_str));
-    let is_asked = options.source.is_some() || options.target.is_some();
-    if let Some(column) = of_nodes(names.iter().map(String::as_str)).filter(|_| !is_asked) {
+    let is_asked = [options.source.is_some(), options.target.is_some()];
+    if let Some(column) =
+        of_nodes(names.iter().map(String::as_str)).filter(|_| is_asked == [false; 2])
+    {
         return Err(TextError::OfNodes(column.to_owned()));
     }
     let node_types = match &options.node_types {
@@ -1524,7 +1526,7 @@ impl Places {
             found.filter(|types| !types.iter().any(|&at| is_other(at)))
         });
         let of_ends = ends.map(|at| given.clone().nth(at));
-        let is_asked = options.source.is_some() || options.target.is_some();
+        let is_asked = [options.source.is_some(), options.target.is_some()];
         let node_types = match &options.node_types {
             Some(names) => Some(types_in_order(
                 names,

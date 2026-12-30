@@ -121,6 +121,12 @@ node, also when no row of the edges has it, and a repeated one is one node. Its 
 those of the edges, so where the order is `first-appearance` its nodes are the first of the graph.
 A row with a null or an empty identifier is rejected, as in step 1.
 
+**A file of nodes** for a calculation is a list of one's own or what a pipe wrote (`docs/api-sketch.md`
+§ 2.2). A known limit: no sign tells the two apart in a table of more than one column between tabs, each
+of whose backslashes begins `\\`, `\t`, `\n` or `\r`. It is read as what a pipe wrote: `e\\f` is the node
+`e\f`, with nothing said, where the graph has no node `e\\f`. With both in the graph the call stops. A CSV
+file names each node as it is written.
+
 **Graph order** is the order of the dense node ids at the build, and of `g.nodes()`
 (`docs/api-sketch.md` § 2.2, ADR 0008). Integers are in the order of their values (`sorted-key`).
 Every other kind of identifier is in the order in which the input first names it
@@ -150,8 +156,13 @@ names the nodes of the source and those of the target, and then each type has a 
 (`eg-ids.md` § 1): user 1 and film 1 are two nodes, and no row is a self-loop. Where both names are
 those of columns, in any case, and neither end is asked for, these two columns are the ends, in the
 order of the names; but where the header says the opposite direction, the edges and the types go in
-that one. A type with the name of a column of another role, the other end, the weight or the time, is refused. The nodes of the
-source come first in graph order. Each type has its own kind of identifier, chosen from its column
+that one. A type with the name of a column of another role, the other end, the weight or the time, is refused.
+So is one with the name of a column that is no end, where its own end was not asked for: with the columns
+`film`, `user` and `day`, `--node-types movie,day` may mean the types `movie` and `user`, or users of the
+type `day`. The options of the refusal give the one or the other: `--node-types movie,user`, or `--source
+film --target user`. A column that the folders of a Parquet table give is no end, so `--node-types film,day`
+is refused too where `day` is one. The nodes of the source come first in
+graph order. Each type has its own kind of identifier, chosen from its column
 alone. The rest of this document does not depend on it: a type changes no calculation. The first
 line `% bip` of a KONECT file says that its columns are two types: they are `left` and `right`,
 where the caller gives no names. So does a header of `neo4j-admin` that gives the ends two groups of
