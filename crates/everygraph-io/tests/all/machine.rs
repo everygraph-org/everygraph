@@ -108,7 +108,7 @@ fn the_storage_of_a_directory_says_whether_it_is_memory_and_its_free_bytes() {
 #[test]
 #[cfg(windows)]
 fn the_free_bytes_of_a_windows_disk_are_those_that_the_system_shows() {
-    let dir = std::path::absolute(crate::scratch::scratch("free")).unwrap();
+    let dir = crate::scratch::scratch("free");
     let drive = dir.to_str().unwrap().chars().next().unwrap();
     let free = || everygraph_io::storage(&dir).unwrap().free_bytes.unwrap();
     let mut readings = Vec::new();
