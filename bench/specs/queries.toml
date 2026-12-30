@@ -60,7 +60,7 @@ dataset_path = "export/{graph}"
 matrix = { graph = ["orkut", "twitter-sym", "twitter-dir", "friendster", "web-google", "roadnet-ca"], query = ["neighbors", "common", "khop"] }
 # Its lists have one side: two nodes share by the lists of `twitter-sym`.
 exclude = [{ graph = "twitter-dir", query = "common" }]
-command = ["{bench}", "--graph", "{dataset}", "--query", "{query}", "--threads", "{threads}", "--nodes", "2000"]
+command = ["{bench}", "--graph", "{dataset}", "--query", "{query}", "--threads", "{threads}"]
 conditions = { graph = "{graph}", query = "{query}", code = "everygraph-query", storage = "in the heap", level = "in process, 5 rounds, the forms in turn" }
 record_json = { hub_neighbors = "/hub_neighbors", hub_bytes = "/hub_bytes" }
 metric = [
@@ -75,7 +75,7 @@ name = "hub-of-a-web"
 group = "reader"
 description = "what the hub of a web and small nodes share: the search beside the merge"
 dataset_path = "export/sk-2005-sym"
-command = ["{bench}", "--graph", "{dataset}", "--query", "common", "--threads", "{threads}", "--nodes", "2000"]
+command = ["{bench}", "--graph", "{dataset}", "--query", "common", "--threads", "{threads}"]
 conditions = { graph = "sk-2005-sym", query = "common", code = "everygraph-query", storage = "in the heap", level = "in process, 5 rounds, the forms in turn" }
 record_json = { hub_neighbors = "/hub_neighbors", hub_bytes = "/hub_bytes" }
 metric = [

@@ -306,7 +306,7 @@ impl EdgeRows {
         target: &'static str,
     ) -> Result<Output, Error> {
         let ranked = self.ranking.map(|r| r.found);
-        let mut columns = Vec::with_capacity(6);
+        let mut columns = Vec::new();
         let nodes = |c: SegVec<u32>| Column::Node(NodeArray::from(c));
         let rows = self.source.len();
         columns.extend(source.map(|name| (name, nodes(self.source))));

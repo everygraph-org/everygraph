@@ -284,8 +284,8 @@ impl Shown<'_> {
         let id = batch.ids[j] as usize;
         let mut row: Vec<String> = batch.nodes.iter().flat_map(|ids| ids.text(j)).collect();
         let none = if human.is_some() { "-" } else { "" };
-        for k in 0..batch.columns.len() {
-            if let Some(ids) = &batch.columns[k] {
+        for (k, ids) in batch.columns.iter().enumerate() {
+            if let Some(ids) = ids {
                 let shown = |text: String| {
                     if text.is_empty() {
                         none.to_owned()

@@ -151,7 +151,7 @@ fn nodes(of: &[u32]) -> Value {
 fn pairs_of(table: &Table, read: Read) -> Vec<Pair> {
     let column = |is: bool, name| match is {
         true => column(table, name),
-        false => vec![0; table.rows()],
+        false => (0..table.rows()).map(|_| 0).collect(),
     };
     let (edges, weight) = (column(true, "edges"), column(read.weight, "weight"));
     let (first, last) = (column(read.time, "first"), column(read.time, "last"));

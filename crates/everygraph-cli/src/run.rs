@@ -208,7 +208,7 @@ impl Args {
         let Some(by) = &self.by else {
             let ranks = schema.domain == Domain::Nodes || self.is_query();
             let ranked = self.top.is_some() || self.aligned() && ranks;
-            let first = Some(schema.first).filter(|_| ranked);
+            let first = ranked.then_some(schema.first);
             return Ok(first.filter(|first| !matches!(first, First::Order(_))));
         };
         let columns: Vec<_> = (schema.orders())

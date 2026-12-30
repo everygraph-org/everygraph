@@ -13,8 +13,9 @@
 //! The forms are `compressed` and `raw`, both in the heap. `common` has each a second time as
 //! `compressed-merge` and `raw-merge`: both lists are read whole and merged, with no search. Every
 //! round asks the same `N` questions of each form in turn, in an order that turns by one place a
-//! round, so that the load of the machine falls on all alike; the round before the first is not
-//! counted. All forms must give the same answers.
+//! round, so that the load of the machine falls on all alike. A merge, which reads the whole hub,
+//! is asked the first hundredth of them, and so are all in a round before the first, which is not
+//! timed. All forms must give the same answers.
 //!
 //! The nodes are drawn from those with a neighbour, by a fixed generator. For `common` they have
 //! at most 64 neighbours, and each is asked with the node of the longest list, the hub.
@@ -154,7 +155,8 @@ fn main() {
     };
     let query = given["query"].as_str();
     let threads = NonZeroUsize::new(count("threads", 1)).expect("threads");
-    let (rounds, asked) = (count("rounds", 5), count("nodes", 10_000));
+    let rounds = count("rounds", 5);
+    let asked = count("nodes", if query == "khop" { 2_000 } else { 200_000 });
     let limit = count("limit", 100_000) as u64;
 
     let dir = Path::new(&given["graph"]);
@@ -201,17 +203,21 @@ fn main() {
         other => panic!("unknown query {other}"),
     };
     let mut times = vec![Vec::new(); forms.len()];
-    let mut same = None;
+    let few = asked.div_ceil(100);
+    let mut same = HashMap::new();
     for round in 0..=rounds {
         for i in 0..forms.len() {
             let i = (i + round) % forms.len();
             let (name, ask, plain) = forms[i];
+            let merges = matches!(ask, Ask::Merge(_));
+            let nodes = &nodes[..if round == 0 || merges { few } else { asked }];
             let (ns, sum) = if plain {
-                time(&on_raw, ask, &nodes, threads.get(), limit)
+                time(&on_raw, ask, nodes, threads.get(), limit)
             } else {
-                time(&on_compressed, ask, &nodes, threads.get(), limit)
+                time(&on_compressed, ask, nodes, threads.get(), limit)
             };
-            assert_eq!(*same.get_or_insert(sum), sum, "{name} gives other answers");
+            let first = *same.entry(nodes.len()).or_insert(sum);
+            assert_eq!(first, sum, "{name} gives other answers");
             if round > 0 {
                 times[i].push(ns);
             }

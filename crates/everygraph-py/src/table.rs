@@ -482,7 +482,7 @@ fn cells(chunks: &[ArrayRef]) -> PyResult<Cells<'_>> {
                 let array = counts(chunk);
                 move |i| array.is_valid(i).then(|| array.value(i))
             });
-            let rows = chunks.iter().map(|chunk| chunk.len()).sum();
+            let rows = chunks.iter().map(arrow_array::Array::len).sum();
             Cells::Time(TimeForm::of(unit, (0..rows).filter_map(&read)), read)
         }
         DataType::Float32 => Cells::F32(numbers::<Float32Type>(chunks)),

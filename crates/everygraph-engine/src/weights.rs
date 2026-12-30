@@ -861,7 +861,7 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
         let at = usize::from(inn);
         let events = self.lists.events[at].filter(|_| times.of_events);
         let rows = events.map_or(entries, AdjacencyEvents::events);
-        let mut columns = Vec::with_capacity(2);
+        let mut columns = Vec::new();
         for (name, layout) in times.names.iter().zip(&times.layouts[at]) {
             if layout.rows() != rows {
                 return Err(Error::Invalid("times: not one per edge").into());

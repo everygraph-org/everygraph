@@ -61,6 +61,7 @@ fn answered(dir: &Path, args: &[&str]) -> Value {
 }
 
 #[test]
+#[expect(clippy::print_stderr, reason = "a test says what it could not check")]
 fn golden_queries() {
     let dir = graphs("golden");
     let asked: &[&[&str]] = &[
@@ -177,7 +178,7 @@ fn the_nodes_of_a_question_come_from_a_file_or_a_pipe() {
 #[test]
 fn a_hub_shows_its_highest_rows_whatever_the_default_limit() {
     let dir = dir("queries", "hub");
-    let most = 100_000;
+    let most = 100_000_u32;
     let mut rows = "from,to,amount\n".to_owned();
     for i in 1..=most + 1 {
         rows.push_str(&format!("0,{i},{i}\n"));
@@ -205,7 +206,7 @@ fn a_hub_shows_its_highest_rows_whatever_the_default_limit() {
         let args = [&["query", "neighbors", "hub.eg", "0"][..], by].concat();
         let out = run(&dir, &args);
         let text = stdout(&out);
-        assert_eq!(text.lines().count(), 1 + most as usize);
+        assert_eq!(text.lines().count(), 1 + usize::try_from(most).unwrap());
         let row = text.lines().nth(1).unwrap();
         assert!(row.starts_with(&format!("{first}\t")), "{row}");
         let said = stderr(&out)
