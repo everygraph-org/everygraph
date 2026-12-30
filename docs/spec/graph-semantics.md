@@ -186,20 +186,26 @@ that reads it. A line `sep=;`, which Excel writes for itself, says the separator
 **A column without a name.** Programs leave out the name of the column that names the rows, a mark may
 end each row and not the names, and a person leaves a cell of the header blank or writes a title. The
 same bytes may be of two of these, and are then of two graphs. So a column without a name is never made
-an end of the edges, nor passed over, by a guess. The table is read where a sign of the first 100 lines
-leaves one answer (`text/nameless.rs`). Else it is refused, with an option for each answer that is left.
-The option says the columns by their positions, and keeps what the names say of the weight, the time and
-the direction. A pair of names of § 2.2, or the columns that the caller asks for, decide before all of
-this. Where the first line has a name or a blank for each column, a column that has a name is never
-passed over for what it holds: codes with a point (`250.00`) and dates are nodes under a name, as they
-are in a table whose columns all have one.
+an end of the edges, nor passed over, by a guess. The table is read where the first 100 lines leave one
+answer (`text/nameless.rs`). Else it is refused, with an option for each answer that is left. The option
+says the columns by their positions, and keeps what the names say of the weight, the time and the
+direction. A pair of names of § 2.2, or the columns that the caller asks for, decide before all of this:
+`,source,target,amount` has its two ends whatever its first column holds.
+
+Where the first line has a name or a blank for each column, a column without a name is passed over only
+in the three forms of a closed list, which are the first three rows of the table. Nothing else that a
+column holds is a reason, under a name or without one: codes with a point (`250.00`), dates, numbers with
+a fraction and whole numbers in any order are nodes in real tables of pairs. So the index of a table that
+was sorted, or whose rows were chosen, before `to_csv()` wrote it, and an index of times, are refused
+with the pair after the first column as the first option. A column that has a name is never passed over.
 
 | The first line | The column without a name | Where |
 |---|---|---|
-| has a name or a blank for each column: an empty cell, or `Unnamed: 0`, as pandas calls one when it writes the table again | cannot be an end, and is passed over | no first row has a value in it; or it has numbers with a fraction, or dates |
-| | numbers the rows, and is passed over | it is before all the names, and one sign holds: its whole numbers count by one from 0 or 1, as `to_csv()` of pandas writes its index; or they are whole numbers without a repeat, in any order, and the first two columns that have a name are both of text, as after a sort or a choice of rows; or R wrote it (`write.csv()`): an empty name, every name and every value of it in quotes, and no two values the same |
-| | is an end | it is one of the first two columns that are left, and these two are the only ones left: `Unnamed: 0,friend` over names. Where two are left only with a column that numbers the rows, the table is refused with that one pair |
-| | is an end, or is none: refused | it is one of the first two columns that are left, and another column is left. Its place and its values do not matter: `who,,whom` over `anna,3,bruno`; `,who,whom` over names of rows, over whole numbers that repeat, or over whole numbers out of order before ends that are not both of text; an index of two levels; `,Unnamed: 0,friend` over `3,anna,bruno` |
+| has a name or a blank for each column: an empty cell, or `Unnamed: 0`, as pandas calls one when it writes the table again | numbers the rows, and is passed over | it is the first column, and its whole numbers count by one from 0 or 1, as `to_csv()` of pandas writes its index |
+| | names the rows, and is passed over | it is the first column, and R wrote it (`write.csv()`): an empty name, every name and every value of it in quotes, and no two values the same |
+| | has no value, and is passed over | no first row has a value in it, wherever it is |
+| | is an end | it is one of the first two columns that are left after those three forms, and these two are the only ones left: `Unnamed: 0,friend` over names, `Unnamed: 0,icd_b` over codes. Where two are left only with a first column of the first two forms, the table is refused with that one pair |
+| | is an end, or is none: refused | it is one of the first two columns that are left, and another column is left. Its place and its values do not matter: `who,,whom` over `anna,3,bruno` or over `anna,0.5,bruno`; `Diagnoses,,patients` over `250.00,401.9,12`; `,who,whom` over names of rows, over dates, or over whole numbers that do not count; `Unnamed: 0.1,Unnamed: 0,who,whom`, whose second column is not the first; an index of two levels; `,Unnamed: 0,friend` over `3,anna,bruno` |
 | has one name fewer than each row has fields | is the first, and has the name of each row | the first fields count up by one from 0 or 1 over two rows or more; or no two are the same, as `read.table` of R asks; or a program wrote the names. No end is then a number with a fraction or a date, and none is empty in every row, but where the rows count |
 | | is the last | a mark ends each row, with not even `""` after it: this alone is read. Or its name is missing, which is never read, since a weight would be left out in silence. It is not missing where the rows count and the two ends after their numbers are alike, nor where a program wrote the names of the rows too |
 | | is none: the first line is a title | no program wrote the names, no word of it is a name (case 1 above), no mark ends each row, and it is not so that the rows count and only the ends after their numbers are alike |
@@ -209,8 +215,9 @@ and the ends are then the first two of the other columns. So the answers of a re
 the first three columns that are left, but a pair that passes over a column with a name, and the first
 two columns that have a name: four at most, those with more names first. The condition of each names
 every column without a name that it counts on, the ones that are ends and the ones before its last end
-that are none: `if column 3 has nodes and column 2 has none`. So an option whose condition is true
-gives the graph. Where more than three columns are left, the pair may be in no option: the last way is
+that are none, also a first column that the list passes over: `if column 3 has nodes and column 2 has
+none`, and `if column 1 numbers or names the rows` where the first column alone is passed over. So an
+option whose condition is true gives the graph. Where more than three columns are left, the pair may be in no option: the last way is
 always to give each column a name. A column without a name that was passed over
 for no value must be empty in every row: a later row with a value there, or after the mark that ends each
 row, is not valid, and the refusal has no option that leaves such rows out. One name alone among two blank
@@ -226,19 +233,19 @@ numbered rows. `My network` over `1 2 5`, `2 3 4` may be a title. `from,to` over
 columns, `0 1`, which is such a first line where the rows count from 0. A first line that has
 `Unnamed: 0` is a header (case 1 above).
 
-That two ends are alike is a sign only where one type of node is at both ends. In a table of two types
-(`node_types=`, § 2.2, or a first line `% bip`) it says nothing, for an answer or against one: whole
-numbers that count from 0 or 1 still number the rows, and whole numbers without order do not, so that
-their table is refused with both pairs. An option gives the types again where its pair has them in the
-other order: `,film,seats` with the types `film,user` has the pair of columns 1 and 2 with `user,film`.
+That two ends are alike is a sign of a first line with one name fewer, and only where one type of node
+is at both ends. In a table of two types (`node_types=`, § 2.2, or a first line `% bip`) it says nothing,
+for an answer or against one. An option gives the types again where its pair has them in the other order:
+`,film,seats` over `anna,Alien,2`, with the types `film,user`, has the pair of columns 1 and 2 with
+`user,film`.
 
-In Parquet the rule is the same, and the types are its signs, since no value is read before the plan. A
-column without a name whose type no identifier has (a number with a fraction, a date, no value) cannot be
-an end. One numbers the rows where it is before all the names and has integers, and the first two
-columns that have a name are both of text, and are of one type of node. A pair of integers and text is a
-graph only of two types of node; else it has no option. Where no answer can be a graph by its types, the file is refused for the types of the first answer, as it is
-without its columns that have no name: `Unnamed: 0`, `who`, `score` of numbers with a fraction, `whom`
-is refused for the type of `score`.
+In Parquet the rule is the same. No value is read before the plan, so no form of the list is seen
+there, and a type is none: a column without a name is an end where two columns are all that is left,
+and the file is refused where one is before an end. A pair of integers and text is a graph only of two
+types of node, and a pair with a type that no identifier has is none: it has no option. Where no answer
+can be a graph by its types, the file is refused for the types of the first answer, as it is without its
+columns that have no name: `Unnamed: 0`, `who`, `score` of numbers with a fraction, `whom` is refused for
+the type of `score`.
 
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`

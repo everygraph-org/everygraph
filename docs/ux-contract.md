@@ -448,7 +448,7 @@ transfers.csv · 240 GB · ~1.83 B rows
 | `ids` | the kind of identifier | `integers`, `text`; `integers (10.0 is read as 10)`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)`; `text (00100 starts with a zero: as an integer it would be 100)`; `text (1,2,3 is one node, and no list of nodes)`. Where two types of node have two kinds, each: `user: integers; film: text` |
 | `nodes` | `one set: user 1 and film 1 are the same node`, then `if they are two types of node: --node-types user,film` | only when two columns may be two types of node: the names of the columns are no known pair of a direction, and the identifiers are integers or text. Without a header `one set: 1 in column 1 and 1 in column 2 are the same node`; where the names of the columns cannot name a type, `--node-types NAME,NAME`. With two types `two types: user and film`; of a KONECT file that says so, `two types: left and right (the first line of the file says bip)`. With a table of nodes, the line is its rows, its name and the column of its identifiers: `68,310,442 rows of accounts.parquet · address → identifier`, then `ignored:` the rest |
 | `edges` | direction · repeated edges · self-loops | the direction, when the caller did not say it, has its origin and the option for the opposite: `directed (from the column names; to change: --undirected)`, `undirected (nothing says a direction; to change: --directed)`, `directed (from the comment # Directed graph; to change: --undirected)`. Repeated edges: `duplicates kept as events`, `duplicates collapsed`, `duplicates summed`. `self-loops dropped` or `self-loops kept`. A second line when one does not fit |
-| `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`docs/spec/graph-semantics.md` § 2.2), neither end was asked for, and a column with a name is left |
+| `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`, and one that is passed over for that says as what: `column 1 (it numbers the rows)`, `column 1 (it names the rows)`, `column 2 (it has no value)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`docs/spec/graph-semantics.md` § 2.2), neither end was asked for, and a column with a name is left |
 | `numbers` | how the numbers of the weight are written | only when a program does not write them so: `1.234,56 € is 1234.56 · € is left out` |
 | `comments` | `4 lines at the head, the first: ` and the start of that line, cut with `…` | only when lines at the head were passed over; a second line, `if they are rows: --no-comments`, when one of them has as many fields as the first row and no blank after its `#` or `%` |
 | `machine` | physical cores · memory installed (free) · free disk where the output goes | a figure that the platform does not report is left out, never shown as 0 |
@@ -3418,13 +3418,16 @@ Nothing was written.
   Where a column has no name, each answer that is left has its option, with the direction that the
   names say: `--skip-lines 1 --header no --source 2 --target 3 --directed`, `if the first field of
   each row is its name`; the same with `--source 1 --target 2`, `if the last column has no name`,
-  `if the first line is a title`, or both. Where a cell of the header is blank, the pairs of
-  columns that may be the ends, four at most: `--source 1 --target 2`, `if column 1 has nodes`, and
-  `--source 2 --target 3`, `if the first field of each row is its name`, or, for a column after a
-  name, `--source 1 --target 3`, `if column 2 has no nodes`. Where two cells are blank, the condition
-  says both columns, so that an option whose condition is true gives the graph: `if columns 1 and 2
-  have no nodes`, `if column 2 has nodes and column 1 has none`. The last way is `give each column a
-  name`.
+  `if the first line is a title`, or both. Where a cell of the header is blank, its column is passed
+  over only in the three forms of `docs/spec/graph-semantics.md` § 2.3. Else the options are the
+  pairs of columns that may be the ends, four at most, the pair with more names first:
+  `--source 2 --target 3`, `if column 1 numbers or names the rows`, and `--source 1 --target 2`,
+  `if column 1 has nodes`, or, for a column after a name, `--source 1 --target 3`, `if column 2 has
+  no nodes`. Where two cells are blank, the condition says both columns, so that an option whose
+  condition is true gives the graph: `if columns 1 and 2 have no nodes`, `if column 2 has nodes and
+  column 1 has none`. Where an option passes over the first column of a text, the next way is that
+  of pandas, `df.to_csv(path, index=False)`, `in pandas, when it writes the file`. The last way is
+  `give each column a name`.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.

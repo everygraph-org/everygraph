@@ -12,7 +12,7 @@ use everygraph_engine::weights::Total;
 use everygraph_ingest::build::{Duplicates, Report, SelfLoops};
 use everygraph_ingest::ids;
 use everygraph_ingest::parquet::Place;
-use everygraph_ingest::text::{Comments, IdType, Layout, TimeUnit, Times};
+use everygraph_ingest::text::{Comments, IdType, Layout, RowNames, TimeUnit, Times};
 use serde_json::Value;
 
 use crate::build::{Asked, Prepared, types_option};
@@ -182,9 +182,16 @@ impl Input {
         let used: Vec<usize> = roles.iter().filter_map(|&(_, at)| at).collect();
         let ignored: Vec<String> = (0..layout.columns)
             .filter(|i| !used.contains(i))
-            .map(|i| match layout.is_nameless(i) {
-                true => format!("{} (it has no name)", column(layout, i)),
-                false => column(layout, i),
+            .map(|i| {
+                // Why a column without a name is passed over.
+                let why = match (layout.row_names.filter(|_| i == 0), layout.is_nameless(i)) {
+                    (Some(RowNames::Numbers), _) => " (it numbers the rows)",
+                    (Some(RowNames::Words), _) => " (it names the rows)",
+                    (None, true) if layout.empty.contains(&i) => " (it has no value)",
+                    (None, true) => " (it has no name)",
+                    (None, false) => "",
+                };
+                column(layout, i) + why
             })
             .collect();
         let free = |i| !used.contains(&i) && !layout.is_nameless(i);
