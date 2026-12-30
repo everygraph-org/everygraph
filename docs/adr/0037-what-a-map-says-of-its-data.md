@@ -3,8 +3,6 @@
 - **Status:** accepted
 - **Open:** #1037, a map of a part of a graph
 - **Open:** #1126, a map of the user's own groups
-- **Open:** #1031, layers and names that the user asks for, and the bytes of the measures on
-  built maps
 
 ## Context
 
@@ -28,7 +26,8 @@ major version after it.
 2. **A region can come from any grouping:** a result of the engine, a column of the nodes, or
    data from outside. The nodes without a value have a region kind of their own. A region has
    its name in the file, since a group is known by its value. Data from a column or from outside
-   have a digest. The builder writes the regions of the communities.
+   have a digest. The builder writes the regions of the communities, and gives them the names of a
+   column of text where the user asks for it: the most common value of each.
 3. **The file states the kind of its layout.** The builder writes `nested-discs`, and the checks
    that a disc is inside another belong to that kind. `coordinates` is reserved for places that
    the user gives. In any other kind a reader takes the region of a node from its record, never
@@ -41,7 +40,8 @@ major version after it.
    and one bit for each node that says if it has a value: 0 is a value. A layer of text has at
    most 256 kinds; a column with more is no legend that a person can read, so the writer leaves
    it out and says so. The bins of a layer of numbers are an array of its type, because a JSON
-   parser rounds a 64-bit integer.
+   parser rounds a 64-bit integer. The metadata has 1 MiB for all layers: the builder takes them in
+   the order of the request, and leaves out, and names, each one that has no room there.
 6. **A reader never drops in silence what it does not know.** It opens the map, leaves the thing
    out or shows it by its name, and says so. It refuses only what breaks a rule that it knows.
    Every reader checks the metadata when it opens the map, since a wrong scale shows a wrong
@@ -67,6 +67,8 @@ Weighed, and not taken:
 - a free text for the view: nobody could check it, or open the same view from it;
 - every amount a `float64`: token amounts of 18 decimals do not fit;
 - every amount a `decimal256`: four times the bytes for a count;
+- the texts of a legend in an array: a second place where every reader looks for a kind, for maps
+  with about a thousand kinds of the longest names there may be;
 - a list of the kinds of grouping (country, type): it would never be complete, and the origin
   says it.
 

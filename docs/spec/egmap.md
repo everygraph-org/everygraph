@@ -1278,6 +1278,10 @@ of the first (`10 · d ≥ d₁`), three at most.
 a name that a user gives: a column, a grouping. A map whose regions have none has no such
 array; the names on its labels follow from the main members.
 
+The name of a community or a part of one, from a column of text, is the value that the most of its
+nodes have (`eg-communities.md` § 8 says which of equals). It has the empty name where that value is
+the empty text, or where more of its nodes have no value. So has the root, which is the whole graph.
+
 | Name | Element | Count | Values |
 |---|---|---|---|
 | `regions.name.offsets` | u64 | `regions + 1` | where each region's name starts in `regions.name.bytes`; from 0, not decreasing, by at most 1,024 at a time, ending at its count |
