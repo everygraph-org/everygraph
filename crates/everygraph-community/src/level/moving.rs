@@ -151,8 +151,9 @@ pub(crate) struct Moved {
 #[derive(Clone, Copy, Debug)]
 #[repr(C, packed(4))]
 pub(super) struct Move {
-    /// The two communities, the smaller in the high half: the key of [`commit`]'s sort.
-    pair: u64,
+    /// What [`commit`] sorts by: the two communities, the smaller in the high half; then, once no
+    /// two moves swap, the one that it joins.
+    key: u64,
     gain: Gain,
     node: u32,
 }
@@ -160,7 +161,7 @@ pub(super) struct Move {
 impl Move {
     /// No move: it ends those of a part.
     const NONE: Self = Self {
-        pair: u64::MAX,
+        key: u64::MAX,
         gain: Gain::ZERO,
         node: u32::MAX,
     };
@@ -168,7 +169,7 @@ impl Move {
     /// The move of `node` from its community `from` to `to`.
     pub(super) fn new(node: u32, from: u32, to: u32, gain: Gain) -> Self {
         Self {
-            pair: u64::from(from.min(to)) << 32 | u64::from(from.max(to)),
+            key: u64::from(from.min(to)) << 32 | u64::from(from.max(to)),
             gain,
             node,
         }
@@ -177,7 +178,7 @@ impl Move {
     /// Where it goes from the community `from`, one of its two.
     fn to(&self, from: u32) -> u32 {
         #[expect(clippy::cast_possible_truncation, reason = "the halves of a pair")]
-        let (small, large) = ((self.pair >> 32) as u32, self.pair as u32);
+        let (small, large) = ((self.key >> 32) as u32, self.key as u32);
         if from == small { large } else { small }
     }
 
@@ -203,26 +204,14 @@ impl Move {
     }
 }
 
-/// Cancels the moves into a community that lose together (module documentation). The moves are
-/// put in the order of the communities that they join, the largest gain first.
-fn hold_back<S: Source>(
-    g: LevelGraph<'_, '_, '_, S>,
-    moves: &mut [Move],
-    from: impl Fn(&Move) -> u32,
-    ctx: &Ctx<'_>,
-) {
-    let to = |m: &Move| {
-        if m.pair == Move::NONE.pair {
-            u32::MAX
-        } else {
-            m.to(from(m))
-        }
-    };
+/// Cancels the moves into a community that lose together (module documentation), where the key of
+/// each is the one that it joins. They are put in the order of those, the largest gain first.
+fn hold_back<S: Source>(g: LevelGraph<'_, '_, '_, S>, moves: &mut [Move], ctx: &Ctx<'_>) {
     // In the units of a gain, for each two that join: `2γ·c·(m·m − d·d) / 2W`.
     let unit = ctx.options.resolution * ctx.coefficient * ctx.inv_total() * GAIN_SCALE;
-    moves.sort_unstable_by_key(|m| (to(m), Reverse({ m.gain }.0), m.node));
-    for joining in moves.chunk_by_mut(|a, b| to(a) == to(b)) {
-        if joining.len() == 1 || to(&joining[0]) == u32::MAX {
+    moves.sort_unstable_by_key(|m| (m.key, Reverse(m.gain.0), m.node));
+    for joining in moves.chunk_by_mut(|a, b| a.key == b.key) {
+        if joining.len() == 1 || joining[0].key == Move::NONE.key {
             continue;
         }
         // The gain, and the sum and the sum of squares of the masses and of the skews.
@@ -230,7 +219,7 @@ fn hold_back<S: Source>(
         for (i, m) in joining.iter().enumerate() {
             let mass = real(g.mass[m.node as usize]);
             let skew = g.skew.map_or(0.0, |s| signed(s[m.node as usize]));
-            gain += { m.gain }.0 as f64;
+            gain += m.gain.0 as f64;
             for (sum, x) in sums.iter_mut().zip([mass, mass * mass, skew, skew * skew]) {
                 *sum += x;
             }
@@ -241,7 +230,7 @@ fn hold_back<S: Source>(
         }
         joining[kept..]
             .iter_mut()
-            .for_each(|m| m.pair = Move::NONE.pair);
+            .for_each(|m| m.key = Move::NONE.key);
     }
 }
 
@@ -256,8 +245,8 @@ pub(super) fn commit<'g, S: Source>(
     ctx: &Ctx<'_>,
 ) -> (Gain, u64) {
     let from = |m: &Move| st.comm.load(node(g.plan, m.node), Relaxed).get();
-    moves.sort_unstable_by_key(|m| m.pair);
-    for between in moves.chunk_by_mut(|a, b| a.pair == b.pair) {
+    moves.sort_unstable_by_key(|m| m.key);
+    for between in moves.chunk_by_mut(|a, b| a.key == b.key) {
         // The gains to the larger of the two, and to the smaller.
         let up = |m: &Move| from(m) < m.to(from(m));
         let mut gains: [Option<Gain>; 2] = [None; 2];
@@ -265,24 +254,31 @@ pub(super) fn commit<'g, S: Source>(
             let gain = &mut gains[usize::from(up(m))];
             *gain = Some(gain.unwrap_or(Gain::ZERO).add(m.gain));
         }
-        if let [Some(down), Some(rise)] = gains {
-            let weaker = rise.0 <= down.0;
-            let cancelled = between.iter_mut().filter(|m| up(m) == weaker);
-            cancelled.for_each(|m| m.pair = Move::NONE.pair);
+        // Whether those to the larger are the weaker, when some go each way.
+        let weaker = match gains {
+            [Some(down), Some(rise)] => Some(rise.0 <= down.0),
+            _ => None,
+        };
+        for m in between {
+            m.key = if weaker == Some(up(m)) {
+                Move::NONE.key
+            } else {
+                m.to(from(m)).into()
+            };
         }
     }
-    hold_back(g, moves, from, ctx);
+    hold_back(g, moves, ctx);
     let apply = |moves: &[Move]| {
         let mut done = (Gain::ZERO, 0);
         for m in moves {
-            if m.pair == Move::NONE.pair {
+            if m.key == Move::NONE.key {
                 st.active[m.node as usize].store(true, Relaxed);
             } else {
                 relocate(
                     g,
                     st,
                     node(g.plan, m.node),
-                    node(g.plan, m.to(from(m))),
+                    node(g.plan, u32::try_from(m.key).expect("a label")),
                     true,
                 );
                 done = done.add((m.gain, 1));
