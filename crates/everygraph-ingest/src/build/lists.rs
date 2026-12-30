@@ -293,7 +293,7 @@ where
     cut.check_transposition(threads, ledger)?;
     let cx = &Context { resources, ..*cx };
     par::with_threads(resources.threads, || {
-        let layout = laid_out(counts, sizing, memory)?;
+        let layout = laid_out(counts, sizing, &|| cx.progress.stage("filling"), memory)?;
         fill_cut(items, layout, (pass, isolates), cx)
     })?
 }
@@ -308,10 +308,12 @@ where
 pub(super) fn laid_out(
     counts: ItemCounts,
     sizing: Sizing,
+    stage: &dyn Fn(),
     memory: &Memory,
 ) -> Result<Layout, BuildError> {
     let sizing = sizing.checked()?;
     let counts = counts.into_items();
+    stage();
     let (nodes, most) = sizing.lists();
     debug_assert!(
         counts.reserved_bytes()

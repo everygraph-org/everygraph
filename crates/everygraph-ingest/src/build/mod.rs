@@ -585,7 +585,9 @@ where
     let mut threads = resources.threads;
     let mut made = buckets;
     let in_lists = if in_adjacency {
+        progress.stage("in: reading");
         let (transposed, in_lists) = transpose::transpose_into(&mut writer, &columns, &cx)?;
+        progress.stage("in: sealing");
         threads = transposed.threads;
         spilled_bytes += transposed.spilled_bytes;
         made += transposed.buckets;
@@ -594,6 +596,7 @@ where
         }
         in_lists
     } else if graph.directed {
+        progress.stage("in-lists counted");
         transpose::count_in_lists(&writer, &cx)?
     } else {
         // The lists of an undirected graph are their own transpose.
@@ -799,6 +802,7 @@ where
         working: input.dictionary.working(memory.pages().rounding())?,
     };
     let nodes = input.dictionary.len();
+    cx.progress.stage("counting");
     let directed = cx.graph.directed;
     let events = cx.graph.duplicates == Duplicates::Events;
     let ends = rows::Ends::of(directed, in_adjacency, events);
@@ -823,6 +827,7 @@ where
     let (pass, isolates, spilled_bytes) = (filled.pass, filled.isolates, filled.spilled_bytes);
     let (regime, buckets) = (filled.layout().regime(), filled.layout().buckets());
     let resources = filled.resources;
+    cx.progress.stage("writing");
     let mut writer = Writer::create(sink)?.within(memory);
     let written = par::with_threads(resources.threads, || {
         write_lists(filled, &mut writer, OUT, columns, cx)

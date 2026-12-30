@@ -669,6 +669,7 @@ where
             None => None,
         };
         let multiplicities = multiplicities.as_ref();
+        cx.progress.stage("in: counting");
         let left = ItemCounts::bytes_for(u64::from(nodes), Ends::None);
         let width = widen(columns.len());
         let mut lists = Reversed::new(
@@ -726,7 +727,7 @@ where
         // The columns are opened beside what the items' pass holds (the filling stage),
         // not beside the counting pass's blocks and the counts.
         lists.keep(sets);
-        let layout = laid_out(counts, sizing, memory)?;
+        let layout = laid_out(counts, sizing, &|| cx.progress.stage("in: filling"), memory)?;
         let stored = multiplicities.map_or(entries, AdjacencyEvents::events);
         lists.columns = columns
             .iter()
@@ -751,6 +752,7 @@ where
         buckets: filled.layout().buckets(),
         threads,
     };
+    cx.progress.stage("in: writing");
     let written = par::with_threads(threads, || write_lists(filled, writer, IN, columns, cx))??;
     if (written.pairs.entries, written.pairs.events) != (entries, stored) {
         return Err(FormatError::Invalid(

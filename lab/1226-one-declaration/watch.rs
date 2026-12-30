@@ -51,7 +51,7 @@ fn purposes(stage: &str, holder: &str) -> &'static [&'static str] {
         (_, "item counts") => &["item counts", "item targets"],
         // The counts are given back once the index has their room.
         ("filling", "index") | ("in: filling", "index") => {
-            &["adjacency index being written", "item counts", "item targets"]
+            &["adjacency index being written", "item counts"]
         }
         (_, "index") => &["adjacency index being written"],
         (_, "bucket directory") => &["bucket directory"],
@@ -107,23 +107,29 @@ fn purposes(stage: &str, holder: &str) -> &'static [&'static str] {
 /// What is held, by purpose.
 type Held = BTreeMap<&'static str, u64>;
 
-/// The plan of one moment, and how a page backend rounds an array.
+/// The stages that one plan declares.
 pub(super) struct Plan {
     pub(super) when: &'static str,
     pub(super) stages: Vec<BuildStage>,
 }
 
-#[derive(Default)]
+/// A moment at which the ledger held more than just before and just after: the plan and the
+/// stage of it, and what was held.
+struct Moment {
+    plan: usize,
+    stage: &'static str,
+    held: Held,
+}
+
 struct State {
     held: Held,
     grew: bool,
     plans: Vec<Plan>,
-    /// Each moment at which the ledger held more than just before and just after, with the plan
-    /// of that moment.
-    seen: Vec<(usize, Held)>,
+    stage: &'static str,
+    seen: Vec<Moment>,
 }
 
-/// The ledger of a build that keeps what each purpose held.
+/// The ledger of a build that keeps what each purpose held in each stage.
 pub(super) struct Watch {
     budget: Arc<Budget>,
     state: Mutex<State>,
@@ -132,8 +138,11 @@ pub(super) struct Watch {
 impl Watch {
     pub(super) fn new(budget: Arc<Budget>, before: Plan) -> Self {
         let state = State {
+            held: Held::new(),
+            grew: false,
             plans: vec![before],
-            ..State::default()
+            stage: "identifiers",
+            seen: Vec::new(),
         };
         Self {
             budget,
@@ -146,6 +155,13 @@ impl Watch {
         let mut state = self.state.lock().unwrap();
         state.note();
         state.plans.push(plan);
+    }
+
+    /// The build comes to `stage`: what it holds then is in that stage.
+    pub(super) fn stage(&self, stage: &'static str) {
+        let mut state = self.state.lock().unwrap();
+        state.note();
+        state.stage = stage;
         state.grew = true;
     }
 
@@ -164,8 +180,11 @@ impl State {
     fn note(&mut self) {
         if std::mem::take(&mut self.grew) {
             let held = self.held.iter().filter(|h| *h.1 > 0);
-            let held = held.map(|(&p, &b)| (p, b)).collect();
-            self.seen.push((self.plans.len() - 1, held));
+            self.seen.push(Moment {
+                plan: self.plans.len() - 1,
+                stage: self.stage,
+                held: held.map(|(&p, &b)| (p, b)).collect(),
+            });
         }
     }
 }
@@ -190,9 +209,7 @@ impl MemoryAccountant for Watch {
             state.note();
         }
         self.budget.release(purpose, kind, bytes);
-        let held = state.held.entry(purpose).or_default();
-        assert!(*held >= bytes, "{purpose}: {held} held, {bytes} given back");
-        *held -= bytes;
+        *state.held.entry(purpose).or_default() -= bytes;
     }
 
     fn available(&self) -> u64 {
@@ -207,42 +224,57 @@ impl MemoryAccountant for Watch {
 /// What a build held, moment by moment, and its plans.
 pub(super) struct Trace {
     pub(super) plans: Vec<Plan>,
-    seen: Vec<(usize, Held)>,
+    seen: Vec<Moment>,
     rounding: Rounding,
 }
 
-/// Why a stage does not hold a moment: what is not in it or above it, and by how much.
+/// What is not in a stage or above it, and by how much.
 pub(super) type Why = Vec<(&'static str, u64)>;
-/// A moment that no stage holds: its plan, the stage nearest to it, what this lacks, and all.
+/// A moment that its stage does not hold: its plan, its stage, what this lacks, and all.
 pub(super) type Missing = (&'static str, &'static str, Why, String);
 
-/// Whether `stage` holds `held`: each purpose in one of its holders, and the holders that share
-/// a purpose no more together than their most, but for the pages of the stage's arrays.
-fn holds(stage: &BuildStage, held: &Held, rounding: Rounding) -> Result<(), Why> {
-    // The holders that share a purpose, together.
-    let mut groups: Vec<(Vec<&'static str>, BTreeSet<&'static str>, Option<u64>)> = Vec::new();
+/// The holders of a stage that share a purpose, what they reserve under, and their most
+/// together; `None` when one of them has no most.
+struct Group {
+    names: Vec<&'static str>,
+    purposes: BTreeSet<&'static str>,
+    most: Option<u64>,
+}
+
+/// The holders of `stage`, those that share a purpose together.
+fn groups(stage: &BuildStage) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
     for need in &stage.needs {
-        let own: BTreeSet<_> = purposes(stage.name, need.name).iter().copied().collect();
-        let most = if need.elastic { None } else { need.most };
-        let mut all = (vec![need.name], own, most);
-        let (shared, apart): (Vec<_>, Vec<_>) =
-            groups.into_iter().partition(|g| !g.1.is_disjoint(&all.1));
+        let mut all = Group {
+            names: vec![need.name],
+            purposes: purposes(stage.name, need.name).iter().copied().collect(),
+            most: if need.elastic { None } else { need.most },
+        };
+        let (shared, apart): (Vec<_>, Vec<_>) = groups
+            .into_iter()
+            .partition(|g| !g.purposes.is_disjoint(&all.purposes));
         for group in shared {
-            all.0.extend(group.0);
-            all.1.extend(group.1);
-            all.2 = all.2.zip(group.2).map(|(a, b)| a + b);
+            all.names.extend(group.names);
+            all.purposes.extend(group.purposes);
+            all.most = all.most.zip(group.most).map(|(a, b)| a + b);
         }
         groups = apart;
         groups.push(all);
     }
+    groups
+}
+
+/// Whether `stage` holds `held`: each purpose in one of its holders, and the holders that share
+/// a purpose no more together than their most, but for the pages of the stage's arrays.
+fn holds(stage: &BuildStage, held: &Held, rounding: Rounding) -> Result<(), Why> {
     let mut left = held.clone();
     let (mut why, mut over) = (Vec::new(), 0);
-    for (names, own, most) in groups {
-        let sum: u64 = own.iter().filter_map(|p| left.remove(p)).sum();
-        let beyond = most.map_or(0, |most| sum.saturating_sub(most));
+    for group in groups(stage) {
+        let sum: u64 = group.purposes.iter().filter_map(|p| left.remove(p)).sum();
+        let beyond = group.most.map_or(0, |most| sum.saturating_sub(most));
         if beyond > 0 {
             over += beyond;
-            why.push((names[0], beyond));
+            why.push((group.names[0], beyond));
         }
     }
     if over <= rounding.most(stage.arrays) {
@@ -253,53 +285,66 @@ fn holds(stage: &BuildStage, held: &Held, rounding: Rounding) -> Result<(), Why>
 }
 
 impl Trace {
-    /// The first moment that no stage holds, with the plan of it and what the stage nearest to
-    /// it lacks, where the stages are changed by `with` first.
+    /// The moments that their stages do not hold, where the stages are changed by `with` first.
     pub(super) fn check(
         &self,
-        with: &dyn Fn(usize, &BuildStage) -> Option<BuildStage>,
+        with: &dyn Fn(&BuildStage) -> Option<BuildStage>,
     ) -> Result<(), Vec<Missing>> {
-        let plans: Vec<Vec<BuildStage>> = (self.plans.iter().enumerate())
-            .map(|(k, plan)| {
-                let stages = plan.stages.iter();
-                stages.map(|s| with(k, s).unwrap_or_else(|| s.clone())).collect()
-            })
+        let changed = |s: &BuildStage| with(s).unwrap_or_else(|| s.clone());
+        let plans: Vec<Vec<BuildStage>> = (self.plans.iter())
+            .map(|plan| plan.stages.iter().map(changed).collect())
             .collect();
-        let (mut of, mut at) = (usize::MAX, 0);
         let mut found = Vec::new();
-        for (plan, held) in &self.seen {
-            if *plan != of {
-                (of, at) = (*plan, 0);
-            }
-            let stages = &plans[of];
-            let mut whys = Vec::new();
-            let next = (at..stages.len()).find(|&s| match holds(&stages[s], held, self.rounding) {
-                Ok(()) => true,
-                Err(why) => {
-                    whys.push((stages[s].name, why));
-                    false
-                }
-            });
-            match next {
-                Some(next) => at = next,
-                None => {
-                    let lacks = |why: &Why| why.iter().map(|w| w.1).sum::<u64>();
-                    let nearest = whys.into_iter().min_by_key(|(_, why)| lacks(why));
-                    let (stage, why) = nearest.unwrap_or(("none", Vec::new()));
-                    let of_stage = stages.iter().find(|s| s.name == stage);
-                    let of_stage: Vec<_> = of_stage
-                        .map(|s| s.needs.iter().map(|n| (n.name, n.least, n.most)).collect())
-                        .unwrap_or_default();
-                    let all = format!("held {held:?}\n      stage {of_stage:?}");
-                    found.push((self.plans[of].when, stage, why, all));
-                }
+        for Moment { plan, stage, held } in &self.seen {
+            let when = self.plans[*plan].when;
+            let Some(of) = plans[*plan].iter().find(|s| s.name == *stage) else {
+                found.push((when, *stage, vec![("(no such stage)", 0)], String::new()));
+                continue;
+            };
+            if let Err(why) = holds(of, held, self.rounding) {
+                let needs: Vec<_> = of.needs.iter().map(|n| (n.name, n.least, n.most)).collect();
+                let all = format!("held {held:?}\n      stage {needs:?}");
+                found.push((when, *stage, why, all));
             }
         }
         if found.is_empty() { Ok(()) } else { Err(found) }
     }
 
+    /// For each stage that the build came to and each group of its holders, in the last plan it
+    /// had there: the most that was held, and the most that is declared.
+    pub(super) fn used(&self) -> Vec<(&'static str, Vec<&'static str>, u64, Option<u64>)> {
+        let mut used = Vec::new();
+        let last = |stage| {
+            self.seen
+                .iter()
+                .filter(|m| m.stage == stage)
+                .map(|m| m.plan)
+                .max()
+        };
+        let mut stages: Vec<&'static str> = self.seen.iter().map(|m| m.stage).collect();
+        stages.dedup();
+        for stage in stages {
+            let plan = last(stage).unwrap();
+            let Some(of) = self.plans[plan].stages.iter().find(|s| s.name == stage) else {
+                continue;
+            };
+            for group in groups(of) {
+                let held = |m: &Moment| -> u64 {
+                    group.purposes.iter().filter_map(|p| m.held.get(p)).sum()
+                };
+                let moments = self.seen.iter().filter(|m| m.stage == stage);
+                let most = moments.map(held).max().unwrap_or(0);
+                used.push((stage, group.names, most, group.most));
+            }
+        }
+        used
+    }
+
     pub(super) fn purposes(&self) -> BTreeSet<&'static str> {
-        self.seen.iter().flat_map(|(_, h)| h.keys().copied()).collect()
+        self.seen
+            .iter()
+            .flat_map(|m| m.held.keys().copied())
+            .collect()
     }
 
     pub(super) fn moments(&self) -> usize {
@@ -318,12 +363,20 @@ impl Told<'_> {
     fn go_on(&self, when: &'static str, needs: everygraph_ingest::build::BuildNeeds) {
         self.watch.go_on(Plan {
             when,
-            stages: if needs.apart.is_empty() { needs.stages } else { needs.apart },
+            stages: if needs.apart.is_empty() {
+                needs.stages
+            } else {
+                needs.apart
+            },
         });
     }
 }
 
 impl everygraph_ingest::build::Progress for Told<'_> {
+    fn stage(&self, name: &'static str) {
+        self.watch.stage(name);
+    }
+
     fn identifiers(
         &self,
         read: &everygraph_ingest::build::Identifiers<'_>,
@@ -343,7 +396,11 @@ impl everygraph_ingest::build::Progress for Told<'_> {
         let mut needs = cut.needs(resources.threads.get(), resources.ledger, rows);
         if !cut.counts_all() {
             // What follows is only counted at the least: its holders are open.
-            for stage in needs.apart.iter_mut().filter(|s| s.name.starts_with("in: ")) {
+            for stage in needs
+                .apart
+                .iter_mut()
+                .filter(|s| s.name.starts_with("in: "))
+            {
                 for need in &mut stage.needs {
                     need.most = None;
                 }
@@ -415,9 +472,16 @@ pub(super) fn watched(
     };
     let built = par::with_threads(threads(1), || {
         let sink = MemorySource::new(Vec::new());
-        build(&reader, plan.options(), &memory, &MemoryScratch, sink, &told)
-            .and_then(|unfinished| unfinished.commit(Provenance::default()))
-            .map(drop)
+        build(
+            &reader,
+            plan.options(),
+            &memory,
+            &MemoryScratch,
+            sink,
+            &told,
+        )
+        .and_then(|unfinished| unfinished.commit(Provenance::default()))
+        .map(drop)
     })
     .unwrap();
     let trace = watch.trace();
@@ -436,7 +500,12 @@ pub(super) fn watched(
 
 /// The least budget that the build of `input` completes in, as its refusals name it, and what
 /// it held there.
-pub(super) fn at_its_least(text: &[u8], block: usize, input: &BuildInput, host: Host) -> (u64, Ended) {
+pub(super) fn at_its_least(
+    text: &[u8],
+    block: usize,
+    input: &BuildInput,
+    host: Host,
+) -> (u64, Ended) {
     let mut budget = admitted_least(input, host);
     loop {
         match watched(text, block, input, host, budget) {
@@ -497,15 +566,18 @@ fn lab_1226_what_no_stage_holds() {
                 moments += trace.moments();
                 names.extend(trace.purposes());
                 let mut keys = BTreeSet::new();
-                for (when, stage, why, all) in trace.check(&|_, _| None).err().unwrap_or_default() {
+                for (when, stage, why, all) in trace.check(&|_| None).err().unwrap_or_default() {
                     let what: Vec<_> = why.iter().map(|w| w.0).collect();
                     let key = format!("{when} / {stage}: {what:?}");
                     if !keys.insert(key.clone()) {
                         continue;
                     }
-                    let entry = found
-                        .entry(key)
-                        .or_insert_with(|| (0, format!("{why:?} at {budget} {host:?} {case:?}\n      {all}")));
+                    let entry = found.entry(key).or_insert_with(|| {
+                        (
+                            0,
+                            format!("{why:?} at {budget} {host:?} {case:?}\n      {all}"),
+                        )
+                    });
                     entry.0 += 1;
                 }
             }
@@ -541,10 +613,12 @@ fn lab_1226_who_sees_a_term_that_is_missing() {
         };
         builds += 1;
         // What is missing as it is, so that a term is not counted as seen for it.
-        let as_it_is = trace.check(&|_, _| None).err().unwrap_or_default();
+        let as_it_is = trace.check(&|_| None).err().unwrap_or_default();
         for missing in &as_it_is {
             let names: Vec<_> = missing.2.iter().map(|w| w.0).collect();
-            *wrong.entry(format!("{} / {}: {names:?}", missing.0, missing.1)).or_insert(0) += 1;
+            *wrong
+                .entry(format!("{} / {}: {names:?}", missing.0, missing.1))
+                .or_insert(0) += 1;
         }
         let held = |stage: &BuildStage| stage.needs.iter().map(|n| n.least).sum::<u64>();
         let last = trace.plans.last().unwrap();
@@ -562,10 +636,6 @@ fn lab_1226_who_sees_a_term_that_is_missing() {
                 let needs = stage.needs.iter().filter(|n| n.least > 0 || n.elastic);
                 let terms = needs.map(|n| Some(n.name)).chain([None]);
                 for term in terms {
-                    // The dictionary's stage is over at the cut: another experiment.
-                    if stage.name == "identifiers" {
-                        continue;
-                    }
                     let lacks = term.map_or_else(
                         || {
                             let mut none = stage.clone();
@@ -574,10 +644,17 @@ fn lab_1226_who_sees_a_term_that_is_missing() {
                         },
                         |name| without(stage, name),
                     );
-                    let others = last.stages.iter().filter(|s| s.name != stage.name).map(held);
+                    let others = last
+                        .stages
+                        .iter()
+                        .filter(|s| s.name != stage.name)
+                        .map(held);
                     let by_budget = others.max().unwrap_or(0).max(held(&lacks)) < held(largest);
-                    let found = trace.check(&|k, s| {
-                        (of_cut(&trace.plans[k]) && s.name == stage.name).then(|| lacks.clone())
+                    let found = trace.check(&|s| {
+                        (s.name == stage.name).then(|| match term {
+                            Some(name) => without(s, name),
+                            None => lacks.clone(),
+                        })
                     });
                     let by_stages = found.err().unwrap_or_default().len() > as_it_is.len();
                     let counts = seen.entry((at, stage.name, term.unwrap_or("(all of it)")));
@@ -617,19 +694,26 @@ fn lab_1226_debug() {
     };
     let (text, input) = case.input();
     println!("{:?}", input.sample);
-    let host = Host { cores: 2, paged: false };
+    let host = Host {
+        cores: 2,
+        paged: false,
+    };
     let Ended::Done(trace) = watched(&text, case.block, &input, host, 42_503_784) else {
         panic!()
     };
     for (k, plan) in trace.plans.iter().enumerate() {
         println!("{k} {}", plan.when);
         for stage in &plan.stages {
-            let needs: Vec<_> = stage.needs.iter().map(|n| (n.name, n.least, n.most)).collect();
+            let needs: Vec<_> = stage
+                .needs
+                .iter()
+                .map(|n| (n.name, n.least, n.most))
+                .collect();
             println!("   {} {needs:?}", stage.name);
         }
     }
-    for (plan, held) in &trace.seen {
-        println!("{plan} {held:?}");
+    for moment in &trace.seen {
+        println!("{} {} {:?}", moment.plan, moment.stage, moment.held);
     }
 }
 
@@ -667,7 +751,7 @@ fn lab_1226_many_types() {
                         Ended::Named(needs, _) => break format!("NAMED {needs} AGAIN"),
                         Ended::Failed(e, _) => break format!("FAILED {e}"),
                         Ended::Done(trace) => {
-                            let missing = trace.check(&|_, _| None).err().unwrap_or_default();
+                            let missing = trace.check(&|_| None).err().unwrap_or_default();
                             let missing = missing.into_iter().map(|m| (m.0, m.1, m.2));
                             break format!("done, {:?}", missing.collect::<Vec<_>>());
                         }
@@ -675,6 +759,129 @@ fn lab_1226_many_types() {
                 };
                 println!("{types} types, {rows} of {name}, {host:?}: {said:?} {how}");
             }
+        }
+    }
+}
+
+/// How the declared most of each holder stands to what was held, stage by stage: in how many
+/// builds the two are equal, in how many less was held and how little, and in how many nothing.
+#[test]
+fn lab_1226_what_is_declared_and_not_held() {
+    let cases: u32 = std::env::var("LAB_CASES").map_or(40, |n| n.parse().unwrap());
+    let most: u64 = std::env::var("LAB_ROWS").map_or(4_000, |n| n.parse().unwrap());
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    #[derive(Default)]
+    struct Row {
+        builds: u32,
+        zero: u32,
+        equal: u32,
+        less: u32,
+        more: u32,
+        never: u32,
+        ratios: Vec<f64>,
+        open: u32,
+    }
+    let mut rows: BTreeMap<(String, String), Row> = BTreeMap::new();
+    let mut builds = 0;
+    for k in 0..cases {
+        let mut case = inputs().new_tree(&mut runner).unwrap().current();
+        case.rows = case.rows.min(most);
+        let host = Host {
+            cores: if k % 2 == 0 { 1 } else { case.cores },
+            paged: false,
+        };
+        let (text, input) = case.input();
+        let (budget, ended) = at_its_least(&text, case.block, &input, host);
+        let roomy = watched(&text, case.block, &input, host, budget * 2);
+        for (at, ended) in [("least", ended), ("twice", roomy)] {
+            let Ended::Done(trace) = ended else {
+                println!("not done: {case:?}");
+                continue;
+            };
+            builds += 1;
+            for (stage, names, held, most) in trace.used() {
+                let row = rows
+                    .entry((format!("{stage} ({at})"), names.join(" + ")))
+                    .or_default();
+                row.builds += 1;
+                match most {
+                    None => row.open += 1,
+                    Some(0) if held == 0 => row.zero += 1,
+                    Some(most) if held == most => row.equal += 1,
+                    Some(most) if held > most => row.more += 1,
+                    Some(_) if held == 0 => row.never += 1,
+                    Some(most) => {
+                        row.less += 1;
+                        row.ratios.push(held as f64 / most as f64);
+                    }
+                }
+            }
+        }
+    }
+    println!("{builds} builds of at most {most} rows");
+    println!(
+        "| stage | holder | builds | 0 and 0 | equal | less (least, median ratio) | none held | more | no most |"
+    );
+    for ((stage, name), mut row) in rows {
+        row.ratios.sort_by(f64::total_cmp);
+        let (low, mid) = match row.ratios.len() {
+            0 => (0.0, 0.0),
+            n => (row.ratios[0], row.ratios[n / 2]),
+        };
+        println!(
+            "| {stage} | {name} | {} | {} | {} | {} ({low:.4}, {mid:.4}) | {} | {} | {} |",
+            row.builds, row.zero, row.equal, row.less, row.never, row.more, row.open
+        );
+    }
+}
+
+/// A path of names of one length: the stages of each plan at the budgets named, and how each
+/// build ends.
+#[test]
+fn lab_1226_long_names() {
+    use everygraph_ingest::build::{BuildOptions, GraphOptions};
+    let of = |name: &str, or: u64| std::env::var(name).map_or(or, |n| n.parse().unwrap());
+    let (rows, len) = (of("LAB_ROWS", 2_000_000), of("LAB_LEN", 60) as usize);
+    // The digits of a permutation, so that the order of the names is not that of the rows.
+    let name = |i: u64| {
+        let mixed = (i + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        format!("{:x<len$}", format!("{mixed:016x}"))
+    };
+    let mut text = Vec::with_capacity(rows as usize * (2 * len + 2));
+    for i in 0..rows {
+        text.extend_from_slice(name(i).as_bytes());
+        text.push(b'\t');
+        text.extend_from_slice(name(i + 1).as_bytes());
+        text.push(b'\n');
+    }
+    let options = BuildOptions::new(GraphOptions::default(), threads(1));
+    let block = 1 << 20;
+    let input = input_of(&text, block, options);
+    let mut budget = admitted_least(&input, HOST);
+    loop {
+        let (said, trace) = match watched(&text, block, &input, HOST, budget) {
+            Ended::Named(needs, trace) => (format!("names {needs}"), trace),
+            Ended::Done(trace) => ("done".to_owned(), trace),
+            Ended::Failed(e, trace) => (format!("FAILED {e}"), trace),
+        };
+        println!("{budget}: {said}");
+        for plan in &trace.plans {
+            println!("  {}", plan.when);
+            for stage in &plan.stages {
+                let needs: Vec<_> = stage.needs.iter().map(|n| (n.name, n.least)).collect();
+                let sum: u64 = stage.needs.iter().map(|n| n.least).sum();
+                println!("    {} {sum} {needs:?}", stage.name);
+            }
+        }
+        for (stage, names, held, most) in trace.used() {
+            println!("    held in {stage}: {names:?} {held} of {most:?}");
+        }
+        match said
+            .strip_prefix("names ")
+            .map(|n| n.parse::<u64>().unwrap())
+        {
+            Some(needs) if needs > budget => budget = needs,
+            _ => break,
         }
     }
 }
