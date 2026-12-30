@@ -185,8 +185,8 @@ impl Stored {
             let table = (ledger.saturating_sub(blocks) / workers).saturating_sub(SKETCHED_BASE);
             let full = KeyTable::full_at(lengths.keys(), lengths.bytes(), table);
             let spilled = likely_spilled(lengths.keys(), read / workers, full, sampled);
-            let read = lengths.scaled(workers.saturating_mul(spilled));
-            let runs = runs_bytes(&read, workers.saturating_mul(spilled.div_ceil(full.max(1))));
+            // The index of a run is little beside its keys: one is counted for each worker.
+            let runs = runs_bytes(&lengths.scaled(workers.saturating_mul(spilled)), workers);
             Self::hashed(lengths, resident, false, Some(runs))
         })
     }

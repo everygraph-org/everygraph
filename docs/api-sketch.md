@@ -1569,9 +1569,10 @@ class ConvergenceWarning(UserWarning): ...   # an iteration stopped before it se
 § 2.7 says when each is raised. The classes exist all; nothing raises `InvalidExpression`
 (planned #1037) yet. `ConvergenceWarning` comes
 with a result whose `meta["converged"]` is false (`docs/ux-contract.md` M-13). A result
-that the file cannot keep gives a `RuntimeWarning`. All go through Python's `warnings`, so
-its filters apply. In a notebook an exception is a card, with the explanation first and
-the traceback folded (planned #76).
+that the file cannot keep gives a `RuntimeWarning`, and so do a read and a file that their
+disk may have no room for (P-5 there). All go through Python's `warnings`, so its filters
+apply. In a notebook an exception is a card, with the explanation first and the traceback
+folded (planned #76).
 
 ---
 

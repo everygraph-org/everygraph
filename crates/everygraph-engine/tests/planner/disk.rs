@@ -33,6 +33,8 @@ struct Watched {
     after_cut: Files,
     /// What was written to scratch and to the graph file.
     written: u64,
+    /// The spills that are gone, in their order.
+    gone: Vec<String>,
 }
 
 impl Watch {
@@ -69,7 +71,9 @@ struct Seen<T> {
 impl<T> Drop for Seen<T> {
     fn drop(&mut self) {
         if self.spill {
-            self.watch.lock().set(&self.name, 0);
+            let mut watched = self.watch.lock();
+            watched.set(&self.name, 0);
+            watched.gone.push(std::mem::take(&mut self.name));
         }
     }
 }
@@ -217,6 +221,8 @@ struct Written {
     /// The bytes that were written, and the most scratch at once; then what the job says of each.
     wrote: [u64; 2],
     scratch: [u64; 2],
+    /// The spills in the order in which they were given back.
+    gone: Vec<String>,
 }
 
 /// The build of `input`, made of `text` in blocks of `block` bytes, within `budget` bytes on
@@ -271,6 +277,7 @@ fn build_of((text, input): &(Vec<u8>, BuildInput), block: usize, on: (usize, u64
             job.wrote().iter().map(|phase| phase.bytes).sum(),
         ],
         scratch: [watched.most.scratch, job.most_scratch()],
+        gone: watched.gone.clone(),
     }
 }
 
@@ -291,7 +298,9 @@ fn within(low: Files, high: Files) -> bool {
 ///
 /// The job says as many bytes written as there were, and as many of scratch at once, but for its
 /// manifest and the head of the graph, which are written again. It fails when the runs of the
-/// identifiers, or the files of a phase that are gone when it ends, are left out.
+/// identifiers, or the files of a phase that are gone when it ends, are left out. How often each
+/// entry is there is given back before the columns are copied: it fails when that file waits for
+/// them.
 #[test]
 fn the_files_of_a_build_take_what_its_plan_says() {
     let columns = InputShape {
@@ -346,6 +355,10 @@ fn the_files_of_a_build_take_what_its_plan_says() {
                     "{case:?} at {budget} {what} {took}: {said}"
                 );
             }
+            let gone = |purpose| (written.gone.iter()).position(|name| name.starts_with(purpose));
+            if let (Some(counts), Some(column)) = (gone("multiplicities"), gone("column")) {
+                assert!(counts < column, "{case:?} at {budget}: {:?}", written.gone);
+            }
             let of = [
                 ("before", written.took, written.said),
                 ("at the cut", written.after_cut, written.counted),
@@ -376,6 +389,33 @@ fn the_files_of_a_build_take_what_its_plan_says() {
             }
         }
     }
+}
+
+/// The scratch that is likely has the runs of every worker that collects the identifiers: it is no
+/// less than the scratch of a build whose tables of them are full again and again, or once, or never,
+/// and at most twice that. The source of truth is each byte that the job has on its disk
+/// ([`Watch`]), at the least budget of four and of eight threads, and above it. It fails when the
+/// plan has fewer workers than a budget makes.
+#[test]
+fn the_scratch_that_is_likely_has_the_runs_of_every_worker() {
+    let case = Case {
+        rows: 400_000,
+        nodes: 100_000,
+        block: 1 << 19,
+        directed: true,
+        in_adjacency: true,
+        names: Names::TEXT,
+        shape: InputShape::PLAIN,
+        cores: 1,
+    };
+    let input = case.input();
+    let budgets = [(4, 35), (4, 70), (8, 54), (8, 67), (8, 108)];
+    let of = budgets.map(|(cores, mib)| {
+        let written = build_of(&input, case.block, (cores, mib << 20));
+        [written.took.scratch, written.said.likely.scratch]
+    });
+    let near = |&[took, said]: &[u64; 2]| said >= took && said <= 2 * took;
+    assert!(of.iter().all(near), "on {budgets:?}: {of:?}");
 }
 
 /// The least that a plan says of the files of a build is written whatever the rows are, before the

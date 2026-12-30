@@ -2560,7 +2560,8 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
     let no_bound = u64::MAX as f64;
 
     // How the rows and the identifiers are known: the text has more of these than two for each of
-    // so few rows.
+    // so few rows. A text that is its header has none, and no bytes of any.
+    let empty = input_of(b"source target\n", 1 << 16, input.options.clone());
     for (rows, distinct, blocks, of_rows, of_ids, basis) in [
         (
             0,
@@ -2595,7 +2596,7 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
             "sampled",
         ),
     ] {
-        let mut sampled = input.clone();
+        let mut sampled = if rows == 0 { &empty } else { &input }.clone();
         if basis == "model" {
             sampled.sample = Sample::new(&reader, rows, blocks);
         } else if blocks == 1 {
