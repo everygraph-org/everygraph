@@ -1419,7 +1419,7 @@ fn doubt(
             let mut reading = places.reading(with(places.ends), direction);
             let points = arrow.is_to_second().then_some(true);
             reading.directed = reading.directed.or(points);
-            (places.ends == [at - 1, at + 1]).then_some(reading)
+            Some(reading)
         });
         let by_place = found.reading(with(found.ends), direction);
         let text = arrow.text.as_bytes();

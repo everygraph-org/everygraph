@@ -906,12 +906,13 @@ fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
             by_place(""),
         ),
         ("a->b->c 5\nb->c->d 6\n", by_place("")),
-        // The arrow is not in every row, is of no end, has no node beside it, has no name after it, or is between two names
-        // of a direction.
+        // The arrow is not in every row, is of no end, has no node beside it, has no name after it, or
+        // is between two names of a direction, in whatever order.
         ("a->b 5\nc 6\n", None),
         ("TP53 d1 < 0.05\nMDM2 d2 < 0.01\n", None),
         ("anna,bruno,a -> b\nbruno,carla,b -> c\n", None),
         ("from -> to\na -> b\n", None),
+        ("to,mark,from\na,->,b\n", None),
         ("anna bruno -\nbruno carla -\n", None),
         ("anna bruno ->\nbruno carla ->\n", None),
         ("anna ->\nbruno ->\n", None),
