@@ -9,10 +9,10 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64};
 
 use everygraph_core::rng::{Purpose, draw};
-use everygraph_core::{Memory, NodeArray, index, par, widen};
+use everygraph_core::{Memory, NodeArray, index, par};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Node, NodeCells, RUN_ENTRIES, Reduce, Source};
 
-use super::schedule::{Together, drive, most_nodes, parts, take};
+use super::schedule::{Together, drive, parts, take};
 use super::{
     Best, Ctx, GAIN_SCALE, HEAVY, LevelGraph, MAX_SWEEPS, ROUND_GRAIN, Ranks, SERIAL, Schedule,
     Strengths, node, real, signed,
@@ -202,13 +202,6 @@ impl Move {
         }
         made
     }
-}
-
-/// The most bytes that a sub-round of local moving takes on a level of at most `nodes` nodes, in
-/// the deterministic mode: its nodes still active, but for the ends of their lists, and their
-/// moves.
-pub(crate) fn moves_bytes(nodes: u64) -> u64 {
-    most_nodes(nodes) * widen(size_of::<Node<'_>>() + size_of::<Move>())
 }
 
 /// Cancels the moves into a community that lose together (module documentation), where the key of

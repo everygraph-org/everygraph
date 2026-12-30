@@ -5,18 +5,20 @@
 // Small generated graphs and draws: casts cannot truncate, and counts are exact floats.
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
 
-use everygraph_core::Budget;
 use everygraph_core::rng::{Purpose, draw};
+use everygraph_core::{Budget, InsufficientBudget, MemoryAccountant, MemoryKind};
 use everygraph_kernels::edge_map::{Raw, Settings};
 use everygraph_kernels::operation::Counts;
 
 use super::moving::{Gain, Move, commit, heavy};
 use super::schedule::{Block, blocks_bytes, most_nodes};
 use super::*;
-use crate::entry::{level_state, pieces};
+use crate::aggregate::{dense, quotient_with};
+use crate::entry::{pieces, steps};
+use crate::quality::tally;
 use crate::table::Tables;
 
 /// The heavy nodes of a star with `leaves` leaves, and of a cycle of `n` nodes.
@@ -876,12 +878,13 @@ fn apart() -> (Vec<u64>, Vec<u32>) {
 
 /// Two hubs joined to each other and to both nodes of 36,000 pairs. At a resolution near 0 the
 /// fast mode moves all into one community and refines each node with the other of its pair: the
-/// rows of the hubs, still alone, have more communities than a table takes.
-fn hubs_of_pairs() -> (Vec<u64>, Vec<u32>) {
+/// rows of the hubs, still alone, have more communities than a table takes. After them come
+/// `alone` nodes without an entry.
+fn hubs_of_pairs(alone: u32) -> (Vec<u64>, Vec<u32>) {
     let pairs = (1..=36_000).map(|p| (2 * p, 2 * p + 1));
     let edges = pairs.flat_map(|(a, b)| [(a, b), (0, a), (1, a), (0, b), (1, b)]);
     let edges = edges.chain([(0, 1)]).map(|(a, b)| (a, b, 1));
-    let (offsets, targets, _) = weighted_lists(72_002, &edges.collect::<Vec<_>>());
+    let (offsets, targets, _) = weighted_lists(72_002 + alone, &edges.collect::<Vec<_>>());
     (offsets, targets)
 }
 
@@ -939,11 +942,67 @@ fn the_schedule_of_refinement_holds_what_its_plan_says() {
     }
 }
 
-/// Local moving and refinement hold what the plan of a run has for a level: nearly all of it on
-/// the graph and the seed that ask for the most, and never more: of nodes without an entry between
-/// the others, of rows too wide for a table, and of a few nodes that all drew one sub-round.
+/// The memory of a level: what it holds besides its quotient graph, and the most since the last
+/// step.
+#[derive(Default)]
+struct Held(Mutex<(u64, u64)>);
+
+impl Held {
+    /// The arrays of a quotient graph, or their rows (`aggregate::bytes_for`).
+    const QUOTIENT: [&str; 8] = [
+        "quotient rows",
+        "quotient room",
+        "quotient offsets",
+        "quotient targets",
+        "quotient weights",
+        "strengths",
+        "positive entries",
+        "starting communities",
+    ];
+
+    /// The most that the step held which ends here.
+    fn step(&self) -> u64 {
+        let mut held = self.0.lock().unwrap();
+        let (now, most) = *held;
+        held.1 = now;
+        most
+    }
+}
+
+impl MemoryAccountant for Held {
+    fn try_reserve(
+        &self,
+        purpose: &'static str,
+        _: MemoryKind,
+        bytes: u64,
+    ) -> Result<(), InsufficientBudget> {
+        if !Self::QUOTIENT.contains(&purpose) {
+            let mut held = self.0.lock().unwrap();
+            held.0 += bytes;
+            held.1 = held.1.max(held.0);
+        }
+        Ok(())
+    }
+
+    fn release(&self, purpose: &'static str, _: MemoryKind, bytes: u64) {
+        if !Self::QUOTIENT.contains(&purpose) {
+            self.0.lock().unwrap().0 -= bytes;
+        }
+    }
+
+    fn available(&self) -> u64 {
+        u64::MAX
+    }
+}
+
+/// Each step of a level holds what the plan of a run has for it, and never more: nearly all of it
+/// on the graph that asks for the most. For local moving and refinement that is the seed that
+/// puts most nodes in one sub-round; for the build of the quotient graph, a row too wide for a
+/// table among nodes that nothing merges; for the last level, any graph. Also of nodes without
+/// an entry between the others, and of a few nodes that all drew one sub-round.
 /// Kills a plan without the nodes of a sub-round or without the blocks, one of an average
-/// sub-round, and a fast mode that keeps its order while it refines.
+/// sub-round, a fast mode that keeps its order while it refines, a build without the places of a
+/// wide row, and a last level without the smallest nodes of its parts.
 #[test]
 fn a_level_holds_what_its_plan_says_on_the_graph_that_asks_for_the_most() {
     let pairs = (0..4).map(|i| (2 * i, 2 * i + 1, 1));
@@ -959,7 +1018,8 @@ fn a_level_holds_what_its_plan_says_on_the_graph_that_asks_for_the_most() {
         (apart(), 1),
         (few, all_in_one),
         (random_lists(300, 1), 1),
-        (hubs_of_pairs(), 1),
+        (hubs_of_pairs(0), 1),
+        (hubs_of_pairs(1_000_000), 1),
     ];
     for ((offsets, targets), seed) in cases {
         let csr = Raw::new(&offsets, &targets).unwrap();
@@ -981,9 +1041,9 @@ fn a_level_holds_what_its_plan_says_on_the_graph_that_asks_for_the_most() {
                 resolution: 1e-5,
                 ..Options::default()
             };
-            let budget = Arc::new(Budget::unlimited());
-            let memory = Memory::from(Arc::clone(&budget));
-            EdgeMap::with(&csr, &free, Settings::default(), |plan| {
+            let held = Arc::new(Held::default());
+            let memory = Memory::from(Arc::clone(&held));
+            let of_the_steps = EdgeMap::with(&csr, &free, Settings::default(), |plan| {
                 let k = strengths(&plan, &free, Weights::Unit, &options).unwrap();
                 let ctx = Ctx {
                     options: &options,
@@ -1008,24 +1068,46 @@ fn a_level_holds_what_its_plan_says_on_the_graph_that_asks_for_the_most() {
                     order => order,
                 };
                 let refining = Refining::new(g, &memory, &st).unwrap();
-                refine(g, &memory, &st, refining, schedule, &tables, &ctx).unwrap();
+                let refined = refine(g, &memory, &st, refining, schedule, &tables, &ctx).unwrap();
+                let refining = held.step();
+
+                let comm = st.into_communities();
+                let d = dense(&plan, &memory, |v| refined.load(v, Relaxed).get()).unwrap();
+                drop(refined);
+                let (w, all) = (Weights::Unit, |_, _| Ok(()));
+                drop(quotient_with(&plan, &memory, w, d.parts(), &tables, true, &all).unwrap());
+                drop(d);
+                let merging = held.step();
+
+                let parts = split(g, &memory, &comm, ctx.unit()).unwrap();
+                drop(comm);
+                let d = dense(&plan, &memory, |v| parts.load(v, Relaxed).get()).unwrap();
+                drop(parts);
+                drop(tally(&plan, &memory, w, Some(&k), None, d.map.whole(), d.count).unwrap());
+                [refining, merging, held.step()]
             });
-            let of_the_plan = level_state(mode == Mode::Deterministic, false, &counts).of(&counts);
-            // What it has for a row too wide for a table, where there is none. (In the fast mode
-            // the step that asks for the most has none.)
+            // What the plan has for a row too wide for a table, where there is none. (Of the
+            // refinement: in the fast mode what asks for the most has none.)
             let widest = offsets.windows(2).map(|of| of[1] - of[0]).max().unwrap();
             let none = widest <= 1 << 15 && crate::table::wide(n, counts.entries) > 0;
             let wide = match mode {
                 Mode::Deterministic if none => 8 * n + pieces(counts.entries),
                 _ => 0,
             };
-            let of_the_plan = of_the_plan - wide;
-            let held = budget.peak();
-            let what = format!("{} nodes, seed {seed}, {mode:?}: {held}", counts.nodes);
-            assert!(held <= of_the_plan, "{what} of {of_the_plan}");
+            let most = steps(mode == Mode::Deterministic, &counts).map(|step| step.of(&counts));
+            let most = [most[0] - wide, most[1], most[2]];
+            let what = format!("{n} nodes, seed {seed}, {mode:?}: {of_the_steps:?} of {most:?}");
+            let nearly = |step: usize, of: u64| of_the_steps[step] * 100 >= most[step] * of;
+            assert!(
+                (0..3).all(|step| of_the_steps[step] <= most[step]),
+                "{what}"
+            );
             if (seed, mode) == (CROWDS_REFINEMENT, Mode::Deterministic) {
-                assert!(held * 100 >= of_the_plan * 99, "{what} of {of_the_plan}");
+                assert!(nearly(0, 99), "{what}");
             }
+            // One node in 30 joins another there, and the arrays per community are shorter.
+            assert!(nearly(1, 97) || n < 1_000_000, "{what}");
+            assert!(nearly(2, 99) || n < 1_000, "{what}");
         }
     }
 }

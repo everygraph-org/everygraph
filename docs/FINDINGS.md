@@ -795,7 +795,8 @@ instructions. Rows: `20261230-joint-edges`.
 | 50 | +1.0 | ego-facebook, by 0.00007 | 1.00 |
 | 100 | +2.7 | nested-sbm-0.2, by 0.0002; planted-20x100-80-8, by 0.000007 | 1.00 |
 
-The trial gave the same bits on 1, 4 and 16 threads. **It does not pay:** nothing changes at a
+At 100 the trial gave the same bits on 1, 4 and 16 threads, with seed 61 on nested-sbm-0.2,
+lfr-0.4 and com-youtube. **It does not pay:** nothing changes at a
 resolution of 1, and the most that it gives is what no person can see. So it did not enter.
 
 What costs Q at 100 is that the rule holds moves back at all, and at 50 and 100 each stricter form

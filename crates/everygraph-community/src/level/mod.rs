@@ -115,7 +115,7 @@ use crate::hierarchy::StoredWeights;
 use crate::leiden::{Mode, Options};
 use crate::weights::quantize;
 
-pub(crate) use moving::{Moving, local_move, moves_bytes};
+pub(crate) use moving::{Moving, local_move};
 pub(crate) use refine::{Refining, refine, rounds_bytes};
 pub(crate) use schedule::Schedule;
 pub(crate) use split::split;
