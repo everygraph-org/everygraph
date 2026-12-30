@@ -949,7 +949,11 @@ impl Known {
         let sections = set.sections().map(|(_, section)| section.len()).sum();
         Self::Kept {
             nodes: set.len().into(),
-            resident: set.resident_bytes() + page_tables(sections),
+            resident: if everygraph_core::stage::fault(30) {
+                set.resident_bytes() + page_tables(sections)
+            } else {
+                (set.resident_bytes() + page_tables(sections)).max(set.reserved_bytes())
+            },
             sections,
         }
     }
@@ -1225,6 +1229,7 @@ fn staged_in(
         0
     };
     let read = shape.sets(threads).saturating_mul(shape.set(0));
+    let (passes, blocks_read) = (working, read);
     let (read, working) = if known {
         // The blocks read are given back. The dictionary's working set is no less than
         // what the read takes on these threads, the blocks and what is collected beside
@@ -1357,8 +1362,8 @@ fn staged_in(
             spill: of_spills,
             ..cut.holders(threads, ledger, mapped)
         },
-        read,
-        working: working.least,
+        working: [passes.collecting, passes.building],
+        read: blocks_read,
         building: building_files.unwrap_or(0),
         mapped: [mapped; 2],
         items: elastic(rounding.most(FILLING_ARRAYS)).up_to(working_bytes),
@@ -1616,8 +1621,8 @@ impl Cut<'_> {
         // these threads.
         let read = shape.sets(threads).saturating_mul(shape.set(0));
         let least = (read + self.working.collecting).max(self.working.building);
-        let working =
-            least.min((self.resources.ledger).saturating_sub(held.digests + held.tallies));
+        let works_in = (self.resources.ledger).saturating_sub(held.digests + held.tallies);
+        let working = least.min(works_in);
         let [identifiers, mut counting, mut filling, mut writing] = before(
             shape,
             sizes,
@@ -1646,8 +1651,11 @@ impl Cut<'_> {
         let at = cut::At {
             threads,
             cut,
-            read: 0,
-            working,
+            working: [
+                self.working.collecting.min(works_in.saturating_sub(read)),
+                self.working.building.min(works_in),
+            ],
+            read: read.min(works_in),
             building: held.scratch.unwrap_or(0),
             mapped: [counted, mapped],
             items: at_most(cut.items + shape.rounding.most(FILLING_ARRAYS)),

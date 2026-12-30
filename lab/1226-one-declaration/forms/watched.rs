@@ -14,7 +14,7 @@ use everygraph_core::{Budget, Rounding, par, widen};
 use super::super::needs::{Form, Passes, task_bytes};
 use super::super::{Collected, KeySource, build_set, lock};
 use super::Held;
-use super::ledger::{Fault, Ledger, Seen, never};
+use super::ledger::{Fault, Ledger, Rooms, Seen, never};
 use crate::ids::kind::{IdColumnType, Keys};
 use crate::ids::lengths::KeyLengths;
 use crate::ids::{Batches, BuildOptions, DictionaryError, MemoryScratch};
@@ -100,7 +100,8 @@ fn run(
     exact: bool,
     threads: usize,
 ) -> (Result<u64, String>, Vec<Seen>) {
-    let ledger = Ledger::new(Arc::new(Budget::new(room)), exact);
+    let rooms = exact.then(Rooms::new);
+    let ledger = Ledger::new(Arc::new(Budget::new(room)), rooms);
     ledger.declare(table.clone());
     let told = &Mutex::new(None);
     let ended = build(&Names { keys, len, told }, &ledger, threads);

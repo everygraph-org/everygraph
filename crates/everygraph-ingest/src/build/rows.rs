@@ -17,7 +17,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use super::columns::FromRow;
 use super::layout::Lengths;
-use super::needs::cut::{Held, Stage};
+use super::needs::cut::{Held, Pass, Stage};
 use super::needs::{Identifiers, Known, MappedRows, TALLIES, tallies_bytes};
 use super::types::{Found, Sets};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
@@ -50,6 +50,7 @@ pub(super) struct TableKeys<'r, E: EdgeTable> {
     /// The kind of each set, once some identifiers were found not to fit it.
     kinds: OnceLock<Vec<KeyKind>>,
     progress: &'r dyn Progress,
+    held: &'r Stage,
 }
 
 impl<'r, E: EdgeTable> TableKeys<'r, E> {
@@ -58,7 +59,7 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
         fingerprints: &'r Fingerprints,
         threads: NonZeroUsize,
         progress: &'r dyn Progress,
-        memory: &Memory,
+        (held, memory): (&'r Stage, &Memory),
     ) -> Result<Self, MemoryError> {
         let blocks = fingerprints.blocks();
         let table = in_flight.table;
@@ -77,6 +78,7 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
             read: table.columns(),
             kinds: OnceLock::new(),
             progress,
+            held,
         })
     }
 
@@ -92,6 +94,7 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
         if self.read.types.is_none() {
             return Ok(Sets::of(&self.read, Vec::new()));
         }
+        self.held.enter(Pass::Reading);
         self.in_flight.fill()?;
         let found = Mutex::new(Found::default());
         par::with_threads(self.threads(), || {
@@ -219,6 +222,11 @@ impl<E: EdgeTable> KeySource for SetKeys<'_, '_, E> {
 
     fn end(&self) {
         self.keys.in_flight.give_back();
+        self.keys.held.enter(Pass::Building);
+    }
+
+    fn reads(&self) {
+        self.keys.held.enter(Pass::Reading);
     }
 
     fn collected(&self, collected: &Collected) -> Result<(), DictionaryError> {
@@ -232,7 +240,7 @@ impl<E: EdgeTable> KeySource for SetKeys<'_, '_, E> {
             rows: keys.rows.load(Ordering::Relaxed),
             loops: keys.loops(),
             rounding: memory.pages().rounding(),
-            available: memory.available(),
+            available: keys.held.available(),
             threads: keys.threads(),
         };
         keys.go_on_with(keys.progress.identifiers(&read)?);

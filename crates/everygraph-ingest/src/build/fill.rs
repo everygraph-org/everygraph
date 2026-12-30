@@ -251,7 +251,7 @@ pub(super) fn load_round<T: Item, R: ByteSource>(
     source: &R,
     layout: &Layout,
     round: usize,
-    memory: &Memory,
+    (memory, of_reader): (&Memory, &Memory),
     tuning: &Tuning,
 ) -> Result<Resident<T>, BuildError> {
     let record = record::<T>();
@@ -272,7 +272,7 @@ pub(super) fn load_round<T: Item, R: ByteSource>(
         .collect();
     let graph_nodes = layout.starts.last().copied().unwrap_or(0);
     let corrupt = || BuildError::scratch_damaged("a spill file does not hold what was written");
-    let mut reader = Chunked::new(source, memory)?;
+    let mut reader = Chunked::new(source, of_reader)?;
     while let Some(header) = reader.take(CHUNK_HEADER)? {
         let bucket = u32::from_le_bytes(header[..4].try_into().expect("4 bytes"));
         let count = u32::from_le_bytes(header[4..].try_into().expect("4 bytes"));

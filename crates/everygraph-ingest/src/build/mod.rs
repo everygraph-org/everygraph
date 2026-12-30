@@ -131,7 +131,7 @@ pub struct Unfinished<K: ByteSink> {
     directed: bool,
     /// The budget of the build and its threads, for the pass that computes the graph
     /// identity.
-    memory: Memory,
+    held: Stage,
     threads: NonZeroUsize,
 }
 
@@ -167,16 +167,18 @@ impl<K: ByteSink> Unfinished<K> {
             report,
             parameters,
             directed,
-            memory,
+            held,
             threads,
         } = self;
+        held.enter(Pass::Sealing);
+        let memory = held.at(Held::Identity);
         provenance.operation = "ingest".into();
         provenance.parameters.extend(parameters);
         for (key, value) in report.counts() {
             provenance.parameters.insert(key.into(), value.to_string());
         }
         par::with_threads(threads, || {
-            identity::seal(&mut writer, PROVENANCE, provenance, directed, &memory)
+            identity::seal(&mut writer, PROVENANCE, provenance, directed, memory)
         })??;
         writer.commit()?;
         Ok((writer.into_sink(), report))
@@ -398,7 +400,7 @@ where
     progress.admit()?;
     progress.begin(BuildPhase::Reading, Some(widen(blocks)));
     let held = Stage::open(memory.clone());
-    held.enter(Pass::Identifiers);
+    held.enter(Pass::Reading);
     let of_sets = held.lend(memory, Held::Dictionary);
     table.hold_in(held.at(Held::Reader))?;
     let fingerprints = rows::Fingerprints::new(&held, blocks, table.holds().scratch)?;
@@ -417,7 +419,7 @@ where
         &fingerprints,
         options.threads,
         progress,
-        tallies,
+        (&held, tallies),
     )?;
     let mut of_set = options.ids;
     // Integer keys far above the keys the table can hold can only take the hashed form,
@@ -434,6 +436,7 @@ where
         for (set, &kind) in kinds.iter().enumerate() {
             of_set.kind = kind;
             let source = keys.of((&of_table, set), &known);
+            held.enter(Pass::Reading);
             let built = build_set(&source, &of_set, of_sets, scratch)?;
             invalid.merge(&source.in_the_table(built.invalid));
             lowered |= built.lowered;
@@ -633,7 +636,8 @@ where
         stats.size
     };
     stats.write(&mut writer, in_lists)?;
-    copy_dictionary(dictionary, &mut writer, cx.held.at(Held::Items))?;
+    cx.held.enter(Pass::Copying);
+    copy_dictionary(dictionary, &mut writer, cx.held.at(Held::Copied))?;
     finish(progress, BuildPhase::Building, widen(made))?;
 
     let events = graph.duplicates == Duplicates::Events;
@@ -697,7 +701,7 @@ where
         report,
         parameters,
         directed: graph.directed,
-        memory: cx.held.at(Held::Items).clone(),
+        held: cx.held.clone(),
         threads,
     })
 }
@@ -859,9 +863,9 @@ where
     let (regime, buckets) = (filled.layout().regime(), filled.layout().buckets());
     let resources = filled.resources;
     if !everygraph_core::stage::fault(24) {
-        cx.held.enter(Pass::Writing);
+        cx.held.enter(Pass::Finishing);
     }
-    let mut writer = Writer::create(sink)?.within(cx.held.at(Held::Items));
+    let mut writer = Writer::create(sink)?.within(cx.held.at(Held::Written));
     let written = par::with_threads(resources.threads, || {
         write_lists(filled, &mut writer, OUT, columns, cx)
     })??;

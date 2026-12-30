@@ -132,6 +132,27 @@ pub(super) struct Holders {
     /// The most that the values of the lists take in files, while the lists are written: the
     /// stored columns and the multiplicities.
     pub(super) stored: u64,
+    /// PROTOTYPE of #1226: what `finishing` is the most of.
+    pub(super) steps: Steps,
+}
+
+/// PROTOTYPE of #1226: what the steps after the reads hold beside the list buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Steps {
+    /// The resident items with a round of them being finished.
+    pub(super) resident: u64,
+    /// A spilled round, loaded and finished.
+    pub(super) loaded: u64,
+    /// The bytes of the index, beside the index they are made of.
+    pub(super) index: u64,
+    /// The `.events` section with the numbers that it is made of.
+    pub(super) events: u64,
+    /// The identity of the graph, or the digest of one of its columns.
+    pub(super) identity: u64,
+    /// The copy of the dictionary.
+    pub(super) copy: u64,
+    /// What is kept free of them.
+    pub(super) free: u64,
 }
 
 /// The lengths of the lists a cut is made of.
@@ -680,6 +701,15 @@ impl Sizing {
                 spilled,
                 // At most a multiplicity of a byte an item.
                 stored: total.saturating_mul(costs.values + u64::from(events)),
+                steps: Steps {
+                    resident: placed.finishing,
+                    loaded: lists.largest.max(placed.spilled.largest),
+                    index,
+                    events: events_section,
+                    identity: identity.max(work.identity.unwrap_or(0)),
+                    copy: work.copy,
+                    free: room_for(step + work.lists) - work.lists - step,
+                },
             },
             refused,
         })

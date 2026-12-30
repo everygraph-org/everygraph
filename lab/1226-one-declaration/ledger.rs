@@ -6,7 +6,7 @@
 //! the most in each pass, and says where that is not what the table of the plan says. It can also
 //! leave each pass exactly the room that its rows add up to.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use everygraph_core::stage::{How, Row, Table};
@@ -38,6 +38,10 @@ struct Node {
     /// The plan in force, and whether it was when the pass began.
     table: Option<Arc<Table>>,
     whole: bool,
+    /// What says the room of the passes to come, and of the one that is open: the plan that is made
+    /// of what they find.
+    rooms: Rooms,
+    room: Option<Arc<Table>>,
     /// The stage that is open here: its pass, its terms, what was held when it was opened and what
     /// is reserved here since, beside the terms.
     pass: Option<usize>,
@@ -49,6 +53,19 @@ struct Node {
     /// What is held, by purpose, and what was at the peak: for messages.
     of: BTreeMap<&'static str, u64>,
     at_peak: BTreeMap<&'static str, u64>,
+}
+
+/// Of each pass of a run, the plan that is made of what it found.
+pub(crate) type Rooms = VecDeque<(usize, Arc<Table>)>;
+
+/// [`Rooms`] of a run that `seen` tells: that of a pass is the first that is made after it began.
+pub(crate) fn rooms(seen: &[Seen]) -> Rooms {
+    let of = |at: usize| {
+        let made = seen[at..].iter().find(|seen| !seen.whole);
+        let of = made.unwrap_or(&seen[at]);
+        (seen[at].pass, Arc::clone(&of.table))
+    };
+    (0..seen.len()).map(of).collect()
 }
 
 /// A pass that has ended.
@@ -124,13 +141,16 @@ impl Seen {
 }
 
 impl Ledger {
-    /// The first memory of a run in `budget`; with `exact`, each pass that a plan has told has the
-    /// room of its rows and no more.
-    pub(crate) fn new(budget: Arc<Budget>, exact: bool) -> Self {
+    /// The first memory of a run in `budget`; with `rooms`, each pass has the room of its rows and no
+    /// more, in the plan that they say or else in the one in force.
+    pub(crate) fn new(budget: Arc<Budget>, rooms: Option<Rooms>) -> Self {
         let tree = Tree {
             budget,
-            exact,
-            state: Mutex::new(vec![Node::default()]),
+            exact: rooms.is_some(),
+            state: Mutex::new(vec![Node {
+                rooms: rooms.unwrap_or_default(),
+                ..Node::default()
+            }]),
         };
         let tree = Arc::new(tree);
         Self { tree, at: 0 }
@@ -146,6 +166,24 @@ impl Ledger {
         let node = &mut self.state()[self.at];
         node.table = Some(Arc::new(table));
         node.whole = false;
+    }
+
+    /// Whether a pass has the room of its rows and no more.
+    pub(crate) fn exact(&self) -> bool {
+        self.tree.exact
+    }
+
+    /// The rows of the pass that is open, as its room was made of them.
+    pub(crate) fn room_of(&self) -> Vec<(&'static str, u64)> {
+        let state = self.state();
+        let node = &state[self.at];
+        let table = node.room.as_ref().or(node.table.as_ref());
+        let of = table.zip(node.pass).map(|(table, pass)| {
+            let rows = table.rows.iter().filter(|row| row.lives(pass));
+            rows.map(|row| (table.terms[row.term], row.bytes.least))
+                .collect()
+        });
+        of.unwrap_or_default()
     }
 
     /// The passes that ended, of the stages that were opened here.
@@ -166,7 +204,7 @@ impl Ledger {
         let around = Self::chain(state, self.at).skip(usize::from(!own));
         let room = around.filter_map(|at| {
             let node = &state[at];
-            let (table, pass) = (node.table.as_ref()?, node.pass?);
+            let (table, pass) = (node.room.as_ref().or(node.table.as_ref())?, node.pass?);
             let rows = table.rows.iter().filter(|row| row.lives(pass));
             let rows = rows.filter(|row| row.bytes.how != How::Unreserved);
             let rows = rows.map(|row| row.bytes.least);
@@ -279,6 +317,7 @@ impl MemoryAccountant for Ledger {
         node.terms = (first..first + terms.len()).collect();
         node.before = node.held;
         node.table.take_if(|_| terms.is_empty());
+        node.room = None;
         (node.beside, node.beside_peak) = (0, 0);
         let of = |at| {
             let tree = Arc::clone(&self.tree);
@@ -295,6 +334,9 @@ impl MemoryAccountant for Ledger {
         let node = &mut state[self.at];
         node.pass = Some(pass);
         node.whole = true;
+        let of = node.rooms.iter().position(|&(of, _)| of == pass);
+        let of = of.map(|at| node.rooms.drain(..=at).next_back());
+        node.room = of.flatten().map(|(_, table)| table).or(node.room.take());
     }
 }
 // end
@@ -305,7 +347,7 @@ pub(crate) fn never(table: &Table, met: &BTreeSet<usize>) -> Vec<String> {
         .rows
         .iter()
         .enumerate()
-        .filter(|(k, _)| !met.contains(k));
+        .filter(|(k, row)| row.bytes.how != How::Unreserved && !met.contains(k));
     rows.map(|(_, row)| {
         let pass = table.passes[row.first];
         format!("{} from {pass}", table.terms[row.term])

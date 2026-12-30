@@ -15,7 +15,7 @@ use super::*;
 #[path = "ledger.rs"]
 mod ledger;
 
-use ledger::{Fault, Ledger, Seen, never};
+use ledger::{Fault, Ledger, Rooms, Seen, never, rooms};
 
 /// What changes a table.
 type Wrong<'a> = dyn Fn(&mut Table) + Sync + 'a;
@@ -38,6 +38,9 @@ impl Told<'_> {
 
 impl Progress for Told<'_> {
     fn identifiers(&self, read: &Identifiers<'_>) -> Result<NonZeroUsize, InsufficientBudget> {
+        if std::env::var_os("LAB_TRACE").is_some() {
+            println!("read: {read:?} exact {}", self.ledger.exact());
+        }
         let threads = self.checkpoint.identifiers(read)?;
         let plan = self.checkpoint.last();
         self.declare(read.needs(&self.input.sample, plan.options(), plan.ledger()));
@@ -79,8 +82,14 @@ struct Built {
 
 impl Built {
     /// A build in `budget`, where each table that comes in force is changed by `wrong`; with
-    /// `exact`, each pass has the room of its rows and no more.
+    /// `exact`, after one that tells what the passes find, each pass has the room of its rows and no
+    /// more.
     fn run(&self, budget: u64, exact: bool, wrong: &Wrong<'_>) -> Run {
+        let told = exact.then(|| self.run_in(budget, None, wrong));
+        self.run_in(budget, told.map(|run| rooms(&run.seen)), wrong)
+    }
+
+    fn run_in(&self, budget: u64, exact: Option<Rooms>, wrong: &Wrong<'_>) -> Run {
         use everygraph_ingest::build::{Silent, build, needs};
         use everygraph_ingest::hooks::open_with_chunk;
         use everygraph_ingest::ids::MemoryScratch;
@@ -116,7 +125,7 @@ impl Built {
                 let doc = json(&refusal.to_json());
                 Ended::Named(doc["needs_bytes"].as_u64().unwrap())
             }
-            (Err(e), None) => Ended::Failed(e.to_string()),
+            (Err(e), None) => Ended::Failed(format!("{e}; room {:?}", ledger.room_of())),
         };
         let seen = ledger.seen();
         Run { ended, seen }
@@ -219,8 +228,23 @@ fn lab_1226_what_no_term_holds() {
             builds[k] += 1;
             match &run.ended {
                 Ended::Done => {}
-                Ended::Named(_) => *found.entry(format!("{name}: named")).or_default() += 1,
+                Ended::Named(needs) => {
+                    let seen = run.seen.last().unwrap();
+                    println!("{name}: {:?} named {needs} in {budget}, passes {:?}, peaks {:?} of {:?} table {:?}",
+                        built.host, run.seen.iter().map(|s| s.pass).collect::<Vec<_>>(), seen.peaks,
+                        seen.of, seen.table.rows.iter().filter(|r| r.lives(seen.pass))
+                            .map(|r| (seen.table.terms[r.term], r.bytes.least)).collect::<Vec<_>>());
+                    *found.entry(format!("{name}: named")).or_default() += 1;
+                }
                 Ended::Failed(e) => {
+                    if let Some(seen) = run.seen.last() {
+                        println!("{name}: {e}: in {}, whole {}, passes {:?}: peaks {:?} of {:?}",
+                            seen.table.passes[seen.pass], seen.whole,
+                            run.seen.iter().map(|s| s.pass).collect::<Vec<_>>(),
+                            seen.peaks, seen.table.rows.iter().filter(|r| r.lives(seen.pass))
+                            .map(|r| (seen.table.terms[r.term], r.bytes.least, r.bytes.most)).collect::<Vec<_>>());
+                    }
+                    let e = e.split(';').next().unwrap();
                     let e: String = e.chars().filter(|c| !c.is_ascii_digit()).collect();
                     *found.entry(format!("{name}: refused, {e}")).or_default() += 1;
                 }

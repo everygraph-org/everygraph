@@ -245,7 +245,15 @@ pub(crate) fn hash_function_lists(parts: u64) -> u64 {
 pub(crate) fn bitmap_least(held: SetBytes, largest: u32) -> Working {
     Working {
         collecting: held.filled + WORKER_BASE,
-        building: held.settled + RankBitmap::bytes(DenseBits::words_through(largest)),
+        // The window that reads a sample is made beside the set, and the buffer that its sections
+        // are written through once the set is given back.
+        building: if everygraph_core::stage::fault(31) {
+            held.settled + RankBitmap::bytes(DenseBits::words_through(largest))
+        } else {
+            let rank = RankBitmap::bytes(DenseBits::words_through(largest));
+            (held.filled + widen(super::READ_WINDOW))
+                .max(rank + held.settled.max(widen(WRITE_BUFFER)))
+        },
     }
 }
 

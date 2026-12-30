@@ -156,7 +156,7 @@ pub trait Terms: Copy + Into<usize> {
 }
 
 /// A stage that runs, with the terms `T`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Stage<T, M = Memory> {
     all: M,
     /// Of each term, in a ledger of the tests.
