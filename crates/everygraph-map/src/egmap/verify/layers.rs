@@ -2,31 +2,14 @@
 
 //! The rules of the layers (§ 5.6).
 
-use everygraph_core::{ByteSource, ExactSum, NodeArray, index};
+use everygraph_core::{ByteSource, NodeArray, index};
 
 use super::super::metadata::{Layer, LayerType, MAX_BINS};
 use super::super::read::{ArrayReader, MapReader};
+use super::super::tally::{Adding, Statistics, Value, value_of};
 use super::super::wide::Wide;
 use super::super::{EgmapError, Element, malformed};
 use super::{Bits, Region, is_zero};
-
-/// A value of a layer: its bytes, and zeros after them.
-type Value = [u8; 32];
-
-fn value_of(bytes: &[u8]) -> Value {
-    let mut value = [0; 32];
-    value[..bytes.len()].copy_from_slice(bytes);
-    value
-}
-
-/// The statistics of a layer over the nodes of the map, from `.node`.
-struct Whole {
-    /// `None` before the first value.
-    ends: Option<(Value, Value)>,
-    sum: Wide,
-    rounded: ExactSum,
-    bars: [u64; MAX_BINS],
-}
 
 /// Some statistics of a region and of its children, read side by side.
 struct Sides<'r, S> {
@@ -117,12 +100,9 @@ impl<S: ByteSource> MapReader<S> {
             }
         }
         let element = values.element();
-        let mut whole = Whole {
-            ends: None,
-            sum: Wide::default(),
-            rounded: ExactSum::new(),
-            bars: [0; MAX_BINS],
-        };
+        let adding = Adding::any(element);
+        let mut tally = adding.none();
+        let mut bars = [0; MAX_BINS];
         let mut a = self.array(&format!("layers.{name}.node"))?;
         for p in 0..nodes {
             let bytes = a.bytes(p)?;
@@ -143,56 +123,49 @@ impl<S: ByteSource> MapReader<S> {
                 }
                 Some(kind)
             } else {
+                adding.add(&mut tally, bytes);
                 let value = value_of(bytes);
-                match element.float(bytes) {
-                    Some(v) => whole.rounded.add(v),
-                    None => whole.sum = whole.sum.plus(element.integer(bytes)),
-                }
-                let (least, most) = whole.ends.get_or_insert((value, value));
-                if element.above(least, &value) {
-                    *least = value;
-                }
-                if element.above(&value, most) {
-                    *most = value;
-                }
                 bins.partition_point(|low| !element.above(low, &value))
                     .checked_sub(1)
             };
             if let Some(bar) = bar {
-                whole.bars[bar] += 1;
+                bars[bar] += 1;
             }
         }
-        self.check_root(name, values, &whole)
+        self.check_root(name, adding.statistics(&tally), &bars)
     }
 
-    /// The statistics of the root against those of all the values.
-    fn check_root(&self, name: &str, values: &LayerType, whole: &Whole) -> Result<(), EgmapError> {
+    /// What the root has against `found` of all the values, `None` where a statistic of them does
+    /// not fit its type, and `bars`.
+    fn check_root(
+        &self,
+        name: &str,
+        found: Option<Statistics>,
+        bars: &[u64],
+    ) -> Result<(), EgmapError> {
         let bad = |what: &str| {
             Err(malformed(format!(
                 "layer {name}: the root's {what} is not that of the nodes"
             )))
         };
-        let root = |array: &str| {
-            let a = self.of_layer(name, array);
-            a.map(|mut a| a.bytes(0).map(value_of)).transpose()
+        let Some(found) = found else {
+            return bad("sum or m2");
         };
-        let (least, most) = whole.ends.unwrap_or_default();
-        if root("region.min")?.is_some_and(|v| v != least) {
-            return bad("min");
-        }
-        if root("region.max")?.is_some_and(|v| v != most) {
-            return bad("max");
-        }
-        let sum = values.sum();
-        let same = |v: Value| match sum.float(&v) {
-            Some(v) => v.to_bits() == whole.rounded.value().to_bits(),
-            None => sum.integer(&v) == whole.sum,
-        };
-        if root("region.sum")?.is_some_and(|v| !same(v)) {
-            return bad("sum");
+        for (what, of) in [
+            ("min", (|s| s.least) as fn(Statistics) -> Value),
+            ("max", |s| s.most),
+            ("sum", |s| s.sum),
+            ("m2", |s| s.m2),
+        ] {
+            let Some(mut array) = self.of_layer(name, &format!("region.{what}")) else {
+                continue;
+            };
+            if of(found) != value_of(array.bytes(0)?) {
+                return bad(what);
+            }
         }
         if let Some(mut hist) = self.of_layer(name, "hist") {
-            for (b, &bar) in (0..hist.count() / self.info().regions).zip(&whole.bars) {
+            for (b, &bar) in (0..hist.count() / self.info().regions).zip(bars) {
                 if hist.get(b)? != bar {
                     return bad("hist");
                 }

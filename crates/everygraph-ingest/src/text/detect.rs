@@ -132,7 +132,8 @@ pub(super) fn detect(
     )
     .map_err(|unclear| match unclear {
         NoSeparator::Several(marks) => TextError::UnclearSeparator(marks),
-        NoSeparator::InBrackets(line) => TextError::InBrackets {
+        NoSeparator::InBrackets { line, or_blanks } => TextError::InBrackets {
+            or_blanks,
             line: head.lines + widen(line.index) + 1,
             row: String::from_utf8_lossy(&line.text[..line.text.len().min(EXCERPT)]).into_owned(),
         },
@@ -150,20 +151,24 @@ pub(super) fn detect(
         _ if lines.is_empty() => (false, FirstLine::Asked),
         Header::Present => (true, FirstLine::Asked),
         Header::Absent => (false, FirstLine::Asked),
-        // KONECT, whose files declare two types, writes no header.
-        Header::Auto if declares_types => (false, FirstLine::Sure),
-        // Both types have the name of a column.
+        // Both types have the name of a column, and are no numbers: `1,2,5` is a row.
         Header::Auto
             if options.node_types.as_ref().is_some_and(|types| {
+                let are_numbers = types.iter().all(|name| position(name).is_some());
                 let types = types.each_ref().map(|name| Some(name.as_str()));
-                names_ends(lines[0].text, delimiter, types)
+                !are_numbers && names_ends(lines[0].text, delimiter, types)
             }) =>
         {
             (true, FirstLine::Sure)
         }
         Header::Auto => {
             let only = complete && lines.len() == 1;
-            first_line(texts.clone(), delimiter, only, &named, first_ends)
+            let found = first_line(texts.clone(), delimiter, only, &named, first_ends);
+            // KONECT, whose files declare two types, writes no header, but a person may add one.
+            match declares_types && found != (true, FirstLine::Sure) {
+                true => (false, FirstLine::Sure),
+                false => found,
+            }
         }
     };
     if first_line != FirstLine::Asked
@@ -252,6 +257,7 @@ pub(super) fn detect(
         nameless,
         empty,
         row_names,
+        if_last,
         ..
     } = answer;
     if is_short {
@@ -279,8 +285,10 @@ pub(super) fn detect(
     }
     let names = header.as_deref().unwrap_or_default();
     let ends = ids_at.map(|at| names.get(at).map_or("", String::as_str));
-    let is_asked = options.source.is_some() || options.target.is_some();
-    if let Some(column) = of_nodes(names.iter().map(String::as_str)).filter(|_| !is_asked) {
+    let is_asked = [options.source.is_some(), options.target.is_some()];
+    if let Some(column) =
+        of_nodes(names.iter().map(String::as_str)).filter(|_| is_asked == [false; 2])
+    {
         return Err(TextError::OfNodes(column.to_owned()));
     }
     let node_types = match &options.node_types {
@@ -361,6 +369,10 @@ pub(super) fn detect(
         extra,
         empty,
         row_names,
+        if_last: if_last.map(|table| {
+            let line = head_lines + widen(lines[0].index) + 1;
+            (line, Box::new(table))
+        }),
         ids,
         ids_asked: options.ids != IdType::Auto,
         node_types,
@@ -509,29 +521,21 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// That a list of neighbours is one node: `1,2,3`, where every identifier of a column of `ids`
-    /// is a list of integers, or one of them; and `1: 2`, the start of one, where each is so.
+    /// That a list of neighbours is one node: `1,2,3` or `1 2`, where every identifier of a column of
+    /// `ids` is a list of integers, or one of them.
     fn a_list_in(self, ids: &[usize]) -> Option<String> {
-        let (mut are_lists, mut are_starts) = ([true; 2], [true; 2]);
-        let (mut list, mut start) = (None, None);
+        let (mut are_lists, mut list) = ([true; 2], None);
         self.each(ids, |k, id| {
             let numbers = list_of_integers(id);
             are_lists[k] &= numbers.is_some();
-            // Two may be a number and its decimals.
-            if numbers.is_some_and(|numbers| numbers > 2) {
+            // `1,2` may be a number and its decimals.
+            let is_number = id.iter().all(|&b| b.is_ascii_digit() || b == b',');
+            let is_list = |numbers| numbers > 2 || numbers == 2 && !is_number;
+            if numbers.is_some_and(is_list) {
                 list.get_or_insert((k, id));
             }
-            let is_start = find(b':', id).is_some_and(|at| {
-                is_digits(&id[..at]) && id.get(at + 1).is_some_and(|&b| is_blank(b))
-            });
-            are_starts[k] &= is_start;
-            start.get_or_insert((k, id));
         });
-        let (list, start) = (
-            list.filter(|&(k, _)| are_lists[k]),
-            start.filter(|&(k, _)| are_starts[k]),
-        );
-        let (_, id): (usize, &[u8]) = list.or(start)?;
+        let (_, id): (usize, &[u8]) = list.filter(|&(k, _)| are_lists[k])?;
         let id = String::from_utf8_lossy(&id[..id.len().min(EXCERPT)]);
         Some(format!("{id} is one node, and no list of nodes"))
     }
@@ -791,7 +795,11 @@ enum NoSeparator<'a> {
     /// These can be it, and no sign tells one of them from the others.
     Several(Vec<Delimiter>),
     /// Those that could are in brackets, as in this record: `(1, 2)`.
-    InBrackets(Line<'a>),
+    InBrackets {
+        line: Line<'a>,
+        /// [`TextError::InBrackets`].
+        or_blanks: bool,
+    },
 }
 
 /// The separator of a text among `separators`, and its first records with it, as `records`
@@ -825,6 +833,9 @@ enum NoSeparator<'a> {
 /// Blanks are in values too, and a tab is one of them. So they count beside a mark only where
 /// they make a table and no tab does: with a sign, or when no mark makes one.
 ///
+/// Where every record after the first starts with a word that ends with `:`, as `0: 1` does, the colon
+/// may be the mark, or be of a name, or the record a node and its neighbours: nothing says which.
+///
 /// Of the marks that no sign tells apart, one that gives fewer columns than the last that is
 /// `asked` for by its position is not it.
 ///
@@ -856,6 +867,7 @@ fn settle_delimiter<'a>(
     let in_brackets = (all.iter().chain([&blanks]))
         .find(|read| read.is_in_brackets && !blanks.can)
         .map(|read| read.mark);
+    let can_be_blanks = blanks.can;
     let blanks = Some(blanks).filter(|blanks| blanks.can && blanks.is_table && !has_tabs);
     let has_commas = marks.iter().any(|read| read.mark == Some(b','));
     let has_only_commas = marks.iter().all(|read| read.mark == Some(b','));
@@ -870,7 +882,10 @@ fn settle_delimiter<'a>(
     let in_brackets_by = |mark| {
         let mut lines = records(mark).into_iter();
         let line = lines.find(|line| cuts_a_bracket(line.text, mark));
-        NoSeparator::InBrackets(line.expect("some are in brackets"))
+        NoSeparator::InBrackets {
+            line: line.expect("some are in brackets"),
+            or_blanks: can_be_blanks,
+        }
     };
 
     let is_strong = |read: &&&Read| {
@@ -918,12 +933,21 @@ fn settle_delimiter<'a>(
             }
         }
     };
+    let lines = records(settled);
+    // What the first line names says nothing.
+    let rows = lines.get(1..).filter(|rows| !rows.is_empty());
+    let rows = rows.unwrap_or(&lines);
+    let has_colon = |line: &Line<'_>| starts_with_colon(line, settled);
+    if settled != Some(b':') && !rows.is_empty() && rows.iter().all(has_colon) {
+        let mark = settled.map_or(Delimiter::Whitespace, Delimiter::Byte);
+        return Err(NoSeparator::Several(vec![Delimiter::Byte(b':'), mark]));
+    }
     // A mark that is in names and between them too: `Acme "Foo, Bar" Inc,Beta`.
     let outside = all.iter().find(|read| read.is_outside_too);
     if let (None, Some(read)) = (settled, outside) {
         return Err(in_brackets_by(read.mark));
     }
-    Ok((settled, records(settled)))
+    Ok((settled, lines))
 }
 
 /// What is right before the tabs of the first records.
@@ -1019,18 +1043,34 @@ fn has_integer_ends(line: &[u8], ends: [usize; 2]) -> bool {
     integers == 2 && columns > 2
 }
 
-/// How many integers `id` is a list of, `1,2,3`; `None` for no list, and for `1,234,567`, which may
-/// be one number.
+/// Whether the first word of `line` ends with `:` and has no `mark`: `0: 1`, and not
+/// `1,2,{'weight': 3}`.
+fn starts_with_colon(line: &Line<'_>, mark: Option<u8>) -> bool {
+    let mut first = None;
+    fields(line.text, None, |field| {
+        let word = field.value(line.text);
+        first.get_or_insert(word.ends_with(b":") && !mark.is_some_and(|mark| word.contains(&mark)));
+    });
+    first == Some(true)
+}
+
+/// How many integers `id` is a list of: `1,2,3`, `1; 2`, `1 2 3`, `[1, 2]`. `None` for no list, and for
+/// `1,234,567`, which may be one number.
 fn list_of_integers(id: &[u8]) -> Option<usize> {
+    let within = [(b"[", b"]"), (b"{", b"}"), (b"(", b")")];
+    let id = (within.into_iter())
+        .find_map(|(open, close)| id.strip_prefix(open)?.strip_suffix(close))
+        .unwrap_or(id);
     let (mut numbers, mut of_three) = (0, true);
-    for number in id.split(|&b| b == b',') {
+    let parts = id.split(|b| matches!(b, b',' | b';' | b' '));
+    for number in parts.filter(|part| !part.is_empty()) {
         if !is_digits(number) {
             return None;
         }
         of_three &= numbers == 0 || number.len() == 3;
         numbers += 1;
     }
-    (numbers == 1 || !of_three).then_some(numbers)
+    (numbers < 2 || !of_three).then_some(numbers)
 }
 
 /// Whether `line` has only digits and blanks before a comma.
@@ -1141,6 +1181,9 @@ struct Answer {
     passed: Vec<usize>,
     /// [`Layout::row_names`].
     row_names: Option<RowNames>,
+    /// The table if the last column has no name, where the first line may lack that name or that of
+    /// the first column, and is read as the common one: the first numbers the rows.
+    if_last: Option<Reading>,
 }
 
 /// Gives where the columns are when this name is the one that is left out, and these columns are
@@ -1187,11 +1230,18 @@ fn short_header(
     let is_open = is_open || left.iter().filter_map(of).any(is_doubted);
     let answers = (left.iter().filter(|_| !is_open))
         .filter_map(|at| Some(of(at)?.0.reading(at.clone(), direction)));
-    let others = (!is_read).then(|| answers.collect());
+    let mut answers: Vec<Reading> = answers.collect();
+    let if_last = (is_read && answers.len() > 1)
+        .then(|| answers.swap_remove(1))
+        .filter(|last| !last.has_the_columns_of(&answers[0]));
+    let others = (!is_read).then_some(answers);
     let is_last = match left.first() {
         Some(first) => *first != Nameless::Rows,
         None => rows.is_err() && last.is_ok(),
     };
+    // The two ends are asked for by their places: what the last column has changes nothing.
+    let are_said = matches!((&rows, &last), (Ok(rows), Ok(last)) if last.are_said()
+        && last.reading(Nameless::Last, direction).has_the_columns_of(&rows.reading(Nameless::Rows, direction)));
     let (left_out, first) = if is_last { (columns - 1, 0) } else { (0, 1) };
     let places = if is_last { last? } else { rows? };
     let blank = (0..names.len()).filter(|&at| has_no_name(&names[at]));
@@ -1199,13 +1249,14 @@ fn short_header(
     Ok(Answer {
         others,
         row_names: (is_read && !is_last).then(|| head.column(0).row_names()),
+        if_last,
         nameless: Some(if is_last {
             Nameless::Last
         } else {
             Nameless::Rows
         }),
         // A mark ends each row.
-        empty: (is_read && is_last)
+        empty: (is_read && is_last && !are_said)
             .then_some(columns - 1)
             .into_iter()
             .collect(),
@@ -1235,6 +1286,7 @@ fn whole_header(
             empty: Vec::new(),
             passed: Vec::new(),
             row_names: None,
+            if_last: None,
         });
     }
     let columns = head.columns(looked_at);
@@ -1257,21 +1309,33 @@ fn whole_header(
     let has_two = |(_, places): &(Nameless, Places)| {
         (places.ends.into_iter()).any(|at| !nameless.contains(&at) && is_open(places, at))
     };
-    if !is_read && tables.iter().any(has_two) {
-        let is_question = |&at: &usize| {
-            nameless.contains(&at) && !empty.contains(&at)
-                || !all.asks_for(at)
-                    && !nameless.contains(&at)
-                    && seldom_has_nodes((names, 0), head, at)
+    // Those that are passed over by the list, for sure.
+    let passed = [&empty[..], if is_read { rows } else { &[] }].concat();
+    let is_blank = |at: &usize| nameless.contains(at) && !passed.contains(at);
+    // One that is an end of the table that is read is so because no other column is left.
+    let is_other = |at: &usize| !is_read || !tables[0].1.ends.contains(at);
+    if (nameless.iter()).any(|at| is_blank(at) && is_other(at)) && tables.iter().any(has_two) {
+        let is_question = |at: &usize| {
+            is_blank(at)
+                || !all.asks_for(*at)
+                    && !nameless.contains(at)
+                    && seldom_has_nodes((names, 0), head, *at)
         };
         let questions: Vec<usize> = (0..looked_at).filter(is_question).collect();
-        let found = nameless::of_questions(&questions, &empty, passing, |places| places.ends);
+        let found = nameless::of_questions(&questions, &passed, passing, |places| places.ends);
         others = Some(found.iter().map(reading).collect());
         if !found.is_empty() {
             tables = found;
         }
     }
     let (_, places) = tables.swap_remove(0);
+    // No answer has looked at a column without a name after the first of them.
+    let has_no_name = |at: usize| names.get(at).is_some_and(|name| has_no_name(name));
+    let is_unseen = |at: usize| at >= looked_at && has_no_name(at) && places.finds(at);
+    let others = match places.ends.into_iter().any(is_unseen) {
+        true => Some(Vec::new()),
+        false => others,
+    };
     // One name alone, before or among blank cells, is a title of more columns.
     let is_blank = |at: usize| names.get(at).is_some_and(|name| name.trim().is_empty());
     let blanks = (0..names.len()).filter(|&at| is_blank(at)).count();
@@ -1283,10 +1347,11 @@ fn whole_header(
         return Err(TextError::NoColumnLeft(names.len()));
     }
     let last = places.ends.into_iter().max().unwrap_or_default();
-    empty.retain(|&at| at < last && !places.is_used(at));
+    empty.retain(|&at| at < last && !places.is_used(at) && !places.are_said());
     let is_passed = names_rows && is_read && !places.is_used(0);
     Ok(Answer {
         row_names: is_passed.then(|| columns[0].row_names()),
+        if_last: None,
         others,
         nameless: None,
         empty,
@@ -1305,7 +1370,7 @@ fn seldom_has_nodes(
     at: usize,
 ) -> bool {
     let name = |at: usize| Some(names.get(at.checked_sub(first)?)?.as_str());
-    is_of_no_nodes(name, at) || head.measure(at).is_some()
+    is_of_no_nodes(name, at) || head.no_node(at).is_some()
 }
 
 /// The columns by `answer`, where an end that only its place says may be none: the two tables that
@@ -1326,6 +1391,51 @@ fn doubt(
     if answer.others.is_some() || found.name_direction {
         return None;
     }
+    let called = |at: usize| {
+        name(at)
+            .filter(|name| !name.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("column {}", at + 1))
+    };
+    // After the first two columns an arrow says nothing beside a number: `TP53 d1 < 0.05`.
+    let has_nodes = |at: usize| head.no_node(at).is_none();
+    let is_there = |arrow: &nameless::Arrow| {
+        found.ends.contains(&arrow.at)
+            || match arrow.is_alone {
+                true => has_nodes(arrow.at - 1) && has_nodes(arrow.at + 1),
+                false => head.delimiter.is_none(),
+            }
+    };
+    let arrow = (head.arrow().filter(is_there)).filter(|_| found.asked == [None; 2]);
+    if let Some(arrow) = arrow {
+        let at = arrow.at;
+        let with = |ends: [usize; 2]| Nameless::Ends {
+            with: ends.to_vec(),
+            without: Vec::new(),
+        };
+        let points = arrow.is_to_second.then_some(true);
+        let directed = direction.map(|said| said.directed).or(points);
+        let beside = arrow.is_alone.then(|| {
+            let others = (0..columns).filter(|&other| other + 1 != at && other != at + 1);
+            let places = places(answer.nameless.clone(), &others.collect::<Vec<_>>()).ok()?;
+            let mut reading = places.reading(with(places.ends), direction);
+            reading.directed = directed;
+            Some(reading)
+        });
+        let by_place = found.reading(with(found.ends), direction);
+        let text = arrow.text.as_bytes();
+        return Some(Doubt {
+            column: called(at),
+            readings: beside.flatten().into_iter().chain([by_place]).collect(),
+            sign: NoEnd::Between {
+                is_in_first_line: head.line.windows(text.len()).any(|part| part == text),
+                arrow: arrow.text,
+                instead: arrow.instead,
+                directed,
+            },
+            names: names.to_vec(),
+        });
+    }
     let is_doubted = |at: usize| found.finds(at) && seldom_has_nodes((names, shift), head, at);
     let first = found.ends.into_iter().find(|&at| is_doubted(at))?;
     let mut doubtful: Vec<usize> = (0..columns.min(COLUMNS)).collect();
@@ -1337,7 +1447,12 @@ fn doubt(
     let is_left = |at: &usize| {
         !answer.passed.contains(at) && (found.ends.contains(at) || !found.asks_for(*at))
     };
-    let is_only = (0..columns).filter(is_left).count() == 2;
+    // Columns with values that are passed over for their blank names, but not by the list.
+    let is_unsaid = |at: &&usize| {
+        !(**at == 0 && answer.row_names.is_some()) && !head.column(**at).has_no_value()
+    };
+    let unsaid: Vec<usize> = answer.passed.iter().filter(is_unsaid).copied().collect();
+    let is_only = unsaid.is_empty() && (0..columns).filter(is_left).count() == 2;
     let passing = |passed: &[usize]| places(answer.nameless.clone(), passed);
     let read = passing(&answer.passed).ok()?;
     let tables = nameless::of_doubtful(
@@ -1348,19 +1463,25 @@ fn doubt(
         |places| places.ends,
     )
     .err()?;
-    let readings = (tables.iter())
-        .map(|(nameless, places)| places.reading(nameless.clone(), direction))
-        .collect();
+    let reading =
+        |(nameless, places): &(Nameless, Places)| places.reading(nameless.clone(), direction);
+    // Two options say all that they count on where no such column is before an end of one.
+    let is_said = tables.len() > 1
+        && (tables.iter().flat_map(|(_, places)| places.ends))
+            .all(|end| unsaid.iter().all(|&at| end < at));
+    let readings = match is_said || unsaid.is_empty() {
+        true => tables.iter().map(reading).collect(),
+        false => Vec::new(),
+    };
     let (_, places) = tables.into_iter().next()?;
     answer.places = places;
+    let text = |value: &[u8]| String::from_utf8_lossy(value).into_owned();
     Some(Doubt {
-        column: name(first)
-            .filter(|name| !name.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(|| format!("column {}", first + 1)),
-        sign: head.measure(first).map_or(NoEnd::Name, |value| {
-            NoEnd::Value(String::from_utf8_lossy(value).into_owned())
-        }),
+        column: called(first),
+        sign: match head.no_node(first) {
+            Some(value) => NoEnd::Value(text(value)),
+            None => NoEnd::Name,
+        },
         readings,
         names: names.to_vec(),
     })
@@ -1422,7 +1543,7 @@ impl Places {
             found.filter(|types| !types.iter().any(|&at| is_other(at)))
         });
         let of_ends = ends.map(|at| given.clone().nth(at));
-        let is_asked = options.source.is_some() || options.target.is_some();
+        let is_asked = [options.source.is_some(), options.target.is_some()];
         let node_types = match &options.node_types {
             Some(names) => Some(types_in_order(
                 names,
@@ -1443,6 +1564,11 @@ impl Places {
             name_direction: names.is_some_and(|(source, target)| say_direction(source, target)),
             node_types,
         })
+    }
+
+    /// Whether the names or the caller say the two ends.
+    fn are_said(&self) -> bool {
+        self.name_direction || self.asked.iter().all(Option::is_some)
     }
 
     /// Whether the column `at` is an end that was not asked for.

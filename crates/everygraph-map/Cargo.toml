@@ -35,6 +35,9 @@ everygraph-fixtures = { path = "../everygraph-fixtures" }
 everygraph-io = { path = "../everygraph-io", features = ["faults"] }
 # The generator of the test maps.
 everygraph-oracle = { path = "../everygraph-oracle" }
+# `preserve_order`, as in every program with this crate: other crates of it ask for it, and a
+# tree of JSON then takes more (tests/heap.rs).
+serde_json = { version = "1", features = ["preserve_order"] }
 proptest = { version = "1.7", default-features = false, features = ["std"] }
 
 [lints]

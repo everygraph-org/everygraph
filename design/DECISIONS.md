@@ -324,12 +324,22 @@ the opposite. The page is D11 of `preview/own-data.md`.
   bracket decides it for names as for integers, and for a `;` in the text of an attribute. A text in
   quotes is the same. Where blanks are inside brackets too, `(1, 2)`, no separator helps, so the
   refusal says to take the brackets off, or to put the names in quotes.
+- **A line that a person prints is refused with its option, and not guessed.** `0 -> 1` made the arrow
+  a node that everything is joined to, and `0: 1` made two nodes of one. An arrow is seldom a node and a
+  colon seldom of a name, but both are in some tables, and the option costs one more command. No
+  separator of two characters, `--separator "->"`: the pair of columns reads the usual form. A comma
+  in place of the arrow reads the others, where only the two names are around it, and the way says so.
 - **Four forms of a table stay wrong, and the specification lists them.** `anna bruno a,b` has the
   form of `Anna Rossi,Bruno Verdi`: to refuse both would refuse a table that people have.
 - **A backslash in a file of nodes is never one of two nodes in silence.** A piped table is read
   back as it was written. Where another program may have written the file, and the graph has a node
   for each reading, it is refused, with what the escapes are. One row that no pipe writes is
   enough to say so of all the others.
+- **Numbered rows without a sign of their program are read with a warning.** `write.table(quote=FALSE)`
+  of R is common, and a last name that is missing (`source,target` over `1,2,1217567877`) is seldom: a
+  refusal would take the first from many, and silence would give the second a wrong graph. So the read
+  says what it took the first column for, with the command of the other table. It is the only form that
+  is read with two answers left: a warning for each likely guess would not be read.
 - **Names that leave one column out are read by the rule of R.** `write.table` and `to_string()`
   number their rows and give that column no name, and R and pandas write most of the tables that
   people have. Rows that do not count up are refused: a weight without a name has the same form.
@@ -352,7 +362,9 @@ the opposite. The page is D11 of `preview/own-data.md`.
   date, or where its name is one such as `id` or `rating`, or `user_type` beside `user`.**
   `user,score,item` was read from the user to the score, with nothing said. The readers of the
   weights and of the times say what is a number or a date: a second list of forms would not be
-  theirs. Codes with a point are nodes in some tables, so the column is not passed over either: the
+  theirs. But a reader is asked for a column that somebody called a weight, and here nobody did: so a
+  number with a letter (`12e4567`, a hash of git) counts only beside numbers alone, and the letters of a
+  whole amount are looked up in ISO 4217. Without that list either `EUR 5` or `CSE 101` would be wrong. Codes with a point are nodes in some tables, so the column is not passed over either: the
   refusal has both options. Integers under any other name are read, for nothing tells them from nodes,
   and the summary says how to choose.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and

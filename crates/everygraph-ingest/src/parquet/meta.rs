@@ -151,14 +151,14 @@ impl Leaf {
         self.logical == Logical::Uuid && self.physical == Physical::Fixed(16)
     }
 
-    /// Whether it and `other`, both of identifiers in bytes, are of one type. A UUID is not beside
-    /// 16 bytes that nothing says to be one: these are read as they are, and it as its text, so
-    /// that one UUID in both would be two nodes.
+    /// Whether it and `other`, both of identifiers in bytes, are of one type. A UUID is only beside
+    /// another, or text: bytes that nothing says to be text are read as they are, and it as its text,
+    /// so that one UUID in both would be two nodes.
     pub(super) fn is_of_type(self, other: Self) -> bool {
         self.is_uuid() == other.is_uuid()
             || [self, other]
                 .iter()
-                .all(|leaf| leaf.physical != Physical::Fixed(16) || leaf.is_uuid())
+                .all(|leaf| leaf.logical == Logical::String || leaf.is_uuid())
     }
 }
 

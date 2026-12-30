@@ -5,20 +5,27 @@
 
 use everygraph_community::hierarchy::HierarchyError;
 use everygraph_community::map::measure::Counted;
-use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryError, index, widen};
+use everygraph_core::{
+    ByteSource, InsufficientBudget, Memory, MemoryError, index, usize_of, widen,
+};
 use everygraph_format::adjacency::{AdjacencyStats, MAX_SECTION_BYTES};
 use everygraph_format::container::ContainerError;
 use everygraph_kernels::edge_map::{Compressed, Settings, blocks};
 
 use super::amounts::{Amounts, Known, repeats};
 use super::frame::Shape;
-use super::links::{BATCH, ROW, VALUES, chunk, columns, record_bytes};
+use super::layers;
+use super::links::{BATCH, VALUES, chunk, columns, record_bytes, rows_bytes};
 use super::outer::Outer;
 use super::regions::{SIBLING_BATCH, StoredMeasure};
 use super::runs::{LEAST_BUFFER, PIECE, Records};
-use super::{BuildError, LeftOut, NOT_STORED, Request, Stored, labels, tiles};
+use super::{
+    Asked, BuildError, LeftOut, NOT_STORED, Request, Stored, given, invalid, labels, measures,
+    metadata, tiles,
+};
+use crate::egmap::TABLE_ENTRIES;
 use crate::egmap::write::{Spooled, array_bytes, directory_bytes};
-use crate::egmap::{Element, RegionKind, Wide};
+use crate::egmap::{Element, Ends, KnownLayer, Level, MAX_DECODED_BYTES, RegionKind, Wide};
 
 /// Bytes a region that every stage holds: its parent, its first child, its nodes, the first of
 /// them, its place among the leaves and the regions that it stands for (4 each), its kind (2) and
@@ -63,6 +70,14 @@ pub(super) const THREAD: u64 = 1 << 20;
 /// What waits beside the arrays to be written: a batch of values, in vectors that double, and
 /// again in the type of its array.
 pub(super) const WAITING: u64 = widen(3 * BATCH);
+/// What a byte of the text of the layers in the metadata takes while that is made, written as text
+/// and read again to be checked, beside the room of a thread and of what waits, which nothing else
+/// has then. The most is of kinds of one letter: each has 4 bytes of the text, and a string in each
+/// of the forms.
+const DESCRIBED: u64 = 8;
+/// The most arrays of a layer (§ 5.6), of which a map has a table of so many.
+const ARRAYS_OF_LAYER: usize = 9;
+const LAYERS: usize = usize_of(TABLE_ENTRIES) / ARRAYS_OF_LAYER;
 /// The window that the lists of the graph and the sibling graph are read in: what a drive reads
 /// at once at its full speed on a few threads.
 pub(super) const WINDOW: usize = 256 << 10;
@@ -107,7 +122,7 @@ impl Stage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     /// The stages, in order.
-    pub stages: [Stage; 5],
+    pub stages: [Stage; 7],
     /// The bytes of scratch space, 0 when the links fit the memory.
     pub scratch: u64,
     /// The ranges of rows that the links are read back in, at most; 1 when they fit the memory.
@@ -119,6 +134,9 @@ pub struct Plan {
     pub tiles: u64,
     /// What the map counts, the main measure first.
     pub(super) known: Vec<Known>,
+    pub(super) layers: Vec<layers::Known>,
+    /// The bytes that the metadata takes for the layers while it is made.
+    pub(super) described: u64,
     pub(super) left_out: Vec<LeftOut>,
     /// The pairs of the graph, and its stored edges.
     pub(super) edges: [u64; 2],
@@ -127,8 +145,8 @@ pub struct Plan {
 }
 
 /// The places of the stages of the links and of the tiles.
-pub(super) const LINKS: usize = 1;
-pub(super) const TILES: usize = 4;
+pub(super) const LINKS: usize = 2;
+pub(super) const TILES: usize = 5;
 
 impl Plan {
     /// The plan of the map of `request` within the bytes that `memory` has left, on `workers`
@@ -137,20 +155,29 @@ impl Plan {
     /// # Errors
     ///
     /// A budget error whose `needed` is the least that the build runs in, before anything is
-    /// held; the errors of the graph file.
+    /// held; the errors of the graph file; [`BuildError::Stopped`].
     pub fn new<S: ByteSource + Sync>(
         request: &Request<'_, S>,
         memory: &Memory,
         workers: usize,
     ) -> Result<Self, BuildError> {
-        let (known, left_out, edges) = known(request)?;
+        let (known, mut left_out, edges) = known(request)?;
         let stored = Stored::open(request)?;
         let mut shape = Shape::of(&stored.tree, &stored.layout)?;
         let pairs = StoredMeasure::open(request, &Counted::Pairs)?;
         shape.bound(|f| pairs.outside(f))?;
+        let (layers, described) = layers(request, &stored, (&known, edges[1]), &shape).map(
+            |(layers, left, described)| {
+                left_out.extend(left);
+                (layers, described)
+            },
+        )?;
+        let regions = u64::from(stored.tree.regions()) + 1;
+        let (names, found) = given::bytes(request, regions)?;
         let sizes = Sizes {
             nodes: stored.tree.nodes().into(),
-            regions: u64::from(stored.tree.regions()) + 1,
+            regions,
+            named: names + layers.iter().map(layers::Known::held).sum::<u64>(),
             workers: widen(workers),
             values: request.lists.entries().saturating_mul(2),
             rounding: memory
@@ -161,10 +188,24 @@ impl Plan {
         let (siblings, reader) =
             (stored.tree).sibling_bytes(shape.widest(), WINDOW, SIBLING_BATCH)?;
         let links = sizes.links(request, &known, &shape, stored.directed)?;
-        let regions = sizes.regions;
         let [least_tiles, most_tiles] = tiles::room(regions + sizes.nodes);
+        let of_layers = layers.iter();
+        let of_layers = of_layers.map(|layer| layer.bytes(request, (sizes.nodes, regions)));
+        let of_layers = of_layers.collect::<Result<Vec<_>, _>>()?;
+        let order = sizes.stage("order", REGION_ORDER, NODE_ORDER, 0, 0);
         let mut stages = [
-            sizes.stage("order", REGION_ORDER, NODE_ORDER, 0, 0),
+            Stage {
+                // The names of the regions are found before the order.
+                state: order.state.max(sizes.stage("", 0, 0, found, 0).state),
+                ..order
+            },
+            sizes.stage(
+                "layers",
+                0,
+                NODE_ORDER,
+                of_layers.into_iter().max().unwrap_or(0),
+                0,
+            ),
             links.stage,
             sizes.stage(
                 "measures",
@@ -193,7 +234,14 @@ impl Plan {
                 NODE_TILES,
                 table(sizes.nodes.max(regions), tiles::BLOCK, tiles::BUCKETS)
                     + directory_bytes(shape.tiles),
-                tiles::WINDOW + sizes.workers * widen(crate::egmap::MAX_DECODED_BYTES),
+                tiles::WINDOW + sizes.workers * widen(MAX_DECODED_BYTES),
+            ),
+            sizes.stage(
+                "metadata",
+                0,
+                0,
+                directory_bytes(shape.tiles) + described,
+                0,
             ),
         ];
         let least = stages.iter().map(Stage::bytes);
@@ -225,6 +273,8 @@ impl Plan {
             passes: 1 + u32::from(stored.directed),
             tiles: shape.tiles,
             known,
+            layers,
+            described,
             left_out,
             edges,
             shape,
@@ -249,6 +299,9 @@ struct Sizes {
     nodes: u64,
     /// The regions, and one: some arrays have an end.
     regions: u64,
+    /// The bytes of what the build knows of the layers, and of the names that a column gives to
+    /// the regions.
+    named: u64,
     workers: u64,
     /// The entries of the graph's lists, each pair from both its ends.
     values: u64,
@@ -279,7 +332,7 @@ impl Sizes {
         let array = array_bytes(longest, 4, chunk(Element::U32));
         Stage {
             name,
-            state: (REGION + region) * self.regions + nodes + state + self.rounding,
+            state: (REGION + region) * self.regions + self.named + nodes + state + self.rounding,
             workers: self.workers * THREAD + WAITING + array + workers,
             part: 0,
         }
@@ -299,9 +352,9 @@ impl Sizes {
         let longest = lists.degrees(0..lists.nodes()).max().unwrap_or(0);
         let entries = lists.entries().saturating_mul(widen(ways));
         let (record, spilled) = record_bytes(&amounts, directed);
-        let all = entries * record + ROW * self.nodes + 8;
+        let all = rows_bytes(self.nodes, entries, record);
         let row = u64::from(longest) + longest_in(request, directed)?;
-        let row = row.min(entries) * record + ROW + 8;
+        let row = rows_bytes(1, row.min(entries), record);
 
         // The arrays of the links: one after another, or all at once.
         let arrays = columns(&amounts, directed).into_iter();
@@ -398,7 +451,7 @@ fn known<S: ByteSource>(request: &Request<'_, S>) -> Result<Counts, BuildError> 
             counted.push(of.clone());
         } else {
             left_out.push(LeftOut {
-                counted: of.clone(),
+                what: Asked::Measure(of.clone()),
                 why: NOT_STORED,
             });
         }
@@ -406,6 +459,76 @@ fn known<S: ByteSource>(request: &Request<'_, S>) -> Result<Counts, BuildError> 
     let known = counted.iter();
     let known = known.map(|of| Known::of(request.file, request.lists, of));
     Ok((known.collect::<Result<_, _>>()?, left_out, [pairs, edges]))
+}
+
+type Colours = (Vec<layers::Known>, Vec<LeftOut>, u64);
+
+/// The layers that the map of `request` has and those that it leaves out, and the bytes that the
+/// metadata takes for them while it is made. Its text has 1 MiB (§ 2.2): a layer with which it
+/// could be longer is left out, whatever the numbers that only the build knows.
+fn layers<S: ByteSource>(
+    request: &Request<'_, S>,
+    stored: &Stored<'_, S>,
+    (known, edges): (&[Known], u64),
+    shape: &Shape,
+) -> Result<Colours, BuildError> {
+    let amounts = Amounts::open(request.file, request.lists, known)?;
+    // The longest texts of a number, and of an amount: that of −2^255, and of a float.
+    let longest = f64::MIN_POSITIVE;
+    let level = Level {
+        modularity: Some(-longest),
+        baseline: None,
+        weak: None,
+    };
+    let levels: Vec<_> = shape.levels.iter().skip(1).map(|_| level).collect();
+    let ends = amounts.kinds.iter().map(|kind| {
+        let mut ends = Ends::default();
+        ends.take(if kind.float() {
+            Wide::of_float(-longest)
+        } else {
+            Wide::signed(&[&[0; 31][..], &[0x80]].concat())
+        });
+        (Some(ends), Some(ends))
+    });
+    let measures = measures(&amounts.kinds, ends);
+    let text_of = |layers: Vec<KnownLayer>| {
+        let of = (request, stored);
+        let made = metadata(
+            of,
+            edges,
+            (levels.clone(), u64::MAX),
+            measures.clone(),
+            layers,
+        )?;
+        Ok::<_, BuildError>(made.to_text().len())
+    };
+    let bare = text_of(Vec::new())?;
+    if bare > MAX_DECODED_BYTES {
+        return Err(invalid(
+            "the name, the description and the columns of the map are longer than 1 MiB",
+        ));
+    }
+    let (mut all, mut left_out, mut len) = (Vec::new(), Vec::new(), bare);
+    for place in 0..request.layers.len() {
+        let why = match layers::Known::of(request, place)? {
+            Err(why) => why,
+            Ok(layer) => {
+                // Its name is at most as long as that of the last, and a comma is before it.
+                let own = text_of(Vec::from([layer.describe(request)?]))? - bare;
+                let own = own + layers::name(LAYERS).len();
+                if all.len() < LAYERS && len + own <= MAX_DECODED_BYTES {
+                    len += own;
+                    all.push(layer);
+                    continue;
+                }
+                layers::NO_ROOM
+            }
+        };
+        let what = Asked::Layer(place);
+        left_out.push(LeftOut { what, why });
+    }
+    all.shrink_to_fit();
+    Ok((all, left_out, DESCRIBED * widen(len - bare)))
 }
 
 #[cfg(test)]

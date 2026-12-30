@@ -31,6 +31,8 @@ pub(crate) mod names;
 mod pmtiles;
 mod read;
 mod sections;
+pub(crate) mod sums;
+pub(crate) mod tally;
 mod tile;
 mod verify;
 mod wide;
@@ -45,8 +47,11 @@ pub use metadata::{
     Amount, Extent, KnownLayer, Later, Layer, LayerType, LayoutKind, Level, Measure, MeasureKind,
     Metadata, Origin, Source, Step, TimeUnit, Weight, Window, ZoomRule,
 };
+pub(crate) use metadata::{MAX_BINS, MAX_TEXT};
+pub(crate) use pmtiles::OnCurve;
 pub use pmtiles::{tile_id, tile_of_id};
 pub use read::MapReader;
+pub(crate) use sections::TABLE_ENTRIES;
 pub use sections::{Element, Section, Values};
 pub use tile::{Node, Region, RegionKind, Tile};
 pub use verify::Verified;

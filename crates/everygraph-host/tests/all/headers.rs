@@ -31,7 +31,7 @@ use std::sync::Arc;
 use everygraph_core::{Budget, Memory};
 use everygraph_fixtures::command::words;
 use everygraph_host::build::{Asked, PrepareError, Reader, prepare};
-use everygraph_host::message::invalid_input;
+use everygraph_host::message::{Way, invalid_input};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::text::{
     Batch, Delimiter, FirstLine, Header, IdType, Ids, OnInvalid, TextError,
@@ -42,7 +42,6 @@ use everygraph_oracle::rng::SplitMix64;
 const ROWS: &str = "if the first field of each row is its name";
 const FIRST: &str = "if column 1 numbers or names the rows";
 const LAST: &str = "if the last column has no name";
-const TITLE: &str = "if the first line is a title";
 const LAST_OR_TITLE: &str = "if it is a title, or the last column has no name";
 
 const BUDGET: u64 = 1 << 30;
@@ -423,7 +422,6 @@ impl Table {
                 !self.columns[0].has_name() && !self.columns[0].is_end() && !self.is_title
             }
             LAST => lacks_last,
-            TITLE => self.is_title,
             LAST_OR_TITLE => lacks_last || self.is_title,
             "if the first line names the columns" => !self.is_title,
             "if line 2 is an edge" | "its table starts on line 2" => self.is_title,
@@ -834,6 +832,10 @@ fn of_any_form(rng: &mut Rng) -> Option<(Table, String)> {
     };
     if lacks_last && quote && source_is_text && are_alike(&table) {
         table.repeat_first_row();
+    } else if lacks_last && rng.once_in(3) {
+        // The nodes of the source count as the numbers of the rows do.
+        let rows = table.rows();
+        table.columns[0].cells = Values::Counting.cells(rng, rows);
     }
     let text = table.written(sep, quote);
     Some((table, text))
@@ -850,6 +852,8 @@ enum Outcome {
         ends: [usize; 2],
         /// Their types.
         types: Option<[String; 2]>,
+        /// The other table that the note of the read has.
+        other: Option<Way>,
     },
     Refused(BuildError),
 }
@@ -914,6 +918,10 @@ fn read(asked: &Asked) -> Outcome {
                 && text.layout().header.is_none(),
             ends: [text.layout().source, text.layout().target],
             types: types.map(|types| types.map(str::to_owned)),
+            other: prepared
+                .reading
+                .warning()
+                .map(|mut said| said.ways.remove(0)),
         },
         Err(e) => Outcome::Refused(e.into()),
     }
@@ -976,10 +984,21 @@ fn with(asked: &Asked, command: &str) -> Option<Asked> {
     Some(asked)
 }
 
-/// Follows every option of every refusal, from the read that is `asked` for. Returns whether that
-/// read gives the graph that is `meant`, or what is wrong, after what was `said`.
+/// Follows every option of every refusal, from the read that is `asked` for, and that of a note whose
+/// condition is true. Returns whether that read gives the graph that is `meant`, or what is wrong,
+/// after what was `said`.
 fn follow(asked: &Asked, meant: &Meant<'_>, said: &str) -> Result<bool, String> {
     match read(asked) {
+        Outcome::Graph {
+            other: Some(way), ..
+        } if (meant.says)(&way.note) == Some(true) => {
+            let next = with(asked, &way.command).expect("the options of another table");
+            follow(
+                &next,
+                meant,
+                &format!("{said}{} ({})\n", way.command, way.note),
+            )
+        }
         Outcome::Graph {
             directed,
             mut edges,
@@ -1047,6 +1066,47 @@ fn follow(asked: &Asked, meant: &Meant<'_>, said: &str) -> Result<bool, String> 
                 }
             }
             Ok(false)
+        }
+    }
+}
+
+/// A column without a name that has its first value after the rows that the layout is settled from
+/// is refused with an option that reads the table, and so do the names that the last way asks for,
+/// where the first line has one for each column.
+#[test]
+fn a_column_without_a_name_that_has_a_late_value_has_a_way_that_reads_the_table() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("headers-late");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("table.csv");
+    for (names, row, late, by_names) in [
+        ("who,,whom", "a,,b", "x,y,z", true),
+        (",who,whom", ",a,b", "x,y,z", true),
+        // A mark ends the first rows.
+        ("who,whom", "a,b,", "x,y,z", false),
+    ] {
+        let rows = ABOVE_SAMPLE + 17;
+        fs::write(
+            &path,
+            format!("{names}\n{}{late}\n", format!("{row}\n").repeat(rows)),
+        )
+        .unwrap();
+        let asked = Asked {
+            path: path.clone(),
+            ..Asked::default()
+        };
+        let Outcome::Refused(e) = read(&asked) else {
+            panic!("{names}: a graph");
+        };
+        let ways = invalid_input(&e, &asked, BUDGET).unwrap().ways;
+        let mut calls = vec![ways[0].command.clone()];
+        calls.extend(by_names.then(|| "--source who --target whom".to_owned()));
+        for call in calls {
+            match read(&with(&asked, &call).unwrap()) {
+                Outcome::Graph { edges, .. } => {
+                    assert_eq!(edges.len(), rows + 1, "{names}: {call}");
+                }
+                Outcome::Refused(e) => panic!("{names}: {call}: {e}"),
+            }
         }
     }
 }
@@ -1352,7 +1412,7 @@ impl Put {
             ROWS => matches!(self.short, Short::RowNames(_)),
             LAST | LAST_OR_TITLE => self.short == Short::Marks,
             // The first line is no title.
-            TITLE | "if the first line is an edge" => false,
+            "if the first line is an edge" => false,
             _ if note.starts_with("if line ") || note.starts_with("its table starts on") => false,
             // What the first line is, is another question than what a column is: where it is
             // taken for a row that is not valid, the option that leaves it out reads a table

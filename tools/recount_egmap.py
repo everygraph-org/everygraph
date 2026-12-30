@@ -22,7 +22,8 @@ import json
 import pathlib
 import struct
 import sys
-from collections import defaultdict
+from bisect import bisect_right
+from collections import Counter, defaultdict
 from fractions import Fraction
 
 BITS = 512
@@ -139,6 +140,39 @@ def column(graph, scope, name):
     signed = not (code == 1 and p2 == 0)
     raw = memoryview(raw)
     return [int.from_bytes(raw[i:i + width], "little", signed=signed) for i in range(0, len(raw), width)], 1
+
+
+def cells(graph, scope, name):
+    """The value of each row of a column of any type but a time or bytes (eg-columns.md § 3 and
+    § 4): a number, a decimal as its integer, or a text, of a boolean its word; `None` for a null
+    and for a NaN."""
+    layout, data = graph.bytes(f"{scope}/layout/{name}"), graph.bytes(f"{scope}/arrow/{name}")
+    rows, per, batches = struct.unpack_from("<3Q", layout, 16)
+    code, width, signed = layout[48], *struct.unpack_from("<Ii", layout, 52)
+    at = 80 + -(-struct.unpack_from("<I", layout, 60)[0] // 8) * 8
+    texts = []
+    if code == DICTIONARY:
+        ends, _, text, _ = struct.unpack_from("<4Q", layout, at)
+        ends = struct.unpack_from(f"<{struct.unpack_from('<Q', layout, 64)[0] + 1}I", data, ends)
+        texts = [data[text + a:text + b].decode() for a, b in itertools.pairwise(ends)]
+        at += 32
+    out = []
+    for i in range(batches):
+        nulls, valid, _, start, length = struct.unpack_from("<5Q", layout, at + 40 * i)
+        count = min(per, rows - i * per)
+        bit = lambda at, j: data[at + j // 8] >> j % 8 & 1
+        if code == BOOLEANS:
+            of = ["true" if bit(start, j) else "false" for j in range(count)]
+        elif code == FLOATS:
+            of = [None if x != x else x for x in little("f" if width == 32 else "d", data[start:start + length])]
+        else:
+            size = length // count
+            signs = code != DICTIONARY and (code != INTEGERS or signed == 1)
+            of = [int.from_bytes(data[start + size * j:start + size * (j + 1)], "little", signed=signs)
+                  for j in range(count)]
+            of = [texts[c] for c in of] if code == DICTIONARY else of
+        out += [None if nulls and not bit(valid, j) else x for j, x in enumerate(of)]
+    return out
 
 
 def stands_out(d, n, s):
@@ -406,6 +440,8 @@ def recount(path, graph):
             same("regions.partner", (min(of, key=lambda g: (-exact(r, g), g), default=0)
                                      for r, of in enumerate(beside)))
 
+    for name, layer in said.get("layers", {}).items():
+        colours(graph, f"layers.{name}", layer, tree, digests, vals, same)
     places(graph, name_of_layout(graph, source), tree, vals)
     need(not vals, f"arrays that nothing gives: {sorted(vals)}")
     count = sum(1 for _ in pairs)
@@ -415,7 +451,47 @@ def recount(path, graph):
         need(abs(level["modularity"] - q) < 1e-12, f"a level's modularity is {level['modularity']}, not {q}")
     m.close()
     return {"nodes": n, "regions": regions, "pairs": count, "links": sum(map(len, links)),
-            "matrix": len(siblings), "outer": len(around), "measures": [of["kind"] for of in measures]}
+            "matrix": len(siblings), "outer": len(around), "measures": [of["kind"] for of in measures],
+            "layers": [of["type"] for of in said.get("layers", {}).values()]}
+
+
+def colours(graph, name, layer, tree, digests, vals, same):
+    """The arrays of a layer (egmap.md § 5.6), each statistic from the values of its nodes in exact
+    numbers, a float rounded once; and its legend. The bins are the writer's choice."""
+    origin = layer["origin"]
+    if origin["from"] == "column":
+        scope, column_name = "nodes", origin["name"]
+        need(origin["digest"] == digests.get(f"nodes/arrow/{column_name}"), f"{name}: the digest of its column")
+    else:
+        scope, column_name = f"results/{origin['operation']}/{origin['key']}", origin["column"]
+    of_node = cells(graph, scope, column_name)
+    values = [of_node[v] for v in tree.order]
+    held = [[x for x in values[first:first + n] if x is not None] for first, n in zip(tree.first, tree.nodes)]
+    if layer["type"] == "category":
+        kinds = Counter(held[0])
+        legend = sorted(kinds, key=lambda k: (-kinds[k], k.encode()))
+        need(layer["legend"] == legend, f"{name}: the legend is {layer['legend']}, not {legend}")
+        same(f"{name}.node", (0 if x is None else legend.index(x) for x in values))
+        bars, bar = len(legend), legend.index
+    else:
+        same(f"{name}.node", (x or 0 for x in values))
+        real = layer["type"].startswith("float")
+        shown = float if real else int
+        sums = [sum(map(Fraction, of), Fraction(0)) for of in held]
+        same(f"{name}.region.sum", map(shown, sums))
+        same(f"{name}.region.min", (min(of, default=0) for of in held))
+        same(f"{name}.region.max", (max(of, default=0) for of in held))
+        same(f"{name}.region.m2", (float(sum((Fraction(x) ** 2 for x in of), Fraction(0)) - total ** 2 / max(len(of), 1))
+                                   for of, total in zip(held, sums)))
+        bins = list(vals.pop(f"{name}.bins"))
+        need(bins[0] == min(held[0], default=0), f"{name}: its first bin is not its least value")
+        bars, bar = len(bins), lambda x: bisect_right(bins, x) - 1
+    same(f"{name}.region.count", map(len, held))
+    counts = (Counter(map(bar, of)) for of in held)
+    same(f"{name}.hist", (of[b] for of in counts for b in range(bars)))
+    if None in values:
+        bits = [x is not None for x in values]
+        same(f"{name}.valid", (sum(bit << i for i, bit in enumerate(bits[at:at + 8])) for at in range(0, len(bits), 8)))
 
 
 def extent(measure, key, amounts, real):
@@ -454,7 +530,7 @@ def places(graph, name, tree, vals):
 
 
 # The type codes of eg-columns.md § 2.
-FLOATS = 2
+INTEGERS, FLOATS, BOOLEANS, DICTIONARY = 1, 2, 3, 8
 # The kinds of eg-communities.md § 6 as those of egmap.md § 3.2.
 KINDS = {0: egmap.ROOT, 1: egmap.SUPER, 2: egmap.COMMUNITY, 3: egmap.SUBCOMMUNITY, 4: egmap.AGGREGATE}
 # How far binary32 may move a disc from its exact place, one step of rounding a level.

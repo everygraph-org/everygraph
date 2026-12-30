@@ -631,7 +631,7 @@ fn prepared(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
         duplicates: asked.duplicates,
     };
     let is_text = matches!(reader, Reader::Text(_));
-    let reading = Reading::of(reader.layout(), is_text, directed, from);
+    let reading = Reading::of(asked, reader.layout(), is_text, directed, from);
     let parameters = build::parameters(&graph, reader.layout());
     let beside = place.map_or_else(|| asked.path.clone(), |place| place.folder);
     Ok(Prepared {

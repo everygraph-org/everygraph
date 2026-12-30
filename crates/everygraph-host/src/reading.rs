@@ -11,6 +11,8 @@ use everygraph_ingest::build::DirectedFrom;
 use everygraph_ingest::text::{FirstLine, Layout};
 use serde_json::{Value, json};
 
+use crate::build::Asked;
+use crate::message::{Warning, Way, if_last_has_no_name};
 use crate::render::Surface;
 use crate::text::{WIDTH, cut, printable, value};
 
@@ -20,6 +22,8 @@ const HEADER: &str = "read.header";
 const HEADER_FROM: &str = "read.header_from";
 const DIRECTED: &str = "directed";
 const DIRECTED_FROM: &str = "read.directed_from";
+const IF_LAST: &str = "read.if_last";
+const IF_LAST_IN_PYTHON: &str = "read.if_last.python";
 
 /// The most characters of a line that the record keeps.
 const KEPT: usize = 160;
@@ -41,11 +45,23 @@ pub struct Reading {
     directed_from: String,
     /// The comment that says it, while the file is read.
     comment: Option<&'static str>,
+    /// Where the first column was taken for the numbers of the rows since the first line has one
+    /// name fewer than each row has fields: the options of the table whose last column has no name,
+    /// as Python takes them and as the command does.
+    if_last: Option<(String, String)>,
 }
 
 impl Reading {
-    /// The reading of a table of `layout`, `is_text` or Parquet, whose graph is `directed`.
-    pub(crate) fn of(layout: &Layout, is_text: bool, directed: bool, from: DirectedFrom) -> Self {
+    /// The reading of a table of `layout`, `is_text` or Parquet, that was `asked` for, whose graph is
+    /// `directed`.
+    pub(crate) fn of(
+        asked: &Asked,
+        layout: &Layout,
+        is_text: bool,
+        directed: bool,
+        from: DirectedFrom,
+    ) -> Self {
+        let if_last = layout.if_last.as_ref();
         // One character past those that are kept says that there are more.
         let names = layout.header.as_ref().map(|names| {
             let shown = names.iter().map(|name| match name.trim() {
@@ -68,6 +84,7 @@ impl Reading {
                 DirectedFrom::Comment(words) => Some(words),
                 _ => None,
             },
+            if_last: if_last.map(|(line, table)| if_last_has_no_name(asked, *line, table)),
         }
     }
 
@@ -83,6 +100,7 @@ impl Reading {
             directed: is(DIRECTED),
             directed_from: of(DIRECTED_FROM)?,
             comment: None,
+            if_last: of(IF_LAST_IN_PYTHON).zip(of(IF_LAST)),
         })
     }
 
@@ -91,10 +109,13 @@ impl Reading {
     pub(crate) fn record(&self, parameters: &mut BTreeMap<String, String>) {
         let header = self.first_line.clone().map(|line| (HEADER, line));
         let from = header.is_some().then(|| self.header_from.clone());
+        let (python, command) = self.if_last.clone().unzip();
         let kept = [
             header,
             from.map(|from| (HEADER_FROM, from)),
             Some((DIRECTED_FROM, self.directed_from.clone())),
+            python.map(|python| (IF_LAST_IN_PYTHON, python)),
+            command.map(|command| (IF_LAST, command)),
         ];
         parameters.extend(kept.into_iter().flatten().map(|(k, v)| (k.to_owned(), v)));
     }
@@ -120,6 +141,19 @@ impl Reading {
             line,
             other.map(|(when, option)| format!("{when}: {option}")),
         ))
+    }
+
+    /// The warning of a table that was read as the common one of two.
+    #[must_use]
+    pub fn warning(&self) -> Option<Warning> {
+        let (python, command) = self.if_last.as_ref()?;
+        Some(Warning {
+            code: "row-numbers",
+            message: "Column 1 was taken for row numbers: the first line has one name fewer."
+                .to_owned(),
+            ways: vec![Way::new(command, python, "if the last column has no name")],
+            ..Warning::default()
+        })
     }
 
     /// The direction, and what said it.
@@ -161,6 +195,11 @@ impl Reading {
         (header, (self.direction_and(""), other))
     }
 
+    /// Its [`warning`](Self::warning), as a document has it.
+    pub(crate) fn note(&self) -> Option<Value> {
+        self.warning().map(|warning| warning.document())
+    }
+
     /// Its part of the document of what was made.
     #[must_use]
     pub fn document(&self) -> Value {
@@ -171,6 +210,7 @@ impl Reading {
             "header_from": line.map(|_| &self.header_from),
             "directed": self.directed,
             "directed_from": self.directed_from,
+            "note": self.note(),
         })
     }
 }
@@ -235,7 +275,7 @@ pub(crate) fn header_option(is: bool, surface: Surface) -> &'static str {
 }
 
 /// The option that says whether the edges have a direction.
-fn direction_option(directed: bool, surface: Surface) -> &'static str {
+pub(crate) fn direction_option(directed: bool, surface: Surface) -> &'static str {
     match (surface, directed) {
         (Surface::Command, true) => "--directed",
         (Surface::Command, false) => "--undirected",

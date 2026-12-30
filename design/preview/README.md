@@ -19,7 +19,7 @@ that owns it.
 | [`viewer.html`](viewer.html) | the whole viewer: search, colour by a result, legend, time, share, compact density, phone | #1129, #78, #79, #74, #75 |
 | [`map-states.html`](map-states.html) | the list of the groups beside the focus, and what a screen reader hears | #197 |
 | [`overview.html`](overview.html) | the matrix: how a region's parts are connected, beside the map | #504 |
-| [`map.md`](map.md) | `map` and `open` on the command line and in Python: names, layers, summaries | #722, #1031, #1033, #75, #196 |
+| [`map.md`](map.md) | `map` and `open` on the command line and in Python: names, layers, summaries | #722, #1033, #75, #196 |
 | [`operations.md`](operations.md) | `distances`, `reach`, `eigenvector`; which rows come first; what `degrees` counts | #440, #1027, #837, #1178 |
 | [`own-data.md`](own-data.md) | a table in memory; a dataset in Parquet and a table of nodes | #1025, #33 |
 | [`release.md`](release.md) | the page of a release: the names of the programs to download, how to check one, what macOS and Windows show | #1125 |

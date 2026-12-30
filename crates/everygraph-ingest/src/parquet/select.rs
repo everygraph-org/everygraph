@@ -275,7 +275,7 @@ impl Table<'_> {
         options: &ParquetOptions,
     ) -> Result<[usize; 2], ParquetError> {
         let types = options.node_types.as_ref();
-        let is_asked = options.source.is_some() || options.target.is_some();
+        let is_asked = [options.source.is_some(), options.target.is_some()];
         let columns = self.columns.leaves.len();
         let names = self.names().take(columns);
         let has_role = |at: usize| {

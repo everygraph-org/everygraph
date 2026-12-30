@@ -106,12 +106,12 @@ impl Wide {
         self.plus(Self(other.0.map(|w| !w))).plus(one)
     }
 
-    fn is_negative(self) -> bool {
+    pub(crate) fn is_negative(self) -> bool {
         self.0[4] >> 63 == 1
     }
 
     /// Its size, without its sign.
-    fn size(self) -> Self {
+    pub(crate) fn size(self) -> Self {
         if self.is_negative() {
             Self::default().minus(self)
         } else {

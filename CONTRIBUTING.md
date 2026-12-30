@@ -82,7 +82,20 @@ item whose only caller is a test (`tools/unused_pub.py`), no second copy of a he
 old implementation beside its replacement. Each crate says what it owns in its crate docs. The
 code of an experiment does not enter `dev`: its result goes to the record or the issue that
 needed it, and its evidence is cited as `COMMIT:path`, a commit that holds it. The repository
-names no host path (`tools/check_host_paths.py`). There is no line limit.
+names no host path (`tools/check_host_paths.py`).
+
+**One function, one step.** A function does one thing, which its name says, and reads from top to
+bottom without a search for where a value was set. A change that adds a step to a function that
+already has several splits it first, in a commit of its own with no change of behaviour. Length is
+a sign and not a rule: a list of cases, or a loop that is slower when it is cut, stays whole, with
+its reason beside it. No file or crate has a line limit.
+
+**The best form known today.** Who works on a module of the product leaves it as one would write
+it now, with all that it must do. To rewrite a part that has become hard to read or to change is
+part of the work, not an extra: it is a commit of its own, with the same results, memory and speed,
+and the tests that show it. The scope is the modules that the work touches, so that a review can
+still read it. A weakness of form that is seen elsewhere is a box with a milestone, not a line of
+polish: the next work on that file does it, and at the latest the close of that milestone.
 
 **Tests.** A test earns its place by the faults it would catch.
 

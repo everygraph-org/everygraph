@@ -337,7 +337,7 @@ fn list<T>(list: &Vec<T>) -> u64 {
 fn layout(edges: &mut Opened, options: &ParquetOptions) -> Result<Layout, ParquetError> {
     let picked = &edges.picked;
     let ends = [picked.source, picked.target].map(|at| edges.names[at].as_str());
-    let is_asked = options.source.is_some() || options.target.is_some();
+    let is_asked = [options.source.is_some(), options.target.is_some()];
     let node_types = match &options.node_types {
         Some(types) => Some(NodeTypes {
             names: types_of_ends(
@@ -375,6 +375,7 @@ fn layout(edges: &mut Opened, options: &ParquetOptions) -> Result<Layout, Parque
         numbers: None,
         empty: Vec::new(),
         row_names: None,
+        if_last: None,
         time: picked.time,
         times: picked.times,
         types: picked.types,
