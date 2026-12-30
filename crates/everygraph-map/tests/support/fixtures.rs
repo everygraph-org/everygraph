@@ -622,7 +622,16 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         // No node is drawn, so neither the outline nor the label ends.
         ("summary-of-one", summary(opening(), 5).write(64)),
         ("closed", closed().write(64)),
-        ("lone", lone().write(64)),
+        (
+            "lone",
+            Raw::of(&lone(), 64)
+                .searched(
+                    &["left", "right", "alone"].map(str::to_owned),
+                    2,
+                    |_, _, _| (),
+                )
+                .build(),
+        ),
         ("leaves", corners(100, 10).write(1024)),
         ("two-levels", two_levels.build()),
         ("deep", chain(255).write(100)),

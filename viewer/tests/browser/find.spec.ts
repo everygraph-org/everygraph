@@ -14,6 +14,8 @@ const map = (viewer: Page): Locator => viewer.getByRole("application");
 /** Each hit: its name, how large the group is, and where it is. */
 const hits = (viewer: Page): Promise<string[][]> => viewer.locator(".hits").getByRole("option").evaluateAll((rows) =>
   rows.map((row) => [".name", ".amount", "small"].map((part) => row.querySelector(part)!.textContent)));
+/** Waits for all that a hit says beside its name, also for the names of the groups around it. */
+const areRead = (viewer: Page): Promise<void> => expect.poll(async () => (await hits(viewer)).join().includes("…")).toBe(false);
 const status = (viewer: Page): Locator => viewer.locator(".hits [role=status]");
 const isInView = (viewer: Page, { x, y, r }: { x: number; y: number; r: number }): Promise<boolean> => viewer.evaluate(([x, y, r]) => {
   const { state: { camera }, size } = window.map;
@@ -193,7 +195,7 @@ test("every number of a hit is in the file, and the total is that of all names",
     const all = names.flatMap((name, id) => (id > 0 && name.toLowerCase().includes(text.toLowerCase()) ? [id] : []));
     await field(viewer).fill(text);
     await expect(status(viewer)).toHaveText(FIND.shown(Math.min(8, all.length), all.length));
-    await expect.poll(async () => (await hits(viewer)).flat().includes("…")).toBe(false);
+    await areRead(viewer);
     for (const [name, size, where] of await hits(viewer)) {
       const id = names.indexOf(name!);
       const around: number[] = [];
@@ -215,7 +217,7 @@ test("a node is found by its first letters with the exact total, each with its w
   const begin = search.flatMap(([name, node]) => (name.startsWith("crossing 1") ? [[name, Number(node)] as const] : []));
   expect(begin).toHaveLength(55);
   await expect(status(viewer)).toHaveText(FIND.shown(8, begin.length));
-  await expect.poll(async () => (await hits(viewer)).flat().join().includes("…")).toBe(false);
+  await areRead(viewer);
   expect(await hits(viewer)).toEqual(begin.slice(0, 8).map(([name, node]) => {
     // The innermost of its groups is the last that has it.
     const home = nodes.findLastIndex((count, id) => first[id]! <= place[node]! && place[node]! < first[id]! + count);
@@ -234,6 +236,15 @@ test("a node is found by its first letters with the exact total, each with its w
   await viewer.keyboard.press("/");
   await viewer.keyboard.type("crossing 1440");
   await expect(status(viewer)).toHaveText(FIND.nothing("crossing 1440", ["nodes"]));
+});
+
+test("a node that gives its group a name says so, and is found with it", async ({ viewer, server }) => {
+  await drawn(viewer, server, "lone", open);
+  await field(viewer).fill("r");
+  await expect(status(viewer)).toHaveText("1 found.");
+  await expect.poll(() => hits(viewer)).toEqual([["right", "2 nodes", "node · names its group of 2 nodes · in right"]]);
+  await field(viewer).fill("left");
+  await expect.poll(() => hits(viewer)).toEqual([["left", "2 nodes", "node · in right"]]);
 });
 
 test("a node is found by its identifier in the file, with its type, and one goes there", async ({ viewer, server }) => {
