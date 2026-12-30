@@ -3512,7 +3512,8 @@ are more than this machine has.`
   the size of the next quotient graphs. The budget is 40 GB.
 
   To be sure:
-    --memory 51GB           enough, whatever the size of the next quotient graphs
+    --memory 51GB           enough,
+                            whatever the size of the next quotient graphs
 
   The run goes on. Ctrl-C stops it safely.
 ```
