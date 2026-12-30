@@ -337,12 +337,15 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   negative. A column that mixes negative integers with integers above 2^63 − 1, or that
   has one that starts with a zero (`00100`), gives text, and the summary says why
   (`docs/spec/graph-semantics.md` § 2.3).
-- **Hexadecimal and UUIDs.** Text that is recognized as hexadecimal comes back in
-  lowercase, with `0x` when the input used a prefix. UUIDs come back in lowercase with
-  hyphens. Both are looked up in any case. A table of the user's with the same addresses
-  in mixed case (EIP-55) must be put in lowercase before a join.
-  **Present limit** (#984): `eg.read` and `ingest` keep such text as it is written, so one
-  address in two cases is two nodes, and a look-up needs the exact case.
+- **Hexadecimal and UUIDs.** When every identifier of a column is hexadecimal with one number of
+  digits, and has a prefix or 16 digits or more, or every one is a UUID, one in two cases is one
+  node, whatever the other column has (`wallet,exchange`).
+  It comes back in lowercase, with `0x` when the input used a prefix, a UUID with hyphens. Both
+  are looked up in any case, and the summary says when some had uppercase letters. A UUID column
+  of Parquet, of 16 bytes, is the same as its text. One identifier of another form leaves those of
+  its column as they are written, unless the other column has their form alone, and so does
+  `ids="string"` with all. A table of the user's with the same
+  addresses in mixed case (EIP-55) must be put in lowercase before a join.
 - **Two types of node in one table** (planned #984, ADR 0038), such as users and films that
   both count from 1. `node_types=("user", "film")`, `--node-types user,film`: each column
   has its own identifiers. A node is then `("film", 1)`, or `film:1` on the command line,
@@ -361,7 +364,9 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
     line. Where `node` is the only column, a row is one identifier, whole, also with a comma
     in it, unless it is in quotes. In a table whose columns tabs separate, `\t`, `\n`,
     `\r` and `\\` are turned back into what a pipe wrote them for: every node that `run`
-    prints is the same node again.
+    prints is the same node again. In a graph with two nodes for one row, `c\d` and `c\\d`,
+    a table that no pipe wrote (`\\srv\x` in any of its rows: a pipe writes no `\x`), and one
+    whose only column may be the first of a piped one, `c\\d`, stop the call.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
   that is the input of a calculation (`personalize=`, and the sources of `reach`, planned

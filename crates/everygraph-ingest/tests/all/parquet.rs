@@ -23,15 +23,17 @@ use everygraph_ingest::parquet::{
     Files, ParquetError, ParquetOptions, ParquetTable, ProblemKind, Summary,
 };
 use everygraph_ingest::table::{EdgeTable as _, Edges};
+use everygraph_ingest::text::Nameless;
 use everygraph_ingest::text::{
     Batch, Header, IdType, Ids, OnInvalid, TextError, TextOptions, TextReader, TimeUnit, Times,
 };
 use everygraph_io::faults::{FaultPlan, Faulty};
-use parquet::basic::Compression;
+use everygraph_oracle::rng::SplitMix64;
+use parquet::basic::{Compression, LogicalType, Type as PhysicalType};
 use proptest::prelude::*;
 use support::parquet::{
     Crafted, Ids as TableIds, InMemory, Table, TimeType, Values, Writing, columns, delta_run,
-    empty, gzip, read_blocks, wrapping_lengths,
+    empty, empty_of, gzip, read_blocks, uuid_text, wrapping_lengths,
 };
 
 /// One row as the tests compare it.
@@ -145,6 +147,10 @@ pub(crate) fn expected(table: &Table) -> (Vec<Row>, u64) {
                 let key = |v: &Option<Vec<u8>>| v.clone().filter(|v| !v.is_empty()).map(Key::Bytes);
                 key(&s[i]).zip(key(&d[i]))
             }
+            TableIds::Uuids(s, d) => {
+                let key = |v: Option<u128>| v.map(|v| Key::Bytes(uuid_text(v).into_bytes()));
+                key(s[i]).zip(key(d[i]))
+            }
         };
         let weight = table.weight.as_ref().map(|w| w[i].map(f64::to_bits));
         let time = table.time.as_ref().map(|(ty, t)| {
@@ -203,6 +209,10 @@ pub(crate) fn csv(table: &Table) -> Vec<u8> {
                 fields.push(s[i].clone().unwrap_or_default());
                 fields.push(d[i].clone().unwrap_or_default());
             }
+            TableIds::Uuids(s, d) => {
+                fields.push(opt(s[i].map(uuid_text)));
+                fields.push(opt(d[i].map(uuid_text)));
+            }
         }
         if let Some(w) = &table.weight {
             fields.push(opt(w[i].map(|v| v.to_string())));
@@ -238,6 +248,9 @@ pub(crate) fn text_options(table: &Table) -> TextOptions {
         time: table.time.as_ref().map(|_| "t".to_owned()),
         ids: match table.ids {
             TableIds::Strings(..) => IdType::String,
+            // The type of a text without a row is not that of its column.
+            TableIds::Uuids(..) if expected(table).0.is_empty() => IdType::String,
+            TableIds::Uuids(..) => IdType::Auto,
             TableIds::Int64(..) => IdType::Signed,
             TableIds::UInt32(..) => IdType::Integer,
         },
@@ -290,7 +303,7 @@ pub(crate) fn table() -> impl Strategy<Value = Table> {
     (
         0..120_usize,
         any::<bool>(),
-        0..3_u8,
+        0..4_u8,
         any::<bool>(),
         0..6_u8,
         any::<bool>(),
@@ -309,6 +322,12 @@ pub(crate) fn table() -> impl Strategy<Value = Table> {
                     .prop_map(|v| {
                         let (s, d) = v.into_iter().unzip();
                         TableIds::UInt32(s, d)
+                    })
+                    .boxed(),
+                2 => proptest::collection::vec((optional_uuid(o), optional_uuid(o)), n)
+                    .prop_map(|v| {
+                        let (s, d) = v.into_iter().unzip();
+                        TableIds::Uuids(s, d)
                     })
                     .boxed(),
                 _ => proptest::collection::vec((optional(text(), o), optional(text(), o)), n)
@@ -350,6 +369,14 @@ fn optional_i64(nulls: bool, limit: i64) -> impl Strategy<Value = Option<i64>> {
 /// Small numbers, and those that are negative where 32 bits are read as signed.
 fn optional_u32(nulls: bool) -> impl Strategy<Value = Option<u32>> {
     optional(prop_oneof![0..50_u32, u32::MAX - 9..=u32::MAX], nulls)
+}
+
+/// A few, with zeros at either end.
+fn optional_uuid(nulls: bool) -> impl Strategy<Value = Option<u128>> {
+    optional(
+        (0..12_u128).prop_map(|n| n * 0x0123_4567_89AB_CDEF_0123_4500),
+        nulls,
+    )
 }
 
 pub(crate) fn writing() -> impl Strategy<Value = Writing> {
@@ -1733,5 +1760,226 @@ fn each_number_type_reads_as_a_weight_or_a_time() {
         ("tf", None, "tf has numbers with a fraction, and no unit"),
     ] {
         assert_eq!(open("wi", time, unit).unwrap_err().to_string(), said);
+    }
+}
+
+/// The type of a column, for the files of
+/// [`columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Of {
+    Integers,
+    Texts,
+    Fractions,
+    Dates,
+    Truths,
+}
+
+impl Of {
+    const ALL: [Self; 5] = [
+        Self::Integers,
+        Self::Texts,
+        Self::Fractions,
+        Self::Dates,
+        Self::Truths,
+    ];
+
+    fn types(self) -> (PhysicalType, Option<LogicalType>) {
+        match self {
+            Self::Integers => (PhysicalType::INT64, None),
+            Self::Texts => (PhysicalType::BYTE_ARRAY, Some(LogicalType::String)),
+            Self::Fractions => (PhysicalType::DOUBLE, None),
+            Self::Dates => (PhysicalType::INT32, Some(LogicalType::Date)),
+            Self::Truths => (PhysicalType::BOOLEAN, None),
+        }
+    }
+
+    /// Whether an identifier has this type.
+    fn is_of_nodes(self) -> bool {
+        matches!(self, Self::Integers | Self::Texts)
+    }
+}
+
+/// A column of such a file.
+#[derive(Clone, Debug, PartialEq)]
+struct Put {
+    /// Its name; `None` for one whose name was taken away, or that was put in without one.
+    name: Option<&'static str>,
+    of: Of,
+    /// The name that pandas gives it, where it has no name of its own; else it has an empty one.
+    is_called: bool,
+    /// Its place in the file whose columns have a name each, where it is one of the two ends,
+    /// whose name was taken away.
+    end: Option<usize>,
+}
+
+/// The two ends of a file with these columns, by their places, or the refusal. A weight is asked
+/// for by its name, where there is one.
+fn ends_of(columns: &[Put], weight: Option<&str>) -> Result<[usize; 2], ParquetError> {
+    let name = |(at, column): (usize, &Put)| match column.name {
+        Some(name) => name.to_owned(),
+        None if column.is_called => format!("Unnamed: {at}"),
+        None => String::new(),
+    };
+    let names: Vec<String> = columns.iter().enumerate().map(name).collect();
+    let mut typed = Vec::with_capacity(columns.len());
+    for (name, column) in names.iter().zip(columns) {
+        let (physical, logical) = column.of.types();
+        typed.push((name.as_str(), physical, logical));
+    }
+    let options = ParquetOptions {
+        weight: weight.map(str::to_owned),
+        ..ParquetOptions::default()
+    };
+    let table = support::parquet::open(empty_of(&typed), &options)?;
+    Ok([table.layout().source, table.layout().target])
+}
+
+/// Any file whose columns have a name each, with one, two or three columns without a name put in
+/// at any places, each of any type, under an empty name or the one that pandas gives. The source
+/// of truth is the same file without those columns: the ends are its ends, or the file is
+/// refused, and then each answer whose condition is true has them, and one is true. No other
+/// column is ever an end.
+///
+/// In one file of three, one of the two ends or both lose their names, and stay the ends. The file
+/// then has those ends, or it is refused. No type is a reason to pass such a column over, nor one
+/// that was put in: decimals, which pandas writes for integers when one is missing, and dates are
+/// of nodes without a name as they are under one, where the file is refused for them.
+///
+/// No value is read to settle the ends, so the files have no rows.
+#[test]
+fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() {
+    const NAMES: [&str; 6] = ["who", "whom", "note", "amount", "times", "mark"];
+    const OF_ENDS: [Of; 4] = [Of::Integers, Of::Texts, Of::Fractions, Of::Dates];
+    let mut rng = SplitMix64::new(0x0984_0003);
+    let mut below = |bound: usize| usize::try_from(rng.below(bound as u64)).unwrap();
+    let (mut read, mut refused, mut of_no_id) = (0, 0, 0);
+    for case in 0..20_000 {
+        // Two ends of one type that an identifier has, in two files of three: a pair of two
+        // types, or of a type that no identifier has, is no graph.
+        let ends = match below(3) {
+            0 => [OF_ENDS[below(4)], OF_ENDS[below(4)]],
+            _ => [[Of::Integers, Of::Texts][below(2)]; 2],
+        };
+        let mut named = Vec::new();
+        for (at, name) in NAMES[..2 + below(4)].iter().enumerate() {
+            let of = match at {
+                0 | 1 => ends[at],
+                _ => Of::ALL[below(Of::ALL.len())],
+            };
+            named.push(Put {
+                name: Some(name),
+                of,
+                is_called: false,
+                end: None,
+            });
+        }
+        let is_weight = |column: &Put| column.name == Some("amount") && column.of == Of::Fractions;
+        let weight = (named.iter().any(is_weight) && below(2) == 0).then_some("amount");
+        let mut columns = named.clone();
+        if below(3) == 0 {
+            let lose = [[true, false], [false, true], [true, true]][below(3)];
+            for at in (0..2).filter(|&at| lose[at]) {
+                (columns[at].name, columns[at].end) = (None, Some(at));
+                columns[at].is_called = below(2) == 0;
+                of_no_id += usize::from(!columns[at].of.is_of_nodes());
+            }
+        }
+        for _ in 0..=below(3) {
+            let put = Put {
+                name: None,
+                of: Of::ALL[below(Of::ALL.len())],
+                is_called: below(2) == 0,
+                end: None,
+            };
+            columns.insert(below(columns.len() + 1), put);
+        }
+        let has_nodes = |at: usize| columns[at].end.is_some();
+        let meant = (0..columns.len()).filter(|&at| has_nodes(at)).count();
+        // The file without the columns that were put in: where each column of it is in the file
+        // with them, and what it was before.
+        let kept: Vec<usize> = (0..columns.len())
+            .filter(|&at| columns[at].name.is_some() || has_nodes(at))
+            .collect();
+        let before = |&at: &usize| {
+            let end = columns[at].end.map(|end| &named[end]);
+            end.unwrap_or(&columns[at]).clone()
+        };
+        let without: Vec<Put> = kept.iter().map(before).collect();
+        let expected = ends_of(&without, weight).map(|ends| ends.map(|at| kept[at]));
+        let sorted = |mut ends: [usize; 2]| {
+            ends.sort_unstable();
+            ends
+        };
+        let said = format!("{case}: {columns:?}, weight {weight:?}");
+        match (ends_of(&columns, weight), expected) {
+            (Ok(ends), Ok(expected)) => {
+                read += 1;
+                assert_eq!(sorted(ends), sorted(expected), "{said}");
+                assert!(meant > 0 || ends == expected, "{said}");
+            }
+            (Err(ParquetError::Nameless(readings)), Ok(expected)) => {
+                refused += 1;
+                let is_true = |nameless: &Nameless| match nameless {
+                    Nameless::Rows => columns[0].name.is_none() && !has_nodes(0),
+                    Nameless::Ends { with, without } => {
+                        with.iter().all(|&at| has_nodes(at))
+                            && !without.iter().any(|&at| has_nodes(at))
+                    }
+                    _ => false,
+                };
+                let mut answers = readings.iter().filter(|reading| is_true(&reading.nameless));
+                let mut answers = answers
+                    .by_ref()
+                    .map(|reading| [reading.source, reading.target]);
+                let first = answers.next();
+                assert!(first.is_some() || meant > 0, "{said}: {readings:?}");
+                for ends in first.into_iter().chain(answers) {
+                    assert_eq!(sorted(ends), sorted(expected), "{said}: {readings:?}");
+                }
+            }
+            // The pair of an end without a name may be in no answer, and then the types of the
+            // answers may be the refusal.
+            (Err(_), Err(_)) => {}
+            (Err(e), Ok(_)) => assert!(meant > 0, "{said}: {e}, and without them it is a graph"),
+            (Ok(ends), Err(e)) => panic!("{said}: {ends:?}, and without them {e}"),
+        }
+    }
+    // Many files are a graph without those columns, and many ends without a name are of a type
+    // that no identifier has.
+    assert!(
+        read > 2_000 && refused > 5_000 && of_no_id > 500,
+        "{read} {refused} {of_no_id}"
+    );
+}
+
+/// Two columns whose names say a direction are the ends before any column without a name is a
+/// question, whatever its type and its place. The source of truth is the list of the pairs in
+/// `docs/spec/graph-semantics.md` § 2.2.
+#[test]
+fn the_names_of_a_direction_decide_before_a_column_without_a_name() {
+    let column = |name: Option<&'static str>, of: Of| Put {
+        name,
+        of,
+        is_called: true,
+        end: None,
+    };
+    for of in Of::ALL {
+        for (source, target) in [("source", "target"), ("from", "to"), ("payer", "payee")] {
+            let named = [
+                column(Some(source), Of::Texts),
+                column(Some(target), Of::Texts),
+                column(Some("amount"), Of::Fractions),
+            ];
+            for at in 0..2 {
+                let mut columns = named.to_vec();
+                columns.insert(at, column(None, of));
+                let ends = [0, 1 + at].map(|end| end + usize::from(at == 0));
+                assert_eq!(
+                    ends_of(&columns, None).unwrap(),
+                    ends,
+                    "{of:?} {source} {at}"
+                );
+            }
+        }
     }
 }

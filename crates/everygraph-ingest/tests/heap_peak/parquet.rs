@@ -58,9 +58,10 @@ fn parquet_sizes_a_file_declares_are_not_allocated() {
 /// The heap of Parquet reads against their ledger, at every allocation: what the reader
 /// holds beyond what it reserved stays below a few kilobytes (the parallel facade's
 /// vectors, the counts it returns), for tables of strings and numbers, in every codec
-/// and both page versions, for a column whose dictionary overflows into plain pages of
-/// more than 1 MiB, and for the files of production writers (`tests/parquet/`). What a
-/// block is read in is reserved once, before the first (`BlockSizes::memory`).
+/// and both page versions, for UUIDs, which are held as text, for a column whose dictionary
+/// overflows into plain pages of more than 1 MiB, and for the files of production writers
+/// (`tests/parquet/`). What a block is read in is reserved once, before the first
+/// (`BlockSizes::memory`).
 #[test]
 fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
     let _alone = alone();
@@ -112,10 +113,24 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
             kind: None,
             optional: false,
         };
+        // Each is written out as text, of 36 bytes, in a step and in a dictionary.
+        let uuid = |i: u64| Some(u128::from(splitmix(i % 3_000)) << 64 | u128::from(i % 3_000));
+        let uuids = Table {
+            ids: Ids::Uuids(
+                (0..n).map(|i| uuid(2 * i)).collect(),
+                (0..n).map(|i| uuid(2 * i + 1)).collect(),
+            ),
+            weight: None,
+            time: None,
+            kind: None,
+            optional: false,
+        };
         let mut files = Vec::new();
         for (table, delta) in [
             (&strings, false),
             (&strings, true),
+            (&uuids, false),
+            (&uuids, true),
             (&numbers, true),
             (&numbers, false),
         ] {

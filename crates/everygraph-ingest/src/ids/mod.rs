@@ -16,18 +16,18 @@
 //! # Keys
 //!
 //! The kind of the keys is chosen from the first [`SAMPLE_SIZE`] keys of the input
-//! ([`KeyKind::detect`]: a kind that fits 99 % of them) or given
+//! ([`KeyKind::detect`]: one that fits each of them) or given
 //! ([`BuildOptions::kind`]; `ids="string"` is [`KeyKind::Bytes`]). A key that does not
-//! fit is an invalid row — left out and reported with its position
-//! ([`InvalidKeys`]) — never a reason to read the column another way
-//! (`docs/spec/graph-semantics.md` § 2.3). Integers are stored as 8 bytes, hexadecimal
-//! text, UUIDs and base58 as their decoded bytes, fixed-size binary values as they are,
-//! all at a fixed width with no offsets; anything else as bytes (at most
-//! [`MAX_KEY_BYTES`]) with offsets. A fixed width is 1 to 64 bytes (1 to 128
-//! hexadecimal digits): a column type or a given kind outside that is refused before a
-//! key is read ([`DictionaryError::Unsupported`]). Hexadecimal keys are matched in any
-//! case and given back in lowercase, with `0x` when the input had a prefix (`0x` or
-//! `0X`); UUIDs in lowercase.
+//! fit is an invalid row, left out and reported with its position
+//! ([`InvalidKeys`], `docs/spec/graph-semantics.md` § 2.3); but where the kind of text was not
+//! given, it makes every key be kept as it is written ([`KeyKind::Bytes`]), but in lowercase
+//! where it has a form, hexadecimal or UUID, that every key of one column has. Integers are stored
+//! as 8 bytes, hexadecimal text, UUIDs and base58 as their decoded bytes, fixed-size binary values
+//! as they are, all at a fixed width with no offsets; anything else as bytes (at most
+//! [`MAX_KEY_BYTES`]) with offsets. A fixed width is 1 to 64 bytes (1 to 128 hexadecimal digits): a
+//! column type or a given kind outside that is refused before a key is read
+//! ([`DictionaryError::Unsupported`]). Hexadecimal keys are matched in any case and given back in
+//! lowercase, with `0x` when the input had a prefix (`0x` or `0X`); UUIDs in lowercase.
 //!
 //! # Graph order
 //!
@@ -109,7 +109,8 @@
 //!   number of digits leaves the high nibble of the first byte zero;
 //! - UUID: the 16 bytes of the 32 digits;
 //! - base58 (Bitcoin alphabet): the decoded bytes, one zero byte per leading `1`;
-//! - fixed-size binary and bytes: the bytes as they are.
+//! - fixed-size binary and bytes: the bytes as they are, but text with one of the forms that the
+//!   header has at its end in lowercase.
 //!
 //! **Hashing.** A key's hash is XXH3-128 of its normalized bytes with the dictionary's
 //! seed; `hi` is the upper 64 bits, `lo` the lower. All arithmetic below is on `u64`
@@ -146,7 +147,7 @@
 //!
 //! | Section | Present | Content |
 //! |---|---|---|
-//! | `ids.header` | always | 64 bytes: magic `EGIDDICT`; version `u32` = 1; kind (4 bytes); column type (2); order (1 = first appearance, 2 = sorted key); layout (1); representation (1 = hashed, 2 = dense); renumbered (0/1); 2 zero bytes; `n` `u64`; hash seed `u64`; `part_bits` `u32`; number of parts `u32` (`2^part_bits`, or 0 when dense); 16 zero bytes |
+//! | `ids.header` | always | 64 bytes: magic `EGIDDICT`; version `u32` = 1; kind (4 bytes); column type (2); order (1 = first appearance, 2 = sorted key); layout (1); representation (1 = hashed, 2 = dense); renumbered (0/1); 2 zero bytes; `n` `u64`; hash seed `u64`; `part_bits` `u32`; number of parts `u32` (`2^part_bits`, or 0 when dense); of bytes (kind 6) in a column of utf8, the forms, hexadecimal or UUID, whose keys are in lowercase, at most 4, each as the kind of its keys (4 bytes); zero bytes to the end |
 //! | `ids.parts` | hashed | one row per part: `slot_base, n, slots, bucket_base, buckets, remap_base, seed, 0`, eight `u32` |
 //! | `ids.pilots` | hashed | one byte per bucket, parts one after the other |
 //! | `ids.remap` | hashed | per part, `slots − n` `u32` local slots, each below the part's `n` |
@@ -194,7 +195,7 @@ pub(crate) use build::{Stored, Working, bitmap_limit};
 pub(crate) use dense::SetBytes;
 pub(crate) use dict::{CHECK, bitmap_tried, resident_least, working_for};
 pub use dict::{Dictionary, KeyForm, SECTION_NAMES};
-pub(crate) use kind::{Detector, check_stored};
+pub(crate) use kind::{Detector, UUID_TEXT, check_stored, write_uuid};
 pub use kind::{IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
 pub(crate) use lengths::KeyLengths;
 pub(crate) use scratch::{Buf, buf};

@@ -69,7 +69,7 @@ impl From<&Layout> for Columns {
         };
         Self {
             ids: layout.ids,
-            kind: layout.ids_note().map(|_| KeyKind::Bytes),
+            kind: layout.keeps_text().then_some(KeyKind::Bytes),
             source: column(layout.source),
             target: column(layout.target),
             weight: layout.weight.map(column),
