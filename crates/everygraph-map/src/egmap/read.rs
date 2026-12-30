@@ -478,11 +478,15 @@ fn place(source: &impl ByteSource, section: &Section, i: u64) -> Result<Range<u6
     let index = section.index_start().unwrap_or(0);
     let mut pair = [0_u8; 16];
     source.read_at(section.offset + index + 8 * i, &mut pair)?;
-    let span = section.chunk_span(le::u64_at(&pair, 0), le::u64_at(&pair, 8))?;
-    if i == 0 && span.start != 0 || i + 1 == section.chunks() && span.end != index {
+    let (start, end) = (le::u64_at(&pair, 0), le::u64_at(&pair, 8));
+    if start >= end {
+        return Err(bad("the chunk index does not increase"));
+    }
+    let last = i + 1 == section.chunks();
+    if i == 0 && start != 0 || end > index || last && end < index {
         return Err(bad("the chunks do not fill it"));
     }
-    Ok(span)
+    Ok(start..end)
 }
 
 /// See [`MapReader::chunk`].

@@ -320,19 +320,6 @@ impl Section {
         }
     }
 
-    /// The span of the chunk whose index entries are `start` and `end`, relative to the
-    /// section.
-    pub(super) fn chunk_span(&self, start: u64, end: u64) -> Result<Range<u64>, EgmapError> {
-        let index = self.index_start().unwrap_or(0);
-        if start >= end || end > index {
-            return Err(malformed(format!(
-                "section {}: the chunk index does not increase within the section",
-                self.name
-            )));
-        }
-        Ok(start..end)
-    }
-
     /// The decoded length chunk `i` must have.
     pub(super) fn chunk_bytes(&self, i: u64) -> usize {
         let r = self.values_of(i);
