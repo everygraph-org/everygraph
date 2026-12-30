@@ -155,10 +155,10 @@ orkut fell to 0.003.
 default before, was below the best reference by more than the spread on 17 of 23 graphs. Of 101
 sets of options, the present one passes on seeds 31 to 51 on every family but one: the planted
 graphs, where it is 0.00004 below on lfr-0.2 and 0.00012 on lfr-0.4. A gap under 0.0002 of
-modularity on one family is one that no person can see, so it is still the default. On seeds 101 to 121, with the
-repair of the joint moves and on the 18 small and middle graphs, it fails on lfr-0.2 alone, by
-0.00002. Without the repair it would have failed there on two families, by 0.0073 on lfr-0.2. It
-costs 2.1 to 2.8 times the instructions of one iteration before, and 35 more bytes for each node.
+modularity on one family is one that no person can see, so it is still the default. On seeds 101 to
+121, with the repair of the joint moves and on the 18 small and middle graphs, it fails on lfr-0.2
+alone, by 0.00002. Without the repair it would have failed on two families there, by 0.0073 on
+lfr-0.2. It costs 2.1 to 2.8 times the instructions of one iteration before, and 35 more bytes for each node.
 
 - *Two iterations with prolongation* cost less, 2.0 to 2.4 times, but the last communities then
   move on the finer levels, and the levels of the result are no longer those of the run. They fail
@@ -170,7 +170,7 @@ costs 2.1 to 2.8 times the instructions of one iteration before, and 35 more byt
   below the present refinement, and on the planted graphs it is no better.
 - *A stop at a fifth* takes 0.99 times the instructions, and on seeds 11 to 17 it fails on the
   planted graphs alone, as a tenth does. So the letter of the rule would let it in. It was left
-  out before the last check, for another reason: on 15 graphs it was better on two, the same on five
+  out for another reason: on 15 graphs it was better on two, the same on five
   and worse on eight, on w-karate by 0.0018. One instruction in a hundred is not worth that.
 - *A limit of ten levels* cut europe-osm while communities still merged: 12,876 of them in place of
   3,017, and modularity 0.99850 in place of 0.99894, at the same cost.
@@ -266,7 +266,7 @@ long on a graph with few communities.
 - **The default reads about three times as much as before** when its budget is below the memory of
   the graph: 480 times the file on web-google in place of 161, and 630 in place of 213 on
   com-youtube, for it has three iterations. The refinement also reads every list once more in each
-  iteration, for the weights that a good connection asks for: 2.11 times the file in place of 1.10,
+  iteration, for the weights that a good connection asks for: 2.11 times the file in place of 1.11,
   and 2.49 in place of 1.48 (windows of 64 KiB, 4 threads).
 - **A budget that was enough can be refused now.** The plan has 84 bytes for each node of the graph
   where it had 49: 80 for the refinement, which keeps the cut of each refined community and what a
