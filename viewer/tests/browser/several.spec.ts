@@ -3,7 +3,8 @@
 // number against the file.
 
 import { expect, type Page } from "@playwright/test";
-import { JOINED, PANEL, percent, written } from "../../src/words.ts";
+import { JOINED, PANEL, percent, written, writtenAmount } from "../../src/words.ts";
+import type { Entity } from "../../src/view/view.ts";
 import { dumpOf } from "../unit/expected.ts";
 import { atRest, drawn, moved, select, selection } from "./map.ts";
 import { test } from "./page.ts";
@@ -75,7 +76,18 @@ test("Shift and a click, or Shift and Enter, adds a thing and takes it away, and
   await viewer.keyboard.press("Enter");
   await expect.poll(() => ids(viewer)).toEqual(["region 1", "node 50"]);
   await expect(viewer.locator(".panel h2")).toBeFocused();
+  // What is in another one already adds nothing, and its row says so.
+  await moved(viewer, await viewer.evaluate(() => window.map.home));
+  await click(0.3, 0.66);
+  await viewer.keyboard.down("Shift");
+  await viewer.mouse.click(...await pointOf(viewer, ...TREE.place!(29) as [number, number]));
+  await viewer.keyboard.up("Shift");
+  await atRest(viewer);
+  expect(await ids(viewer)).toEqual(["region 1", "node 29"]);
+  await expect(rows.locator(".name small")).toHaveText(["", PANEL.idle("or")]);
+  await expect(section(viewer, PANEL.together).locator(".stat").first()).toHaveText("Nodes30");
   // What is outside the view has a marker.
+  await viewer.evaluate(() => window.map.set({ selection: [["region", 1], ["node", 50]].map(([kind, id]) => ({ kind: "point", value: { kind, id } as Entity, join: "or" })) }, "step"));
   await moved(viewer, { x: 0.3, y: 0.5, zoom: 3 });
   expect(await viewer.evaluate(() => window.map.shown.markers.map(({ entity: { kind, id } }) => `${kind} ${id}`))).toEqual(["node 50"]);
 });
@@ -98,7 +110,7 @@ test("what several things have is counted once, from the links themselves, and w
     window.map.set({ selection: [of(1, "or"), of(2, "and"), of(4, "and not")] }, "step");
   });
   await atRest(viewer);
-  await expect(section(viewer, PANEL.clauses).locator(".name small")).toHaveText(["", JOINED.and, JOINED["and not"]]);
+  await expect(section(viewer, PANEL.clauses).locator(".name small")).toHaveText(["", JOINED.and, `${JOINED["and not"]} · ${PANEL.idle("and not")}`]);
   await expect(viewer.locator(".panel .said")).toHaveText("The group of 0; of these, only those in the group of 30; without the group of 0.");
   await expect(stats.first()).toHaveText("Nodes0");
   await expect(section(viewer, PANEL.together).locator(".shown")).toContainText(PANEL.noMatch);
@@ -253,47 +265,145 @@ test("a group that the map does not draw is in the list of the one around it, an
   await expect(steps).toHaveText(["Whole map", "Group of 0", "Group of 20 nodes"]);
 });
 
+/** The arrays of a map, as tools/egmap.py reads them, and what the test counts from them. */
+class Recount {
+  readonly #arrays: Record<string, readonly bigint[]>;
+  /** The ends of the names of the arrays of a list: one for each way, or one alone. */
+  readonly #ways: readonly string[];
+
+  constructor(arrays: Record<string, readonly (bigint | string)[]>, isDirected: boolean) {
+    // An integer of 256 bits is there as 64 digits in hexadecimal, and one of 128 as decimal text.
+    this.#arrays = Object.fromEntries(Object.entries(arrays).map(([name, values]) =>
+      [name, values.map((value) => (typeof value === "string" && value.length === 64 ? BigInt.asIntN(256, BigInt(`0x${value}`)) : BigInt(value)))]));
+    this.#ways = isDirected ? [".out", ".in"] : [""];
+  }
+
+  of(array: string): readonly bigint[] {
+    return this.#arrays[array] ?? [];
+  }
+
+  /** What an entry of a list comes to in a measure, each way: the list of the links has no amounts of `pairs`. */
+  waysAt({ name, kind }: Measured, list: "matrix" | "outer" | "links", i: number): bigint[] {
+    if (list !== "links" || kind !== "pairs") return this.#ways.map((way) => this.of(`measures.${name}.${list}${way}`)[i]!);
+    const way = this.of("adjacency.dir")[i];
+    return way === undefined ? [1n] : [way & 1n, way >> 1n];
+  }
+
+  /** The rows of a list that starts where `offsets` says, by their places. */
+  rows(offsets: string, at: number): number[] {
+    const [from, to] = [Number(this.of(offsets)[at]), Number(this.of(offsets)[at + 1])];
+    return Array.from({ length: to - from }, (_, i) => from + i);
+  }
+
+  /** The map positions of the nodes of a region. */
+  nodesOf(id: number): readonly [from: number, to: number] {
+    const from = Number(this.of("regions.first")[id]);
+    return [from, from + Number(this.of("regions.nodes")[id])];
+  }
+
+  /** What joins a region to each of the others that a list of the file has it with, and to each node beside it. */
+  joinedTo(measure: Measured, id: number): Map<string, bigint> {
+    const parents = this.of("regions.parent");
+    const parent = Number(parents[id]);
+    const children = [...parents.keys()].filter((child) => child > 0 && Number(parents[child]) === parent);
+    const joined = new Map<string, bigint>();
+    for (const at of this.rows("matrix.offsets", parent)) {
+      const pair = Number(this.of("matrix.pairs")[at]);
+      const ends = [Math.floor(pair / 65_536), pair % 65_536].map((rank) => children[rank - 1]);
+      if (ends.includes(id)) joined.set(`region ${ends[0] === id ? ends[1] : ends[0]}`, sum(this.waysAt(measure, "matrix", at)));
+    }
+    for (const at of this.rows("outer.offsets", id)) joined.set(`region ${this.of("outer.regions")[at]}`, sum(this.waysAt(measure, "outer", at)));
+    const [[start, end], [first, last]] = [this.nodesOf(id), this.nodesOf(parent)];
+    // Those of the children come before the others.
+    for (let node = Math.max(first, ...children.map((child) => this.nodesOf(child)[1])); node < last; node++) {
+      const links = this.rows("adjacency.offsets", node).filter((at) => start <= this.of("adjacency.targets")[at]! && this.of("adjacency.targets")[at]! < end);
+      if (links.length > 0) joined.set(`node ${this.of("order.map")[node]}`, sum(links.flatMap((at) => this.waysAt(measure, "links", at))));
+    }
+    return joined;
+  }
+}
+interface Measured { readonly name: string; readonly kind: string; readonly column?: string; readonly scale?: bigint }
+const sum = (amounts: readonly bigint[]): bigint => amounts.reduce((sum, amount) => sum + amount, 0n);
+
 test("every number of the panel and of the caption is in the file, or is the sum of two that are", async ({ viewer, server }) => {
-  let seen = 0;
-  for (const name of ["folded", "grouped", "directed-pairs", "full"]) {
+  const seen = { regions: 0, nodes: 0, rows: 0, sums: 0 };
+  for (const name of ["folded", "grouped", "directed-pairs", "full", "directed"]) {
     await drawn(viewer, server, name, open);
     const { info, arrays, metadata } = (await dumpOf(name)) as unknown as {
-      info: { nodes: bigint; edges: bigint }; arrays: Record<string, bigint[]>; metadata: { measures: { name: string; kind: string; scale?: bigint }[] };
+      info: { nodes: bigint; edges: bigint }; arrays: Record<string, (bigint | string)[]>; metadata: { measures: Measured[]; source: { directed: boolean } };
     };
-    const main = metadata.measures[0]!;
-    if (main.kind !== "pairs" && main.kind !== "events") continue;
-    const parents = arrays["regions.parent"]!;
+    const { measures, source: { directed } } = metadata;
+    const [main, links] = [measures[0]!, measures.find(({ kind }) => kind === "pairs")!];
+    const file = new Recount(arrays, directed);
+    const said = (amount: bigint, { scale } = main): string => writtenAmount(amount, Number(scale ?? 0n));
+    const caption = viewer.locator(".caption");
+    const own = section(viewer, PANEL.own);
+    /** What is joined to it the most, in the unit of the list. */
+    const strongest = async (what: string): Promise<{ to: string; amount: string }[]> => {
+      const rows = await section(viewer, PANEL.strongest).locator(".row").evaluateAll((all) =>
+        all.map((row) => ({ to: (row as HTMLElement).dataset["to"]!, amount: row.querySelector(".amount")!.textContent! })));
+      expect(rows.length, what).toBeLessThanOrEqual(10);
+      seen.rows += rows.length;
+      return rows;
+    };
+    const parents = file.of("regions.parent");
     for (const id of parents.keys()) {
-      if (id === 0) continue;
+      if (id === 0 || file.of("regions.nodes")[id] === 1n) continue;
+      const what = `${name}, region ${id}`;
       await select(viewer, { kind: "region", id });
       await atRest(viewer);
-      const amount = (array: string): bigint => arrays[`measures.${main.name}.${array}`]![id]!;
-      const ways = arrays[`measures.${main.name}.external`] === undefined ? [amount("out"), amount("in")] : [];
-      const [inside, outside] = [amount("internal"), ways.length > 0 ? ways[0]! + ways[1]! : amount("external")];
+      const amount = (array: string): bigint => file.of(`measures.${main.name}.${array}`)[id]!;
+      const ways = directed ? [amount("out"), amount("in")] : [];
+      const [inside, outside] = [amount("internal"), directed ? sum(ways) : amount("external")];
+      await expect(own.locator(".stat .amount"), what).toHaveText([inside, outside, ...ways].map((amount) => said(amount)));
+      // Of a sum that may be below 0 there is no part.
       const all = inside + outside;
-      const share = (part: bigint): string => (all === 0n ? "" : percent(part, all - part));
-      const isGroup = Number(arrays["regions.nodes"]![id]) > 1;
-      if (!isGroup) continue;
-      await expect(section(viewer, PANEL.own).locator(".stat .amount"), `${name}, region ${id}`).toHaveText([inside, outside, ...ways].map(written));
-      if (all > 0n) await expect(section(viewer, PANEL.own).locator(".stat small"), `${name}, region ${id}`).toHaveText([share(inside), share(outside)]);
+      const isSum = main.kind === "sum";
+      if (all > 0n) await expect(own.locator(".stat small"), what).toHaveText(isSum ? [] : [percent(inside, outside), percent(outside, inside)]);
       const children = parents.flatMap((parent, child) => (child > 0 && Number(parent) === id ? [child] : []));
-      const rows = section(viewer, PANEL.groupsInside).locator(".row .amount");
-      await expect(rows, `${name}, region ${id}`).toHaveText(children.slice(0, 6).map((child) => written(arrays["regions.nodes"]![child]!)));
-      await expect(viewer.locator(".caption"), `${name}, region ${id}`).toContainText(ways.length > 0 ? `${written(ways[0]!)} ` : `${written(outside)} `);
-      await expect(viewer.locator(".caption")).toContainText(`${written(info.nodes)} nodes`);
-      seen++;
+      await expect(section(viewer, PANEL.groupsInside).locator(".row .amount"), what).toHaveText(children.slice(0, 6).map((child) => written(file.of("regions.nodes")[child]!)));
+      await expect(caption, what).toContainText(`${said(directed ? ways[0]! : outside)} `);
+      await expect(caption).toContainText(`${written(info.nodes)} nodes`);
+      // The order goes by the number that the rows say.
+      const joined = file.joinedTo(isSum ? links : main, id);
+      const rows = await strongest(what);
+      expect(rows.map(({ to, amount }) => [to, amount]), what).toEqual(rows.map(({ to }) => [to, said(joined.get(to) ?? -1n, isSum ? links : main)]));
+      expect(rows.map(({ amount }) => amount), what).toEqual([...joined.values()].sort((a, b) => Number(b - a)).slice(0, 10).map((amount) => said(amount, isSum ? links : main)));
+      // Its main nodes, each with its degree, to which a loop adds two.
+      const loops = file.of("adjacency.loops").map(Number);
+      const mains = section(viewer, PANEL.main).locator(".row");
+      for (const row of await mains.all()) {
+        const node = Number((await row.getAttribute("data-to"))!.split(" ")[1]);
+        const at = Number(file.of("order.inverse")[node]);
+        await expect(row.locator(".amount"), `${what}, node ${node}`).toHaveText(written(file.rows("adjacency.offsets", at).length + 2 * Number(loops.includes(at))));
+      }
+      seen.regions++;
+      if (isSum) seen.sums++;
+    }
+    for (let node = 0; node < Number(info.nodes); node += 7) {
+      const what = `${name}, node ${node}`;
+      await select(viewer, { kind: "node", id: node });
+      await atRest(viewer);
+      const entries = file.rows("adjacency.offsets", Number(file.of("order.inverse")[node]));
+      const ofLinks = entries.map((at) => file.waysAt(main, "links", at));
+      const ways = directed ? [0, 1].map((way) => sum(ofLinks.map((one) => one[way]!))) : [];
+      await expect(own.locator(".stat .amount"), what).toHaveText([sum(ofLinks.flat()), ...ways].map((amount) => said(amount)));
+      // Which groups they lead to depends on the view; each link is in one of them.
+      const rows = await strongest(what);
+      if (rows.length < 10) expect(sum(rows.map(({ amount }) => BigInt(amount.replaceAll(",", "")))), what).toBe(sum(entries.flatMap((at) => file.waysAt(main.kind === "sum" ? links : main, "links", at))));
+      seen.nodes++;
     }
     await select(viewer, null);
     await atRest(viewer);
-    // The ends of the one scale of the width.
-    const { widths } = await viewer.evaluate(() => {
-      const { ends } = window.map.overview!.links!.widths;
-      return { widths: ends.map(({ amount, px }) => [String(amount), px] as const) };
+    // The ends of the one scale of the width: links, where the main measure may be below 0.
+    const { widths, by } = await viewer.evaluate(() => {
+      const { ends, measure } = window.map.overview!.links!.widths;
+      return { widths: ends.map(({ amount, px }) => [String(amount), px] as const), by: measure.name };
     });
-    const matrix = Object.entries(arrays).filter(([array]) => new RegExp(`^measures\\.${main.name}\\.(matrix|outer|links)`).test(array));
-    const isBoth = ways(matrix.map(([array]) => array));
-    const amounts = isBoth.flatMap((arraysOf) => arrays[arraysOf[0]!]!.map((value, i) => arraysOf.reduce((sum, array) => sum + (array === arraysOf[0] ? value : arrays[array]![i]!), 0n)));
-    if (main.kind === "pairs") amounts.push(1n, ...(arrays["adjacency.dir"] ?? []).filter((way) => way === 3n).map(() => 2n));
+    expect(by, name).toBe(main.kind === "sum" ? links.name : main.name);
+    const counted = measures.find(({ name }) => name === by)!;
+    const amounts = ([["matrix", "matrix.pairs"], ["outer", "outer.regions"], ["links", "adjacency.targets"]] as const)
+      .flatMap(([list, values]) => [...file.of(values).keys()].map((at) => sum(file.waysAt(counted, list, at))));
     const [least, most] = [amounts.reduce((a, b) => (a < b ? a : b)), amounts.reduce((a, b) => (a > b ? a : b))];
     expect([widths[0]![0], widths[1]![0]], name).toEqual([String(least), String(most)]);
     const read = section(viewer, PANEL.read);
@@ -301,14 +411,5 @@ test("every number of the panel and of the caption is in the file, or is the sum
     if (least < most) await expect(read).toContainText(PANEL.thin(written(least)));
     expect(widths[0]![1]).toBeLessThanOrEqual(widths[1]![1]);
   }
-  expect(seen).toBeGreaterThan(10);
+  expect(Math.min(seen.regions / 60, seen.nodes / 30, seen.rows / 300, seen.sums / 30), JSON.stringify(seen)).toBeGreaterThan(1);
 });
-/** The arrays of one list, both ways together. */
-function ways(arrays: readonly string[]): string[][] {
-  const lists = new Map<string, string[]>();
-  for (const array of arrays) {
-    const list = array.replace(/\.(out|in)$/, "");
-    lists.set(list, [...lists.get(list) ?? [], array]);
-  }
-  return [...lists.values()];
-}

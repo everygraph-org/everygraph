@@ -3,7 +3,8 @@
 // then in numbers. The panel makes the elements of it.
 
 import type { MapHandle, Selected } from "../core/map.ts";
-import { oneOf, only, without } from "../view/selection.ts";
+import { MOST_CLAUSES } from "../view/address.ts";
+import { idle, oneOf, only, without } from "../view/selection.ts";
 import type { Entity } from "../view/view.ts";
 import {
   capital, columnOf, isolated, JOINED, NODES, nameOf, NO_NODES, ofGroup, ofNode, ofSplit, ofWhole, PANEL, percent, sentenceOf, severalOf, titleOf, unitOf,
@@ -126,8 +127,8 @@ function actsOf(map: MapHandle, thing: Thing, { origin, widen }: Asked): NonNull
   const wider = widerThan(map, thing);
   return [
     ...(wider === undefined ? [] : [{ text: PANEL.widen, click: () => widen(wider, origin ?? name) }]),
-    { text: PANEL.around, click: () => void whenRead(map, map.next(name, "out"), (around) => map.set({ goal: around === null ? map.home : viewOf(map, [around.at]) }, "step")) },
-    ...(of === 1 ? [] : [{ text: PANEL.beside, click: () => void whenRead(map, map.beside(name), (discs) => map.set({ goal: discs.length === 0 ? map.home : viewOf(map, discs) }, "step")) }]),
+    { text: PANEL.around, click: () => void whenRead(map, "step", map.next(name, "out"), (around) => map.set({ goal: around === null ? map.home : viewOf(map, [around.at]) }, "step")) },
+    ...(of === 1 ? [] : [{ text: PANEL.beside, click: () => void whenRead(map, "step", map.beside(name), (discs) => map.set({ goal: discs.length === 0 ? map.home : viewOf(map, discs) }, "step")) }]),
   ];
 }
 
@@ -254,7 +255,9 @@ function ofSeveral(map: MapHandle): View | null {
     }),
   ];
   const isKnown = together?.measures.every(({ inside, outside }) => inside !== null && outside !== null) ?? true;
-  const notes = [...(together?.nodes === 0 ? [PANEL.noMatch] : []), ...(isKnown ? [] : [PANEL.whyUnknown]), PANEL.oneAlone];
+  const things = selection.flatMap(({ value }) => map.thing(value) ?? []);
+  const isIdle = things.length < selection.length ? [] : idle(selection.map(({ join }) => join), things.map(({ from, to }) => [from, to]));
+  const notes = [...(together?.nodes === 0 ? [PANEL.noMatch] : []), ...(isKnown ? [] : [PANEL.whyUnknown]), ...(selection.length > MOST_CLAUSES ? [PANEL.tooMany(MOST_CLAUSES)] : []), PANEL.oneAlone];
   return {
     kind: PANEL.severalKind, title: capital(severalOf(clauses)), said: sentenceOf(clauses),
     sections: [
@@ -263,13 +266,13 @@ function ofSeveral(map: MapHandle): View | null {
         rows: clauses.map(({ called, join }, i): Row => {
           const clause = selection[i]!;
           return {
-            to: `${join} ${clause.value.kind} ${clause.value.id}`, name: titleOf(called), small: JOINED[join], amount: written(called.nodes), bar: null,
+            to: `${join} ${clause.value.kind} ${clause.value.id}`, name: titleOf(called), small: [JOINED[join], isIdle[i] ? PANEL.idle(join) : ""].filter((part) => part !== "").join(" · "), amount: written(called.nodes), bar: null,
             // It goes there and leaves the selection as it is.
             go: () => {
               const at = map.disc(clause.value);
               if (at !== undefined) map.set({ goal: placeOf(map, clause.value, at) }, "step");
             },
-            remove: { text: PANEL.remove(called), click: () => map.set({ selection: without(selection, clause) }, "step") },
+            remove: { text: PANEL.remove(called), click: () => map.set({ selection: without(selection, i) }, "step") },
           };
         }),
       },

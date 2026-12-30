@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// Whether this reader reads each file of a directory as the other two do, for
+// Whether this reader reads each file of a directory as tools/egmap.py does, for
 // tools/check_fuzz_readers.py. A map that breaks no rule is read whole. Of any other one, each
 // tile and each array is asked for alone: what only the check of a whole file sees, no viewer sees.
 //

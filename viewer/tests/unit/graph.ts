@@ -39,6 +39,8 @@ export interface Graph {
   readonly scale?: number;
   readonly areEvents?: boolean;
   readonly maxZoom?: number;
+  /** In a map of a view, what the graph calls each node. */
+  readonly inGraph?: readonly number[];
 }
 
 /** In the place of a main member that there is not. */
@@ -51,7 +53,7 @@ const add = (a: Amount, b: Amount): Amount => (a === 0n ? b : b === 0n ? a : typ
 
 /** The source, and what was asked of it: each reading of an array. */
 export function graphSource({
-  nodes, regions: listed, links, place = () => [0.5, 0.5], isDirected = false, hasAmounts = false, scale = 0, areEvents = false, maxZoom = 0,
+  nodes, regions: listed, links, place = () => [0.5, 0.5], isDirected = false, hasAmounts = false, scale = 0, areEvents = false, maxZoom = 0, inGraph,
 }: Graph): { source: Source; asked: { array: string; from: number; to: number }[] } {
   const regions = [{ parent: 0, x: 0.5, y: 0.5, r: 0.5, from: 0, to: nodes, kind: 5, merged: 0 }, ...listed];
   const flows = (): Map<number, Flow>[] => regions.map(() => new Map());
@@ -140,13 +142,14 @@ export function graphSource({
   arrays.set("regions.nodes", BigUint64Array.from(regions, ({ from, to }) => BigInt(to - from)));
   arrays.set("order.inverse", Uint32Array.from({ length: nodes }, (_, i) => i));
   arrays.set("order.map", Uint32Array.from({ length: nodes }, (_, i) => i));
+  if (inGraph !== undefined) arrays.set("nodes.graph", Uint32Array.from(inGraph));
   arrays.set("positions", Float32Array.from(Array.from({ length: nodes }, (_, i) => place(i)).flat()));
 
   const about = {
     nodes, regions: regions.length, edges: BigInt(links.length), summary: 0, maxZoom, tileCount: 1, unknown: [],
     arrays: new Map([...arrays].map(([name, { length: count }]) => [name, { name, chunk: CHUNK, count } as ArrayEntry])),
     metadata: {
-      mainIsKnown: true, source: { directed: isDirected },
+      mainIsKnown: true, source: { directed: isDirected, nodes: BigInt((inGraph?.at(-1) ?? nodes - 1) + 1) },
       measures: measures.map((name): Measure => ({
         name, ...(name === measures.at(-1) ? { kind: "pairs", type: "uint64" } : areEvents ? { kind: "events", type: "uint64" } : { kind: "sum", column: "value", ...(isFloat ? { type: "float64" } : { type: "decimal128", scale }) }),
         between_regions: extents.get(name)!.regions, between_nodes: extents.get(name)!.nodes,

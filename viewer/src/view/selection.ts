@@ -25,38 +25,64 @@ const isSameClause = (a: Clause, b: Clause): boolean => a.join === b.join && isS
 export const isSameSelection = (a: Selection, b: Selection): boolean =>
   a.length === b.length && a.every((clause, i) => isSameClause(clause, b[i]!));
 
-/** Each clause once. The first has none before it, so it adds. */
-export const clean = (selection: Selection): Selection =>
-  selection.map((clause, i): Clause => (i === 0 ? { ...clause, join: "or" } : clause))
-    .filter((clause, i, all) => all.findIndex((other) => isSameClause(other, clause)) === i);
+const adds = ({ join }: Clause): boolean => join === "or";
 
-export const without = (selection: Selection, clause: Clause): Selection => clean(selection.filter((other) => !isSameClause(other, clause)));
+/**
+ * Without the clauses that change nothing, whatever they are of. The first one starts from no node: there
+ * is nothing to take away, and it adds. The same clause again does nothing unless one between the two did
+ * the opposite: added, or took away.
+ */
+export function clean(selection: Selection): Selection {
+  const kept: Clause[] = [];
+  for (const clause of selection) {
+    const since = kept.findLastIndex((other) => adds(other) !== adds(clause)) + 1;
+    if (kept.length === 0) {
+      if (clause.join !== "and not") kept.push({ ...clause, join: "or" });
+    } else if (!kept.slice(since).some((other) => isSameClause(other, clause))) kept.push(clause);
+  }
+  return kept;
+}
 
-/** Without the clause that adds exactly this, or else with it. */
+/** Without the clause at a place. */
+export const without = (selection: Selection, at: number): Selection => clean(selection.toSpliced(at, 1));
+
+/** Without what adds exactly this, or else with it. */
 export function toggled(selection: Selection, value: Entity): Selection {
   const clause: Clause = { kind: "point", value, join: "or" };
-  return selection.some((other) => isSameClause(other, clause)) ? without(selection, clause) : [...selection, clause];
+  const rest = selection.filter((other) => !isSameClause(other, clause));
+  return rest.length < selection.length ? clean(rest) : [...selection, clause];
 }
 
 /** Of some numbers, those `from` to `to`, `to` not included. */
 export type Span = readonly [from: number, to: number];
 
-/** What the clauses select, as spans that increase and do not touch: `spans` has that of each clause. */
+/** The nodes of `now` with those of one more clause, or without. */
+function joined(now: readonly Span[], join: Join, [from, to]: Span): Span[] {
+  const next = join === "and" ? now.map(([a, b]): Span => [Math.max(a, from), Math.min(b, to)])
+    : now.flatMap(([a, b]): Span[] => [[a, Math.min(b, from)], [Math.max(a, to), b]]);
+  if (join === "or") next.push([from, to]);
+  return next.filter(([a, b]) => a < b);
+}
+
+/** Which clauses change nothing of what the ones before them select: `spans` has the nodes of each. */
+export function idle(joins: readonly Join[], spans: readonly Span[]): boolean[] {
+  let [now, count]: [Span[], number] = [[], 0];
+  return joins.map((join, i) => {
+    const before = count;
+    now = joined(now, join, spans[i]!);
+    count = now.reduce((sum, [from, to]) => sum + to - from, 0);
+    return count === before;
+  });
+}
+
+/** What the clauses select, as spans that increase and do not touch. */
 export function resolved(joins: readonly Join[], spans: readonly Span[]): Span[] {
-  let now: Span[] = [];
-  for (const [i, [from, to]] of spans.entries()) {
-    if (joins[i] === "and") now = now.map(([a, b]): Span => [Math.max(a, from), Math.min(b, to)]);
-    else {
-      now = now.flatMap(([a, b]): Span[] => [[a, Math.min(b, from)], [Math.max(a, to), b]]);
-      if (joins[i] === "or") now.push([from, to]);
-    }
-    now = now.filter(([a, b]) => a < b).sort(([a], [b]) => a - b);
-  }
-  const joined: [number, number][] = [];
-  for (const [a, b] of now) {
-    const last = joined.at(-1);
+  const all = joins.reduce<Span[]>((now, join, i) => joined(now, join, spans[i]!), []).sort(([a], [b]) => a - b);
+  const merged: [number, number][] = [];
+  for (const [a, b] of all) {
+    const last = merged.at(-1);
     if (last !== undefined && last[1] === a) last[1] = b;
-    else joined.push([a, b]);
+    else merged.push([a, b]);
   }
-  return joined;
+  return merged;
 }

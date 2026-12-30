@@ -699,7 +699,7 @@ const contents = async function* (viewer: Page, server: Server): AsyncGenerator<
   await viewer.evaluate(() => window.map.set({
     notice: "", selection: [["region", 4, "or"], ["region", 6, "or"], ["region", 7, "and not"]].map(([kind, id, join]) => ({ kind: "point", value: { kind, id }, join }) as Clause),
   }, "step"));
-  for (const notice of [NOTICE.otherMap, NOTICE.notHere, NOTICE.unread]) {
+  for (const notice of [NOTICE.otherMap, NOTICE.notHere, NOTICE.tooMany(256), NOTICE.unread]) {
     await viewer.evaluate((notice) => window.map.set({ notice }, "move"), notice);
     await atRest(viewer);
     yield `several, ${notice}`;

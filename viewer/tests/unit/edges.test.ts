@@ -104,15 +104,18 @@ test("leaves fill their part of the file in order, at most two levels deep", () 
   // Two leaves of the first level at 0 and 60; the first has two of its own, at 10 and 30.
   const root = readRoot(directory([0, 0, 10, 0], [20, 60, 40, 0], [30, 0, 50, 1]), header);
   const above = readLeaf(directory([0, 10, 20, 0], [10, 30, 30, 0]), root, 0, header);
-  const below = readLeaf(directory([10, 0, 50, 1], [19, 0, 1, 1]), above, 1, header);
+  const below = readLeaf(directory([10, 0, 49, 1], [19, 49, 1, 1]), above, 1, header);
   assert.deepEqual([find(root, 19), find(above, 19), find(below, 19), find(below, 15)],
-    [{ leaf: 0 }, { leaf: 1 }, { tile: { offset: 0, length: 1 } }, null]);
+    [{ leaf: 0 }, { leaf: 1 }, { tile: { offset: 49, length: 1 } }, null]);
+  // The tiles of a leaf between two others lie between them.
+  readLeaf(directory([0, 0, 10, 1], [1, 10, 50, 0], [2, 30, 5, 1]), root, 0, header);
 
   for (const [what, ...entries] of [
     ["a gap", [0, 10, 20, 0], [10, 31, 29, 0]], ["shared bytes", [0, 10, 21, 0], [10, 30, 30, 0]],
     ["not filled", [0, 10, 20, 0], [10, 30, 29, 0]], ["past the next leaf", [0, 10, 20, 0], [10, 30, 31, 0]],
     ["a foreign id", [0, 10, 20, 0], [20, 30, 30, 0]], ["another first id", [1, 10, 20, 0], [10, 30, 30, 0]],
     ["a run", [0, 10, 50, 2]], ["a tile past the tile data", [0, 10, 50, 0], [1, 1, 50, 1]],
+    ["a gap between tiles", [0, 0, 10, 1], [1, 11, 1, 1], [2, 10, 50, 0]], ["tiles with shared bytes", [0, 0, 10, 1], [1, 9, 1, 1], [2, 10, 50, 0]],
   ] as const) assert.throws(() => readLeaf(directory(...entries), root, 0, header), EgmapError, what);
   // The leaf at 30 ends at 60: this one would fill the bytes from there to there.
   const full = { ...above, leavesEnd: 61 };
@@ -121,7 +124,7 @@ test("leaves fill their part of the file in order, at most two levels deep", () 
   // The last leaf may hold the last id of 64 bits.
   const last = readRoot(directory([0, 0, 100, 0]), header);
   const id = 2n ** 64n - 1n;
-  assert.equal(readLeaf(directory([0, 0, 1, 1], [id, 0, 1, 1]), last, 0, header).directory.ids[1], id);
+  assert.equal(readLeaf(directory([0, 0, 1, 1], [id, 1, 1, 1]), last, 0, header).directory.ids[1], id);
 
   for (const [what, ...entries] of [
     ["not at the start", [0, 1, 99, 0]], ["shared bytes", [0, 0, 10, 0], [1, 9, 91, 0]],

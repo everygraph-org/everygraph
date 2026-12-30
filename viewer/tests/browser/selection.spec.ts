@@ -383,6 +383,20 @@ test("a click selects what is there, and beside everything it clears the selecti
   await expect(viewer.locator(PANEL_OF)).toBeVisible();
   await expect.poll(() => viewer.evaluate(() => window.map.size.width)).toBeLessThan(width);
   await atRest(viewer);
+  // A double click whose first one moved leaves what is selected then, not what was before an earlier click.
+  await select(viewer, { kind: "region", id: 1 });
+  await viewer.mouse.move(...await at(x, y));
+  const [left, over] = await at(x, y);
+  await viewer.mouse.down();
+  await viewer.mouse.move(left + 30, over);
+  await viewer.mouse.move(left, over);
+  await viewer.mouse.up();
+  await viewer.mouse.down({ clickCount: 2 });
+  await viewer.mouse.up({ clickCount: 2 });
+  await atRest(viewer);
+  expect(await selection(viewer)).toMatchObject({ kind: "region", id: 1 });
+  await viewer.evaluate(() => window.map.set({ camera: window.map.home }, "move"));
+  await atRest(viewer);
   await viewer.mouse.click(...await at(0.86, 0.14));
   expect(await selection(viewer)).toBeNull();
 });

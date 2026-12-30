@@ -5,6 +5,7 @@
 import type { Values } from "../format/arrays.ts";
 import { need } from "../format/bytes.ts";
 import type { Source } from "../source/source.ts";
+import { positionOf } from "./ids.ts";
 import { add, plus, turned, type Amounts, type Both, type Joint, type Ways } from "./amounts.ts";
 import { linkCount } from "../words.ts";
 import type { Amount, Member, Pair } from "./rule.ts";
@@ -27,7 +28,7 @@ export interface Contents {
   readonly inside: Inside;
   /** The regions as `Inside` has them, then the nodes. */
   readonly members: readonly Member[];
-  /** The map position of each node, and its id in the graph; none where the region has more than `MOST_MEMBERS`. */
+  /** The map position of each node, and its id; none where the region has more than `MOST_MEMBERS`. */
   readonly nodes: readonly number[];
   readonly ids: readonly number[];
   /** Null where the region has too many of them, or the file has none (§ 3.8). */
@@ -277,10 +278,9 @@ export interface Links {
   readonly joint: (link: number) => Joint;
 }
 
-/** All the links of one node, by its id in the graph. */
+/** All the links of one node. */
 export async function linksOf(source: Source, amounts: Amounts, id: number, signal: AbortSignal): Promise<Own> {
-  const from = Number((await source.values("order.inverse", id, id + 1, signal))[0]);
-  need(from < source.about.nodes, `array order.inverse: node ${id} is at no place`);
+  const from = await positionOf(source, id, signal);
   const [said, place] = await Promise.all([
     source.values(ADJACENCY.starts, from, from + 2, signal), source.values("positions", 2 * from, 2 * from + 2, signal),
   ]);

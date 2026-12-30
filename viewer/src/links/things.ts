@@ -5,6 +5,7 @@
 
 import { need } from "../format/bytes.ts";
 import type { Source } from "../source/source.ts";
+import { inGraph, inMap, positionOf } from "./ids.ts";
 import type { Name, Placed } from "./line.ts";
 import type { Tree } from "./tree.ts";
 
@@ -58,12 +59,13 @@ export async function thingOf(source: Source, tree: Tree, name: Name, signal: Ab
   const { kind, id } = name;
   const hasNodes = source.about.arrays.has("order.map");
   if (kind === "node") {
-    const position = Number((await source.values("order.inverse", id, id + 1, signal))[0]);
-    need(position < source.about.nodes, `array order.inverse: node ${id} is at no place`);
-    const [place, path] = await Promise.all([source.values("positions", 2 * position, 2 * position + 2, signal), tree.pathTo(position)]);
+    const position = await positionOf(source, id, signal);
+    const [place, path, called] = await Promise.all([
+      source.values("positions", 2 * position, 2 * position + 2, signal), tree.pathTo(position), inGraph(source, id, signal),
+    ]);
     const { regions, loose, nodes } = await membersOf(source, tree, path.at(-1) ?? 0);
     return {
-      name, at: { x: Number(place[0]), y: Number(place[1]), r: 0 }, isNode: true, from: position, to: position + 1, path, key: `n${id}`,
+      name, at: { x: Number(place[0]), y: Number(place[1]), r: 0 }, isNode: true, from: position, to: position + 1, path, key: `n${called}`,
       rank: regions + position - loose + 1, of: regions + nodes, inside: { first: 0, count: 0 }, isDrawn: true,
     };
   }
@@ -80,12 +82,10 @@ export async function thingOf(source: Source, tree: Tree, name: Name, signal: Ab
 
 /** The thing that an address calls so; null when the map has none. */
 export async function findThing(source: Source, tree: Tree, key: string, signal: AbortSignal): Promise<Thing | null> {
-  const { nodes, arrays } = source.about;
   if (/^n\d+$/.test(key)) {
-    const id = Number(key.slice(1));
-    if (id >= nodes || !arrays.has("order.inverse")) return null;
-    const at = Number((await source.values("order.inverse", id, id + 1, signal))[0]);
-    return at < nodes && Number((await source.values("order.map", at, at + 1, signal))[0]) === id ? thingOf(source, tree, { kind: "node", id }, signal) : null;
+    // A summary has no node by itself.
+    const id = source.about.arrays.has("order.map") ? await inMap(source, Number(key.slice(1)), signal) : null;
+    return id === null ? null : thingOf(source, tree, { kind: "node", id }, signal);
   }
   if (!/^[1-9]\d*(\.[1-9]\d*)*$/.test(key)) return null;
   let id = 0;

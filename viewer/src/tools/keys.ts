@@ -46,7 +46,7 @@ export const keys: Tool = (map, place) => {
     turn = turn.then(() => {
       const start = from();
       const reading = map.next(start, isSameThing(start, WHOLE) && way !== "out" ? "in" : way).then(async (to) => to && ([to, await map.next(to.name, "out")] as const));
-      return whenRead(map, reading, (read) => {
+      return whenRead(map, "move", reading, (read) => {
         if (read !== null) focus(...read);
         else if (isLeaving) map.set({ pointer: null }, "move");
       });

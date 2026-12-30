@@ -198,6 +198,7 @@ export const NOTICE = {
     (called === null ? BAR.all : `Show ${titleOf(called, true)}${called.kind === "group" && called.name === null ? "" : `, ${NODES(called.nodes)}`}`),
   dismiss: "Dismiss",
   otherMap: "This link was made on another map. What it points to may not be here: this is the whole map.",
+  tooMany: (most: number): string => `This link names more than ${written(most)} groups and nodes, which is more than a link can hold: this is the whole map.`,
   notHere: "This link points to something that this map does not have: this is the whole map.",
   lost: "The browser took the graphics away from this map. The map comes back when the browser gives them back.",
   unread: "A part of the map could not be loaded. Try again.",
@@ -270,6 +271,9 @@ export const PANEL = {
   unknown: "not known",
   whyUnknown: "Not known: the file does not have this amount for these nodes, or it is too much to read here.",
   noMatch: "No node is in all of this.",
+  /** Beside a thing that changes nothing of what the ones before it select. */
+  idle: (join: Join): string => (join === "or" ? "adds nothing" : "takes nothing away"),
+  tooMany: (most: number): string => `A link to this page does not have the selection: it can hold ${written(most)} groups and nodes at most.`,
   oneAlone: "What it is joined to is listed for one group or node alone.",
   outside: "Links to the outside",
   own: "Its links",

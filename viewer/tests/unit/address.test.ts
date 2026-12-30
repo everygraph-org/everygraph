@@ -3,8 +3,10 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { idOf } from "../../src/page/state.ts";
+import type { About } from "../../src/source/source.ts";
 import { readAddress, writeAddress, type Address } from "../../src/view/address.ts";
-import { clean, only, toggled, without, type Clause } from "../../src/view/selection.ts";
+import { clean, only, resolved, toggled, without, type Clause, type Span } from "../../src/view/selection.ts";
 import type { Entity } from "../../src/view/view.ts";
 import { sentenceOf, severalOf, type Called } from "../../src/words.ts";
 
@@ -41,6 +43,20 @@ test("what is no part of an address is left out, and the rest is read", () => {
   for (const view of ["", "1,2,x", "1,2,Infinity", "1,2,3,4", ",,"]) assert.equal(readAddress(`view=${view}`).view, null, view);
 });
 
+test("a link names the graph and all that its tree was made with, and nothing that leaves the tree as it is", () => {
+  type Made = { readonly [key: string]: unknown };
+  const source: Made = { graph: "ab", nodes: 9n, view: null, hierarchy: { from: "result", algorithm: "eg-communities" }, weight: { kind: "pairs" }, layout: { kind: "discs" }, seed: 1n, engine: "0.2" };
+  const about: Made = { nodes: 9, regions: 3, edges: 8n, summary: 0, maxZoom: 2, tileCount: 5 };
+  const id = (inAbout: Made = {}, inSource: Made = {}, metadata: Made = {}): string =>
+    idOf({ ...about, ...inAbout, metadata: { name: "a", levels: [], ...metadata, source: { ...source, ...inSource } } } as unknown as About);
+  const others = [
+    id(), id({ regions: 4 }), id({}, { graph: "cd" }), id({}, { view: [{ nodes: "x > 1" }] }), id({}, { hierarchy: { from: "column" } }),
+    id({}, { weight: { kind: "sum", column: "amount" } }), id({}, { weight: { kind: "sum", column: "value" } }), id({}, { layout: { kind: "force" } }), id({}, { seed: 2n }),
+  ];
+  assert.equal(new Set(others).size, others.length, others.join());
+  assert.equal(id({}, { engine: "0.3" }, { name: "b" }), id());
+});
+
 const thing = (kind: Entity["kind"], id: number): Entity => ({ kind, id });
 const clause = (value: Entity, join: Clause["join"]): Clause => ({ kind: "point", value, join });
 
@@ -52,9 +68,33 @@ test("a thing is added once and taken away by the same gesture, and the first cl
   assert.deepEqual(toggled(only(a), a), []);
   // A node inside a group is another clause, also with the same number.
   assert.deepEqual(toggled(only(a), node), [clause(a, "or"), clause(node, "or")]);
-  assert.deepEqual(clean([clause(a, "and not"), clause(b, "or"), clause(a, "or"), clause(b, "and")]), [clause(a, "or"), clause(b, "or"), clause(b, "and")]);
-  // What is left after the first clause went adds, whatever it did before.
-  assert.deepEqual(without([clause(a, "or"), clause(b, "and not")], clause(a, "or")), only(b));
+});
+
+test("a clause is left out only where that changes nothing, and what is taken from nothing is nothing", () => {
+  const [a, b] = [thing("region", 1), thing("region", 2)];
+  // "select=1&and=2&also=1" is the first group again.
+  const again = [clause(a, "or"), clause(b, "and"), clause(a, "or")];
+  assert.deepEqual(clean(again), again);
+  assert.deepEqual(clean([clause(a, "or"), clause(b, "or"), clause(a, "or"), clause(b, "and"), clause(a, "and not"), clause(b, "and")]),
+    [clause(a, "or"), clause(b, "or"), clause(b, "and"), clause(a, "and not")]);
+  // Without the group that it was taken from, the other one is not what is left.
+  assert.deepEqual(without([clause(a, "or"), clause(b, "and not")], 0), []);
+  assert.deepEqual(without([clause(a, "or"), clause(b, "and")], 0), only(b));
+  assert.deepEqual(without(again, 2), again.slice(0, 2));
+  assert.deepEqual(clean([clause(a, "and not"), clause(b, "or")]), only(b));
+
+  const joins = ["or", "and", "and not"] as const;
+  const spans: Span[] = [[0, 6], [3, 9], [4, 5]];
+  const nodesOf = (all: readonly Clause[]): string => String(resolved(all.map(({ join }) => join), all.map(({ value }) => spans[value.id]!)));
+  for (let made = 0; made < 9 ** 4; made++) {
+    const all = [0, 1, 2, 3].map((i) => Math.floor(made / 9 ** i) % 9).map((n) => clause(thing("region", n % 3), joins[Math.floor(n / 3)]!));
+    const kept = clean(all);
+    // The first one that does not take away adds.
+    const from = all.findIndex(({ join }) => join !== "and not");
+    const meant = all.slice(from < 0 ? all.length : from).map((one, i): Clause => (i === 0 ? { ...one, join: "or" } : one));
+    assert.equal(nodesOf(kept), nodesOf(meant), JSON.stringify(all));
+    assert.deepEqual(clean(kept), kept);
+  }
 });
 
 test("several are said as a person picked them, and what takes nodes away in other words", () => {

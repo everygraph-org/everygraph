@@ -20,6 +20,9 @@ const NAMES: Readonly<Record<Join, string>> = { or: "also", and: "and", "and not
 /** The names of all that an address can have. */
 export const ADDRESS_NAMES = ["of", "view", ...Object.keys(JOINS), "links"] as const;
 
+/** More things than this are in no link: each is read from the map before one sees any. */
+export const MOST_CLAUSES = 256;
+
 /** So many digits that a place is right to a tenth of a pixel. */
 const digitsAt = (zoom: number): number => Math.max(Math.ceil((zoom + 8) * Math.log10(2)) + 1, 3);
 

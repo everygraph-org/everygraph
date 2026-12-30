@@ -1401,7 +1401,10 @@ second one; the browser's history gets one entry when the gesture ends.
 
 *Resolution.* A gesture with no modifier replaces the selection. A clause that joins by
 "or" adds its nodes, by "and" keeps only the common ones, by "and not" takes its nodes
-away. Clauses resolve in order: `select=5&also=10&not=5.2` is (5 or 10) and not 5.2.
+away. Clauses resolve in order: `select=5&also=10&not=5.2` is (5 or 10) and not 5.2. The
+first one starts from nothing, so it joins by "or", and an "and not" there is left out. The same
+clause again is left out where it changes nothing: where no clause between the two did the
+opposite, added or took away.
 
 *Crossfilter.* A view beside the map, such as a histogram, shows the selection without the
 clauses that it made itself, so it keeps all its bars while its brush moves. The map shows
@@ -1454,16 +1457,17 @@ reads those chunks. A union of value ranges does not merge from bins: a static m
 whole regions, and the sentence says so. A summary map has no nodes: it refuses a clause
 on a node with a message.
 
-*Where it travels.* The URL holds clauses only, each once, in the order that they resolve:
-`select=` the first `point`, `also=` those joined by "or", `and=`, `not=`. The first clause
-has none before it and joins by "or". A value is the key of a region, its place among its
-siblings from the outermost region in (`5.2` is the second one in the fifth), or a node of the
-graph, `n` and its number in the graph (`n17`); values that join in the same way and follow one
-another share one name (`also=10,7`). `layer:start..end` an interval; `~text` a match;
-`where:expression` a predicate; `win=` the time window. A saved selection is written as
-its clauses, so a link needs no name that its reader lacks. A highlight is not in the URL.
-`g.filter(nodes=clause.value)` is the view of a `predicate` clause, and `m.where(text)`
-goes the other way.
+*Where it travels.* The URL holds clauses only, in the order that they resolve, and at most
+256 of them: with more it has no selection, and the panel says so, as the map does of a link
+that has more. `select=` is the first `point`, `also=` those joined by "or", `and=`, `not=`.
+A value is the key of a region, its place among its siblings from the outermost region in
+(`5.2` is the second one in the fifth), or a node of the graph, `n` and its number in the
+graph (`n17`); values that join in the same way and follow one another share one name
+(`also=10,7`). `layer:start..end` an interval; `~text` a match; `where:expression` a
+predicate; `win=` the time window. A saved selection is written as its clauses, so a link
+needs no name that its reader lacks. A highlight is not in the URL.
+`g.filter(nodes=clause.value)` is the view of a `predicate` clause, and `m.where(text)` goes
+the other way.
 
 Beside the clauses the URL has `view=X,Y,ZOOM`, the place on the map and the zoom, where the
 view is not the whole map; `links=selection` or `links=none`; and `of=`, eight digits of the

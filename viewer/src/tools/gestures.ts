@@ -59,6 +59,8 @@ export const gestures: Tool = (map: MapHandle, place) => {
       // The marker has the short name alone.
       const marker = point && markerAt(...point);
       place.title = marker ? capital(said(marker.called)) : "";
+      // What the keyboard reached stays until a button is pressed.
+      if (found === undefined || map.state.isFocus) return;
       map.set({ pointer: found && ("ends" in found ? { kind: "line", ends: [nameOf(found.ends[0]), nameOf(found.ends[1])] } : nameOf(found)) }, "move");
     });
   };
@@ -77,13 +79,14 @@ export const gestures: Tool = (map: MapHandle, place) => {
       map.set({ goal: to, selection: before }, "move");
     },
     click(event) {
-      if (click === null || event.detail > 1) return;
+      if (event.detail > 1) return;
       before = map.state.selection;
-      choose(click, event.shiftKey);
+      if (click !== null) choose(click, event.shiftKey);
     },
     pointerdown(event) {
       if (event.button !== 0) return;
       place.setPointerCapture(event.pointerId);
+      if (map.state.isFocus) map.set({ pointer: null }, "move");
       down.set(event.pointerId, at(event));
       click = down.size === 1 ? at(event) : null;
     },

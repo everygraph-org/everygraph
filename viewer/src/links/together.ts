@@ -73,6 +73,8 @@ class Reader {
   readonly #tree: Tree;
   readonly #amounts: Amounts;
   readonly #signal: AbortSignal;
+  /** Each row that was read: every pair asks for those of its two things. */
+  readonly #rows = new Map<string, Promise<Uint32Array>>();
 
   constructor(source: Source, tree: Tree, amounts: Amounts, signal: AbortSignal) {
     [this.#source, this.#tree, this.#amounts, this.#signal] = [source, tree, amounts, signal];
@@ -140,7 +142,9 @@ class Reader {
   /** The sums of the entries of a list that are asked for. */
   async #sums(list: List, place: Place, [from, to]: Span, isAsked: (value: number) => boolean, measures: readonly Measure[]): Promise<Flow[]> {
     if (to - from > MOST_ENTRIES || !this.#source.about.arrays.has(list.values)) return measures.map(() => null);
-    const values = await this.#source.values(list.values, from, to, this.#signal) as Uint32Array;
+    const row = `${list.values} ${from} ${to}`;
+    if (!this.#rows.has(row)) this.#rows.set(row, this.#source.values(list.values, from, to, this.#signal) as Promise<Uint32Array>);
+    const values = await this.#rows.get(row)!;
     const at = Array.from(values.keys()).filter((i) => isAsked(values[i]!));
     return Promise.all(measures.map(async (measure): Promise<Flow> => {
       const nothing: Amount = measure.type === "float64" ? 0 : 0n;

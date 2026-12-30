@@ -55,17 +55,18 @@ export function zoomBy(map: MapHandle, by: number): void {
   map.set({ goal: { ...goal, zoom: goal.zoom + by } }, "move");
 }
 
-/** Goes on with what a reader asked for when it is read, or says that it was not. */
-export async function whenRead<T>(map: MapHandle, reading: Promise<T>, then: (read: T) => void): Promise<void> {
+/** Goes on with what a reader asked for when it is read, or says that it was not; of what comes too late nothing is done or said. */
+export async function whenRead<T>(map: MapHandle, how: "step" | "move", reading: Promise<T>, then: (read: T) => void): Promise<void> {
+  const isWanted = map.begin(how);
   let read: T;
   try {
     read = await reading;
   } catch (e) {
     // The map was stopped.
-    if (!(e instanceof DOMException && e.name === "AbortError")) map.set({ notice: NOTICE.unread }, "move");
+    if (isWanted() && !(e instanceof DOMException && e.name === "AbortError")) map.set({ notice: NOTICE.unread }, "move");
     return;
   }
-  then(read);
+  if (isWanted()) then(read);
 }
 
 /** The keyboard goes back to the map, from a button that goes away under it. */

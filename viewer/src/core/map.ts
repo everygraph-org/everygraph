@@ -96,6 +96,11 @@ export interface MapHandle {
   readonly isLost: boolean;
   /** A step is one to go back to; a move goes on with the last one. */
   set(change: Change, how: "step" | "move"): void;
+  /**
+   * Begins a change that waits for what is read: the function that it gives says whether that may still
+   * be made. After a later step it may not, nor after a later one of these that is a step.
+   */
+  begin(how: "step" | "move"): () => boolean;
   /** Calls the listener at each step with the state before it, until the function that it gives is called. */
   onStep(listener: (before: ViewState) => void): () => void;
   /** Calls the listener after each picture, and when what is asked for changes, until the function that it gives is called. */
@@ -126,8 +131,8 @@ export interface MapHandle {
   mains(region: number): readonly Main[] | undefined;
   /** How strong the split of a region into smaller ones is, 0 for the whole map; null where nobody computed it. */
   split(region: number): Split | null | undefined;
-  /** What is seen at a point of the map, in pixels from its top left. */
-  at(x: number, y: number): Entity | Line | null;
+  /** What is seen at a point of the map, in pixels from its top left; undefined while the browser has the graphics, which alone know it. */
+  at(x: number, y: number): Entity | Line | null | undefined;
 }
 
 /** A tool fills its place, and gives what ends it. */
@@ -204,6 +209,8 @@ class DrawnMap implements MapHandle {
   readonly #homeDiscs: ReturnType<typeof homeDiscs>;
   readonly #listeners = new Set<() => void>();
   readonly #steps = new Set<(before: ViewState) => void>();
+  /** How many steps were made or begun: what was begun before the last one comes too late. */
+  #begun = 0;
   readonly #ends: (() => void)[] = [];
   readonly #duration: number;
   readonly #labelMs: number;
@@ -338,6 +345,7 @@ class DrawnMap implements MapHandle {
   }
 
   set({ camera, goal, pointer, isFocus = false, selection, links, notice }: Change, how: "step" | "move"): void {
+    if (how === "step") this.#begun++;
     const { limits } = this;
     const before = this.#state;
     if (camera !== undefined) {
@@ -376,6 +384,12 @@ class DrawnMap implements MapHandle {
     this.#draw();
   }
 
+  begin(how: "step" | "move"): () => boolean {
+    if (how === "step") this.#begun++;
+    const begun = this.#begun;
+    return () => begun === this.#begun;
+  }
+
   onStep(listener: (before: ViewState) => void): () => void {
     this.#steps.add(listener);
     return () => void this.#steps.delete(listener);
@@ -386,13 +400,14 @@ class DrawnMap implements MapHandle {
     return () => void this.#listeners.delete(listener);
   }
 
-  at(x: number, y: number): Entity | Line | null {
+  at(x: number, y: number): Entity | Line | null | undefined {
     const over = this.#placed.findLast(({ left, top, width, height }) =>
       left <= x && x <= left + width && top <= y && y <= top + height);
     const said = over && { kind: over.label.kind, id: over.label.id };
     if (said !== undefined && !over!.isOnBox) return said;
+    if (this.#renderer === null) return said;
     const scene = this.#theScene();
-    const found = this.#renderer?.pick(scene, this.#theFrame(false), x, y) ?? null;
+    const found = this.#renderer.pick(scene, this.#theFrame(false), x, y);
     // A box lies over nodes, which the pointer still reaches.
     if (said !== undefined && found?.kind !== "node") return said;
     if (found === null) return null;
