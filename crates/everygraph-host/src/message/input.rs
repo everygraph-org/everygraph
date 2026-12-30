@@ -906,17 +906,27 @@ impl<'a> Read<'a> {
                 let ways = lists.into_iter().chain(or(ways, by_hand)).collect();
                 (self.cannot(&e).key("reason", e.to_string())).ways(ways)
             }
-            TextError::InBrackets { line, row } => {
+            TextError::InBrackets {
+                line,
+                row,
+                or_blanks,
+            } => {
+                let by_blanks = (or_blanks.then(|| self.separated(Delimiter::Whitespace)))
+                    .flatten()
+                    .map(|(_, way)| Way {
+                        note: "if blanks separate its columns".to_owned(),
+                        ..way
+                    });
                 let shown = format!("{}:{line} is {}.", self.file, cut(&printable(row), 60));
                 (self.cannot(e).key("reason", e.to_string()))
                     .why(vec![shown])
-                    .ways(vec![
+                    .ways((by_blanks.into_iter()).chain([
                         Way::phrase("take the brackets off, one edge in each line: 1,2", ""),
                         Way::phrase(
                             "put a name that has a comma or a blank in quotes: \"Boston (MA, USA)\"",
                             "",
                         ),
-                    ])
+                    ]).collect())
             }
             TextError::Title { line, .. } => {
                 let above = line - 1;

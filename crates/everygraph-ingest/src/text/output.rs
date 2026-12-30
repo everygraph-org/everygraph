@@ -510,6 +510,8 @@ pub enum TextError {
         line: u64,
         /// The start of it.
         row: String,
+        /// Whether blanks can separate them: `anna bruno (a, b), x`.
+        or_blanks: bool,
     },
     /// The first line names few of its columns, and `line` every one: a title is above the table.
     Title {

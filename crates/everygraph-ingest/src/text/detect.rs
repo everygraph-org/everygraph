@@ -132,7 +132,8 @@ pub(super) fn detect(
     )
     .map_err(|unclear| match unclear {
         NoSeparator::Several(marks) => TextError::UnclearSeparator(marks),
-        NoSeparator::InBrackets(line) => TextError::InBrackets {
+        NoSeparator::InBrackets { line, or_blanks } => TextError::InBrackets {
+            or_blanks,
             line: head.lines + widen(line.index) + 1,
             row: String::from_utf8_lossy(&line.text[..line.text.len().min(EXCERPT)]).into_owned(),
         },
@@ -782,7 +783,11 @@ enum NoSeparator<'a> {
     /// These can be it, and no sign tells one of them from the others.
     Several(Vec<Delimiter>),
     /// Those that could are in brackets, as in this record: `(1, 2)`.
-    InBrackets(Line<'a>),
+    InBrackets {
+        line: Line<'a>,
+        /// [`TextError::InBrackets`].
+        or_blanks: bool,
+    },
 }
 
 /// The separator of a text among `separators`, and its first records with it, as `records`
@@ -850,6 +855,7 @@ fn settle_delimiter<'a>(
     let in_brackets = (all.iter().chain([&blanks]))
         .find(|read| read.is_in_brackets && !blanks.can)
         .map(|read| read.mark);
+    let can_be_blanks = blanks.can;
     let blanks = Some(blanks).filter(|blanks| blanks.can && blanks.is_table && !has_tabs);
     let has_commas = marks.iter().any(|read| read.mark == Some(b','));
     let has_only_commas = marks.iter().all(|read| read.mark == Some(b','));
@@ -864,7 +870,10 @@ fn settle_delimiter<'a>(
     let in_brackets_by = |mark| {
         let mut lines = records(mark).into_iter();
         let line = lines.find(|line| cuts_a_bracket(line.text, mark));
-        NoSeparator::InBrackets(line.expect("some are in brackets"))
+        NoSeparator::InBrackets {
+            line: line.expect("some are in brackets"),
+            or_blanks: can_be_blanks,
+        }
     };
 
     let is_strong = |read: &&&Read| {

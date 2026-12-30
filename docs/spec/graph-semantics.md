@@ -298,7 +298,10 @@ no such mark without one, the tab is a blank of that mark (`1,<tab>2`). Where no
 separated by runs of blanks, and then those at the ends of a line are no field. Where blanks are
 inside brackets too, the file is refused: `(1, 2)`, as Python prints a pair,
 `Boston (MA, USA),Portland (OR, USA)`. So is one where a mark is inside brackets or quotes and
-outside them too, `Acme "Foo, Bar" Inc,Beta`. A file whose first line is
+outside them too, `Acme "Foo, Bar" Inc,Beta`; it has the option of the blanks where these can separate the columns. And so
+is a file where the first word of every line after the first ends with `:`: `0: 1` may be an edge by the
+colon, `0: 1 2` a node and its neighbours, and `Dr: anna` a name. The refusal has the colon, the mark that
+would be taken, and what to do with a list. A file whose first line is
 one of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs, whatever else it holds.
 
 Where two marks or more can, or a mark and blanks, one is taken only by a sign, and else the file

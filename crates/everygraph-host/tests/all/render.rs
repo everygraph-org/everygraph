@@ -428,6 +428,7 @@ fn refused_inputs() -> Vec<BuildError> {
         TextError::InBrackets {
             line: 1,
             row: "(1, \u{1b}[31m2)".repeat(20),
+            or_blanks: false,
         },
         TextError::Title {
             named: 1,
