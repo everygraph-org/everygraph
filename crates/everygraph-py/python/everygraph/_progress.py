@@ -173,8 +173,8 @@ class Progress:
                     say(text.lstrip("\n") + "\n")
         elif kind == "warning":
             # Attributed to the user's line, past the operation's method, `_operation`, `_call`
-            # and its function that starts the engine.
-            self.warning(phase, value, stacklevel=7)
+            # and its function that starts the engine; or past `read`, which starts it itself.
+            self.warning(phase, value, stacklevel=4 if self.operation == "ingest" else 7)
         elif kind == "begin":
             if phase in self.started:
                 return

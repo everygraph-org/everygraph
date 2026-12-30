@@ -133,7 +133,9 @@ impl IngestPlan {
         let rows = (self.sample.0.rows, self.sample.1);
         let summary = Input::of(&args.asked(), input, rows);
         let document = self.document(args, input);
-        let mut events = vec![Event::Input(&summary)];
+        let warning = input.reading.warning();
+        let mut events: Vec<_> = warning.iter().map(Event::Warning).collect();
+        events.push(Event::Input(&summary));
         if block {
             events.push(Event::Plan {
                 document: &document,
@@ -168,7 +170,7 @@ impl IngestPlan {
             output: Some(&self.output),
             output_storage: self.output_disk,
         };
-        everygraph_host::document::build(&self.build, &site, &args.asked().again())
+        everygraph_host::document::build(&self.build, &site, &input.reading, &args.asked().again())
     }
 }
 

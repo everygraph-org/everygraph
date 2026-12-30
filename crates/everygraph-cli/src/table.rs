@@ -414,8 +414,9 @@ impl Shown<'_> {
                 for j in 0..batch.ids.len() {
                     let mut row = self.cells(batch, j, Some(&decimals));
                     if self.by_node() {
-                        let node = of_row - 1;
-                        row[node] = shorten(&row[node], widths[node], style);
+                        for (cell, &width) in row[..of_row].iter_mut().zip(&widths) {
+                            *cell = shorten(cell, width, style);
+                        }
                     }
                     out.send(|out| writeln!(out, "{}", line(&row)))?;
                 }
@@ -430,25 +431,26 @@ impl Shown<'_> {
     /// Which of the columns `names`, `widths` wide, the terminal form shows, and in which
     /// order, with the names of the others: what a row is of, the first `of_row`, the column that
     /// ranks the rows, the others up to the first that does not fit 80 columns, and the rank. The
-    /// identifiers of nodes are shortened as far as the columns shown need, to no fewer than
-    /// [`SHORTEST`] characters (W-4).
+    /// identifiers of nodes and the names of their types are shortened as far as the columns shown
+    /// need, the identifiers first, to no fewer than [`SHORTEST`] characters each (W-4).
     fn fitting(
         &self,
         names: &[String],
         widths: &mut [usize],
         of_row: usize,
     ) -> (Vec<usize>, Vec<String>) {
-        let node = of_row - 1;
         let first = self.order.map(First::column);
         let ranks = (of_row..names.len()).find(|&k| Some(names[k].as_str()) == first);
         let rank = self.order.map(|_| names.len() - 1);
-        let least = match self.by_node() {
-            true => widths[node].min(SHORTEST),
-            false => widths[node],
-        };
+        let whole = widths[..of_row].to_vec();
+        if self.by_node() {
+            for width in &mut widths[..of_row] {
+                *width = SHORTEST.min(*width);
+            }
+        }
         let mut picked: Vec<usize> = (0..of_row).chain(ranks).collect();
-        let fixed = picked.iter().copied().filter(|&k| k != node).chain(rank);
-        let mut total: usize = least + fixed.map(|k| 3 + widths[k]).sum::<usize>();
+        let fixed = picked.iter().copied().chain(rank);
+        let mut total = fixed.map(|k| 3 + widths[k]).sum::<usize>() - 3;
         let mut others = (of_row..names.len()).filter(|&k| Some(k) != ranks && Some(k) != rank);
         let mut hidden = Vec::new();
         for k in others.by_ref() {
@@ -462,7 +464,12 @@ impl Shown<'_> {
         }
         hidden.extend(others.map(|k| names[k].clone()));
         picked.extend(rank);
-        widths[node] = widths[node].min(least + WIDTH.saturating_sub(total));
+        let mut room = WIDTH.saturating_sub(total);
+        for (width, whole) in widths.iter_mut().zip(whole) {
+            let more = room.min(whole - *width);
+            *width += more;
+            room -= more;
+        }
         (picked, hidden)
     }
 }

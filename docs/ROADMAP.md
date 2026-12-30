@@ -71,8 +71,9 @@ date.
   serves every operation goes first.
 - **There are two public steps.** The engine can be installed (#1045) when it shows the product:
   the questions on nodes (#840), the map from the command line (#722) and the default of the
-  communities (#455) are in, and the package passes the trial by profiles (#450). Nothing waits for
-  it. Version 0.1 (#105) comes when the milestones from Data to Product are finished, the public
+  communities (#455) are in, the package passes the trial by profiles (#450), and then all the code
+  and its tests were read again and written in their best form, with no feature in work (#1227).
+  Version 0.1 (#105) comes when the milestones from Data to Product are finished, the public
   measurements (#100) among them.
 - **After 0.1** come Proof, then Insight, Live, Scale, Growth, Reach and
   Catalog. They are independent of each other but for the dependencies in the issues. The
@@ -214,6 +215,7 @@ candidate, before the release.
 
 | What a user gets | Issues |
 |---|---|
+| Code and tests that one would write today, read whole before anybody installs them | #1227 |
 | The engine, to install before the rest is finished: the pre-release | #1045 |
 | Python, whole: configuration, plan, information | #464 |
 | The command line, whole: doctor, completions, events | #247 |
@@ -306,13 +308,13 @@ The blocks before the trial of the package (#450), beside the queues below:
 | Groups | `everygraph-community`; the oracle | the early end of a level (the bug of #455) · #1134 in the long queue · #60 · #1059 · #281 · #1197 · #259 and #1052. Beside them, on the oracle: #61 and #455 · #456 |
 | Map | `everygraph-map` | #1047 · #1034 · #1126 · #459 · #75 and #196 · #1062 |
 | Viewer | `viewer/` | #72 · #1129 · #1145 · #1061 · #1127 · #197 and #77 · #78 |
-| Proof and release | `bench/`, the workflows, `docs/` | #450 and #852 · #1045 · #525 · #621 and #442 · #53 and #54 · #1125 · #99 · #467 · #100 · #1064 and #101 · #105 |
+| Proof and release | `bench/`, the workflows, `docs/` | #450 and #852 · #1227 · #1045 · #525 · #621 and #442 · #53 and #54 · #1125 · #99 · #467 · #100 · #1064 and #101 · #105 |
 
 **The longest chains to 0.1:**
 
 - the map: #1047 ─► #722 ─► #1033, with #75 and #196 ─► #462;
 - a person's own data: #1025 ─► #450 ─► #1131;
-- the pre-release: #1047 ─► #722, with #840, #455 and #450 ─► #1045;
+- the pre-release: #1047 ─► #722, with #840, #455 and #450 ─► #1227 ─► #1045;
 - groups larger than the memory: #434, with #1134 ─► #60 ─► #457;
 - the release: #75 and #60 ─► #467; #451, #457 and #472 ─► #100; both, with the six
   closes ─► #468 ─► #105.

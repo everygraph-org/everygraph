@@ -93,6 +93,18 @@ fn is_currency(text: &str) -> bool {
     }
 }
 
+/// The codes of the currencies in use by ISO 4217, and those that three countries replaced since
+/// 2023: `ANG`, `BGN` and `HRK`.
+const ISO_4217: &str = "\
+    AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN \
+    BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD \
+    FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD \
+    JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT \
+    MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG \
+    QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS \
+    TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XCG XOF XPF YER \
+    ZAR ZMW ZWG";
+
 /// A number apart from what stands beside it.
 struct Written<'a> {
     negative: bool,
@@ -314,9 +326,12 @@ impl Numbers {
     }
 
     /// Whether the text `b` is a whole number with a currency apart from it, `EUR 5` or `$5`:
-    /// `SOX2` has the form of a name.
+    /// `SOX2` has the form of a name, and so has `CSE 101`, whose letters are the code of no
+    /// currency. A column that is asked for as the weight has the numbers beside any code.
     pub(super) fn is_amount(b: &[u8]) -> bool {
-        Written::of(b).is_some_and(|number| number.currency.is_some())
+        let is_code = |sign: &str| sign.bytes().all(|b| b.is_ascii_uppercase());
+        let currency = Written::of(b).and_then(|number| number.currency);
+        currency.is_some_and(|sign| !is_code(sign) || ISO_4217.split(' ').any(|code| code == sign))
             && !b.iter().all(u8::is_ascii_alphanumeric)
     }
 }

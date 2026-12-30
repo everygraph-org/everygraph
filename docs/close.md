@@ -16,15 +16,18 @@ the agents (`CLAUDE.md` § 6).
    must not change the product keeps it equal. Fix each test or check that failed without a defect
    before the lanes start: a red gate must mean a defect. When a version follows this close, queue
    the mutants of the baseline commit (step 8).
-3. **Lanes a, one per group of crates:** moves, names, visibility and shared helpers, from the
-   retrospective and a new reading of each module. Can it be smaller, with fewer types or variants,
-   and lose nothing that is needed? No behaviour and no test changes. A rename across crates goes
+3. **Lanes a, one per group of crates:** moves, names, visibility, shared helpers and rewrites, from
+   the retrospective and a new reading of each module by somebody who did not write it. How would one
+   write it today, with all that it must do? Can it be smaller, with fewer types or variants, and lose
+   nothing that is needed? No behaviour and no test changes. A rename across crates goes
    first, alone. Run few lanes at once on crates that depend on each other: each merge makes the
    others merge `dev` again. Tier 1. The evidence:
    - the baseline is equal;
    - the list of tests is the same (`cargo nextest list`), and the number of mutants;
    - in the move commit, `git diff --color-moved` shows only moved lines, headers, `mod`, `use` and
-     visibility.
+     visibility;
+   - a rewrite is a commit of its own, reviewed as the tier of its code, and the performance gate and
+     the budgets of the memory do not change for the worse.
 4. **Lanes b, one per group of crates, after its lane a:** tests and comments. The evidence is in
    `docs/WORKER.md` § 5, "A pull request that merges, rewrites or deletes tests". Tier 2.
 5. **The rules lane,** after the lanes of the tools: `CLAUDE.md`, `docs/WORKER.md`,
