@@ -5,7 +5,8 @@ the rest of the repository; maturin finds all of it by its names:
 
 - the two licences, as LICENSE-APACHE and LICENSE-MIT;
 - for a wheel, the licences of what the command and the module link: LICENSES-CRATES.txt,
-  and LICENSES-RUST-LIBRARY.html, which the compiler brings for its standard library;
+  and LICENSES-RUST-LIBRARY.html, which the compiler brings for its standard library. On musl
+  also LICENSES-LIBGCC.txt: the wheel gets a copy of libgcc_s, which the module links;
 - the `everygraph` command, built here, in `everygraph._native.data/scripts`: an installer
   puts what is there beside the interpreter's own commands.
 
@@ -99,6 +100,22 @@ def crate_licences(crates: list[dict]) -> str:
     return f"The licences and notices of the {len(crates)} crates that Everygraph links.\n\n" + "\n".join(parts)
 
 
+def libgcc_licence() -> str:
+    """The licence of the libgcc_s of this Alpine, and where its source is."""
+    [package] = output("apk", "info", "-e", "-v", "libgcc").split()
+    head = f"""\
+The wheel for musl holds a copy of libgcc_s, a runtime library of GCC, in everygraph.libs: that of
+the package {package} of Alpine Linux. Its licence is the GNU General Public License,
+version 3 or later, with the GCC Runtime Library Exception, version 3.1. Both texts follow.
+
+Its source is that of GCC, https://ftp.gnu.org/gnu/gcc/, with the changes of Alpine: the file
+main/gcc/APKBUILD of https://gitlab.alpinelinux.org/alpine/aports names both for each version.
+"""
+    line = "=" * 80
+    texts = [(ROOT / "tools" / "libgcc" / name).read_text(encoding="utf-8") for name in ("COPYING.RUNTIME", "COPYING3")]
+    return f"\n{line}\n\n".join([head, *texts])
+
+
 def main() -> None:
     for name in ("LICENSE-APACHE", "LICENSE-MIT"):
         shutil.copyfile(ROOT / name, PACKAGE / name)
@@ -108,6 +125,8 @@ def main() -> None:
     (PACKAGE / "LICENSES-CRATES.txt").write_text(crate_licences(linked_crates()), encoding="utf-8")
     library = pathlib.Path(output("rustc", "--print", "sysroot").strip()) / "share/doc/rust/COPYRIGHT-library.html"
     shutil.copyfile(library, PACKAGE / "LICENSES-RUST-LIBRARY.html")
+    if "linux-musl" in output("rustc", "-vV"):
+        (PACKAGE / "LICENSES-LIBGCC.txt").write_text(libgcc_licence(), encoding="utf-8")
     env = {**os.environ, "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(rustflags(target))}
     subprocess.run(["cargo", "build", "--release", "--locked", "-p", "everygraph-cli"], check=True, cwd=ROOT, env=env)
     name = "everygraph.exe" if sys.platform == "win32" else "everygraph"

@@ -2,15 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 """Checks an installed wheel of the Python package, with nothing but the standard library.
 
-`run`, by the interpreter that the wheel is installed for: ingests a small file, runs
-PageRank and the connected components, and prints one line per result,
+`run`, by the interpreter that the wheel is installed for: looks for the licence of each
+crate and library that the wheel holds, ingests a small file, runs PageRank and the connected components, and prints one line per result,
 
     wheel-hash PLATFORM PYTHON OPERATION SHA-256
 
 then reads the same graph from many threads at once, does the same work with the
 `everygraph` command that the wheel installed, and lists the libraries that command
 links. It fails when two of its own results differ, when a free-threaded interpreter
-took the GIL back, or when the command links more than the system's C library.
+took the GIL back, when the command links more than the system's C library, or when a
+licence is missing. With --no-command it checks what the source distribution installs, which
+has neither the command nor the licences of the crates.
 
 `compare`, once: reads the logs of every platform and fails unless each platform and
 Python named has each result, with the hash of the first platform.
@@ -27,6 +29,7 @@ Usage: python3 tools/check_wheel.py run [--no-command]
 import concurrent.futures
 import csv
 import hashlib
+import importlib.metadata
 import pathlib
 import platform
 import re
@@ -46,6 +49,13 @@ SYSTEM_LIBRARIES = {
     "Linux": r"linux-vdso\.so\.1|ld-linux[-\w]*\.so\.\d|lib(c|m|dl|pthread|rt)\.so\.\d|(ld-musl|libc\.musl)-\w+\.so\.1",
     "Darwin": r"/usr/lib/libSystem\.B\.dylib",
     "Windows": r"(?i)(kernel32|ntdll|advapi32|ws2_32|userenv|bcrypt|bcryptprimitives|api-ms-win-core-[-\w]+)\.dll",
+}
+
+# The files of the licences that every wheel carries, and that of each library that a tool
+# copies into one, with the words that its text must have.
+LICENCES = {"LICENSE-APACHE", "LICENSE-MIT", "LICENSES-CRATES.txt", "LICENSES-RUST-LIBRARY.html"}
+LIBRARY_LICENCES = {
+    "libgcc_s": ("LICENSES-LIBGCC.txt", ["GNU GENERAL PUBLIC LICENSE", "GCC RUNTIME LIBRARY EXCEPTION"]),
 }
 
 
@@ -115,6 +125,34 @@ def check_package(file: pathlib.Path) -> dict[str, str]:
     return hashes
 
 
+def check_licences() -> None:
+    """The binaries say what they hold: a panic names the source file of its crate."""
+    files = importlib.metadata.files("everygraph")
+    texts = {f.name: f.read_text(encoding="utf-8") for f in files if "licenses" in f.parts}
+    if missing := LICENCES - {name for name, text in texts.items() if text.strip()}:
+        sys.exit(f"FAILED: the wheel has no {', '.join(sorted(missing))}")
+
+    # A heading of LICENSES-CRATES.txt: the crates, one on a line, between two rules, then a text.
+    headings = re.findall(r"^={80}\n((?:\S+ \S+ \(.*\n)+)={80}\s+(?=[^=\s])", texts["LICENSES-CRATES.txt"], re.M)
+    with_text = {" ".join(line.split()[:2]) for heading in headings for line in heading.splitlines()}
+    source = rb"registry[/\\]+src[/\\]+[^/\\\0]+[/\\]+([\w-]+?)-(\d+\.\d+\.\d+[\w.+-]*)[/\\]"
+    for file in files:
+        name = file.name
+        if name.startswith("_native.") and not name.endswith(".pyi") or name in ("everygraph", "everygraph.exe"):
+            crates = {b" ".join(found).decode() for found in re.findall(source, file.locate().read_bytes())}
+            if not crates or crates - with_text:
+                sys.exit(f"FAILED: {name} names no crate, or some without a licence: {sorted(crates - with_text)}")
+            print(f"{name} names {len(crates)} crates, each with its licence among those of {len(with_text)}")
+        elif re.search(r"\.(so[.\d]*|dylib|dll)$", name):
+            library = re.split(r"[-.]", name)[0]
+            if library not in LIBRARY_LICENCES:
+                sys.exit(f"FAILED: the wheel holds {name}, whose licence is not in LIBRARY_LICENCES")
+            licence, words = LIBRARY_LICENCES[library]
+            if not all(word in texts.get(licence, "") for word in words):
+                sys.exit(f"FAILED: the wheel holds {name} and not its licence, {licence}")
+            print(f"{name} comes with {licence}")
+
+
 def linked_libraries(command: str) -> list[str]:
     system = platform.system()
     if system == "Darwin":
@@ -163,6 +201,8 @@ def check_command(file: pathlib.Path, hashes: dict[str, str]) -> None:
 
 
 def run(command: bool) -> None:
+    if command:
+        check_licences()
     version = f"{sys.version_info.major}.{sys.version_info.minor}{'t' if FREE_THREADED else ''}"
     with tempfile.TemporaryDirectory() as directory:
         file = pathlib.Path(directory) / "small.csv"
