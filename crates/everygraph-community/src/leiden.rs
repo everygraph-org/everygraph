@@ -112,6 +112,14 @@ pub struct Arms {
 #[cfg(feature = "arms")]
 pub static STEPS: AtomicUsize = AtomicUsize::new(0);
 
+/// Trial (#455): 0 blocks in a drawn order, 1 blocks in the order of the ids.
+pub static ORDER: AtomicUsize = AtomicUsize::new(0);
+/// Trial (#455): 0 joint moves as they are, 1 a node may move to an empty community, 2 the gain
+/// of those that join one community together is not negative, 3 both.
+pub static JOINT: AtomicUsize = AtomicUsize::new(0);
+/// Trial (#455): moves to an empty community, moves held back for the joint gain.
+pub static SEEN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+
 /// A step of a run begins ([`STEPS`]).
 pub(crate) fn step() {
     #[cfg(feature = "arms")]

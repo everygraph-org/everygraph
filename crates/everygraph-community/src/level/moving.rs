@@ -18,7 +18,7 @@ use super::{
 };
 use crate::aggregate::Failed;
 use crate::array::{GRAIN, Whole, array};
-use crate::leiden::step;
+use crate::leiden::{JOINT, SEEN, step};
 use crate::shared::{Sums, visit};
 use crate::table::Tables;
 
@@ -209,6 +209,7 @@ pub(super) fn commit<'g, S: Source>(
     g: LevelGraph<'_, '_, 'g, S>,
     st: &Moving<'g>,
     moves: &mut [Move],
+    ctx: &Ctx<'_>,
 ) -> (Gain, u64) {
     let from = |m: &Move| st.comm.load(node(g.plan, m.node), Relaxed).get();
     moves.sort_unstable_by_key(|m| m.pair);
@@ -224,6 +225,34 @@ pub(super) fn commit<'g, S: Source>(
             let weaker = rise.0 <= down.0;
             let cancelled = between.iter_mut().filter(|m| up(m) == weaker);
             cancelled.for_each(|m| m.pair = Move::NONE.pair);
+        }
+    }
+    if JOINT.load(Relaxed) & 2 == 2 {
+        // Trial: by the community that they join, the largest gain first, as many as gain
+        // together, when no edge joins two of them.
+        let mut by: Vec<(u32, std::cmp::Reverse<u64>, u32, usize)> = moves
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.pair != Move::NONE.pair)
+            .map(|(i, m)| (m.to(from(m)), std::cmp::Reverse({ m.gain }.0), m.node, i))
+            .collect();
+        by.sort_unstable();
+        let unit = ctx.options.resolution * ctx.coefficient * ctx.inv_total() * GAIN_SCALE;
+        for group in by.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1) {
+            let (mut gain, mut sum, mut squares, mut keep) = (0.0, 0.0, 0.0, 1);
+            for (i, x) in group.iter().enumerate() {
+                let k = real(g.mass[x.2 as usize]);
+                gain += x.1.0 as f64;
+                sum += k;
+                squares += k * k;
+                if gain >= unit * (sum * sum - squares) {
+                    keep = i + 1;
+                }
+            }
+            SEEN[1].fetch_add(group.len() - keep, Relaxed);
+            for x in &group[keep..] {
+                moves[x.3].pair = Move::NONE.pair;
+            }
         }
     }
     let apply = |moves: &[Move]| {
@@ -318,10 +347,21 @@ fn decide<'g, S: Source>(
         },
         |a, b| (a.0 + b.0, a.1.merge(salts, salt, b.1)),
     )?;
+    let stay = value_in(stay, c);
+    // Trial: alone is worth nothing. The label of a node is free when nobody has it.
+    if JOINT.load(Relaxed) & 1 == 1
+        && stay < 0.0
+        && best.0.as_ref().is_none_or(|b| b.0 <= 0.0)
+        && u.get() != c
+        && sigma[u.index()].load(Relaxed) == 0
+        && sigma[c as usize].load(Relaxed) > m
+    {
+        SEEN[0].fetch_add(1, Relaxed);
+        return Ok(Some((u, -2.0 * stay * ctx.inv_total())));
+    }
     let Some((value, d, _)) = best.0 else {
         return Ok(None);
     };
-    let stay = value_in(stay, c);
     if value <= stay {
         return Ok(None);
     }
@@ -566,7 +606,7 @@ pub(crate) fn local_move<'g, S: Source>(
                     }
                     let moves = &mut moves.whole_mut()[..nodes];
                     let made = rounds.decisions(&parts, moves)?;
-                    let (sum, m) = commit(g, st, &mut moves[..made]);
+                    let (sum, m) = commit(g, st, &mut moves[..made], ctx);
                     gain = gain.add(sum);
                     done.moves += m;
                 }
