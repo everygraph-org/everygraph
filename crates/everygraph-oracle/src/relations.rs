@@ -291,7 +291,10 @@ fn moved(out: &Output, len: usize, at: impl Fn(usize) -> usize) -> Output {
 }
 
 fn relabel(g: &Graph, kernel: &Kernel, out: &Output) -> Option<Derived> {
-    if matches!(kernel, Kernel::Adjacency) {
+    if matches!(
+        kernel,
+        Kernel::Adjacency | Kernel::CommonNeighbors { .. } | Kernel::EdgesBetween { .. }
+    ) {
         return None;
     }
     let pi = permutation(g.n);
@@ -307,6 +310,7 @@ fn relabel(g: &Graph, kernel: &Kernel, out: &Output) -> Option<Derived> {
         h.partition = Some(moved_part);
     }
     let k = match kernel {
+        Kernel::HasEdge { node } => Kernel::HasEdge { node: at(*node) },
         Kernel::Bfs { source } => Kernel::Bfs {
             source: at(*source),
         },
@@ -568,6 +572,7 @@ fn reverse(g: &Graph, kernel: &Kernel, out: &Output) -> Option<Derived> {
         Kernel::DegreeOut => Kernel::DegreeIn,
         Kernel::DegreeIn => Kernel::DegreeOut,
         Kernel::Degree
+        | Kernel::CommonNeighbors { .. }
         | Kernel::Wcc
         | Kernel::Scc
         | Kernel::CoreNumber

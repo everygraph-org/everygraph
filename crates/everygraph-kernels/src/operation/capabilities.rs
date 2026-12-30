@@ -13,6 +13,8 @@ pub enum Category {
     Paths,
     /// The structure of the graph: degrees, components, cores.
     Structure,
+    /// What the lists of the nodes given say.
+    Nodes,
 }
 
 /// How far an operation has passed the quality gates of `CONTRIBUTING.md`, "A kernel or
@@ -38,6 +40,9 @@ pub enum Regime {
 
 /// Every regime.
 pub const REGIMES: &[Regime] = &[Regime::InMemory, Regime::Mapped, Regime::Streamed];
+
+/// The regimes of a query, which never reads whole passes.
+pub(super) const IN_PLACE: &[Regime] = &[Regime::InMemory, Regime::Mapped];
 
 /// The flag parameter by which a call gives up the same bits for speed: a call that sets
 /// it to false is not deterministic ([`Call::deterministic`]).

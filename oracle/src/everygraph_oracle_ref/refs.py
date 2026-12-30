@@ -58,6 +58,14 @@ def _dist_reals(row) -> list:
     return [None if math.isinf(x) else float(x) for x in row]
 
 
+def _csr(lists) -> dict:
+    offsets, targets = [0], []
+    for near in lists:
+        targets.extend(near)
+        offsets.append(len(targets))
+    return {"csr": {"offsets": offsets, "targets": targets}}
+
+
 def _nx_pagerank(G, damping, weight, personalization=None):
     """NetworkX PageRank as close to the fixed point as its stopping rule allows.
 
@@ -124,11 +132,33 @@ def compute(p: Projection, partition, kernel: dict) -> dict[str, dict]:
         # Sorted neighbours, out-neighbours on a directed graph; a kept loop once.
         G = to_networkx(p, loops=True)
         near = G.successors if p.directed else G.neighbors
-        offsets, targets = [0], []
-        for v in range(n):
-            targets.extend(sorted(near(v)))
-            offsets.append(len(targets))
-        out["networkx"] = {"csr": {"offsets": offsets, "targets": targets}}
+        out["networkx"] = _csr(sorted(near(v)) for v in range(n))
+        return out
+
+    if k == "has_edge":
+        G, H = to_networkx(p, loops=True), to_igraph(p, loops=True)
+        u = kernel["node"]
+        out["networkx"] = {"ints": [int(G.has_edge(u, v)) for v in range(n)]}
+        out["igraph"] = {"ints": [int(H.are_adjacent(u, v)) for v in range(n)]}
+        return out
+
+    if k == "common_neighbors":
+        G = to_networkx(p, undirected=True)
+        u = kernel["node"]
+        out["networkx"] = _csr(sorted(nx.common_neighbors(G, u, v)) for v in range(n))
+        near = to_igraph(p, undirected=True).get_adjlist()
+        out["igraph"] = _csr(sorted(set(near[u]) & set(near[v])) for v in range(n))
+        return out
+
+    if k == "edges_between":
+        a, b = kernel["a"], kernel["b"]
+        lists = [set() for _ in range(n)]
+        for u, v in to_networkx(p, loops=True).edges():
+            if (u % a == 0 and v % b == 0) or (u % b == 0 and v % a == 0):
+                if not p.directed:
+                    u, v = min(u, v), max(u, v)
+                lists[u].add(v)
+        out["networkx"] = _csr(map(sorted, lists))
         return out
 
     if k in ("degree", "degree_out", "degree_in"):

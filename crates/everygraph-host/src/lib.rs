@@ -44,17 +44,19 @@ use std::fs::File;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use everygraph_core::{
-    Budget, ByteSource, Memory, MemoryError, MemoryProbe, NoDirect, ReadError, ReadModes,
-    Reservation, par,
+    Budget, ByteSource, Memory, MemoryError, MemoryKind, MemoryProbe, NoDirect, ReadError,
+    ReadModes, Reservation, par,
 };
 use everygraph_format::adjacency::AdjacencyEvents;
 use everygraph_format::container::{Container, ContainerError, Provenance, Section, Writer};
-use everygraph_ingest::graph::{Graph, OpenError, Opening, Recorded, Stats};
+use everygraph_ingest::graph::{self, Graph, OpenError, Opening, Recorded, Stats};
 use everygraph_io::{FileRange, FileSink, FileSource, MmapSource};
 use everygraph_kernels::edge_map::Error as KernelError;
-use everygraph_kernels::operation::Shape;
+use everygraph_kernels::operation::{Needs, Representation, Shape};
+use everygraph_kernels::result::EdgeNames;
 
 use everygraph_engine::hints::Hints;
 use everygraph_engine::planner::{
@@ -62,7 +64,7 @@ use everygraph_engine::planner::{
 };
 use everygraph_engine::run::{self, Call, FileAdjacency, RunError, Session, Table};
 use everygraph_engine::weights::PairColumns;
-use everygraph_format::adjacency::{DegreeProfile, InLists};
+use everygraph_format::adjacency::{DegreeProfile, EventPlaces, InLists};
 
 pub use opening::{Opens, facts_ahead, refused_ahead};
 
@@ -226,6 +228,10 @@ pub struct GraphFile<S: ByteSource> {
     _stats: (Stats, Option<Stats>),
     /// Its columns with a number per pair, held in its budget.
     pairs: PairColumns,
+    /// Where the events of the entries of its out- and of its in-adjacency are, once a query
+    /// asked for some.
+    places: [Mutex<Option<Arc<EventPlaces>>>; 2],
+    _places_held: Reservation,
     /// What the planner reads of it, but whether it keeps a result and what the page
     /// cache holds.
     facts: GraphFacts,
@@ -282,7 +288,10 @@ impl<S: ByteSource + Sync> GraphFile<S> {
             inn.map(|(index, stats)| (index.into(), &stats.profile)),
         )
         .with_pairs(&pairs);
-        facts.held += graph.container().held_bytes();
+        let places = graph::places_bytes(graph.container());
+        let places = memory.reserve(graph::PLACES, MemoryKind::Anonymous, places);
+        let places_held = places.map_err(OpenError::Budget)?;
+        facts.held += graph.container().held_bytes() + places_held.bytes();
         let (path, disk) = match disk {
             Some((path, file)) => {
                 let data = graph.data().map_err(OpenError::from)?;
@@ -297,10 +306,24 @@ impl<S: ByteSource + Sync> GraphFile<S> {
             graph,
             _stats: (stats, in_stats),
             pairs,
+            places: Default::default(),
+            _places_held: places_held,
             facts,
             path,
             disk,
         })
+    }
+
+    /// The events of the out-adjacency, or with `inn` of the in-adjacency, for a query
+    /// ([`Graph::few_events`]).
+    fn few_events(&self, inn: bool) -> Result<Option<AdjacencyEvents<'_>>, OpenError> {
+        self.graph.few_events(inn, &self.places[usize::from(inn)])
+    }
+
+    /// What it calls the weight of its edges, and the type of their times.
+    #[must_use]
+    pub fn edge_names(&self) -> EdgeNames {
+        self.pairs.names()
     }
 
     /// The graph.
@@ -381,6 +404,10 @@ fn plan_of<S: ByteSource>(
     (op, request): (&Call, &Request),
     machine: &Machine,
 ) -> Result<Plan, PlanError> {
+    if op.entry().is_query() {
+        // It is kept in no file, reads no stream, and no result says anything of its size.
+        return planner::plan(op, &facts, machine, request).map_err(PlanError::Refused);
+    }
     let (directed, nodes) = (facts.directed, facts.nodes);
     facts.stored = stream.map(|stream| planner::Stored::of(stream));
     facts.hints = Hints {
@@ -451,8 +478,9 @@ fn resident_in(smaps: &str, device: &str, inode: &str) -> Option<u64> {
     found.then(|| resident.saturating_sub(copied))
 }
 
-/// The events of an adjacency, opened, with the reservation that holds them.
-type Opened<'a> = (AdjacencyEvents<'a>, Reservation);
+/// The events of an adjacency, opened, with the reservation that holds what a kernel decodes of
+/// them; a query decodes nothing.
+type Opened<'a> = (AdjacencyEvents<'a>, Option<Reservation>);
 
 /// The data parts of a graph's adjacencies, the file's results as they are now, and the
 /// events of the entries that a call counts, which it opens once it is planned
@@ -468,9 +496,21 @@ pub struct DataParts<'a, S: ByteSource> {
     results: Option<Container<S>>,
     out: Section<'a, S>,
     inn: Option<Section<'a, S>>,
-    /// Whether the call counts the events of each entry.
-    counted: bool,
+    /// How the call counts the events of each entry, if it does.
+    counted: Option<Counted>,
     events: [Option<Opened<'a>>; 2],
+}
+
+/// How a call counts the events of an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Counted {
+    /// Of every entry, from the sequence of them all, decoded.
+    All,
+    /// Of a few entries, where they are in the file; `inn` those of the in-lists too.
+    Few {
+        /// Whether it reads the in-lists.
+        inn: bool,
+    },
 }
 
 impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
@@ -487,7 +527,15 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         op: &Call,
     ) -> Result<Self, OpenError> {
         let graph = &file.graph;
-        let counted = op.needs(graph.directed()).is_ok_and(|n| n.counts_edges());
+        let needs = op.needs(graph.directed()).ok();
+        let counted = needs.filter(Needs::counts_edges).map(|needs| {
+            if op.entry().is_query() {
+                let inn = needs.uses(Representation::InLists);
+                Counted::Few { inn }
+            } else {
+                Counted::All
+            }
+        });
         let results = results.filter(|c| {
             matches!(
                 (c.graph_identity(), graph.container().graph_identity()),
@@ -515,10 +563,21 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         if let Some(results) = self.results.take() {
             self.results = Some(results.within(memory)?);
         }
-        if self.counted {
-            let graph = &self.file.graph;
-            self.events = [graph.events(memory)?, graph.in_events(memory)?];
-        }
+        let graph = &self.file.graph;
+        self.events = match self.counted {
+            None => [None, None],
+            Some(Counted::All) => [graph.events(memory)?, graph.in_events(memory)?]
+                .map(|opened| opened.map(|(events, held)| (events, Some(held)))),
+            Some(Counted::Few { inn }) => {
+                let of_out = self.file.few_events(false)?;
+                let of_inn = if inn {
+                    self.file.few_events(true)?
+                } else {
+                    None
+                };
+                [of_out, of_inn].map(|events| events.map(|events| (events, None)))
+            }
+        };
         Ok(())
     }
 
@@ -537,7 +596,7 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
     /// Bytes that [`open`](Self::open) takes.
     #[must_use]
     pub fn held(&self) -> u64 {
-        let events = if self.counted {
+        let events = if self.counted == Some(Counted::All) {
             Opening::default()
                 .events(self.file.graph.container())
                 .kept()
@@ -584,7 +643,8 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         machine: &Machine,
     ) -> Result<Plan, PlanError> {
         let lists = self.lists();
-        let mut facts = self.file.facts.clone();
+        let graph = &self.file.graph;
+        let mut facts = (self.file.facts.clone()).with_asked(op, graph.index(), graph.in_index());
         match self.call {
             Some(budget) => {
                 facts.opened = budget.peak();

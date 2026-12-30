@@ -3,19 +3,29 @@
 //! The `.events` section round-trips, and is refused when damaged
 //! (`docs/spec/eg-adjacency.md` § 3.1, § 5).
 
+use std::sync::Arc;
+
 use everygraph_format::adjacency::{
-    AdjacencyEvents, AdjacencyIndex, EncodeError, FormatError, encode_events, events_section_bytes,
+    AdjacencyEvents, AdjacencyIndex, EncodeError, EventPlaces, FormatError, encode_events,
+    events_section_bytes,
 };
 use proptest::prelude::*;
 
 use super::support::{config, streamed};
+
+/// The events of each entry: a few, or so many that the low part of an offset has 3 bits or more,
+/// which cross from one word to the next.
+fn multiplicities() -> impl Strategy<Value = Vec<u64>> {
+    let most = prop_oneof![Just(5_u64), Just(24), Just(80), Just(5_000)];
+    most.prop_flat_map(|most| proptest::collection::vec(1..most, 1..300))
+}
 
 proptest! {
     #![proptest_config(config())]
 
     #[test]
     fn events_round_trip(
-        multiplicities in proptest::collection::vec(1u64..5, 1..300),
+        multiplicities in multiplicities(),
         extra in any::<prop::sample::Index>(),
     ) {
         let mut multiplicities = multiplicities;
@@ -35,6 +45,18 @@ proptest! {
             prop_assert_eq!(parsed.event_range(e as u64).unwrap(), start..start + m);
             start += m;
         }
+        // The same offsets where they lie, from any entry on.
+        let from = extra.index(multiplicities.len());
+        let mut whole = vec![0; multiplicities.len() - from + 1];
+        parsed.offsets(from as u64, &mut whole).unwrap();
+        let before: u64 = multiplicities[..from].iter().sum();
+        prop_assert_eq!(whole[0], before);
+        let counts: Vec<u64> = whole.windows(2).map(|w| w[1] - w[0]).collect();
+        prop_assert_eq!(&counts, &multiplicities[from..]);
+        let places = Arc::new(EventPlaces::of(&parsed).unwrap());
+        let mut lie = vec![0; whole.len()];
+        parsed.with_places(places).offsets(from as u64, &mut lie).unwrap();
+        prop_assert_eq!(lie, whole);
     }
 }
 
@@ -172,6 +194,29 @@ fn a_damaged_sequence_is_refused_at_first_use() {
             let mut damaged = section.clone();
             damaged[bit / 8] ^= 1 << (bit % 8);
             let parsed = AdjacencyEvents::parse(&damaged, &index).unwrap();
+            // A one more or less in the high part, of a bit for each offset and each 2^l events,
+            // is the first thing that it sees. The low part is 0 or 3 bits of each offset, in one
+            // word of 8 bytes.
+            let places = EventPlaces::of(&parsed);
+            if bit >= 32 * 8 + usize::from(events == 40) * 64 {
+                let ones = "Elias–Fano high part has the wrong number of ones";
+                assert_eq!(places.err(), Some(FormatError::Invalid(ones)), "bit {bit}");
+            } else {
+                assert!(places.is_ok(), "bit {bit}");
+            }
+            // A reader of a few entries sees what it reads alone, and gives no offsets that
+            // are not of three entries.
+            let mut offsets = [0; 4];
+            let few = EventPlaces::of(&parsed).and_then(|places| {
+                let few = AdjacencyEvents::parse(&damaged, &index).unwrap();
+                few.with_places(Arc::new(places)).offsets(0, &mut offsets)
+            });
+            if few.is_ok() {
+                assert!(offsets.is_sorted_by(|a, b| a < b), "bit {bit}");
+                assert_eq!((offsets[0], offsets[3]), (0, events), "bit {bit}");
+            } else {
+                assert!(parsed.check().is_err(), "bit {bit}");
+            }
             match parsed.check() {
                 Err(_) => {
                     refused += 1;

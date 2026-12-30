@@ -85,13 +85,15 @@ On the command line:
 everygraph ingest messages.csv
 everygraph run pagerank messages.eg --top 3
 everygraph run communities messages.eg --out communities.csv
+everygraph query neighbors messages.eg Eva
 everygraph info messages.eg
 ```
 
 `ingest` writes the graph file `messages.eg` beside the input and says how it read each
 column. `run` prints a table, or writes the whole result to the file that `--out` names:
 Parquet, Arrow, CSV or JSON. The result stays in the graph file too, and the same call
-reads it from there. `info` lists what the file holds.
+reads it from there. `query` asks about nodes: who Eva writes to, who is within some steps, what
+two nodes share. `info` lists what the file holds.
 
 `run degrees` says who receives most, and how much. It counts three things, each with its
 word: `degree` is the distinct neighbours of a node, `edges` is each edge, and `weight` is the
@@ -149,6 +151,8 @@ in Python; without one the engine takes a default from the memory that the proce
   identifiers and repeated edges are kept.
 - **Operations on the whole graph,** each with a plan that you can read before it runs
   (`everygraph explain`). `everygraph run --help` lists them.
+- **Questions on single nodes:** the neighbours of a node, who is within some steps, whether two
+  are joined, by which edges, and what they share. `everygraph query --help` lists them.
 - **Results** as a table, or as Parquet, Arrow, CSV and JSON; in Python, as Arrow and
   pandas. They stay in the graph file, and the same call reads them from there.
 - **The memory budget,** on the command line and in Python, on graphs larger than the
@@ -156,10 +160,10 @@ in Python; without one the engine takes a default from the memory that the proce
 
 ## What comes next
 
-The map in the command line and in Python, questions on single nodes and paths, communities
-on graphs larger than the memory, the engine as a Rust library on which you write your own
-algorithm, and packages that you install with one command. After them, more algorithms,
-graphs that change, and graphs of a trillion links.
+The map in the command line and in Python, paths between nodes, communities on graphs larger
+than the memory, the engine as a Rust library on which you write your own algorithm, and
+packages that you install with one command. After them, more algorithms, graphs that change,
+and graphs of a trillion links.
 [docs/ROADMAP.md](docs/ROADMAP.md) has the whole plan and its order.
 
 ## Build and test

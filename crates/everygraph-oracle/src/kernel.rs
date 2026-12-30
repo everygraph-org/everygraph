@@ -23,6 +23,28 @@ pub enum Kernel {
     /// (symmetric for undirected graphs); a node with a kept loop lists itself once.
     /// Output: [`Output::Csr`].
     Adjacency,
+    /// For each node `v`, 1 where the adjacency holds `node → v`, else 0. Output:
+    /// [`Output::Ints`].
+    HasEdge {
+        /// The node asked about.
+        node: u32,
+    },
+    /// For each node `v`, the nodes that `node` and `v` are both neighbours of in the undirected
+    /// projection, sorted: never `node` or `v`. For `node` itself, its neighbours. Output:
+    /// [`Output::Csr`].
+    CommonNeighbors {
+        /// The node asked about.
+        node: u32,
+    },
+    /// The part of [`Kernel::Adjacency`] with one end in `A` and the other in `B`, where `A` is
+    /// the nodes whose id is a multiple of `a`, and `B` of `b`; an edge of an undirected graph
+    /// once, in the list of its smaller end. Output: [`Output::Csr`].
+    EdgesBetween {
+        /// What the ids of the first set are multiples of.
+        a: u32,
+        /// What the ids of the second set are multiples of.
+        b: u32,
+    },
     /// The ingest report of `docs/spec/graph-semantics.md` § 2.8, keyed as printed
     /// (`counts.rows`, `dropped.self_loops`, ...). Output: [`Output::Counts`].
     IngestReport,
@@ -111,6 +133,9 @@ impl Kernel {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Adjacency => "adjacency",
+            Self::HasEdge { .. } => "has_edge",
+            Self::CommonNeighbors { .. } => "common_neighbors",
+            Self::EdgesBetween { .. } => "edges_between",
             Self::IngestReport => "ingest_report",
             Self::Degree => "degree",
             Self::DegreeOut => "degree_out",
@@ -153,6 +178,9 @@ impl Kernel {
             Self::Eigenvector { weighted } => {
                 format!("eigenvector({})", if *weighted { "weighted" } else { "" })
             }
+            Self::HasEdge { node } => format!("has_edge(node={node})"),
+            Self::CommonNeighbors { node } => format!("common_neighbors(node={node})"),
+            Self::EdgesBetween { a, b } => format!("edges_between(a={a},b={b})"),
             Self::Bfs { source } => format!("bfs(source={source})"),
             Self::Sssp { source } => format!("sssp(source={source})"),
             Self::Modularity {

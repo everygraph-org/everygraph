@@ -186,7 +186,7 @@ pub use frontier::{Frontier, Traversal};
 pub use node::{Node, NodeCells, NodeList, NodeSet, PerNode, ids};
 pub use reduce::{Reduce, Split, Traversed};
 pub use source::{Raw, Source};
-pub use view::{View, ViewReader};
+pub use view::{View, ViewForm, ViewReader};
 
 use node::Brand;
 

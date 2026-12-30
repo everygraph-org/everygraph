@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A set of nodes in a file (`--personalize FILE`): one identifier on each line, or a CSV
-//! or TSV table with a column `node`, such as `--out` writes. In a graph with types of node, an
-//! identifier has its type before it (`film:1`) or in the column `node_type`, where nodes of two
-//! types have it.
+//! Nodes in a file (`--personalize FILE`, `--nodes-from FILE`): one identifier on each line, or a
+//! CSV or TSV table with a column `node`, such as `--out` writes; `-` is the standard input. In a
+//! graph with types of node, an identifier has its type before it (`film:1`) or in the column
+//! `node_type`, where nodes of two types have it.
 
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read as _};
 use std::ops::Range;
 use std::path::Path;
 
-use everygraph_core::{ByteSource, Memory, MemoryError};
+use everygraph_core::{ByteSource, Memory, MemoryError, SegVec};
 use everygraph_host::message;
 use everygraph_host::table::Nodes;
 use everygraph_host::text::python_string;
 use everygraph_ingest::ids::{Dictionary, DictionaryError, Found, Key};
 use everygraph_ingest::text::{ProblemKind, fields, record_end};
-use everygraph_kernels::operation::{NodeList, NodeSetBuilder};
+use everygraph_kernels::operation::{Asked, NodeList, NodeSetBuilder};
 
 use crate::failure::{self, Failure};
 use crate::graph;
@@ -38,32 +38,113 @@ const LONGEST: usize = 1 << 16;
 /// (ADR 0035, decision 1).
 const HELD: usize = 4 * LONGEST;
 
-/// The most bytes that [`read`] takes for the file at `path`, on a graph of `nodes` nodes, and
-/// what the nodes that it gives then hold.
-pub(crate) fn bytes(path: &Path, nodes: u32) -> (u64, u64) {
-    // A node takes a byte and the end of its line, but for the one with an empty name. What is
-    // not a regular file does not say how long it is.
-    let file = path.metadata().ok().filter(std::fs::Metadata::is_file);
-    let given = file.and_then(|file| u32::try_from(file.len() / 2 + 2).ok());
-    NodeSetBuilder::bytes(nodes, given.unwrap_or(nodes))
+/// What the nodes of a file are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum As {
+    /// A set, in which each is a node of the graph.
+    Set,
+    /// What a query asks about, in the order of the file: [`Asked::UNKNOWN`] stands for one that
+    /// the graph does not have.
+    Asked,
 }
 
-/// The nodes that the file at `path` names, each by its number in the graph of `nodes`, the
-/// file at `graph_at`, held under `memory` within `limits`, which hold [`bytes`].
+/// Which of the nodes given to a query are not in the graph.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Unknown {
+    /// The first of them.
+    pub(crate) first: String,
+    /// How many there are.
+    pub(crate) unknown: u64,
+    /// The nodes given.
+    pub(crate) given: u64,
+}
+
+impl Unknown {
+    /// Counts one more node given, found as `id` or not; what stands for it in the list.
+    pub(crate) fn count(&mut self, id: Option<u32>, text: impl FnOnce() -> String) -> u32 {
+        self.given += 1;
+        id.unwrap_or_else(|| {
+            if self.unknown == 0 {
+                self.first = text();
+            }
+            self.unknown += 1;
+            Asked::UNKNOWN
+        })
+    }
+}
+
+/// The nodes of a file while it is read.
+enum Read {
+    Set(NodeSetBuilder),
+    Asked(SegVec<u32>),
+}
+
+/// Whether `path` is the standard input.
+fn is_standard_input(path: &Path) -> bool {
+    path.as_os_str() == "-"
+}
+
+/// The most bytes that [`read`] takes for the file at `path`, on a graph of `nodes` nodes, and
+/// what the nodes that it gives then hold. Those of a query that come from a pipe are counted as
+/// they come.
+pub(crate) fn bytes(path: &Path, nodes: u32, form: As) -> (u64, u64) {
+    let given = lines(path);
+    match form {
+        As::Set => {
+            let given = given.and_then(|given| u32::try_from(given).ok());
+            NodeSetBuilder::bytes(nodes, given.unwrap_or(nodes))
+        }
+        As::Asked => {
+            let list = 4 * given.unwrap_or(0) as u64;
+            (list, list)
+        }
+    }
+}
+
+/// The lines of the file at `path`, each at most one node, by a pass over it; `None` for what is
+/// not a regular file, which can be read once, or cannot be read.
+fn lines(path: &Path) -> Option<usize> {
+    let file = path.metadata().ok().filter(std::fs::Metadata::is_file);
+    file.filter(|_| !is_standard_input(path))?;
+    let mut file = File::open(path).ok()?;
+    let (mut text, mut lines) = (vec![0; LONGEST], 1);
+    loop {
+        match file.read(&mut text).ok()? {
+            0 => return Some(lines),
+            read => lines += text[..read].iter().filter(|&&b| b == b'\n').count(),
+        }
+    }
+}
+
+/// The nodes that the file at `path` names, `form` for what, each by its number in the graph of
+/// `nodes`, the file at `graph_at`, held under `memory` within `limits`, which hold [`bytes`];
+/// `asked` counts those of a query.
 ///
 /// # Errors
 ///
-/// `UnknownNode` when one is not in the graph, with their number; `InvalidInput` when the
+/// `UnknownNode` when one of a set is not in the graph, with their number; `InvalidInput` when the
 /// file names none or is no such file; `IoError`; `InsufficientBudget`.
 pub(crate) fn read<S: ByteSource>(
     path: &Path,
     nodes: &Nodes<'_, S>,
     graph_at: &Path,
     (memory, limits): (&Memory, Limits),
+    (form, asked): (As, &mut Unknown),
 ) -> Result<NodeList, Failure> {
     let refused = |e: MemoryError| graph::past_opening(limits, e);
     let mut lines = Lines::open(path)?;
-    let mut set = NodeSetBuilder::new(nodes.dictionary().len(), memory).map_err(refused)?;
+    let mut read = match form {
+        As::Set => {
+            let set = NodeSetBuilder::new(nodes.dictionary().len(), memory);
+            Read::Set(set.map_err(refused)?)
+        }
+        As::Asked => {
+            let mut ids = SegVec::new(memory, "the nodes given");
+            let given = self::lines(path).unwrap_or(0);
+            ids.try_reserve(given).map_err(refused)?;
+            Read::Asked(ids)
+        }
+    };
     let find = |of_type: Option<&[u8]>, name: &[u8]| {
         let found = find(nodes.dictionary(), of_type, name);
         found.map_err(|e| graph::unread(graph_at, limits, e))
@@ -91,14 +172,26 @@ pub(crate) fn read<S: ByteSource>(
             name: text(&other.name),
             is_as_written: other.is_as_written,
         };
-        match (find(of_type, name)?, &mut unknown) {
+        let found = find(of_type, name)?;
+        if let (Read::Asked(ids), Found::Node(_) | Found::Unknown) = (&mut read, &found) {
+            let id = match &found {
+                Found::Node(id) => Some(id.get()),
+                _ => None,
+            };
+            let id = asked.count(id, || text(name));
+            ids.try_push(id).map_err(refused)?;
+        }
+        match (found, &mut unknown) {
+            (Found::Unknown, _) if form == As::Asked => {}
             (Found::Node(id), _) => {
                 if let Some(escaped) = node.escaped.as_ref().filter(|_| two.is_none())
                     && !matches!(find(of_type, &escaped.name)?, Found::Unknown)
                 {
                     two = Some((text(name), other(escaped), line));
                 }
-                set.insert(id.get());
+                if let Read::Set(set) = &mut read {
+                    set.insert(id.get());
+                }
             }
             (Found::Several(types), _) => {
                 let several = message::several_in_file(&text(name), (&file, line), &graph, &types);
@@ -124,7 +217,10 @@ pub(crate) fn read<S: ByteSource>(
     if given == 0 {
         return Err(invalid(path, "it names no node"));
     }
-    set.finish().map_err(refused)
+    match read {
+        Read::Set(set) => set.finish().map_err(refused),
+        Read::Asked(ids) => Ok(ids.into()),
+    }
 }
 
 /// The nodes of `name`, a line or the cell of a row whose type is `of_type`. A graph without
@@ -146,6 +242,10 @@ fn find<S: ByteSource>(
 /// The Python expression for the identifiers in the file at `path`, as `names` says of the
 /// graph, and the module that it needs.
 pub(crate) fn python(path: &Path, names: &Names) -> (String, Option<&'static str>) {
+    if is_standard_input(path) {
+        let lines = r#"[line for line in sys.stdin.read().split("\n") if line]"#;
+        return (lines.to_owned(), Some("sys"));
+    }
     let file = serde_json::json!(path.display().to_string());
     // The types of a graph: Python finds an integer in its text too.
     let types = names
@@ -228,7 +328,11 @@ fn has_escapes(path: &Path) -> bool {
 
 /// A file that names no set of nodes, for `reason`.
 fn invalid(path: &Path, reason: &str) -> Failure {
-    let headline = format!("Cannot read {}: {reason}.", path.display());
+    let name = match is_standard_input(path) {
+        true => "the standard input".to_owned(),
+        false => path.display().to_string(),
+    };
+    let headline = format!("Cannot read {name}: {reason}.");
     Failure::new("InvalidInput", headline, failure::INVALID)
         .about(path)
         .key("reason", reason)
@@ -370,7 +474,7 @@ struct Given {
 /// The identifiers of a file, in its order.
 struct Lines<'p> {
     path: &'p Path,
-    file: File,
+    file: Box<dyn io::Read>,
     /// What is held of the file, of which the bytes before `at` were read.
     text: Vec<u8>,
     at: usize,
@@ -387,10 +491,15 @@ impl<'p> Lines<'p> {
     fn open(path: &'p Path) -> Result<Self, Failure> {
         const COMPRESSED: [&[u8]; 2] = [b"\x1F\x8B", b"\x28\xB5\x2F\xFD"];
         let cannot = |e: io::Error| failure::io("read", path, &e).on_existing_file();
-        everygraph_host::no_file(path).map_err(cannot)?;
+        let file: Box<dyn io::Read> = if is_standard_input(path) {
+            Box::new(io::stdin())
+        } else {
+            everygraph_host::no_file(path).map_err(cannot)?;
+            Box::new(File::open(path).map_err(cannot)?)
+        };
         let mut lines = Self {
             path,
-            file: File::open(path).map_err(cannot)?,
+            file,
             text: Vec::with_capacity(HELD),
             at: 0,
             whole: false,

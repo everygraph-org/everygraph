@@ -256,7 +256,7 @@ fn durations_and_figures_are_written_as_the_contract_says() {
 /// and says at least one fact of a run of up to 2^32 of anything.
 #[test]
 fn the_phase_line_of_every_operation_fits_80_columns() {
-    for listed in everygraph_engine::listing() {
+    for listed in everygraph_engine::list(everygraph_engine::operations()) {
         for big in [0, 1, 999, u64::from(u32::MAX), u64::MAX] {
             let facts: Vec<Fact> = listed
                 .facts

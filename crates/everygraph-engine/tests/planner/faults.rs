@@ -101,6 +101,7 @@ fn run_failing(
     let lists = s.lists(grant.plan().regime() == Regime::Mapped);
     let finish = |table: Table| host(&table, &memory).map(|()| bits(&table));
     let follow = Follow {
+        stop: None,
         begin: &|_, _| {},
         counted: &|_, _| {},
         clock: None,
@@ -216,6 +217,7 @@ fn a_reservation_past_the_plan_tells_what_the_plan_in_force_counts() {
         let failing = Failing::new(Arc::new(Budget::new(PLENTY)), k);
         let memory = failing.memory();
         let follow = Follow {
+            stop: None,
             begin: &|_, _| {},
             counted: &|_, next| *in_force.lock().unwrap() = next.peak_bytes(),
             clock: None,
@@ -267,6 +269,7 @@ fn a_run_that_panics_leaves_no_trace() {
             catch_unwind(AssertUnwindSafe(|| {
                 let memory = grant.memory();
                 let follow = Follow {
+                    stop: None,
                     begin: &begin,
                     counted: &|_, _| {},
                     clock: None,
