@@ -8,7 +8,7 @@ use std::sync::Arc;
 use everygraph_community::map::MapOptions;
 use everygraph_community::map::summary::{By, Kept};
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource, par};
-use everygraph_format::columns::{ColumnType, SectionNames, TimeUnit};
+use everygraph_format::columns::{ColumnLayout, ColumnType, SectionNames, TimeUnit};
 use everygraph_format::container::{Container, Domain, ResultKey, Role, Writer};
 use everygraph_map::builder::{Asked, Layer, LayerFrom, LeftOut, Plan, Request, build};
 use everygraph_map::egmap::{KnownLayer, LayerType, MapReader, Metadata, Origin, RegionKind};
@@ -407,6 +407,45 @@ fn a_layer_says_where_it_comes_from() {
         assert_eq!(score, ("score".into(), Some("of".into()), own));
         assert_eq!(of(&map.metadata().source.hierarchy).2.is_some(), stored);
     }
+}
+
+/// A file may have a code that names no text: the build says so. Here the bytes after the ends of
+/// the texts, a page with the first 0, are those of a length: a build that takes them for one
+/// more end finds a text.
+#[test]
+fn a_code_without_a_text_is_an_error() {
+    let n = 40;
+    let mut m = Mapped::new(Graph::new(n, false, &random(n, n, 5)), None, &small()).with(|w| {
+        let codes = vec![Some(0); n as usize];
+        let mut texts = vec!["a".to_owned(); 1_023];
+        texts[0] = String::from_utf8(1_026_u32.to_le_bytes().to_vec()).unwrap();
+        Rows::Codes(codes, texts).of_nodes(w, "codes", TEXT);
+    });
+    let names = SectionNames::new("nodes", "codes");
+    let [mut bytes, layout] = m.asked(&[1], |request| {
+        [&names.column, &names.layout].map(|name| {
+            let section = request.file.section(name).unwrap();
+            section.in_memory().unwrap().unwrap().to_vec()
+        })
+    });
+    let at = ColumnLayout::parse(&layout).unwrap().batches()[0]
+        .values
+        .start as usize;
+    bytes[at..][..4].copy_from_slice(&1_023_u32.to_le_bytes());
+    let mut w = Writer::update(MemorySource::new(m.bytes)).unwrap();
+    let kind = w.remove(&names.column).unwrap().kind;
+    w.add_section(&names.column, kind, &bytes, None).unwrap();
+    w.commit().unwrap();
+    m.bytes = w.into_sink().into_inner();
+    let layers = of_columns(&["codes"]);
+    let error = made_by(&m, |request, memory| {
+        let request = &Request {
+            layers: &layers,
+            ..*request
+        };
+        Plan::new(request, memory, 1).unwrap_err().to_string()
+    });
+    assert!(error.contains("whose dictionary is broken"), "{error}");
 }
 
 /// What is not there, or has no row for each node, is no layer and no name.
