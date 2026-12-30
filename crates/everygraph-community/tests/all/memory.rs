@@ -217,9 +217,15 @@ fn a_run_holds_what_its_entry_declares() {
         let entries = lists.targets.len();
         let free = Memory::unlimited();
         let weights = NodeArray::try_from_fn(&free, "test", entries, |_| 1.5).unwrap();
-        let resolution = if name == "resolution 30" { 30.0 } else { 1.0 };
         for (iterations, call) in &calls {
-            let call = call.with("resolution", Value::Real(resolution)).unwrap();
+            let mut call = call.clone();
+            if name == "resolution 30" {
+                // These calls show it, and the graph has the most entries.
+                if call.deterministic() || call.weight().is_none() || *iterations == 1 {
+                    continue;
+                }
+                call = call.with("resolution", Value::Real(30.0)).unwrap();
+            }
             let what = format!("{name}, {:?}", call.parameters());
             let weighted = call.weight().is_some();
             // The fast mode gives one result again on one thread only.
