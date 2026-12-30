@@ -493,6 +493,70 @@ pub fn execute_then<S: ByteSource + Sync, T>(
     follow: &Follow<'_>,
     finish: impl FnOnce(Table) -> Result<T, RunError>,
 ) -> Result<T, RunError> {
+    let run = |gate: &Gate<'_>, session: &mut Session, told: &mut Told<'_>| {
+        if gate.plan.kept() {
+            let (call, nodes) = (gate.plan.call(), lists.index.nodes());
+            let kept = stored(lists.file, call, lists.directed, nodes, memory)?;
+            let lost = || RunError::Refused(Box::new(planner::Refusal::not_kept(call)));
+            return kept.ok_or_else(lost);
+        }
+        let made = attempt(gate, lists, session, told);
+        let times = told.end();
+        made.map(|mut table| {
+            table.run = RunFacts {
+                fixed_ns: times.fixed_ns,
+                wall_ns: times.wall_ns,
+                cpu_ns: times.cpu_ns,
+                ..table.run
+            };
+            table
+        })
+    };
+    followed(plan, lists, memory, session, follow, run, finish)
+}
+
+/// Runs `kernel` in the place of the kernel of the call of `plan`: on the lists, the
+/// representations and the weights that the plan gives to that one, on its threads, followed
+/// and stopped as [`execute_then`] is. For work on a graph that needs what a call reads and is
+/// no call: a phase of a map. The plan counts what its own kernel holds, so what `kernel` holds
+/// is for the caller to count, within `memory`.
+///
+/// # Errors
+///
+/// Those of [`execute_then`]; [`Error::Invalid`] for a plan that runs no kernel: that of a query,
+/// or of a result that the file keeps.
+pub fn execute_with<S: ByteSource + Sync, T: Send>(
+    plan: &planner::Plan,
+    lists: &FileAdjacency<'_, S>,
+    memory: &Memory,
+    session: &mut Session,
+    follow: &Follow<'_>,
+    kernel: &dyn KernelRunner<T>,
+) -> Result<T, RunError> {
+    if plan.kept() || plan.call().entry().is_query() {
+        let none = Error::Invalid("a kernel in the place of none");
+        return Err(RunError::Kernel(none));
+    }
+    let run = |gate: &Gate<'_>, session: &mut Session, told: &mut Told<'_>| {
+        let last = |edges: &Lists<'_, S>, own: &[Own<'_>], session: &Session| {
+            edges.run((plan.needs(), kernel, plan.call().args()), own, session)
+        };
+        compute(gate, lists, session, told, last).map(|ran| ran.output)
+    };
+    followed(plan, lists, memory, session, follow, run, Ok)
+}
+
+/// Does `run` in the pool of `plan`, again on each plan that a count of it gives in the place of
+/// the one before, then `finish` on what it made, as one run of `session`.
+fn followed<S: ByteSource + Sync, A: Send, T>(
+    plan: &planner::Plan,
+    lists: &FileAdjacency<'_, S>,
+    memory: &Memory,
+    session: &mut Session,
+    follow: &Follow<'_>,
+    run: impl Fn(&Gate<'_>, &mut Session, &mut Told<'_>) -> Result<A, RunError> + Sync,
+    finish: impl FnOnce(A) -> Result<T, RunError>,
+) -> Result<T, RunError> {
     if let Some(refusal) = plan.refusal() {
         return Err(RunError::Refused(Box::new(refusal.clone())));
     }
@@ -509,7 +573,7 @@ pub fn execute_then<S: ByteSource + Sync, T>(
     let pool = !plan.call().entry().is_query() || plan.builds_first().next().is_some();
     let mut told = Told::new(follow, pool);
     let mut again = None;
-    let (table, goes_on) = loop {
+    let (made, goes_on) = loop {
         let plan = again.as_ref().unwrap_or(plan);
         let gate = Gate {
             plan,
@@ -520,22 +584,11 @@ pub fn execute_then<S: ByteSource + Sync, T>(
         };
         let session = &mut *built.session;
         let mut work = || {
-            if plan.kept() {
-                let (call, nodes) = (plan.call(), lists.index.nodes());
-                let kept = stored(lists.file, call, lists.directed, nodes, memory)?;
-                let lost = || RunError::Refused(Box::new(planner::Refusal::not_kept(call)));
-                return kept.ok_or_else(lost);
-            }
-            let made = attempt(&gate, lists, session, &mut told);
-            let times = told.end();
-            made.map(|mut table| {
-                table.run = RunFacts {
-                    fixed_ns: times.fixed_ns,
-                    wall_ns: times.wall_ns,
-                    cpu_ns: times.cpu_ns,
-                    ..table.run
-                };
-                table
+            run(&gate, session, &mut told).map_err(|e| match e {
+                RunError::Kernel(Error::Spread) => {
+                    RunError::Refused(Box::new(planner::Refusal::spread(plan)))
+                }
+                e => e,
             })
         };
         let ran = if pool {
@@ -550,7 +603,7 @@ pub fn execute_then<S: ByteSource + Sync, T>(
             ran
         };
         let e = match ran {
-            Ok(table) => break (table, gate.next().take()),
+            Ok(made) => break (made, gate.next().take()),
             Err(e) => e,
         };
         let next = match gate.next().take() {
@@ -567,7 +620,7 @@ pub fn execute_then<S: ByteSource + Sync, T>(
         again = Some(next);
     };
     let plan = goes_on.as_ref().or(again.as_ref()).unwrap_or(plan);
-    let out = finish(table).map_err(|e| e.beyond(plan, lists))?;
+    let out = finish(made).map_err(|e| e.beyond(plan, lists))?;
     built.completed = true;
     Ok(out)
 }
@@ -646,20 +699,26 @@ fn attempt<S: ByteSource + Sync>(
     session: &mut Session,
     told: &mut Told<'_>,
 ) -> Result<Table, RunError> {
-    let (plan, follow) = (gate.plan, told.follow);
-    // Whatever its end, the run leaves what it holds of the file through the system.
-    session.left = session.left.at_least(plan.files());
-    let mut begin = |p: &planner::Phase, pass| told.begin(p, pass);
-    let ran = compute(plan, lists, gate.memory, session, &mut begin, follow, gate);
-    let ran = ran.map_err(|e| match e {
-        RunError::Kernel(Error::Spread) => {
-            RunError::Refused(Box::new(planner::Refusal::spread(plan)))
+    let (plan, call, follow) = (gate.plan, gate.plan.call(), told.follow);
+    let ran = compute(gate, lists, session, told, |edges, own, session| {
+        let (mut output, passes) = match call.entry().runs {
+            Runs::Kernel(kernel) => edges.run((plan.needs(), kernel, call.args()), own, session)?,
+            Runs::Query(query) => (edges.query(query, session, follow)?, 0),
+        };
+        if plan.builds(Representation::Degrees) {
+            let out = adjacency(lists.index, lists.data)?;
+            let inn = edges.lists(Representation::InLists, session)?;
+            let degrees = represent::projection_degrees(&out, &inn, gate.memory)?;
+            let columns = call.result(plan.shape()).columns.iter();
+            let before = columns.take_while(|c| c.name != Representation::DEGREE);
+            let at = before.count().min(output.columns.len());
+            let degrees = (Representation::DEGREE, Column::U32(degrees));
+            output.columns.insert(at, degrees);
         }
-        e => e,
+        Ok((output, passes))
     })?;
     // The estimate counts what the peak of the run's budget measures (P-9).
     let estimate = gate.next().as_ref().unwrap_or(plan).run_bytes();
-    let call = plan.call();
     let mut table = Table::new(call.result(plan.shape()), ran.output, lists.index.nodes())?;
     // The digests are those of the file that the run read: the one at its path when the
     // result is stored may be another.
@@ -770,8 +829,8 @@ const IN_PLACE: Reads = Reads {
 
 /// What [`compute`] gives: the kernel's output, how it read its edges, and the passes it
 /// made.
-struct Ran {
-    output: Output,
+struct Ran<T> {
+    output: T,
     reads: Reads,
     passes: u64,
 }
@@ -1016,22 +1075,21 @@ impl<F: Fn(AccessHint)> Drop for Advised<'_, F> {
     }
 }
 
-/// Runs the kernel of `plan` on its tier: the raw copy of the out-lists, or the compressed
-/// lists of `lists`, held in memory or streamed in the plan's read mode; after the builds
-/// of the representations the plan builds first, for the session to keep or for the kernel
-/// to free; or its query on the compressed lists. `begin` is called as each phase starts; a
-/// stream's reads are timed by the clock of `follow`, whose watch and clock stop a query; the
-/// kernel says what it counted to `gate`.
-fn compute<S: ByteSource + Sync>(
-    plan: &planner::Plan,
-    lists: &FileAdjacency<'_, S>,
-    memory: &Memory,
-    session: &mut Session,
-    begin: &mut dyn FnMut(&planner::Phase, u64),
-    follow: &Follow<'_>,
+/// Does `last`, the work of a run, which also gives the passes it made, on the tier of the plan
+/// of `gate`: the raw copy of the out-lists, or the compressed lists of `lists`, held in memory
+/// or streamed in the plan's read mode; after the builds of the representations the plan builds
+/// first, for the session to keep or for `last` to free. `told` hears of each phase as it
+/// starts, and a stream's reads are timed by its clock.
+fn compute<S: ByteSource + Sync, T>(
     gate: &Gate<'_>,
-) -> Result<Ran, RunError> {
-    let (call, clock) = (plan.call(), follow.clock);
+    lists: &FileAdjacency<'_, S>,
+    session: &mut Session,
+    told: &mut Told<'_>,
+    last: impl FnOnce(&Lists<'_, S>, &[Own<'_>], &Session) -> Result<(T, u64), RunError>,
+) -> Result<Ran<T>, RunError> {
+    let (plan, memory, clock) = (gate.plan, gate.memory, told.follow.clock);
+    // Whatever its end, the run leaves what it holds of the file through the system.
+    session.left = session.left.at_least(plan.files());
     let advise = |hint| {
         let supplied = |&rep| Some(lists.supplied(plan, rep)?.1);
         let beside = Representation::ALL.iter().filter_map(supplied);
@@ -1044,7 +1102,7 @@ fn compute<S: ByteSource + Sync>(
     // which ends when what this gives is dropped.
     let mut next = |in_place: bool, pass: u64| {
         let p = phases.next()?;
-        begin(p, pass);
+        told.begin(p, pass);
         let advised = in_place && p.bytes_read.is_none_or(|b| b.high > 0);
         advised.then(|| {
             advise(p.advice);
@@ -1124,20 +1182,7 @@ fn compute<S: ByteSource + Sync>(
     for &d in needs.declared() {
         own.extend((session.value(Representation::Own(d))).map(|value| Own::kept(d, value)));
     }
-    let (mut output, made) = match call.entry().runs {
-        Runs::Kernel(kernel) => edges.run((needs, kernel, call.args()), &own, session)?,
-        Runs::Query(query) => (edges.query(query, session, follow)?, 0),
-    };
-    if plan.builds(Representation::Degrees) {
-        let out = adjacency(lists.index, lists.data)?;
-        let inn = edges.lists(Representation::InLists, session)?;
-        let degrees = represent::projection_degrees(&out, &inn, memory)?;
-        let columns = call.result(plan.shape()).columns.iter();
-        let before = columns.take_while(|c| c.name != Representation::DEGREE);
-        let at = before.count().min(output.columns.len());
-        let degrees = (Representation::DEGREE, Column::U32(degrees));
-        output.columns.insert(at, degrees);
-    }
+    let (output, made) = last(&edges, &own, session)?;
     drop(advised);
     Ok(Ran {
         output,
