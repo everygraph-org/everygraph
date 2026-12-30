@@ -682,33 +682,38 @@ fn a_build_stays_within_its_plan_and_its_budget() {
 #[test]
 fn a_leaf_of_any_size_is_built_within_the_plan() {
     let n = tier().pick(100_001, 100_001, 1_000_001);
-    let star: Vec<_> = (1..n).map(|v| (0, v, 1)).collect();
-    let m = Mapped::new(Graph::new(n, false, &star), None, &MapOptions::default());
-    let file = m.asked(&[1], |request| {
-        let ledger = Arc::new(Budget::new(least(request, 4)));
-        let memory = Memory::from(ledger.clone());
-        let plan = Plan::new(request, &memory, 4).unwrap();
-        let (mut sink, mut scratch) = (Mem::new(vec![]), Mem::new(vec![]));
-        let made = par::with_threads(NonZeroUsize::new(4).unwrap(), || {
-            build(request, &memory, &plan, &mut sink, Some(&mut scratch))
+    // On a directed graph no list is long, but the row of the hub is: no node is named so often.
+    for directed in [false, true] {
+        let star: Vec<_> = (1..n)
+            .map(|v| if directed { (v, 0, 1) } else { (0, v, 1) })
+            .collect();
+        let m = Mapped::new(Graph::new(n, directed, &star), None, &MapOptions::default());
+        let file = m.asked(&[1], |request| {
+            let ledger = Arc::new(Budget::new(least(request, 4)));
+            let memory = Memory::from(ledger.clone());
+            let plan = Plan::new(request, &memory, 4).unwrap();
+            let (mut sink, mut scratch) = (Mem::new(vec![]), Mem::new(vec![]));
+            let made = par::with_threads(NonZeroUsize::new(4).unwrap(), || {
+                build(request, &memory, &plan, &mut sink, Some(&mut scratch))
+            });
+            made.unwrap().unwrap();
+            assert!(ledger.peak() <= plan.peak(), "{}: {plan:?}", ledger.peak());
+            sink.into_inner()
         });
-        made.unwrap().unwrap();
-        assert!(ledger.peak() <= plan.peak(), "{}: {plan:?}", ledger.peak());
-        sink.into_inner()
-    });
-    let map = open(file).unwrap();
-    map.verify(&bounded()).unwrap();
-    assert_eq!((map.info().nodes, map.info().regions), (n.into(), 2));
-    assert_eq!(map.metadata().undrawn_nodes, 0);
-    let all = tiles(&map);
-    let most = all.iter().map(|t| t.encode().unwrap().len()).max();
-    assert!(most.unwrap() <= 1_021_946, "a tile of {most:?} bytes");
-    let first = &all[0];
-    let names = first
-        .regions
-        .iter()
-        .map(|g| &first.strings[g.name as usize][..]);
-    assert_eq!(names.collect::<Vec<_>>(), [short(&name(0))]);
+        let map = open(file).unwrap();
+        map.verify(&bounded()).unwrap();
+        assert_eq!((map.info().nodes, map.info().regions), (n.into(), 2));
+        assert_eq!(map.metadata().undrawn_nodes, 0);
+        let all = tiles(&map);
+        let most = all.iter().map(|t| t.encode().unwrap().len()).max();
+        assert!(most.unwrap() <= 1_021_946, "a tile of {most:?} bytes");
+        let first = &all[0];
+        let names = first
+            .regions
+            .iter()
+            .map(|g| &first.strings[g.name as usize][..]);
+        assert_eq!(names.collect::<Vec<_>>(), [short(&name(0))]);
+    }
 }
 
 /// A build through a scratch space, whose operations and those of the map `faults` counts: what
