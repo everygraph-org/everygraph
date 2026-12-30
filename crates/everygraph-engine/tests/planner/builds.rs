@@ -98,12 +98,12 @@ impl Names {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct InputShape {
     /// A weight and a time column, named in a header.
-    weight: bool,
-    time: bool,
-    duplicates: everygraph_ingest::build::Duplicates,
+    pub(super) weight: bool,
+    pub(super) time: bool,
+    pub(super) duplicates: everygraph_ingest::build::Duplicates,
     /// The rows start at one of 8 nodes, whose out-lists are long; or end at node 0,
     /// whose in-list is long.
-    hubs: Option<Hubs>,
+    pub(super) hubs: Option<Hubs>,
 }
 
 impl InputShape {
@@ -118,14 +118,14 @@ impl InputShape {
 
 /// Which lists of the 8 hubs of an input are long.
 #[derive(Clone, Copy, Debug)]
-enum Hubs {
+pub(super) enum Hubs {
     Out,
     In,
 }
 
 /// How the text of an input is read: a header, when it starts with one, names the
 /// weight and time columns read, or two types of node.
-fn text_options(text: &[u8]) -> everygraph_ingest::text::TextOptions {
+pub(super) fn text_options(text: &[u8]) -> everygraph_ingest::text::TextOptions {
     use everygraph_ingest::text::{Header, TextOptions};
     let header = text.split(|&b| b == b'\n').next().unwrap_or_default();
     let has_types = header.starts_with(b"user film");
@@ -485,7 +485,10 @@ impl everygraph_ingest::build::Progress for Rival<'_> {
     fn checkpoint(
         &self,
         cut: &everygraph_ingest::build::Cut<'_>,
-    ) -> Result<(Resources, everygraph_ingest::build::MappedRows), InsufficientBudget> {
+    ) -> Result<
+        (Resources, everygraph_ingest::build::MappedRows),
+        everygraph_ingest::build::BuildError,
+    > {
         (self.at_cut)(cut);
         let goes_on = self.checkpoint.checkpoint(cut)?;
         // Until the cut of an in-adjacency that follows the build keeps its claim.
@@ -2129,7 +2132,7 @@ fn the_plan_of_a_transposition_holds_the_pass_of_the_identity() {
 fn a_build_whose_kth_reservation_is_refused_writes_no_graph() {
     use everygraph_core::MemoryError;
     use everygraph_format::verify::{Depth, verify};
-    use everygraph_ingest::build::{BuildError, Silent, build};
+    use everygraph_ingest::build::{BuildError, Regime, Silent, build};
     use everygraph_ingest::hooks::open_with_chunk;
     use everygraph_ingest::ids::MemoryScratch;
     use everygraph_io::{FileSink, FileSource};
@@ -2153,8 +2156,8 @@ fn a_build_whose_kth_reservation_is_refused_writes_no_graph() {
             ..machine()
         };
         let path = dir.join(format!("{}-{case}.eg", std::process::id()));
-        // The build within `budget` with its `k`-th reservation refused: the bytes it
-        // spilled, or its error; the budget its checkpoint named, when that refused the
+        // The build within `budget` with its `k`-th reservation refused: whether it spilled,
+        // or its error; the budget its checkpoint named, when that refused the
         // build; and whether the build asked for a `k`-th reservation. The build wrote
         // the graph of a build with no limit, or no graph, and the ledger is back at
         // its start.
@@ -2178,7 +2181,7 @@ fn a_build_whose_kth_reservation_is_refused_writes_no_graph() {
                     &checkpoint,
                 )
                 .and_then(|unfinished| unfinished.commit(Provenance::default()))
-                .map(|(_, report)| report.spilled_bytes)
+                .map(|(_, report)| report.regime)
             })
             .unwrap();
             // A dictionary that failed on its budget is planned again, and refused there.
@@ -2227,9 +2230,9 @@ fn a_build_whose_kth_reservation_is_refused_writes_no_graph() {
             1 << 30
         };
         let mut checkpoints = 0;
-        let spilled = loop {
+        let regime = loop {
             match attempt(budget, u64::MAX) {
-                (Ok(spilled), ..) => break spilled,
+                (Ok(regime), ..) => break regime,
                 (Err(e), Some(named), _) if named > budget && checkpoints < 3 => {
                     assert!(spill, "case {case} at {budget}: {e:?}");
                     budget = named;
@@ -2238,7 +2241,8 @@ fn a_build_whose_kth_reservation_is_refused_writes_no_graph() {
                 (Err(e), named, _) => panic!("case {case} at {budget}: {e:?}, named {named:?}"),
             }
         };
-        assert_eq!(spilled > 0, spill, "case {case} at {budget}: {spilled}");
+        let on_disk = regime == Regime::OnDisk;
+        assert_eq!(on_disk, spill, "case {case} at {budget}");
         for k in 1.. {
             let (built, _, refused) = attempt(budget, k);
             // The build asked for fewer reservations: none was refused, so it is the
@@ -2290,6 +2294,78 @@ fn the_estimate_of_a_build_is_what_it_builds_not_its_budget() {
         let ledger = everygraph_core::ledger_within(small, cores, FileBytes::NONE);
         assert!(estimate < ledger, "{what}: {estimate} of {ledger}");
     }
+}
+
+/// The peak that the plan of a read says is what its sample shows, and not its budget: the same at
+/// 1 GiB and at 16 times that, with the budget as its high end. The source of truth is the run: of
+/// integers and of text, on one thread and on eight, it holds at most a quarter more where the
+/// input was sampled, whole or in part, half as much again where it was only guessed at, and no
+/// less than a third. Where the items do not fit, they take what the budget leaves: the plan says
+/// the budget, and that it is that. It fails when the plan says its budget, each holder at its
+/// least, the identifiers in one worker's table, or no dictionary where the sample held more than
+/// the least of one.
+#[test]
+fn the_peak_that_a_plan_says_is_what_its_sample_shows() {
+    use everygraph_ingest::build::Sample;
+    use everygraph_ingest::hooks::open_with_chunk;
+    let peak = |input: &BuildInput, cores: usize, budget| {
+        let m = Host::from(cores).machine();
+        let plan = planner::build(input, &m, &request(budget, Force::default())).unwrap();
+        assert!(plan.fits(), "{budget}");
+        let [peak, ..] = plan.estimates();
+        assert_eq!(peak.high, budget);
+        peak
+    };
+    let (small, large) = (1 << 30, 1 << 34);
+    let case = |names, block, cores| Case {
+        rows: 300_000,
+        nodes: 200_000,
+        block,
+        directed: true,
+        in_adjacency: true,
+        names,
+        shape: InputShape::PLAIN,
+        cores,
+    };
+    let (whole, part) = (8 << 20, 1 << 18);
+    let long = Names::Text {
+        long: u64::MAX,
+        pad: 30,
+    };
+    for (names, block) in [
+        (Names::INTEGERS, whole),
+        (Names::INTEGERS, part),
+        (Names::TEXT, whole),
+        (Names::TEXT, part),
+        (long, whole),
+    ] {
+        for (cores, guess) in [(1, false), (8, false), (1, true), (8, true)] {
+            let (text, mut input) = case(names, block, cores).input();
+            if guess {
+                let text = MemorySource::new(&text[..]);
+                let reader = open_with_chunk(text, &Default::default(), block).unwrap();
+                let (rows, blocks) = (input.sample.rows, input.sample.blocks);
+                input.sample = Sample::new(&reader, rows, blocks);
+            }
+            let said = peak(&input, cores, small);
+            assert_ne!(said.basis, "budget");
+            assert_eq!(peak(&input, cores, large).value, said.value);
+            let ran = measured(&text, block, &input, &How::within(cores, small));
+            assert!(matches!(ran.built, Built::Done(_)));
+            let said = everygraph_core::ledger_within(said.value, cores, FileBytes::NONE);
+            let what = format!("{names:?} in blocks of {block}, {cores} threads, guess {guess}");
+            let most = if guess { said * 3 / 2 } else { said * 5 / 4 };
+            assert!(
+                ran.peak <= most && said <= 3 * ran.peak,
+                "{what}: {said} for {}",
+                ran.peak
+            );
+        }
+    }
+    let (_, input) = case(Names::INTEGERS, whole, 1).input();
+    let least = admitted_least(&input, 1);
+    let taken = peak(&input, 1, least);
+    assert_eq!((taken.value, taken.basis), (least, "budget"));
 }
 
 /// A build refused before any work (P-13, P-14): no thread fits. It names the largest
@@ -2411,7 +2487,7 @@ fn a_build_refused_before_any_work_names_one_thread_and_all() {
 /// that its graph file serves keeps every phase, in one stage, with exact figures.
 #[test]
 fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
-    use everygraph_ingest::build::{BuildPhase, DirectedFrom, ITEMS, resident_bytes};
+    use everygraph_ingest::build::{BuildPhase, DirectedFrom, ITEMS, Sample, resident_bytes};
     use everygraph_ingest::hooks::open_with_chunk;
 
     let (text, input) = build_input(200_000, 150_000, 1 << 16, true);
@@ -2432,6 +2508,7 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
         scratch_storage: None,
         output: None,
         output_storage: None,
+        one_disk: false,
     };
     let m = Machine {
         cores: threads(2),
@@ -2459,7 +2536,7 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
             0,
             4,
             figure(1000.0, 0.0, no_bound, "model"),
-            figure(1000.0, 0.0, no_bound, "model"),
+            figure(250.0, 0.0, no_bound, "model"),
             "model",
         ),
         (
@@ -2488,6 +2565,9 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
         ),
     ] {
         let mut sampled = input.clone();
+        if basis == "model" {
+            sampled.sample = Sample::new(&reader, rows, blocks);
+        }
         (
             sampled.sample.rows,
             sampled.sample.sets[0].distinct,
@@ -2533,6 +2613,7 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
     let mut many = input.clone();
     many.sample.rows *= 100;
     many.sample.blocks *= 100;
+    many.sample.between = many.sample.between.map(|rows| rows * 100);
     let mut regimes = Vec::new();
     for (input, budget) in [(&input, 1 << 30), (&many, admitted_least(&many, 2))] {
         let plan = planned(input, budget);
@@ -2571,8 +2652,9 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
             (&regime["name"], &regime["because"]["code"]),
             (&name.into(), &because.into())
         );
-        assert_eq!(doc["estimate"]["scratch_bytes"]["value"], scratch, "{doc}");
-        assert_eq!(doc["estimate"]["scratch_bytes"]["high"], working, "{doc}");
+        // What it does not hold is in its scratch, with the files of its identifiers.
+        let said = &doc["estimate"]["scratch_bytes"]["value"];
+        assert!(said.as_u64().unwrap() > scratch, "{doc}");
         let ratio = regime["ratio"].as_f64().unwrap();
         assert!(
             (ratio * budget as f64 - working as f64).abs() < 1.0,

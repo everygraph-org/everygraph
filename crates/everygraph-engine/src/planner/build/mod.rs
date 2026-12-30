@@ -111,6 +111,8 @@ pub struct BuildSite<'a> {
     pub output: Option<&'a Path>,
     /// The storage of the graph file's directory, if it could be read.
     pub output_storage: Option<Storage>,
+    /// Whether the scratch and the graph file share the free bytes of one disk.
+    pub one_disk: bool,
 }
 
 /// The plan of a build ([`build()`]).
@@ -128,7 +130,6 @@ pub struct BuildPlan {
     all_need: Option<u64>,
     stages: Vec<Stage>,
     working: u64,
-    entries: u64,
     /// What the build does at its cut with the rows it kept mapped.
     rows: MappedRows,
     /// Of a read that its graph file serves ([`BuildPlan::served`]): the bytes the
@@ -293,7 +294,6 @@ fn planned(
         all_need: None,
         stages,
         working: needs.working_bytes,
-        entries: needs.entries,
         rows: MappedRows::Keep,
         served: None,
         refusal: None,
@@ -517,11 +517,6 @@ impl BuildPlan {
     /// Whether every item is held in memory: nothing is written but the output.
     fn in_memory(&self) -> bool {
         self.working <= self.resident()
-    }
-
-    /// The items it spills to scratch files.
-    fn scratch_bytes(&self) -> u64 {
-        self.working.saturating_sub(self.resident())
     }
 
     /// The same build once it has read its input and collected its distinct identifiers,

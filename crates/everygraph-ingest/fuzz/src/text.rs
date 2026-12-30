@@ -171,7 +171,7 @@ fn read(input: Vec<u8>, options: &TextOptions, memory: &Memory, seen: &mut Outco
     // The plain copy that a build makes of a compressed input.
     let (mut copied, mut lines, mut ends) = (0, 0, 0);
     let mut last = b'\n';
-    let copy = reader.decompress_into(memory, false, |piece| {
+    let copy = reader.decompress_into(memory, false, |piece, _| {
         copied += piece.len();
         for line in piece.split(|&b| b == b'\n') {
             lines += usize::from(!line.is_empty());

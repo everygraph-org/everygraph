@@ -4,13 +4,13 @@
 
 use std::alloc::Allocator;
 
-use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, Reservation, widen};
+use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, ReadError, Reservation, widen};
 use everygraph_format::adjacency::{AdjacencyEvents, AdjacencyIndex, FormatError, IndexError};
 use everygraph_format::container::{Container, ContainerError, Entry, HASH_CHUNK, Kind};
 
 use super::{
-    BuildError, IN_DATA, IN_EVENTS, IN_INDEX, Names, OUT, OUT_EVENTS, Progress, Stoppable,
-    transpose,
+    BuildError, BuildPhase, IN_DATA, IN_EVENTS, IN_INDEX, Names, OUT, OUT_EVENTS, Progress,
+    Stoppable, transpose,
 };
 use crate::ids::{Dictionary, DictionaryError};
 
@@ -49,18 +49,46 @@ pub fn check<S: ByteSource>(
     memory: &Memory,
     progress: &dyn Progress,
 ) -> Result<Checked, BuildError> {
-    let source = Stoppable { source, progress };
-    check_all(source, memory).map_err(|e| {
+    let begin = |bytes| progress.begin(BuildPhase::Checking, Some(bytes));
+    begin(source.len());
+    let source = Checking(Stoppable { source, progress });
+    let checked = check_all(source, memory, &begin).map_err(|e| {
         if progress.stopped() {
             BuildError::Stopped
         } else {
             e
         }
-    })
+    })?;
+    super::finish(progress, BuildPhase::Checking, widen(checked.sections))?;
+    Ok(checked)
 }
 
-fn check_all<S: ByteSource>(source: S, memory: &Memory) -> Result<Checked, BuildError> {
+/// A source whose reads count in the phase [`BuildPhase::Checking`].
+struct Checking<'a, S>(Stoppable<'a, S>);
+
+impl<S: ByteSource> ByteSource for Checking<'_, S> {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.0.read_at(offset, buf)?;
+        (self.0.progress).advance(BuildPhase::Checking, widen(buf.len()));
+        Ok(())
+    }
+}
+
+/// Checks the graph file in `source`; `begin` is told how many bytes that reads.
+fn check_all<S: ByteSource>(
+    source: S,
+    memory: &Memory,
+    begin: &dyn Fn(u64),
+) -> Result<Checked, BuildError> {
     let file = Container::open(source)?.within(memory)?;
+    // Each section once for its hash, and those that are parsed once more.
+    let parsed = [OUT, transpose::IN].map(|names| [names.index, names.events]);
+    let parsed = parsed.iter().flatten().filter_map(|name| file.get(name));
+    begin(file.source().len() + parsed.map(|entry| entry.len).sum::<u64>());
     {
         let _buffer = memory.reserve("checking", MemoryKind::Anonymous, widen(HASH_CHUNK))?;
         file.verify_all()?;

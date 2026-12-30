@@ -807,7 +807,7 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
     fn holds(&self) -> ReaderBytes {
         ReaderBytes {
             header: self.kept_bytes(),
-            scratch: None,
+            ..ReaderBytes::default()
         }
     }
 
@@ -828,12 +828,32 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
         self.rows.saturating_mul(2).saturating_add(self.node_rows())
     }
 
+    fn rows(&self) -> Option<u64> {
+        Some(self.rows)
+    }
+
     fn node_rows(&self) -> u64 {
         self.layout.nodes.as_ref().map_or(0, |nodes| nodes.rows)
     }
 
     fn share(&self, _: usize, rows: u64) -> (u64, u64) {
         (rows, self.rows)
+    }
+
+    fn input_bytes(&self) -> u64 {
+        self.kept.iter().map(|file| file.len).sum()
+    }
+
+    /// The part of its file that its rows are.
+    fn bytes_of(&self, block: usize) -> u64 {
+        let (file, block) = self.block(block);
+        let file = &self.kept[file];
+        let rows = file
+            .blocks
+            .last()
+            .map_or(1, |last| last.first_row + last.rows);
+        let bytes = u128::from(file.len) * u128::from(block.rows) / u128::from(rows.max(1));
+        u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 
     fn tallies(&self, blocks: usize) -> Tallies<Tally> {

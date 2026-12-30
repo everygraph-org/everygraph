@@ -73,22 +73,22 @@ fn plans_and_refusals_are_valid_against_the_closed_schemas() {
             }),
             output: Some(std::path::Path::new("e.eg")),
             output_storage: None,
+            one_disk: false,
         };
         let plan = planner::build(&input, &m, &request(budget, Force::default())).unwrap();
         let doc = json(&plan.to_json(&site));
-        // The per-node state has no bound before the input is read. Admitted, the build
-        // holds its budget until its cut decides it; refused, it needs its largest stage
-        // at the least, which is above the budget.
+        // The per-node state has no bound before the input is read. Admitted, only its budget
+        // bounds the build until its cut; refused, it needs its largest stage at the least,
+        // which is above the budget.
         let high = holders_add_up(&doc, plan.stages(), plan.refusal(), plan.fits());
         assert_eq!(high, None, "{doc}");
         let peak = &doc["estimate"]["peak_memory_bytes"];
         let least = largest_stage(&doc);
         if plan.fits() {
             assert!(least <= budget, "{doc}");
-            assert_eq!(
-                (&peak["value"], &peak["high"]),
-                (&budget.into(), &budget.into())
-            );
+            assert_eq!(peak["high"], budget);
+            let value = peak["value"].as_u64().unwrap();
+            assert!((least..budget).contains(&value), "{doc}");
         } else {
             assert!(least > budget, "{doc}");
             assert_eq!(
@@ -148,6 +148,7 @@ fn the_document_of_a_build_says_what_was_understood_of_its_text() {
             scratch_storage: None,
             output: None,
             output_storage: None,
+            one_disk: false,
         };
         let plan = planner::build(&input, &machine(), &request(1 << 30, Force::default())).unwrap();
         let doc = json(&plan.to_json(&site));

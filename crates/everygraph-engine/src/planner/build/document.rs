@@ -2,12 +2,12 @@
 
 //! The plan document of a build (`docs/ux-contract.md` § 3.6).
 
-use everygraph_format::adjacency::list_bytes_bound;
-use everygraph_ingest::build::{self, Duplicates, Sample, SelfLoops};
+use everygraph_core::{FileBytes, budget_for};
+use everygraph_ingest::build::{self, Duplicates, Files, Room, Sample, SelfLoops};
 use everygraph_ingest::text::{Compression, Decimal, IdType, Layout, TimeUnit, Times};
 use serde_json::{Value, json};
 
-use super::{BuildPlan, BuildSite, INGEST, PHASES};
+use super::{BuildInput, BuildPlan, BuildSite, INGEST, PHASES};
 use crate::planner::document::{estimate, holders_json, machine_json, origin, to_f64};
 use crate::planner::{Estimate, Origin, Refusal, Stage};
 
@@ -20,6 +20,9 @@ fn read(sample: &Sample) -> bool {
 /// The end of a range that nothing bounds: an estimate's `low` and `high` are numbers
 /// (§ 3.6), so a figure of an input that was not read claims no more than 0 and this.
 const NO_BOUND: u64 = u64::MAX;
+
+/// The basis of the peak of a build that takes all of its budget (P-7).
+const BUDGET: &str = "budget";
 
 /// What the first line of a text read as `layout` was taken for, with the first of its names;
 /// null for what `is_text` is not.
@@ -69,26 +72,25 @@ fn columns(layout: &Layout) -> Vec<Value> {
 }
 
 /// The rows of the input (P-7): exact when the sample is the whole input, or when its files
-/// `declared` them, else the sample's rows in every block; of an input not read, the model's
+/// declare them, else the sample's rows in every block; of an input not read, the model's
 /// figure with no range.
-fn rows(sample: &Sample, declared: bool) -> Value {
-    let value = to_f64(sample.rows);
-    match (declared || read(sample), declared || sample.blocks <= 1) {
-        (true, true) => json!({"value": value, "low": value, "high": value, "basis": "exact"}),
-        (true, false) => {
-            json!({"value": value, "low": value * 0.7, "high": value * 1.3, "basis": "sampled"})
-        }
-        (false, _) => json!({"value": value, "low": 0, "high": NO_BOUND, "basis": "model"}),
-    }
+fn rows(sample: &Sample) -> Value {
+    let [low, high] = sample.between;
+    let basis = match high {
+        NO_BOUND => "model",
+        high if high == low => "exact",
+        _ => "sampled",
+    };
+    json!({"value": sample.rows, "low": low, "high": high, "basis": basis})
 }
 
 /// The distinct identifiers of the input (P-7): at least those of the sample, at most two
 /// a row and those of the table of nodes, and as many in each block as in the sample, or what
-/// the headers of its files name where no row was read; of an input not read, one a row of the
-/// model's figure, with no range.
+/// the headers of its files name where no row was read; of an input not read, those of the
+/// model's guess, with no range.
 fn distinct(sample: &Sample, declared: bool) -> Value {
     if !declared && !read(sample) {
-        let value = to_f64(sample.rows);
+        let value = to_f64(sample.clone().guess_taken().nodes());
         return json!({"value": value, "low": 0, "high": NO_BOUND, "basis": "model"});
     }
     let low = to_f64(sample.distinct());
@@ -126,12 +128,12 @@ impl BuildPlan {
     /// Peak memory, scratch and output, each from the sample, or from a model's guess
     /// where the input was not sampled (P-7, § 3.6). The peak is at least the largest
     /// stage at its least. An admitted build is decided at its cut, as a call admitted to
-    /// its checkpoint: until then it holds its budget, which the ledger keeps it within,
-    /// so the budget is its value and its high end. A refused plan's value is the least it
-    /// needs, its high end that or the budget. The scratch is at most every item; the
-    /// output is between the entries' control bytes and a byte each and their records'
-    /// bound. Of an input not read, the scratch and the output claim no range. Of a read
-    /// that its graph file serves, each is exact ([`served`](Self::served)).
+    /// its checkpoint: until then only its budget bounds it, which is its high end, and its
+    /// value is what the sample shows. Where that is no less than the budget, the build takes
+    /// all of it, and the basis is `budget`. A refused plan's value is the least it
+    /// needs, its high end that or the budget. The scratch and the output are what the
+    /// [files](Self::room_on_disk) of the build take. Of an input not read, they have no high
+    /// end. Of a read that its graph file serves, each is exact ([`served`](Self::served)).
     #[must_use]
     pub fn estimates(&self) -> [Estimate; 3] {
         if let Some((_, output)) = self.served {
@@ -140,33 +142,50 @@ impl BuildPlan {
         let read = read(&self.input.sample);
         let basis = if read { "sampled" } else { "model" };
         let low = self.stages.iter().map(Stage::least).max().unwrap_or(0);
-        let (value, high) = if self.fits() {
-            (self.budget, self.budget)
+        let peak = if self.fits() {
+            let shown = self.sampled_peak().max(low);
+            Estimate {
+                value: shown.min(self.budget),
+                low,
+                high: self.budget,
+                basis: if shown < self.budget { basis } else { BUDGET },
+            }
         } else {
-            (self.peak_bytes(), self.peak_bytes().max(self.budget))
+            Estimate {
+                value: self.peak_bytes(),
+                low,
+                high: self.peak_bytes().max(self.budget),
+                basis,
+            }
         };
-        let peak = Estimate {
-            value,
-            low,
-            high,
-            basis,
+        let room = self.room_on_disk();
+        let files = |of: fn(Files) -> u64| {
+            let (low, high) = (of(room.least), room.most.map_or(NO_BOUND, of));
+            Estimate {
+                value: of(room.likely).clamp(low, high),
+                low,
+                high,
+                basis,
+            }
         };
-        let scratch = Estimate {
-            value: self.scratch_bytes(),
-            low: 0,
-            high: if read { self.working } else { NO_BOUND },
-            basis,
-        };
-        let entries = self.entries;
-        let bound = list_bytes_bound(entries);
-        let output = Estimate {
-            value: bound,
-            // A byte an entry.
-            low: if read { entries } else { 0 },
-            high: if read { bound } else { NO_BOUND },
-            basis,
-        };
-        [peak, scratch, output]
+        [peak, files(|f| f.scratch), files(|f| f.output)]
+    }
+
+    /// What the files of the build take on their disks.
+    #[must_use]
+    pub fn room_on_disk(&self) -> Room {
+        let BuildInput { sample, options } = &self.input;
+        let ledger = (self.ledger(), self.machine.pages);
+        build::files(sample, options, ledger, self.resident())
+    }
+
+    /// The budget of what its largest stage holds by the sample, or of an input not read, by the
+    /// model's guess.
+    fn sampled_peak(&self) -> u64 {
+        let BuildInput { sample, options } = &self.input;
+        let pages = self.machine.pages;
+        let needs = build::needs(&sample.clone().guess_taken(), options, self.ledger(), pages);
+        budget_for(needs.sampled(pages), self.threads.get(), FileBytes::NONE)
     }
 
     /// The plan document (`docs/ux-contract.md` § 3.6, `urn:everygraph:schema:plan:1`)
@@ -234,6 +253,7 @@ impl BuildPlan {
         });
         if let Some(s) = site.output_storage {
             output_place["free_bytes"] = json!(s.free_bytes);
+            scratch_place["on_output_disk"] = json!(site.one_disk);
         }
         let mut budget = json!({
             "memory_bytes": self.budget,
@@ -255,7 +275,7 @@ impl BuildPlan {
                 Compression::Gzip => "gzip",
                 Compression::Zstd => "zstd",
             },
-            "rows": rows(sample, site.parquet_files.is_some()),
+            "rows": rows(sample),
         });
         if let Some(files) = site.parquet_files {
             input["files"] = json!(files);

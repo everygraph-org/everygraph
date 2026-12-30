@@ -46,10 +46,11 @@ use everygraph_io::now_ns;
 use hash::graph_hash;
 use manifest::{report_json, report_of, usable};
 use serde_json::{Map, Value, json};
-pub use stale::{StaleScratch, others};
+pub use stale::{StaleScratch, left, others};
 pub use store::{Disk, Locked, ReadBack, Store};
 use xxhash_rust::xxh3::Xxh3;
 
+use super::metered::Taken;
 use super::{JobScratch, WriteError, io_error};
 use crate::build::{BuildError, BuildPhase, KeyCounts, Keys, Progress, Report};
 use crate::ids::Dictionary;
@@ -178,6 +179,14 @@ pub struct ResumePoint {
     pub stopped: Option<i64>,
     /// Kept work not used, with why.
     pub restarts: Vec<Restart>,
+}
+
+/// The names that the directory of the job with `fingerprint` can have in `root`, in the order in
+/// which they are tried: `.everygraph-ID`, `ID` the first four hexadecimal digits of the
+/// fingerprint, then more, for a name can hold another job.
+fn directories(root: &Path, fingerprint: u128) -> impl Iterator<Item = PathBuf> {
+    let full = format!("{fingerprint:032x}");
+    (4..=full.len()).map(move |digits| root.join(format!(".everygraph-{}", &full[..digits])))
 }
 
 /// Why a job could not be opened.
@@ -355,8 +364,7 @@ impl Job<Disk> {
 
 impl<F: Store> Job<F> {
     /// Opens the job `spec` in `root`, through `store`: finds its directory
-    /// `.everygraph-ID` (`ID` the first four hexadecimal digits of the fingerprint, more
-    /// when that name holds another job), holds it for this run, and decides with the
+    /// ([`directories`]; the first that holds no other job), holds it for this run, and decides with the
     /// checks of R-7 which kept phases this run uses; `progress` can stop the checks.
     /// Files of the directory that no kept phase lists are removed, and a kept partial
     /// graph that is not used. A name that is a link, or another user's directory, is
@@ -375,8 +383,7 @@ impl<F: Store> Job<F> {
     ) -> Result<Self, JobError> {
         let fingerprint = spec.fingerprint();
         let full = format!("{fingerprint:032x}");
-        for digits in 4..=full.len() {
-            let dir = root.join(format!(".everygraph-{}", &full[..digits]));
+        for dir in directories(root, fingerprint) {
             let made = match store.create_dir(&dir) {
                 Ok(()) => true,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
@@ -577,7 +584,7 @@ impl<F: Store> Job<F> {
     }
 
     /// What each finished phase wrote, in order, as its record says: the bytes of the
-    /// files it keeps (the dictionary, the plain copy, the graph) and of what it spilled,
+    /// files it keeps (the dictionary, the plain copy, the graph) and of its other scratch,
     /// and the seconds it took when it ran. A phase that wrote nothing is left out.
     #[must_use]
     pub fn wrote(&self) -> Vec<PhaseWrite> {
@@ -597,20 +604,33 @@ impl<F: Store> Job<F> {
             .collect()
     }
 
+    /// The most bytes that the scratch of a finished phase held at once, the files that the
+    /// job keeps included.
+    #[must_use]
+    pub fn most_scratch(&self) -> u64 {
+        let state = self.state();
+        let held = |done: &Done| done.detail.get("scratch_bytes").and_then(Value::as_u64);
+        (state.manifest.done.iter().filter_map(held).max()).unwrap_or(0)
+    }
+
     /// The bytes the directory holds.
     #[must_use]
     pub fn bytes(&self) -> u64 {
         self.state().manifest.files().map(|f| f.bytes).sum()
     }
 
-    /// Records `phase` as finished with `files`, and writes the manifest.
+    /// Records `phase` as finished with `files`, `spilled` bytes written to other scratch and at
+    /// the most `scratch` bytes of it held at once, and writes the manifest.
     fn finish_phase(
         &self,
         state: &mut State<F>,
         phase: BuildPhase,
-        detail: Map<String, Value>,
+        mut detail: Map<String, Value>,
         files: Vec<KeptFile>,
+        (spilled, scratch): (u64, u64),
     ) -> Result<(), JobError> {
+        detail.insert("spilled_bytes".into(), spilled.into());
+        detail.insert("scratch_bytes".into(), scratch.into());
         let elapsed_seconds = state.since.elapsed().as_secs_f64();
         state.since = Instant::now();
         state.manifest.done.push(Done {
@@ -650,7 +670,8 @@ impl<F: Store> Job<F> {
             Ok(Copied::Whole(PlainCopy {
                 source: self.store.open(&path).map_err(io_error(&path))?,
                 whole: true,
-                in_memory: in_memory.then_some(bytes),
+                bytes,
+                in_memory,
                 held,
             }))
         };
@@ -659,14 +680,16 @@ impl<F: Store> Job<F> {
             if in_memory {
                 let _ = held.try_grow(bytes);
             }
+            progress.advance(BuildPhase::Reading, reader.source_bytes());
             return whole(bytes, held);
         }
         let mut file = Some(self.store.create(&path).map_err(io_error(&path))?);
         let (mut bytes, mut hasher) = (0, Xxh3::new());
-        reader.decompress_into(memory, in_memory, |piece| {
+        reader.decompress_into(memory, in_memory, |piece, read| {
             if progress.stopped() {
                 return Err(WriteError::Build(BuildError::Stopped));
             }
+            progress.advance(BuildPhase::Reading, read);
             if in_memory && file.is_some() && held.try_grow(widen(piece.len())).is_err() {
                 file = None;
                 self.store.remove_file(&path).map_err(io_error(&path))?;
@@ -730,8 +753,8 @@ impl<F: Store> Job<F> {
 
     /// Keeps `keys`, what `reading` and `identifiers` made: the dictionary's sections
     /// and the blocks' digests as files, all synced, with the plain copy of a compressed
-    /// input; then the manifest names them. Returns what the files written hold of
-    /// `memory`, where they are [held in memory](Self::in_memory).
+    /// input; then the manifest names them, and what the build `spilled` to make them. Returns
+    /// what the files written hold of `memory`, where they are [held in memory](Self::in_memory).
     ///
     /// # Errors
     ///
@@ -740,6 +763,7 @@ impl<F: Store> Job<F> {
     pub(crate) fn keep_keys<D: ByteSource>(
         &self,
         keys: &Keys<'_, D>,
+        spilled: Taken,
         memory: &Memory,
     ) -> Result<Reservation, WriteError> {
         const PIECE: usize = 1 << 20;
@@ -781,6 +805,9 @@ impl<F: Store> Job<F> {
             });
         }
         let mut state = self.state();
+        let copied: u64 = files.iter().map(|f| f.bytes).sum();
+        let most = spilled.most.max(spilled.held + copied);
+        let scratch = state.manifest.plain.as_ref().map_or(0, |f| f.bytes) + most;
         files.extend(state.manifest.plain.take());
         let counts = keys.counts();
         let rows = json!({"rows": counts.rows});
@@ -806,7 +833,8 @@ impl<F: Store> Job<F> {
             "remarks": manifest::remarks_json(&counts.remarks),
         });
         let detail = detail.as_object().cloned().unwrap_or_default();
-        self.finish_phase(&mut state, BuildPhase::Identifiers, detail, files)?;
+        let spilled = (spilled.written, scratch);
+        self.finish_phase(&mut state, BuildPhase::Identifiers, detail, files, spilled)?;
         Ok(kept)
     }
 
@@ -860,17 +888,23 @@ impl<F: Store> Job<F> {
             .map_err(WriteError::Build)
     }
 
-    /// Keeps the committed graph at `partial` and its `report`, what `building` made:
-    /// the manifest names it.
+    /// Keeps the committed graph at `partial` and its `report`, what `building` made, and what it
+    /// `spilled`: the manifest names it.
     ///
     /// # Errors
     ///
     /// [`WriteError::Io`] when the graph cannot be read back or the manifest written.
-    pub(crate) fn keep_graph(&self, partial: &Path, report: &Report) -> Result<(), WriteError> {
+    pub(crate) fn keep_graph(
+        &self,
+        partial: &Path,
+        report: &Report,
+        spilled: Taken,
+    ) -> Result<(), WriteError> {
         let (bytes, hash) = graph_hash(&self.store, partial, None).map_err(io_error(partial))?;
         // A run of the same job from another directory finds it too.
         let partial = &super::canonical(partial);
         let mut state = self.state();
+        let scratch = kept_bytes(&state.manifest) + spilled.most;
         state.manifest.partial = Some(partial.to_path_buf());
         let file = KeptFile {
             name: partial.display().to_string(),
@@ -882,6 +916,7 @@ impl<F: Store> Job<F> {
             BuildPhase::Building,
             report_json(report),
             vec![file],
+            (spilled.written, scratch),
         )
         .map_err(WriteError::from)
     }

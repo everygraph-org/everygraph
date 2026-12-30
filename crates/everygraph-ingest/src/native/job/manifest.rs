@@ -360,7 +360,7 @@ pub(super) fn report_json(r: &Report) -> Map<String, Value> {
         "nodes": r.nodes, "types": r.types, "isolates": r.isolates, "entries": r.entries, "events": r.events,
         "events_bytes": r.events_bytes, "multiplicity_max": r.multiplicity_max,
         "in_adjacency": r.in_adjacency, "regime": regime, "buckets": r.buckets,
-        "spilled_bytes": r.spilled_bytes, "remarks": remarks_json(&r.remarks),
+        "remarks": remarks_json(&r.remarks),
     });
     v.as_object().cloned().unwrap_or_default()
 }
@@ -420,7 +420,6 @@ pub(super) fn report_of(d: &Map<String, Value>) -> Report {
             Regime::InMemory
         },
         buckets: usize::try_from(n("buckets")).unwrap_or(usize::MAX),
-        spilled_bytes: n("spilled_bytes"),
         remarks: remarks_of(d),
     }
 }

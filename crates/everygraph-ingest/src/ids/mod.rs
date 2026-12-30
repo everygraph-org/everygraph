@@ -132,7 +132,10 @@ pub use build::{
     Added, Batches, BuildOptions, Built, Collected, Collector, Distinct, InvalidKey, InvalidKeys,
     KeySource, Worker, build_set,
 };
-pub(crate) use build::{Sampled, Stored, Working, bitmap_limit, hashed_least};
+pub(crate) use build::{
+    DENSE_BITS_PER_KEY, PASSES, Sampled, Stored, Working, bitmap_limit, dense_enough, hashed_in,
+    hashed_least,
+};
 pub(crate) use dense::SetBytes;
 pub(crate) use dict::held_by;
 pub use dict::{

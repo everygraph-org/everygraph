@@ -161,7 +161,8 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         Ok(runs)
     }
 
-    /// Builds the dictionary.
+    /// Builds the dictionary, and tells `passed` of the keys that each pass is done with
+    /// ([`KeySource::passed`]).
     ///
     /// # Errors
     ///
@@ -170,17 +171,23 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
     /// [`DictionaryError::Unsolvable`] if a part cannot be solved and
     /// [`DictionaryError::Uneven`] if a unit holds far more than its share (retry with
     /// another seed in each case); budget, read and scratch errors.
-    pub fn build(mut self) -> Result<Set<'a, Sc::Source>, DictionaryError> {
+    pub fn build(
+        mut self,
+        passed: &(dyn Fn(u64) + Sync),
+    ) -> Result<Set<'a, Sc::Source>, DictionaryError> {
         self.sketch.0 = KeySketch::default();
         self.sketch.1.shrink_to(0);
         if self.dense.is_some() {
-            self.build_dense()
+            self.build_dense(passed)
         } else {
-            self.build_hashed()
+            self.build_hashed(passed)
         }
     }
 
-    fn build_hashed(mut self) -> Result<Set<'a, Sc::Source>, DictionaryError> {
+    fn build_hashed(
+        mut self,
+        passed: &(dyn Fn(u64) + Sync),
+    ) -> Result<Set<'a, Sc::Source>, DictionaryError> {
         let width = self.kind.width();
         let sampled = widen(self.sample.items.len());
         let estimate = sampled << SAMPLE_BITS;
@@ -270,6 +277,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
                     bucket_spills[r].write(bytes)?;
                     bucket_counts[r] += out.counts[r];
                 }
+                passed(out.n.into());
                 Ok(())
             },
         )?;
@@ -356,7 +364,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
                 }
                 Ok(((keys, lens, ranges), grant))
             },
-            |_, (keys, lens, ranges)| {
+            |r, (keys, lens, ranges)| {
                 if let Some(w) = out.keys.as_mut() {
                     w.write(&keys)?;
                 }
@@ -369,6 +377,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
                 for (range, bytes) in ranges.iter().enumerate() {
                     scatter.append(range, bytes)?;
                 }
+                passed(bucket_counts[r]);
                 Ok(())
             },
         )?;
@@ -527,13 +536,16 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         ))
     }
 
-    fn build_dense(mut self) -> Result<Set<'a, Sc::Source>, DictionaryError> {
+    fn build_dense(
+        mut self,
+        passed: &(dyn Fn(u64) + Sync),
+    ) -> Result<Set<'a, Sc::Source>, DictionaryError> {
         let bits = self.dense.take().expect("dense path");
         // The rule first, from the containers in place: a sparse set is never copied
         // into a bitmap spanning its largest key.
         let (n, max) = bits.count_and_max();
         if !dense_enough(n, max) {
-            return Self::rehash(
+            let hashed = Self::rehash(
                 self.column,
                 self.kind,
                 self.seed,
@@ -541,7 +553,8 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
                 self.scratch,
                 self.invalid,
                 &bits,
-            );
+            )?;
+            return hashed.build(passed);
         }
         // The rank bitmap is a copy of the containers, made while they still exist.
         let copy = Reservation::new(self.accountant, BITMAP, RankBitmap::bytes(bits.word_len()))?;
@@ -569,7 +582,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         )
     }
 
-    /// Builds the hashed form of the keys of a bitmap.
+    /// The keys of a bitmap, collected for the hashed form.
     fn rehash(
         column: IdColumnType,
         kind: KeyKind,
@@ -578,7 +591,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         scratch: &'a Sc,
         invalid: InvalidKeys,
         bits: &Settled<'a>,
-    ) -> Result<Set<'a, Sc::Source>, DictionaryError> {
+    ) -> Result<Self, DictionaryError> {
         let options = BuildOptions {
             order: IdOrder::SortedKey,
             kind: Some(kind),
@@ -610,7 +623,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         failed.map_or(Ok(()), |(_, e)| Err(e))?;
         let mut distinct = collector.finish()?;
         distinct.invalid = invalid;
-        distinct.build()
+        Ok(distinct)
     }
 }
 

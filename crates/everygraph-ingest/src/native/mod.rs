@@ -6,14 +6,14 @@
 //! identity of an input and whether a file already holds its graph, and the build
 //! written so that no graph file is ever half-written (`docs/ux-contract.md` § 5).
 
-pub(crate) mod in_memory;
 mod job;
+pub(crate) mod metered;
 
-use in_memory::InMemory;
 pub use job::{
     Call, Copied, Disk, Job, JobError, Leftover, Locked, PhaseWrite, ReadBack, Restart,
-    ResumePoint, Spec, StaleScratch, Store, others, written,
+    ResumePoint, Spec, StaleScratch, Store, left, others, written,
 };
+use metered::Metered;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -23,7 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, MemorySource, par};
+use everygraph_format::columns::ColumnError;
 use everygraph_format::container::{Container, ContainerError, Input, Provenance};
+use everygraph_format::identity::DigestError;
 use everygraph_io::{FileSource, ScratchFile, now_ns};
 
 use crate::build::{self, BuildError, BuildOptions, BuildPhase, Checked, Keys, Progress, Report};
@@ -182,8 +184,8 @@ fn user_root_in(cache: Option<&Path>, temp: &Path) -> io::Result<PathBuf> {
 }
 
 /// Whether the same command can use the finished phases once the cause of `e` is fixed
-/// (`docs/ux-contract.md` C-8): a full disk, wherever in its chain of causes, or a budget
-/// that did not hold the build, since a job is the same job at every budget (R-4).
+/// (`docs/ux-contract.md` C-8): a disk or a quota that is full, wherever in its chain of causes, or
+/// a budget that did not hold the build, since a job is the same job at every budget (R-4).
 #[must_use]
 pub fn recoverable(e: &WriteError) -> bool {
     if let WriteError::Build(
@@ -200,9 +202,11 @@ pub fn recoverable(e: &WriteError) -> bool {
         WriteError::Withdrawn => None,
     };
     while let Some(e) = cause {
-        if e.downcast_ref::<io::Error>()
-            .is_some_and(|io| io.kind() == io::ErrorKind::StorageFull)
-        {
+        let full = |io: &io::Error| {
+            use io::ErrorKind::{QuotaExceeded, StorageFull};
+            matches!(io.kind(), StorageFull | QuotaExceeded)
+        };
+        if e.downcast_ref().is_some_and(full) {
             return true;
         }
         cause = e.source();
@@ -399,6 +403,25 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> WriteError + '_ {
     }
 }
 
+/// The error `e` of the build of the graph file `path`: one of that file where the system did not
+/// write it.
+fn unwritten(path: &Path, e: BuildError) -> WriteError {
+    use everygraph_core::WriteError::Backend;
+    let cause = match e {
+        BuildError::Container(ContainerError::Write(Backend(cause)))
+        | BuildError::Column(ColumnError::Container(ContainerError::Write(Backend(cause))))
+        | BuildError::Digest(DigestError::Container(ContainerError::Write(Backend(cause)))) => {
+            cause
+        }
+        e => return WriteError::Build(e),
+    };
+    // The sink's own words say nothing beside those of the system.
+    io_error(path)(match cause.downcast() {
+        Ok(of_system) => *of_system,
+        Err(cause) => io::Error::other(cause),
+    })
+}
+
 /// A copy of the parts that a plan samples ([`Sample::within`](crate::build::Sample)) of the
 /// text of the compressed `reader`, `bytes` bytes long, for a text whose copy
 /// [`Job::plain_copy`] could not hold in memory: decompressed again up to the last of them,
@@ -491,17 +514,14 @@ pub fn write<E: EdgeTable, Sc: Scratch, F: Store>(
     progress: &dyn Progress,
     keep: &dyn Fn() -> bool,
 ) -> Result<(Written, Report, Checked), WriteError> {
-    let scratch = &InMemory::new(scratch, job.in_memory().then_some(memory));
+    let scratch = &Metered::new(scratch, job.in_memory().then_some(memory));
     let checked = |threads, source: &(dyn Fn() -> Result<Checked, BuildError> + Sync)| {
         build::go_on(progress)?;
         // The keys, which held them until here, are given back.
         let kept = job.held_in_memory().unwrap_or(0);
         let _kept = (memory.reserve(SCRATCH_IN_MEMORY, MemoryKind::Anonymous, kept))
             .map_err(BuildError::Budget)?;
-        progress.begin(BuildPhase::Checking, None);
         let checked = par::with_threads(threads, source).map_err(BuildError::from)??;
-        let sections = u64::try_from(checked.sections).unwrap_or(u64::MAX);
-        build::finish(progress, BuildPhase::Checking, sections)?;
         Ok::<_, WriteError>(checked)
     };
     // Asked once the caller has taken every event, the last one included.
@@ -518,7 +538,7 @@ pub fn write<E: EdgeTable, Sc: Scratch, F: Store>(
         }
         let keys = build::keys(table, options, memory, scratch, progress)?;
         let threads = keys.threads();
-        let kept = job.keep_keys(&keys, memory)?;
+        let kept = job.keep_keys(&keys, scratch.taken(), memory)?;
         drop((keys, kept));
         job.keys(threads, memory)
     };
@@ -552,20 +572,21 @@ pub fn write<E: EdgeTable, Sc: Scratch, F: Store>(
                 None => {
                     let keys = keys()?;
                     let store = job.store();
-                    let sink = store
-                        .create(&partial_path)
-                        .map_err(io_error(&partial_path))?;
+                    let sink = store.create(&partial_path).map_err(io_error(path))?;
                     let mut partial = Partial(store, Some(partial_path.clone()));
                     let unfinished =
-                        build::lists(table, &keys, options, memory, scratch, sink, progress)?;
+                        build::lists(table, &keys, options, memory, scratch, sink, progress)
+                            .map_err(|e| unwritten(path, e))?;
                     drop(keys);
                     threads = unfinished.threads();
-                    let (sink, report) = unfinished.commit(Provenance {
+                    let provenance = Provenance {
                         finished: provenance.started.and_then(|_| now_ns()),
                         ..provenance
-                    })?;
+                    };
+                    let (sink, report) =
+                        (unfinished.commit(provenance)).map_err(|e| unwritten(path, e))?;
                     drop(sink);
-                    job.keep_graph(&partial_path, &report)?;
+                    job.keep_graph(&partial_path, &report, scratch.taken())?;
                     partial.1 = None;
                     report
                 }

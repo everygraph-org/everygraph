@@ -577,7 +577,7 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
     use everygraph_core::{InsufficientBudget, Memory, MemorySource, Pages};
     use everygraph_format::container::Provenance;
     use everygraph_ingest::build::{
-        BuildOptions, Cut, GraphOptions, MappedRows, Progress, Resources, build,
+        BuildError, BuildOptions, Cut, GraphOptions, MappedRows, Progress, Resources, build,
     };
     use everygraph_ingest::ids::KeyKind;
     use everygraph_ingest::text::{TextOptions, TextReader};
@@ -590,7 +590,7 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
     }
 
     impl Progress for Least {
-        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
             let with = |ledger: u64, rows| {
                 let needs = cut.needs(self.threads, ledger, rows);
                 needs.stages[1..]

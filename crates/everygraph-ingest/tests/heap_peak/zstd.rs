@@ -256,7 +256,7 @@ fn plain_copy(
     let source = MemorySource::new(bytes);
     let copied =
         TextReader::open_within(source, &TextOptions::default(), &memory).and_then(|reader| {
-            reader.decompress_into(&memory, false, |piece| {
+            reader.decompress_into(&memory, false, |piece, _| {
                 take(piece);
                 Ok(())
             })

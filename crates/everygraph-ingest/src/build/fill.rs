@@ -13,7 +13,7 @@
 
 use std::io::{self, BufWriter, Write};
 use std::num::NonZeroUsize;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use everygraph_core::{
     ByteSource, Memory, MemoryError, MemoryKind, Reservation, SegColumns, SegVec, index, par, widen,
@@ -90,11 +90,10 @@ impl<W: Write> Spills<W> {
     }
 }
 
-/// The resident columns, the spill files and the bytes spilled.
-pub(super) type Filled<T, R> = (Resident<T>, Vec<R>, u64);
+/// The resident columns and the spill files.
+pub(super) type Filled<T, R> = (Resident<T>, Vec<R>);
 
-/// Sends every item to its bucket. Returns the resident columns, the spill files and
-/// the bytes spilled.
+/// Sends every item to its bucket. Returns the resident columns and the spill files.
 pub(super) fn fill<T: Item, I: Items<T>, Sc: Scratch>(
     rows: &I,
     layout: &Layout,
@@ -111,14 +110,9 @@ pub(super) fn fill<T: Item, I: Items<T>, Sc: Scratch>(
     locals.try_resize(items, 0)?;
     let batch_len = tuning.spill_batch;
     let spills = Spills::create(scratch, memory, spilled_rounds, layout)?;
-    let spill_bytes = Mutex::new(0_u64);
 
     // Items of spilled buckets, gathered per block and written in chunks.
-    let spill = |batch: &mut Buf<(u32, T)>| -> Result<(), BuildError> {
-        let bytes = write_spills(batch, layout, &spills)?;
-        *spill_bytes.lock().unwrap_or_else(PoisonError::into_inner) += bytes;
-        Ok(())
-    };
+    let spill = |batch: &mut Buf<(u32, T)>| write_spills(batch, layout, &spills);
     let new_batch = || buffer(memory, batch_len, SPILL_BUFFERS);
 
     if let Some(width) = NonZeroUsize::new(resident) {
@@ -196,23 +190,19 @@ pub(super) fn fill<T: Item, I: Items<T>, Sc: Scratch>(
         })?;
     }
     let sources = spills.seal(scratch)?;
-    let spilled = spill_bytes
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner);
-    Ok((Resident { targets, locals }, sources, spilled))
+    Ok((Resident { targets, locals }, sources))
 }
 
 /// Writes `batch` (`(source, item)` of spilled buckets) to the spill files as one chunk
-/// per bucket, and empties it. Returns the bytes written.
+/// per bucket, and empties it.
 fn write_spills<T: Item, W: Write>(
     batch: &mut Buf<(u32, T)>,
     layout: &Layout,
     spills: &Spills<W>,
-) -> Result<u64, BuildError> {
+) -> Result<(), BuildError> {
     let record = record::<T>();
     batch.sort_unstable_by_key(|x| x.0);
     let first_spilled_round = layout.sizing.resident_rounds;
-    let mut written = 0;
     let mut chunk = [0_u8; 4096];
     let mut at = 0;
     while at < batch.len() {
@@ -237,11 +227,10 @@ fn write_spills<T: Item, W: Write>(
             }
         }
         file.write_all(&chunk[..filled])?;
-        written += widen(CHUNK_HEADER + record * (end - at));
         at = end;
     }
     batch.clear();
-    Ok(written)
+    Ok(())
 }
 
 /// Loads spilled round `round` from its file into two columns, bucket by bucket.

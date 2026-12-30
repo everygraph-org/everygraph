@@ -24,8 +24,8 @@ pub use collect::{Collector, Worker};
 pub use needs::Collected;
 use needs::replanned;
 pub(crate) use needs::{
-    Sampled, Stored, Working, bitmap_least, bitmap_limit, dense_enough, hashed_least,
-    hashed_resident,
+    DENSE_BITS_PER_KEY, Sampled, Stored, Working, bitmap_least, bitmap_limit, dense_enough,
+    hashed_in, hashed_least, hashed_resident,
 };
 pub use phases::Distinct;
 
@@ -119,6 +119,10 @@ const MAX_SEEDS: u64 = 8;
 /// Seeds whose sketch of the distinct keys may disagree with their sample before the
 /// build is planned from every key read, with the next seed ([`build_set`]).
 const SKETCH_SEEDS: u64 = 3;
+
+/// The passes that the distinct keys of a hashed form take, one after the other: the units of the
+/// hash function, then the ranges of the order of the ids ([`KeySource::passed`]).
+pub(crate) const PASSES: u64 = 2;
 
 /// Choices made when a dictionary is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,6 +238,12 @@ pub trait KeySource: Sync {
     fn collected(&self, keys: &Collected) -> Result<(), DictionaryError> {
         let _ = keys;
         Ok(())
+    }
+
+    /// Called while the dictionary is built: `keys` more distinct keys are through one of its
+    /// [`PASSES`].
+    fn passed(&self, keys: u64) {
+        let _ = keys;
     }
 
     /// Calls `f` with the identifiers of chunk `chunk`, batch after batch in input order: the
@@ -534,18 +544,18 @@ pub fn build_set<'a, Sc: Scratch>(
             told = Some(collected);
             // Fewer threads read the keys in smaller runs.
             if let (true, Some(runs), Some(threads)) = (fell, scratch.in_memory(), source.threads())
-                && collected.stored(runs).building
-                    > collected.stored_again(widen(threads.get())).building
+                && collected.stored(runs).in_memory()
+                    > collected.stored_again(widen(threads.get())).in_memory()
             {
                 continue;
             }
         }
         if let (Some(runs), Some(told)) = (scratch.in_memory(), &told) {
-            scratch.set_aside(told.stored(runs).building)?;
+            scratch.set_aside(told.stored(runs).in_memory())?;
         }
         let invalid = distinct.invalid().clone();
         let lowered = distinct.lowered;
-        match on(source, || distinct.build()) {
+        match on(source, || distinct.build(&|keys| source.passed(keys))) {
             Ok(set) => {
                 scratch.set_aside(0)?;
                 return Ok(Built {

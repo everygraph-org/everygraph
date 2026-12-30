@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use everygraph_core::{Budget, InsufficientBudget, Memory, MemorySource};
+use everygraph_core::{Budget, Memory, MemorySource};
 use everygraph_format::container::{Input, Provenance};
 use everygraph_format::verify::{Depth, verify};
 use everygraph_ingest::build::{
@@ -411,7 +411,7 @@ fn the_kept_dictionary_a_build_looks_up_is_mapped() {
 struct AtCut(Mutex<[u64; 2]>);
 
 impl Progress for AtCut {
-    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
         let needs = cut.needs(1, u64::MAX, MappedRows::Keep);
         let mut writing = needs.stages.last().unwrap().needs.iter();
         let digests = writing.find(|need| need.name == "block digests").unwrap();
@@ -1009,12 +1009,12 @@ fn what_success_failure_and_a_full_disk_leave() {
         &StopAt::new(None),
         &|| true,
     );
-    // Deep in the container's error, where the command and Python find it.
+    // An error of the system on the graph file, by the name that its caller gave.
     let failed = failed.unwrap_err();
-    assert!(
-        matches!(&failed, WriteError::Build(BuildError::Container(_))),
-        "{failed:?}"
-    );
+    let WriteError::Io { path, error } = &failed else {
+        panic!("{failed:?}");
+    };
+    assert_eq!((path, error.kind()), (&out, io::ErrorKind::StorageFull));
     assert!(native::recoverable(&failed), "{failed:?}");
     let left = job.fail(native::recoverable(&failed));
     assert_eq!(left.kept, [BuildPhase::Reading, BuildPhase::Identifiers]);

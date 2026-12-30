@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Scratch directories that no run will find again (R-10).
+//! The scratch directories of runs that stopped: those that no run will find again (R-10), and
+//! that of a job that runs again.
 
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use super::{Call, Disk, LOCK, MANIFEST, Manifest, Store as _};
+use everygraph_io::partial;
+
+use super::{Call, Disk, LOCK, MANIFEST, Manifest, Spec, Store as _, directories};
+use crate::build::Files;
 
 /// Scratch that no run will find again, or not soon (R-10): a `.everygraph-*`
 /// directory of `root` other than `ours`, with no live owner.
@@ -40,9 +44,7 @@ pub fn others(root: &Path, ours: &Path) -> Vec<StaleScratch> {
         if ours_too || !scratch || !Disk.owned(&dir) {
             continue;
         }
-        let regular =
-            |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok_and(|m| m.is_file());
-        let live = regular(LOCK)
+        let live = regular(&dir.join(LOCK))
             && File::open(dir.join(LOCK)).is_ok_and(|f| match f.try_lock_shared() {
                 Ok(()) => false,
                 Err(std::fs::TryLockError::WouldBlock) => true,
@@ -51,18 +53,7 @@ pub fn others(root: &Path, ours: &Path) -> Vec<StaleScratch> {
         if live {
             continue;
         }
-        let manifest = regular(MANIFEST)
-            .then(|| std::fs::read(dir.join(MANIFEST)).ok())
-            .flatten()
-            .and_then(|b| Manifest::parse(&b));
-        let bytes = std::fs::read_dir(&dir)
-            .map(|d| {
-                d.flatten()
-                    .filter_map(|e| e.metadata().ok())
-                    .map(|m| m.len())
-                    .sum()
-            })
-            .unwrap_or(0);
+        let manifest = manifest(&dir);
         let modified = entry
             .metadata()
             .and_then(|m| m.modified())
@@ -70,12 +61,62 @@ pub fn others(root: &Path, ours: &Path) -> Vec<StaleScratch> {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .and_then(|d| i64::try_from(d.as_nanos()).ok());
         found.push(StaleScratch {
+            bytes: bytes(&dir, Metadata::len),
             dir,
-            bytes,
             stopped: manifest.as_ref().map(Manifest::stopped_at).or(modified),
             call: manifest.map(|m| m.call),
         });
     }
     found.sort_by(|a, b| a.dir.cmp(&b.dir));
     found
+}
+
+/// What a stopped run of the job `spec` left on its disks, its scratch in `root` and the graph
+/// that it had begun, where that goes to the file `output`: the job uses them again or removes
+/// them before it writes. Nothing is changed.
+#[must_use]
+pub fn left(root: &Path, spec: &Spec, output: Option<&Path>) -> Files {
+    let of_job = |dir: &PathBuf| {
+        let fingerprint = spec.fingerprint();
+        Disk.owned(dir)
+            && manifest(dir).is_some_and(|m| m.fingerprint == format!("{fingerprint:032x}"))
+    };
+    let scratch = (directories(root, spec.fingerprint()).take_while(|dir| dir.exists()))
+        .find(of_job)
+        .map_or(0, |dir| bytes(&dir, on_disk));
+    let begun = output.and_then(|path| std::fs::symlink_metadata(partial(path)).ok());
+    Files::of(scratch, begun.as_ref().map_or(0, on_disk))
+}
+
+fn regular(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// The manifest in `dir`, if it has one.
+fn manifest(dir: &Path) -> Option<Manifest> {
+    let path = dir.join(MANIFEST);
+    let bytes = regular(&path).then(|| std::fs::read(path).ok())??;
+    Manifest::parse(&bytes)
+}
+
+/// The bytes of the files in `dir`, each as `of` counts them.
+fn bytes(dir: &Path, of: fn(&Metadata) -> u64) -> u64 {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    files
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| of(&m))
+        .sum()
+}
+
+/// The bytes that a disk gave to a file, which are whole blocks and none for a hole; its length
+/// where the system does not say.
+fn on_disk(file: &Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::MetadataExt::blocks(file).saturating_mul(512)
+    }
+    #[cfg(not(unix))]
+    {
+        file.len()
+    }
 }

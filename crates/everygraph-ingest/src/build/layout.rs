@@ -127,8 +127,10 @@ pub(super) struct Holders {
     /// of the steps checked against [`CutMemory::after`] (a spilled round loaded and finished
     /// among them) with what the cut keeps free of them, beyond the list buffers.
     pub(super) finishing: u64,
-    /// The most that the spill files take, from the reads to the last list.
+    /// The most that the spill files take, from the reads to the last list; and how much of it
+    /// is for the heads of their chunks, of which there may be fewer.
     pub(super) spilled: u64,
+    pub(super) chunks: u64,
     /// The most that the values of the lists take in files, while the lists are written: the
     /// stored columns and the multiplicities.
     pub(super) stored: u64,
@@ -645,15 +647,18 @@ impl Sizing {
             0 => 0,
             rounds => widen(rounds).saturating_mul(SPILL_BUFFER) + work.batches,
         };
-        let spilled = match placed.spilled.count {
-            0 => 0,
+        let [items_spilled, chunks] = match placed.spilled.count {
+            0 => [0; 2],
             _ => {
                 let items = total - placed.resident_items;
                 let batches = items / widen(tuning.spill_batch) + widen(blocks);
                 let chunks = batches
                     .saturating_mul(limits.buckets(nodes, most))
                     .min(items);
-                items.saturating_mul(costs.item) + chunks * widen(CHUNK_HEADER)
+                [
+                    items.saturating_mul(costs.item),
+                    chunks * widen(CHUNK_HEADER),
+                ]
             }
         };
         if spill.saturating_add(placed.items_bytes) > free {
@@ -677,7 +682,8 @@ impl Sizing {
                 items: placed.items_bytes,
                 lists: work.lists,
                 finishing: (room_for(step + work.lists) - work.lists).max(placed.finishing),
-                spilled,
+                spilled: items_spilled + chunks,
+                chunks,
                 // At most a multiplicity of a byte an item.
                 stored: total.saturating_mul(costs.values + u64::from(events)),
             },

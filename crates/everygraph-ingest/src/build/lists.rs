@@ -61,7 +61,6 @@ pub(super) struct Filled<T: Copy, R> {
     /// Nodes that no item starts at or, with `ends`, ends at.
     pub(super) isolates: u64,
     /// Bytes written to spill files.
-    pub(super) spilled_bytes: u64,
     /// What the build goes on with from the checkpoint at the cut.
     pub(super) resources: Resources,
 }
@@ -167,6 +166,8 @@ pub(super) struct BeforeCut {
     pub(super) digests: u64,
     pub(super) scratch: Option<u64>,
     pub(super) dictionary: u64,
+    /// The sections of the dictionary.
+    pub(super) sections: u64,
     /// What the first pass held for the tallies of the blocks.
     pub(super) tallies: u64,
     pub(super) in_adjacency: bool,
@@ -270,6 +271,7 @@ where
             scratch: before.scratch,
             tallies: before.tallies,
             dictionary: before.dictionary,
+            sections: before.sections,
             copy: cx.copy,
             counts: counts.bytes(),
             available: memory.available(),
@@ -339,8 +341,7 @@ pub(super) fn fill_cut<T: Item, I: Items<T>, Sc: Scratch>(
         index_bytes(nodes.into(), most),
         "the index holds what its plan counts"
     );
-    let (resident, spills, spilled_bytes) =
-        fill::fill(items, &layout, cx.memory, cx.scratch, tuning)?;
+    let (resident, spills) = fill::fill(items, &layout, cx.memory, cx.scratch, tuning)?;
     Ok(Filled {
         layout,
         resident,
@@ -348,7 +349,6 @@ pub(super) fn fill_cut<T: Item, I: Items<T>, Sc: Scratch>(
         index,
         pass,
         isolates,
-        spilled_bytes,
         resources: cx.resources,
     })
 }
