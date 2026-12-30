@@ -920,8 +920,10 @@ its budget of 150 MB.
   Neither asks anything of the threads: `--threads` is the most to take. An ingest takes the
   most that its budget holds, before any work and again at each checkpoint, and is refused
   only when the budget does not hold one. When it takes fewer than asked for, its plan and
-  one line under its result say so, with what all of them need. The first is the `threads`
-  line of the plan block, the second:
+  one line under its result say so, with what all of them need. That figure holds them all.
+  It is not called the smallest: at a checkpoint of an ingest it can be 0.1 % above it, and
+  more where something is not counted yet. The first is the `threads` line of the plan
+  block, the second:
 
 ```text
   ran on 12 of 16 threads: all 16 need 118 MB

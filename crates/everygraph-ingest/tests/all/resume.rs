@@ -13,15 +13,15 @@
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use everygraph_core::{Budget, Memory, MemorySource};
+use everygraph_core::{Budget, InsufficientBudget, Memory, MemorySource};
 use everygraph_format::container::{Input, Provenance};
 use everygraph_format::verify::{Depth, verify};
 use everygraph_ingest::build::{
-    self, BuildError, BuildOptions, BuildPhase, Duplicates, GraphOptions, Progress, Report,
-    SelfLoops,
+    self, BuildError, BuildOptions, BuildPhase, Cut, Duplicates, GraphOptions, MappedRows,
+    Progress, Report, Resources, SelfLoops,
 };
 use everygraph_ingest::native::{
     self, Disk, Job, JobError, Output, Restart, Spec, Store, WriteError, others,
@@ -397,11 +397,55 @@ fn the_kept_dictionary_a_build_looks_up_is_mapped() {
     let job = Job::open(root, &spec, &StopAt::new(None)).unwrap();
     assert!(job.found().kept.contains(&BuildPhase::Identifiers));
     let memory = Memory::unlimited();
-    let keys = job.keys(0, NonZeroUsize::MIN, &memory).unwrap();
+    let keys = job.keys(NonZeroUsize::MIN, &memory).unwrap();
     let mut sections = keys.dictionary().sections().peekable();
     assert!(sections.peek().is_some());
     for (name, section) in sections {
         assert!(section.as_slice().is_some(), "{name} is not mapped");
+    }
+}
+
+/// The ledger of a build at its cut, and what the plan made there counts for the digests with what
+/// the reader holds.
+#[derive(Default)]
+struct AtCut(Mutex<[u64; 2]>);
+
+impl Progress for AtCut {
+    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+        let needs = cut.needs(1, u64::MAX, MappedRows::Keep);
+        let mut writing = needs.stages.last().unwrap().needs.iter();
+        let digests = writing.find(|need| need.name == "block digests").unwrap();
+        *self.0.lock().unwrap() = [cut.resources().ledger, digests.least];
+        Ok((cut.resources(), MappedRows::Keep))
+    }
+}
+
+/// What a reader holds is a part of what its build has at the cut, and of what it needs from there,
+/// also where the build goes on from identifiers that another run kept. The source of truth is the
+/// budget, which the build has alone, and the reader. It fails when the build does not hold it,
+/// and when either count leaves it out.
+#[test]
+fn a_build_counts_at_its_cut_what_its_reader_holds() {
+    let held = dir("reader-at-cut");
+    let root = held.path();
+    let text = format!("a,b,{}\n1,2,3\n2,3,4\n", "n".repeat(300_000)).into_bytes();
+    let options = TextOptions::default();
+    let reader = TextReader::open_within(MemorySource::new(&text), &options, &Memory::unlimited());
+    let names = reader.unwrap().holds().header;
+    assert!(names > 300_000);
+    let (graph, budget) = (GraphOptions::default(), 64 << 20);
+    let run = |progress: &dyn Progress| run_on(Quick, &text, graph, root, (budget, 1), progress);
+    for kept in [false, true] {
+        if kept {
+            let _ = run(&StopAt::new(Some(BuildPhase::Building)));
+        }
+        let at = AtCut::default();
+        let (built, found) = run(&at);
+        built.unwrap();
+        assert_eq!(found.unwrap().contains(&BuildPhase::Identifiers), kept);
+        // One block, of a digest.
+        assert_eq!(*at.0.lock().unwrap(), [budget, 8 + names], "{kept}");
+        std::fs::remove_file(root.join("g.eg")).unwrap();
     }
 }
 

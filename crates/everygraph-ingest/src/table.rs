@@ -11,7 +11,7 @@
 
 use std::ops::Range;
 
-use everygraph_core::Memory;
+use everygraph_core::{InsufficientBudget, Memory};
 
 use crate::build::BuildError;
 use crate::ids::{KeyKind, Keys};
@@ -344,9 +344,16 @@ pub trait EdgeTable: Sync {
     /// What reading any of its blocks holds at the most.
     fn block_sizes(&self) -> BlockSizes;
 
-    /// What it holds for as long as it lives, that no budget holds yet: that of the build
-    /// does.
+    /// What it holds for as long as it lives, which the plan of its build counts in every stage.
     fn holds(&self) -> ReaderBytes;
+
+    /// Reserves that in `memory`, the budget of its build, in place of the budget that has it, but
+    /// for the scratch, which the build reserves.
+    ///
+    /// # Errors
+    ///
+    /// `memory` does not hold it.
+    fn hold_in(&self, memory: &Memory) -> Result<(), InsufficientBudget>;
 
     /// No fewer than its distinct identifiers.
     fn ids_at_most(&self) -> u64;

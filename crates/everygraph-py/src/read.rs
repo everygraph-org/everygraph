@@ -630,6 +630,9 @@ fn make(
     let (written, report) = build.write(&job, input, admitted, target)?;
     let phases = native::written(&job.wrote(), report.edges).to_string();
     drop(job);
+    // The reader gives back what it holds before the graph is opened.
+    let layout = input.reader.layout().clone();
+    drop(opened);
     let opener = run.opener(&ask.again, RefusedAt::Checkpoint);
     let graph = match written {
         Written::File(path, _) => open_written(&path, opener),
@@ -640,10 +643,9 @@ fn make(
     let weights = Total::of(graph.file().container(), graph.memory())
         .ok()
         .flatten();
-    let (layout, path) = (input.reader.layout(), &ask.read.path);
     let made = Made {
         written: phases,
-        changes: render::changes(&report, layout, path, weights.as_ref()),
+        changes: render::changes(&report, &layout, &ask.read.path, weights.as_ref()),
         report,
     };
     Ok((graph, Some(made)))

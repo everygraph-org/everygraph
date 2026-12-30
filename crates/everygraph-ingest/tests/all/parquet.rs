@@ -819,14 +819,17 @@ fn long_fixed_length_values_are_reserved_as_they_are_held() {
     }
 }
 
-/// The opening of a file is refused twice at the most: for the length of its footer, and then for
-/// all that the counts of the footer say. So it is for a file of many row groups, of the two
-/// columns that are read and of more, whose footer takes more than the walk over its pages, for one
-/// of many columns, and for one whose rows are many blocks. The source of truth is the file, opened in the budget that was named; on one thread, a
-/// twentieth less refuses it. It kills an opening that is refused for one of its lists after the
-/// other, and a count without the schema, the chunks, the walk over their pages or the blocks.
+/// The opening of a table is refused twice at the most: for the length of a footer, and then for
+/// all that the counts of the footers say. So it is for a file of many columns or of long names; of
+/// many row groups, of the two columns that are read and of more, whose footer takes more than the
+/// walk over its pages; and of many blocks, in one row group and in many. So it is for a folder of
+/// files, with a table of nodes and without, whose lists the table keeps. The source of truth is the
+/// table, opened in the budget that was named; on one thread, a twentieth less refuses it. It kills
+/// an opening that is refused for one of its lists after the other, for one of its files after the
+/// other, or before it has read how large its row groups are, and a count without the schema, the
+/// names, the chunks, the walk over their pages or the blocks.
 #[test]
-fn a_file_opens_in_the_budget_that_its_second_refusal_names() {
+fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
     let table = |rows: i64, more: bool| {
         let ids = |of: i64| (0..rows).map(|row| Some(row * of)).collect::<Vec<_>>();
         let names = |of| {
@@ -850,41 +853,73 @@ fn a_file_opens_in_the_budget_that_its_second_refusal_names() {
         ..Writing::default()
     };
     let pages = Writing {
-        rows_per_page: 1,
+        rows_per_page: 30,
         ..Writing::default()
+    };
+    let two_blocks = Writing {
+        rows_per_group: 150,
+        ..pages
     };
     let tuning = |block| ParquetTuning {
         step: 1 << 15,
         block,
     };
-    let wide: String = (0..30_000)
-        .map(|i| format!("required int32 c{i}; "))
-        .collect();
-    let one_row: Vec<_> = (0..30_000).map(|i| Values::Int32(vec![i])).collect();
-    let wide = columns(&format!("message m {{ {wide} }}"), &one_row);
-    let options = ParquetOptions::default();
-    for (name, file, tuning, exact) in [
-        ("a schema", wide, tuning(4 << 20), false),
+    let wide = |count: i32, name: &str| {
+        let fields: String = (0..count)
+            .map(|i| format!("required int32 {name}{i}; "))
+            .collect();
+        let one_row: Vec<_> = (0..count).map(|i| Values::Int32(vec![i])).collect();
+        vec![columns(&format!("message m {{ {fields} }}"), &one_row)]
+    };
+    let group = table(10_000, false).write(&one);
+    let folder = || vec![group.clone(); 6];
+    for (name, files, node_files, block, exact) in [
+        ("a schema", wide(30_000, "c"), 0, 4 << 20, true),
+        (
+            "long names",
+            wide(1_000, &"c".repeat(1_000)),
+            0,
+            4 << 20,
+            true,
+        ),
         (
             "row groups",
-            table(20_000, false).write(&one),
-            tuning(4 << 20),
+            vec![table(20_000, false).write(&one)],
+            0,
+            4 << 20,
             true,
         ),
         (
             "columns",
-            table(10_000, true).write(&one),
-            tuning(4 << 20),
+            vec![table(10_000, true).write(&one)],
+            0,
+            4 << 20,
             true,
         ),
         (
             "blocks",
-            table(10_000, false).write(&pages),
-            tuning(16),
+            vec![table(270_000, false).write(&pages)],
+            0,
+            2_160,
             false,
         ),
+        (
+            "row groups of two blocks",
+            vec![table(270_000, false).write(&two_blocks)],
+            0,
+            2_160,
+            false,
+        ),
+        ("a folder", folder(), 0, 4 << 20, true),
+        ("a folder and its nodes", folder(), 2, 4 << 20, true),
     ] {
-        let files = vec![MemorySource::new(file)];
+        let tuning = tuning(block);
+        let files: Vec<_> = files.into_iter().map(MemorySource::new).collect();
+        let options = ParquetOptions {
+            node_files,
+            node_id: (node_files > 0).then(|| "src".to_owned()),
+            ..ParquetOptions::default()
+        };
         for threads in [1, 4] {
             let opened = |budget| {
                 let memory = Memory::from(Arc::new(Budget::new(budget)));

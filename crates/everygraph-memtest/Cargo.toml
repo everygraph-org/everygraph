@@ -24,6 +24,9 @@ everygraph-kernels = { path = "../everygraph-kernels" }
 [dev-dependencies]
 # Bytes in memory read as a file is read (`faults::Faulty` lends no slice).
 everygraph-io = { path = "../everygraph-io", features = ["faults"] }
+# An ingest as the command line and Python make it, of the Parquet files that the test writes.
+everygraph-host = { path = "../everygraph-host" }
+parquet = { version = "58.4", default-features = false }
 
 # One test each, on the main thread (`harness`).
 [[test]]
