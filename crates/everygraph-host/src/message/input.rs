@@ -900,7 +900,11 @@ impl<'a> Read<'a> {
                 // One by which the table cannot be read is not named.
                 let e =
                     TextError::UnclearSeparator(if read.is_empty() { marks.clone() } else { read });
-                (self.cannot(&e).key("reason", e.to_string())).ways(or(ways, by_hand))
+                // `0: 1 2 3`
+                let lists = marks.contains(&Delimiter::Byte(b':'));
+                let lists = lists.then(|| Way::phrase(NEIGHBOURS, ""));
+                let ways = lists.into_iter().chain(or(ways, by_hand)).collect();
+                (self.cannot(&e).key("reason", e.to_string())).ways(ways)
             }
             TextError::InBrackets { line, row } => {
                 let shown = format!("{}:{line} is {}.", self.file, cut(&printable(row), 60));

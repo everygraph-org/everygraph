@@ -508,29 +508,21 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// That a list of neighbours is one node: `1,2,3`, where every identifier of a column of `ids`
-    /// is a list of integers, or one of them; and `1: 2`, the start of one, where each is so.
+    /// That a list of neighbours is one node: `1,2,3` or `1 2`, where every identifier of a column of
+    /// `ids` is a list of integers, or one of them.
     fn a_list_in(self, ids: &[usize]) -> Option<String> {
-        let (mut are_lists, mut are_starts) = ([true; 2], [true; 2]);
-        let (mut list, mut start) = (None, None);
+        let (mut are_lists, mut list) = ([true; 2], None);
         self.each(ids, |k, id| {
             let numbers = list_of_integers(id);
             are_lists[k] &= numbers.is_some();
-            // Two may be a number and its decimals.
-            if numbers.is_some_and(|numbers| numbers > 2) {
+            // `1,2` may be a number and its decimals.
+            let is_number = id.iter().all(|&b| b.is_ascii_digit() || b == b',');
+            let is_list = |numbers| numbers > 2 || numbers == 2 && !is_number;
+            if numbers.is_some_and(is_list) {
                 list.get_or_insert((k, id));
             }
-            let is_start = find(b':', id).is_some_and(|at| {
-                is_digits(&id[..at]) && id.get(at + 1).is_some_and(|&b| is_blank(b))
-            });
-            are_starts[k] &= is_start;
-            start.get_or_insert((k, id));
         });
-        let (list, start) = (
-            list.filter(|&(k, _)| are_lists[k]),
-            start.filter(|&(k, _)| are_starts[k]),
-        );
-        let (_, id): (usize, &[u8]) = list.or(start)?;
+        let (_, id): (usize, &[u8]) = list.filter(|&(k, _)| are_lists[k])?;
         let id = String::from_utf8_lossy(&id[..id.len().min(EXCERPT)]);
         Some(format!("{id} is one node, and no list of nodes"))
     }
@@ -824,6 +816,9 @@ enum NoSeparator<'a> {
 /// Blanks are in values too, and a tab is one of them. So they count beside a mark only where
 /// they make a table and no tab does: with a sign, or when no mark makes one.
 ///
+/// Where every record after the first starts with a word that ends with `:`, as `0: 1` does, the colon
+/// may be the mark, or be of a name, or the record a node and its neighbours: nothing says which.
+///
 /// Of the marks that no sign tells apart, one that gives fewer columns than the last that is
 /// `asked` for by its position is not it.
 ///
@@ -917,12 +912,21 @@ fn settle_delimiter<'a>(
             }
         }
     };
+    let lines = records(settled);
+    // What the first line names says nothing.
+    let rows = lines.get(1..).filter(|rows| !rows.is_empty());
+    let rows = rows.unwrap_or(&lines);
+    let has_colon = |line: &Line<'_>| starts_with_colon(line, settled);
+    if settled != Some(b':') && !rows.is_empty() && rows.iter().all(has_colon) {
+        let mark = settled.map_or(Delimiter::Whitespace, Delimiter::Byte);
+        return Err(NoSeparator::Several(vec![Delimiter::Byte(b':'), mark]));
+    }
     // A mark that is in names and between them too: `Acme "Foo, Bar" Inc,Beta`.
     let outside = all.iter().find(|read| read.is_outside_too);
     if let (None, Some(read)) = (settled, outside) {
         return Err(in_brackets_by(read.mark));
     }
-    Ok((settled, records(settled)))
+    Ok((settled, lines))
 }
 
 /// What is right before the tabs of the first records.
@@ -1018,18 +1022,34 @@ fn has_integer_ends(line: &[u8], ends: [usize; 2]) -> bool {
     integers == 2 && columns > 2
 }
 
-/// How many integers `id` is a list of, `1,2,3`; `None` for no list, and for `1,234,567`, which may
-/// be one number.
+/// Whether the first word of `line` ends with `:` and has no `mark`: `0: 1`, and not
+/// `1,2,{'weight': 3}`.
+fn starts_with_colon(line: &Line<'_>, mark: Option<u8>) -> bool {
+    let mut first = None;
+    fields(line.text, None, |field| {
+        let word = field.value(line.text);
+        first.get_or_insert(word.ends_with(b":") && !mark.is_some_and(|mark| word.contains(&mark)));
+    });
+    first == Some(true)
+}
+
+/// How many integers `id` is a list of: `1,2,3`, `1; 2`, `1 2 3`, `[1, 2]`. `None` for no list, and for
+/// `1,234,567`, which may be one number.
 fn list_of_integers(id: &[u8]) -> Option<usize> {
+    let within = [(b"[", b"]"), (b"{", b"}"), (b"(", b")")];
+    let id = (within.into_iter())
+        .find_map(|(open, close)| id.strip_prefix(open)?.strip_suffix(close))
+        .unwrap_or(id);
     let (mut numbers, mut of_three) = (0, true);
-    for number in id.split(|&b| b == b',') {
+    let parts = id.split(|b| matches!(b, b',' | b';' | b' '));
+    for number in parts.filter(|part| !part.is_empty()) {
         if !is_digits(number) {
             return None;
         }
         of_three &= numbers == 0 || number.len() == 3;
         numbers += 1;
     }
-    (numbers == 1 || !of_three).then_some(numbers)
+    (numbers < 2 || !of_three).then_some(numbers)
 }
 
 /// Whether `line` has only digits and blanks before a comma.

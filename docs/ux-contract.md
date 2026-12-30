@@ -3437,6 +3437,11 @@ Nothing was written.
   column 1 has none`. Where an option passes over the first column of a text, the next way is that
   of pandas, `df.to_csv(path, index=False)`, `in pandas, when it writes the file`. The last way is
   `give each column a name`.
+  An end that only its place says, and that may be none, has the pair without it and the pair with it:
+  `--source user --target item`, `if score has no nodes`. Where that column is an arrow, `0 -> 1`, the
+  first has `--directed`; where the arrow is in a name, `Anna Rossi -> Bruno Verdi`, the first way is
+  `write a comma in place of each arrow`. Lines that start with a word and a colon, `0: 1`, have the
+  separators, after `if each line is a node and its neighbours: write one edge in each row`.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.

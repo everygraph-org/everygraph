@@ -286,6 +286,11 @@ the opposite. The page is D11 of `preview/own-data.md`.
   bracket decides it for names as for integers, and for a `;` in the text of an attribute. A text in
   quotes is the same. Where blanks are inside brackets too, `(1, 2)`, no separator helps, so the
   refusal says to take the brackets off, or to put the names in quotes.
+- **A line that a person prints is refused with its option, and not guessed.** `0 -> 1` made the arrow
+  a node that everything is joined to, and `0: 1` made two nodes of one. An arrow is seldom a node and a
+  colon seldom of a name, but both are in some tables, and the option costs one more command. No
+  separator of two characters, `--separator "->"`: the pair of columns reads the usual form, and a comma
+  in place of the arrow reads the others.
 - **Four forms of a table stay wrong, and the specification lists them.** `anna bruno a,b` has the
   form of `Anna Rossi,Bruno Verdi`: to refuse both would refuse a table that people have.
 - **A backslash in a file of nodes is never one of two nodes in silence.** A piped table is read

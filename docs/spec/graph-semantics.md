@@ -353,8 +353,8 @@ writes the attributes of an edge so (`1 2 {'weight': 3, 'year': 2020}`), as many
 A bracket in a text in quotes there, `{'note': 'a } b'}`, is text.
 
 Every row has as many fields as the header, or without one as the first row; a list of neighbours
-(`a,b,c`, `b,c`) has rows of different lengths, and is refused for that. A list in one field
-(`0<tab>1,2,3`) is one node, and the summary says so.
+(`a,b,c`, `b,c`) has rows of different lengths, and is refused for that. A list of integers in one field
+(`0<tab>1,2,3`, `[1, 2]`, `1;2;3`) is one node, and the summary says so.
 
 A field between two quotes is what is between them, with `""` for a quote, any separator and any
 line end: a note of several lines is one field of one row, wherever the file is divided for the
