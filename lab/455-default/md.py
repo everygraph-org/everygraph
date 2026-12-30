@@ -19,12 +19,13 @@ for g in gs:
         if p(q,b)<.01: t+=" ≠"
         c.append(t)
     print(f"| {g} | {fam[g]} | {names[tool]} {st.mean(b):.5f} | {sp*1e5:.1f} | "+" | ".join(c)+" |")
-print("\n| Graph | Instructions | Time | Peak memory | Sweeps of level 0 | Levels | Communities | Of under 10 nodes |\n|---|--:|--:|--:|--:|--:|--:|--:|")
+print("\n| Graph | Q | Its σ | Instructions | Time | Peak memory | Sweeps of level 0 | Levels | Communities | Of under 10 nodes |\n|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|")
 for g in gs:
     a,b=rows[g]["0"],rows[g]["c3"]; k=[s for s in b if s in a]
     r=lambda f: med(f(b[s])/f(a[s]) for s in k); sw=lambda x: sum(e["sweeps"] for e in x["stats"] if e["level"]==0)
     two=lambda f: f"{med(f(a[s]) for s in k):,.0f} → {med(f(b[s]) for s in k):,.0f}"
-    print(f"| {g} | {r(lambda x:x['instructions']):.2f} | {r(lambda x:min(x['seconds_all'])):.2f} | {r(lambda x:x['peak_reserved']):.2f} | {two(sw)} | {two(lambda x:len(x['level_sizes']))} | {two(lambda x:x['communities'])} | {two(lambda x:x['small'])} |")
+    q=[x["modularity"] for x in b.values()]
+    print(f"| {g} | {st.mean(q):.5f} | {st.stdev(q)*1e5:.1f} | {r(lambda x:x['instructions']):.2f} | {r(lambda x:min(x['seconds_all'])):.2f} | {r(lambda x:x['peak_reserved']):.2f} | {two(sw)} | {two(lambda x:len(x['level_sizes']))} | {two(lambda x:x['communities'])} | {two(lambda x:x['small'])} |")
 print("\nfamily: instructions, time")
 for v in V[1:]:
     out=[]
