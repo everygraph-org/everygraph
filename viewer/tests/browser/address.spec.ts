@@ -98,7 +98,7 @@ test("a link opens on what it says, with each thing once; one with several has t
   await expect(page.locator(".notices .said")).toHaveCount(0);
 });
 
-/** The server keeps back what nobody asked for until now, until the function that this gives is called. */
+/** The server keeps back what is not in its log, until the function that this gives is called. */
 function holds(server: Server): () => void {
   const known = new Set(server.asked.map(({ from }) => from));
   const { promise: free, resolve } = Promise.withResolvers<void>();
@@ -158,6 +158,7 @@ test("what is read for a link, a step or an attribute changes nothing after the 
   await expect(heading(page)).toHaveText("799");
 
   // Back before a changed address is read.
+  server.asked.length = 0;
   await opened(page, server, "#select=2");
   await expect(heading(page)).toHaveText("Group of 500");
   await expect(page).toHaveURL(new RegExp(`#select=2&${FIGURES}$`));
@@ -175,6 +176,7 @@ test("what is read for a link, a step or an attribute changes nothing after the 
   await expect(heading(page)).toHaveText("Group of 500");
 
   // One attribute after another.
+  server.asked.length = 0;
   await page.goto(`${server.url}/`);
   await page.evaluate(async () => {
     await import("/viewer.js" as string);
