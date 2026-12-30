@@ -30,7 +30,7 @@ pub use input::{
     two_names_in_file, unkept, unknown_in_file, unknown_node, unreadable,
 };
 pub use memory::{
-    Shortfall, budget, budget_above_machine, memory_note, not_given, overrun, process,
+    Counted, Shortfall, budget, budget_above_machine, memory_note, not_given, overrun, process,
 };
 pub(crate) use plan::{read_because, regime_because, work};
 pub use query::{cut_at, cut_short, truncated, unknown_nodes};

@@ -147,6 +147,7 @@ mod view;
 use std::num::NonZeroUsize;
 
 use everygraph_core::{FileBytes, ReadMode};
+use everygraph_format::adjacency::AdjacencyIndex;
 pub use everygraph_format::adjacency::InLists;
 use everygraph_kernels::edge_map::Settings;
 pub use everygraph_kernels::operation::Regime;
@@ -477,6 +478,19 @@ impl Plan {
     #[must_use]
     pub fn call(&self) -> &Call {
         &self.call
+    }
+
+    /// Whether one of these adjacencies, the out-lists and the in-lists of its graph file, has a
+    /// longer list than the statistics of the file say, by which the plan counts. A query that
+    /// reads the lists of the nodes it is given counts by those lists.
+    pub(crate) fn is_of_shorter_lists(&self, indexes: [Option<&AdjacencyIndex>; 2]) -> bool {
+        let graph = &self.graph;
+        let said = [graph.max_degree, graph.inn.map_or(0, |inn| inn.max_degree)];
+        let mut lists = indexes.into_iter().zip(said);
+        let longer = |(index, said): (Option<&AdjacencyIndex>, u32)| {
+            index.is_some_and(|index| index.degrees(0..index.nodes()).any(|d| d > said))
+        };
+        graph.asked.is_none() && lists.any(longer)
     }
 
     /// Where the run reads what a pair weighs, when its call weighs one.

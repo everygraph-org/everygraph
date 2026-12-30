@@ -261,7 +261,10 @@ pub(crate) fn message(
                 step: f["operation"].as_str().unwrap_or(operation),
                 ..shortfall
             },
-            f["counted_bytes"].as_u64(),
+            f["counted_bytes"].as_u64().map(|bytes| catalogue::Counted {
+                bytes,
+                by_wrong_statistics: f["by_wrong_statistics"] == 1,
+            }),
             f["path"].as_str(),
             &call,
         ),

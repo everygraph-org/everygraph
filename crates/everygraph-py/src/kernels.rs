@@ -328,10 +328,15 @@ pub(crate) fn refusal(r: &planner::Refusal, document: &serde_json::Value) -> Fai
 /// The failure of `op` within a budget of `budget` bytes, on the graph file at `path` if any.
 fn failure(op: &Call, e: RunError, budget: u64, path: Option<&Path>) -> Failure {
     match e {
-        RunError::BeyondPlan { refused, counted } => {
+        RunError::BeyondPlan {
+            refused,
+            counted,
+            longer,
+        } => {
             let mut f = error::budget(&refused, budget).text("kind", "overrun");
             if let Some(counted) = counted {
                 f = f.count("counted_bytes", counted);
+                f = f.count("by_wrong_statistics", longer.into());
             }
             if let Some(path) = path {
                 f = f.text("path", path.display());

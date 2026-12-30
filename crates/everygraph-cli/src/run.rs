@@ -1381,7 +1381,15 @@ fn kernel_failure(e: RunError, op: &Call, graph: &Path, limits: Limits) -> Failu
         // Nothing asks for it: a signal ends the process.
         RunError::Stopped => failure::internal("The run was stopped."),
         RunError::Refused(r) => refused(&r, op, graph),
-        RunError::BeyondPlan { refused, counted } => {
+        RunError::BeyondPlan {
+            refused,
+            counted,
+            longer,
+        } => {
+            let counted = counted.map(|bytes| message::Counted {
+                bytes,
+                by_wrong_statistics: longer,
+            });
             failure::beyond_plan(op.name(), limits, &refused, counted, graph).on_existing_file()
         }
         RunError::Kernel(Error::Memory(e)) => {

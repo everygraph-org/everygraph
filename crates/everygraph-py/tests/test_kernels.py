@@ -209,12 +209,18 @@ def test_a_refusal_at_a_checkpoint_says_when(small, validate):
     assert (doc["when"], e.value.when, doc["changed"]) == ("checkpoint", "checkpoint", False)
     assert str(e.value).splitlines()[-1] == "Nothing was changed."
     # In the run of a plan with a bound, it says what the run held against what its plan
-    # counted, and offers `verify --deep` on the graph file.
+    # counted. Where the statistics of the file are wrong it offers `verify --deep` on it, else a report.
     overrun = {"step": "pairs found", "needs_bytes": 4096, "available_bytes": 1024, "budget_bytes": 1 << 20,
                "kind": "overrun", "counted_bytes": 1 << 19, "path": "web.eg"}
     with pytest.raises(eg.InsufficientBudget) as e:
         with _errors.translated("components", "g.components()"):
-            raise _native.NativeError("InsufficientBudget", overrun)
+            raise _native.NativeError("InsufficientBudget", {**overrun, "by_wrong_statistics": 0})
+    assert " ".join(str(e.value).split()).startswith(
+        "components() needs at least 1.1 MB, more than its plan counted (524 kB); the budget is 1.0 MB.")
+    assert "verify" not in str(e.value) and "report it at" in str(e.value)
+    with pytest.raises(eg.InsufficientBudget) as e:
+        with _errors.translated("components", "g.components()"):
+            raise _native.NativeError("InsufficientBudget", {**overrun, "by_wrong_statistics": 1})
     doc = e.value.to_dict()
     validate(doc, "urn:everygraph:schema:error:1")
     assert (doc["when"], doc["step"], doc["needs_bytes"], doc["smallest_budget_bytes"]) == (
