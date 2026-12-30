@@ -387,7 +387,7 @@ disappear. A Parquet column has a type: its integers have no zeros to lose, and 
 stays text. An empty identifier makes its row one that cannot be read, in a text and in a
 table. The columns of the two ends, and that of a table of nodes, have one type: else 1 and `1`
 would be two nodes, or one. The caller cannot ask for another. A UUID column, of 16 bytes, is
-read as the text of its UUIDs, and is refused beside one of 16 bytes that nothing says to be UUIDs.
+read as the text of its UUIDs, and is refused beside one of bytes that nothing says to be UUIDs or text.
 
 Of a text the caller can give the type instead (`ids=` / `--ids`: `uint64`, `int64`, `string`). Every
 value is checked against it. An integer type that was given reads `00100` as 100, because the
