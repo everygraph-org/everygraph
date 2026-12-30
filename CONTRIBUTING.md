@@ -91,7 +91,8 @@ a sign and not a rule, and nothing has a line limit. A function is not cut only 
 that has no meaning of its own is worse than the length.
 
 **The best form known today.** Who works on a module of the product leaves it as one would write
-it now, with all that it must do. To rewrite a part that has become hard to read or to change is
+it now, with all that it must do. Nothing enters in a form that we already plan to replace, and a
+pull request leaves no known defect or weakness in the lines that it adds or changes. To rewrite a part that has become hard to read or to change is
 part of the work, not an extra: it is a commit of its own, with the same results, memory and speed,
 and the tests that show it. The scope is the modules that the work touches, so that a review can
 still read it. A weakness of form that is seen elsewhere is a box with a milestone, not a line of
