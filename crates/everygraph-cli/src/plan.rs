@@ -76,7 +76,7 @@ impl IngestPlan {
         sample: (Sample, bool),
         (output, scratch_root): (&Path, &Path),
     ) -> Result<Self, Failure> {
-        let on = everygraph_host::build::with_scratch(sample.0, scratch_root);
+        let on = everygraph_host::build::with_scratch(sample.0.clone(), scratch_root);
         let build = planned(args, input, on, machine, &request)?;
         Ok(Self {
             build,

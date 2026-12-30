@@ -118,6 +118,11 @@ impl TimeFormat {
     /// The formats, of those that tables have most, that read every one of `values`.
     #[must_use]
     pub fn that_read(values: &[&[u8]]) -> Vec<Self> {
+        // Each has the day and the year in digits.
+        let may_be = |value: &&[u8]| value.iter().filter(|b| b.is_ascii_digit()).count() > 2;
+        if !values.iter().all(may_be) {
+            return Vec::new();
+        }
         let formats = DATES
             .iter()
             .flat_map(|date| HOURS.iter().map(move |hour| format!("{date}{hour}")))

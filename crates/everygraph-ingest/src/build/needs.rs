@@ -20,6 +20,7 @@ use super::layout::{
 use super::lists::{batch_bytes, list_buffers, stats_bytes, tuned};
 use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
 use super::transpose::{OutPass, Transposition};
+use super::types::{Found, Sets};
 use super::{
     BuildError, BuildOptions, Duplicates, Progress, Resources, SLACK_SHIFT, SelfLoops, TUNING,
     Tuning, copy_bytes,
@@ -32,7 +33,7 @@ use crate::table::{BlockSizes, Column, EdgeTable, Edges, SAMPLED_ROWS, Say};
 use crate::text::{IdType, ReaderBytes, SAMPLED, SCRATCH_IN_MEMORY, sampled_blocks};
 
 /// The input as sampled before the build.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Sample {
     /// Rows of the input (an estimate unless the sample was the whole input).
@@ -53,9 +54,9 @@ pub struct Sample {
     pub(crate) loops: u64,
     /// The rows of the identifiers most often seen in every part of the input sampled.
     pub(crate) hubs: Hubs,
-    /// The identifiers of each set: those of a graph without types of node are the first.
-    pub sets: [SampledIds; 2],
-    /// Whether the two ends of a row are nodes of two types, each with its set.
+    /// The identifiers of each set of the dictionary: one without types of node.
+    pub sets: Vec<SampledIds>,
+    /// Whether the sets are those of types of node.
     pub(crate) has_types: bool,
     /// What the reader holds beside the build: the names of the input's header, and the
     /// plain copy of a compressed one where that is held in memory.
@@ -70,6 +71,9 @@ pub struct Sample {
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub struct SampledIds {
+    /// The ends of the rows sampled that are in this set, and these rows: so the whole input has
+    /// them, as far as is known.
+    pub(crate) of_rows: (u64, u64),
     /// Distinct identifiers in the rows sampled: no more than the input's.
     pub distinct: u64,
     /// The input's distinct identifiers: [`distinct`](Self::distinct) when the rows
@@ -107,33 +111,26 @@ impl Sample {
             names: (name(columns.weight), name(columns.time)),
             loops: 0,
             hubs: Hubs::default(),
-            sets: Default::default(),
-            has_types: columns.node_types.is_some(),
+            sets: match columns.node_types {
+                Some(_) => vec![SampledIds::of_each_row(1); 2],
+                None => vec![SampledIds::of_each_row(2)],
+            },
+            has_types: columns.node_types.is_some() || columns.types.is_some(),
             reader,
             before: BuildNeed::exact(opening, bytes.saturating_add(reader.header)),
         }
     }
 
-    /// The identifiers of a row in a set.
-    fn ids_of_row(&self) -> u64 {
-        if self.has_types { 1 } else { 2 }
-    }
-
-    /// The identifiers of each set that the build makes.
-    fn sets(&self) -> &[SampledIds] {
-        &self.sets[..if self.has_types { 2 } else { 1 }]
-    }
-
     /// Distinct identifiers in the rows sampled: no more than the input's nodes.
     #[must_use]
     pub fn distinct(&self) -> u64 {
-        self.sets().iter().map(|set| set.distinct).sum()
+        self.sets.iter().map(|set| set.distinct).sum()
     }
 
     /// The input's nodes, as [`SampledIds::nodes`] of each set.
     #[must_use]
     pub fn nodes(&self) -> u64 {
-        self.sets().iter().map(|set| set.nodes).sum()
+        self.sets.iter().map(|set| set.nodes).sum()
     }
 
     /// The same sample, for a build whose scratch is on a file system held in memory: its
@@ -162,26 +159,30 @@ impl Sample {
 
     /// What a build of `table`, whose headers declare `rows` rows of edges, is planned on without
     /// a read of any: the identifiers `named` in the part of the table that names the most, for
-    /// each set their number and their bytes, are taken for all of them. It may have more: then
-    /// the build finds at its first checkpoint what it needs (`docs/ux-contract.md` P-22).
+    /// each end their number and their bytes, are taken for all of them, and those of all the types
+    /// that its rows give for those of one. It may have more: then the build finds at its first
+    /// checkpoint what it needs (`docs/ux-contract.md` P-22).
     #[must_use]
     pub(crate) fn declared<E: EdgeTable>(table: &E, rows: u64, named: [(u64, u64); 2]) -> Self {
         let blocks = table.blocks().map_or(0, widen);
         let node_rows = table.node_rows();
-        let sets = named.map(|(ids, bytes)| {
+        let [source, target] = named;
+        let of_all = [(source.0 + target.0, source.1 + target.1)];
+        let mut sample = Self::new(table, rows, blocks);
+        let named = if sample.sets.len() == 2 {
+            &named[..]
+        } else {
+            &of_all
+        };
+        for (set, &(ids, bytes)) in sample.sets.iter_mut().zip(named) {
             // A graph has no more.
-            let nodes = ids.max(node_rows).min(1 << 32);
-            SampledIds {
-                nodes,
-                lengths: KeyLengths::uniform(nodes, bytes.div_ceil(ids.max(1))),
-                ..SampledIds::default()
-            }
-        });
+            set.nodes = ids.max(node_rows).min(1 << 32);
+            set.lengths = KeyLengths::uniform(set.nodes, bytes.div_ceil(ids.max(1)));
+        }
         Self {
             node_rows,
-            sets,
             guess: false,
-            ..Self::new(table, rows, blocks)
+            ..sample
         }
     }
 
@@ -232,7 +233,7 @@ impl Sample {
         let mut buffers = table.buffers(memory);
         // Calls `f` with the edges of each batch of a block, as far as a sample goes, and returns
         // their number, with that of the rows gone over and whether these are all of the block.
-        let mut read = |block, f: &mut dyn FnMut(&Edges<'_>)| {
+        let mut read = |block, f: &mut dyn FnMut(&Edges<'_>) -> Result<(), BuildError>| {
             let (mut left, mut passed, mut text) = (SAMPLED_ROWS, 0, 0);
             let ended = table.read_block(block, &mut buffers, Say::Nothing, |edges| {
                 super::go_on(progress)?;
@@ -243,7 +244,7 @@ impl Sample {
                     text > SAMPLED_TEXT
                 });
                 let rows = past.unwrap_or(most);
-                f(&edges.of(0..rows));
+                f(&edges.of(0..rows))?;
                 left -= rows;
                 let of_batch = widen(edges.passed.rows);
                 passed += match rows == edges.len() {
@@ -262,33 +263,42 @@ impl Sample {
             };
             Ok((widen(SAMPLED_ROWS - left), passed, all))
         };
-        let (seen, passed, all) = read(first, &mut |_| {})?;
+        let columns = table.columns();
+        let mut found = Found::default();
+        let (seen, passed, all) = read(first, &mut |edges| found.add(edges, &columns))?;
         let whole = blocks == 1 && all && seen > 0;
         let sampled = block + 16 * seen;
         held.try_resize(sampled)?;
-        let columns = table.columns();
-        // The set of the identifiers of each end, and the keys of a row in a set.
-        let has_types = input.has_types;
-        let [of_source, of_target] = [0, usize::from(has_types)];
-        let of_row = input.ids_of_row();
-        let mut sampled_of = columns
-            .ids
-            .map(|ids| (Vec::new(), Detector::new(ids.column())));
-        let len = usize::try_from(of_row * seen).unwrap_or(0);
-        for (keys, _) in &mut sampled_of[..=of_target] {
-            keys.reserve_exact(len);
-        }
+        // The sets that the ends of these rows are in, and how many of each.
+        let (types, ends) = found.sorted();
+        let sets = Sets::of(&columns, types);
+        let ends = match sets {
+            Sets::One => vec![2 * seen],
+            Sets::Ends(_) => vec![seen; 2],
+            Sets::Rows(_) => ends,
+        };
+        let mut sampled_of: Vec<_> = (ends.iter().enumerate())
+            .map(|(set, &ends)| {
+                let ids = columns.ids[sets.end(set).unwrap_or(0)];
+                let keys = Vec::with_capacity(usize::try_from(ends).unwrap_or(0));
+                (keys, Detector::new(ids.column()))
+            })
+            .collect();
         let mut loops = 0;
         read(first, &mut |edges| {
+            let mut of_rows = sets.of_rows(edges);
             for row in 0..edges.len().min(SAMPLE_SIZE) {
-                sampled_of[of_source].1.add(edges.source.key(row));
-                sampled_of[of_target].1.add(edges.target.key(row));
+                for (set, keys) in of_rows.of(row)?.into_iter().zip(edges.ends()) {
+                    sampled_of[set].1.add(keys.key(row));
+                }
             }
-            each_row(edges, |source, target| {
+            each_row(edges, |row, source, target| {
+                let [of_source, of_target] = of_rows.of(row)?;
                 sampled_of[of_source].0.push(source);
                 sampled_of[of_target].0.push(target);
-                loops += u64::from(!has_types && source == target);
-            });
+                loops += u64::from((of_source, source) == (of_target, target));
+                Ok(())
+            })
         })?;
         for (keys, _) in &mut sampled_of {
             keys.sort_unstable();
@@ -299,58 +309,72 @@ impl Sample {
             let rows = (u128::from(rows) * u128::from(all)).div_ceil(part.max(1).into());
             u64::try_from(rows).unwrap_or(u64::MAX)
         };
-        let [(source_often, rest), (target_often, other)] =
-            [of_source, of_target].map(|set| often(&sampled_of[set].0));
-        let rest = rest.max(other);
-        // The hubs of the second set are after those of the first.
-        let after = if has_types { source_often.len() } else { 0 };
-        let mut hubs = vec![Hub::MOST; after + target_often.len()];
+        let (frequent, rest): (Vec<_>, Vec<_>) =
+            sampled_of.iter().map(|(keys, _)| often(keys)).unzip();
+        let rest = rest.into_iter().max().unwrap_or(0);
+        // The hubs of a set are after those of the sets before.
+        let mut after = vec![0];
+        after.extend(frequent.iter().scan(0, |all, hubs| {
+            *all += hubs.len();
+            Some(*all)
+        }));
+        let mut hubs = vec![Hub::MOST; after[frequent.len()]];
         for block in sampled_blocks(blocks - first) {
             let block = first + block;
             let mut of_block = vec![Hub::default(); hubs.len()];
             let (_, passed, _) = read(block, &mut |edges| {
-                each_row(edges, |source, target| {
-                    if has_types || source != target {
-                        if let Ok(h) = source_often.binary_search(&source) {
-                            of_block[h].sources += 1;
+                let mut of_rows = sets.of_rows(edges);
+                each_row(edges, |row, source, target| {
+                    let Ok([of_source, of_target]) = of_rows.of(row) else {
+                        // Of a type that the first block has not.
+                        return Ok(());
+                    };
+                    if (of_source, source) != (of_target, target) {
+                        if let Ok(h) = frequent[of_source].binary_search(&source) {
+                            of_block[after[of_source] + h].sources += 1;
                         }
-                        if let Ok(h) = target_often.binary_search(&target) {
-                            of_block[after + h].targets += 1;
+                        if let Ok(h) = frequent[of_target].binary_search(&target) {
+                            of_block[after[of_target] + h].targets += 1;
                         }
                     }
-                });
+                    Ok(())
+                })
             })?;
             for (hub, seen) in hubs.iter_mut().zip(of_block) {
                 *hub = hub.least(seen.in_all(whole, |seen| in_all(seen, (block, passed))));
             }
         }
         // The whole input bounds the lists of the identifiers not followed too.
-        let (of_first, of_second) = hubs.split_at(if has_types { after } else { hubs.len() });
-        let surely = |hubs: &[Hub]| hubs.iter().map(|hub| hub.surely).sum::<u64>();
-        let of_hubs = [surely(of_first), surely(of_second)];
-        let hubs = Hubs::of(&hubs, if whole { rest } else { SHORT });
+        let lists = Hubs::of(&hubs, if whole { rest } else { SHORT });
         drop(buffers);
         let limit = bitmap_limit(Some(table.ids_at_most())).min(1 << 32);
         let rows = in_all(seen, (first, passed));
-        let mut sets = input.sets;
-        for (set, (mut keys, detector)) in sampled_of.into_iter().enumerate().take(of_target + 1) {
-            let kind = columns.kinds[set].unwrap_or_else(|| detector.kind());
-            let (ids, seen_as) = SampledIds::of(&mut keys, columns.ids[set], kind, limit);
-            let nodes = estimate(of_row * seen, of_row * rows, of_hubs[set], seen_as);
-            let nodes = nodes.max(sets[set].nodes);
-            sets[set] = SampledIds {
+        let sampled_of = sampled_of.into_iter().zip(ends).enumerate();
+        let sets = sampled_of.map(|(set, ((mut keys, detector), ends))| {
+            let end = sets.end(set).unwrap_or(0);
+            let kind = columns.kinds[end].unwrap_or_else(|| detector.kind());
+            let (ids, seen_as) = SampledIds::of(&mut keys, columns.ids[end], kind, limit);
+            let surely = hubs[after[set]..after[set + 1]]
+                .iter()
+                .map(|hub| hub.surely);
+            let of_rows = (ends, seen);
+            let nodes = estimate(ends, in_rows(of_rows, rows), surely.sum(), seen_as);
+            let nodes = nodes.max(input.node_rows);
+            SampledIds {
+                of_rows,
                 nodes,
                 lengths: ids.lengths.scaled(nodes),
                 ..ids
-            };
-        }
+            }
+        });
+        let sets = sets.collect();
         let taken = BuildNeed::exact(SAMPLED, sampled + input.reader.header);
         Ok(Some(Self {
             rows,
             whole,
             sets,
             loops: if whole { loops } else { 0 },
-            hubs,
+            hubs: lists,
             before: if input.before.least > taken.least {
                 input.before
             } else {
@@ -361,7 +385,21 @@ impl Sample {
     }
 }
 
+/// Of an input of `rows` rows, the ends in a set that has `ends` of `sampled` rows.
+fn in_rows((ends, sampled): (u64, u64), rows: u64) -> u64 {
+    let ends = (u128::from(ends) * u128::from(rows)).div_ceil(sampled.max(1).into());
+    u64::try_from(ends).unwrap_or(u64::MAX)
+}
+
 impl SampledIds {
+    /// None yet, of a set that `ends` of the ends of each row are in.
+    fn of_each_row(ends: u64) -> Self {
+        Self {
+            of_rows: (ends, 1),
+            ..Self::default()
+        }
+    }
+
     /// Those of `keys`, sorted, as [`each_row`] gives them, of the type `ids` and the kind
     /// `kind`, where a bitmap holds integers below `limit`; and how often they are seen. Text is
     /// counted by its hash, and a collision only lowers the counts.
@@ -397,6 +435,7 @@ impl SampledIds {
             }
         };
         let ids = Self {
+            of_rows: (0, 0),
             distinct: seen.distinct,
             nodes: seen.distinct,
             largest,
@@ -428,10 +467,13 @@ fn text_of(keys: Keys<'_>, row: usize) -> u64 {
 /// The length of a text identifier in the low bits of its hash ([`each_row`]).
 const LENGTH: u64 = (1 << 17) - 1;
 
-/// Calls `f` with the source and the target of each row of `batch`, as a `u64` each in the
+/// Calls `f` with each row of `edges`, its source and its target, as a `u64` each in the
 /// order of its own kind: signed integers with their sign bit flipped, text as a hash with
 /// its length in its low bits.
-fn each_row(edges: &Edges<'_>, mut f: impl FnMut(u64, u64)) {
+fn each_row(
+    edges: &Edges<'_>,
+    mut f: impl FnMut(usize, u64, u64) -> Result<(), BuildError>,
+) -> Result<(), BuildError> {
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
     let text = |k: &[u8]| hasher.hash_one(k) & !LENGTH | widen(k.len()).min(LENGTH);
     let signed = |k: i64| u64::from_ne_bytes(k.to_ne_bytes()) ^ (1 << 63);
@@ -441,8 +483,9 @@ fn each_row(edges: &Edges<'_>, mut f: impl FnMut(u64, u64)) {
         Key::Bytes(k) => text(k),
     };
     for row in 0..edges.len() {
-        f(key(&edges.source, row), key(&edges.target, row));
+        f(row, key(&edges.source, row), key(&edges.target, row))?;
     }
+    Ok(())
 }
 
 /// Why a read of a block for a sample ended before the block.
@@ -964,7 +1007,7 @@ impl Identifiers<'_> {
             } else {
                 Hubs::default()
             },
-            ..*sample
+            ..sample.clone()
         };
         let dictionary = Dictionary::of(&read, options, self.rounding, self.sets);
         staged(&read, options, (ledger, self.rounding), &dictionary)
@@ -999,17 +1042,15 @@ impl Dictionary {
     /// are made one after the other, each beside those before it.
     fn of(sample: &Sample, options: &BuildOptions, rounding: Rounding, known: &[Known]) -> Self {
         let threads = widen(options.threads.get());
-        let sets = sample.sets();
+        // The rows may have types that the sample has not.
+        let count = sample.sets.len().max(known.len());
         let mut all = Self {
             known: !known.is_empty(),
-            resident: if sample.has_types {
-                held_by(sets.len())
-            } else {
-                0
-            },
+            resident: if sample.has_types { held_by(count) } else { 0 },
             ..Self::default()
         };
-        for (at, set) in sets.iter().enumerate() {
+        for at in 0..count {
+            let set = sample.sets.get(at).copied().unwrap_or_default();
             let (nodes, resident, working, stored) = match known.get(at) {
                 Some(Known::Collected(keys)) => {
                     let keys = if sample.whole {
@@ -1040,7 +1081,7 @@ impl Dictionary {
                 }
                 None => {
                     let lengths = set.lengths(options);
-                    let of_rows = sample.rows.saturating_mul(sample.ids_of_row());
+                    let of_rows = in_rows(set.of_rows, sample.rows);
                     let keys = of_rows.saturating_add(sample.node_rows);
                     let stored = Stored::ahead(&lengths, set.largest, (keys, threads));
                     let resident = resident_least(set.nodes, set.largest, sample.whole);

@@ -62,11 +62,59 @@ def test_the_types_are_those_of_the_columns_of_their_names(tmp_path, form):
     assert nodes("user", "film", source="user") == nodes("user", "film")
     for types, ends, way in [(("user", "movie"), {}, ("movie", "user")),
                              (("user", "film"), {"source": "film"}, ("film", "user")),
-                             (("user", "film"), {"target": "user"}, ("film", "user"))]:
+                             (("user", "film"), {"target": "user"}, ("film", "user")),
+                             (("film", "rating"), {"weight": "rating"}, ("film", "user"))]:
         with pytest.raises(ValueError) as e:
             nodes(*types, **ends)
         assert f'node_types=("{way[0]}", "{way[1]}")' in str(e.value)
         assert nodes(*way, **ends)[-1] == ("user", 7)
+
+
+@pytest.mark.parametrize("form", ["csv", "parquet"])
+def test_the_groups_of_a_header_of_neo4j_admin_are_types(tmp_path, form):
+    def write(name, table):
+        path = tmp_path / f"{name}.{form}"
+        if form == "parquet":
+            pq.write_table(pa.table(table), path)
+        else:
+            path.write_text("\n".join(",".join(map(str, row)) for row in [table, *zip(*table.values(), strict=True)]))
+        return path
+
+    # The two groups may have two kinds of identifier.
+    users = write("rated", {":START_ID(User)": [1, 2], "stars:int": [5, 4], ":END_ID(Film)": ["a", "b"]})
+    g = eg.read(users, progress=False)
+    assert g.directed
+    assert [row[:2] for row in rows(g.nodes())] == [("User", "1"), ("User", "2"), ("Film", "a"), ("Film", "b")]
+    knows = write("knows", {":END_ID(User)": [1, 2], ":START_ID(User)": [2, 3]})
+    assert {row[:2] for row in rows(eg.read(knows, progress=False).bfs(3, progress=False))} == {(3, 0), (2, 1), (1, 2)}
+    nodes = write("users", {"name": ["Ann", "Bo", "Cy", "Di"], "key:ID(User)": [1, 2, 3, 4]})
+    with pytest.raises(eg.InvalidInput, match=r"it\s+is\s+a\s+table\s+of\s+nodes"):
+        eg.read(nodes, progress=False)
+    if form == "parquet":
+        assert eg.read(knows, nodes=nodes, progress=False).num_nodes == 4
+        with pytest.raises(eg.InvalidInput) as e:
+            eg.read(users, nodes=nodes, progress=False)
+        said = " ".join(str(e.value).split())
+        assert "does not say the type of each" in said and "nodes=" in said
+
+
+def test_the_first_rows_are_those_of_one_type(tmp_path):
+    g = eg.read(write_edges(tmp_path / "ratings.csv", RATINGS, header="user,film"), node_types=TYPES, progress=False)
+    pr = g.pagerank(progress=False)
+    films = [row[:3] for row in rows(pr.top(5)) if row[0] == "film"]
+    assert rows(pr.top(10, node_type="film")) == [(*row, at) for at, row in enumerate(films, 1)]
+    assert rows(g.top("pagerank", 1, node_type="film")) == rows(pr.top(1, node_type="film"))
+    # Of a table whose rows are some of the nodes, in an order of their own.
+    assert rows(pr.top(4).top(9, node_type="film")) == rows(pr.top(4, node_type="film"))
+    assert "of film" in repr(pr.top(1, node_type="film"))
+    for table, name in [(pr, "films"), (g.components(progress=False), "film")]:
+        with pytest.raises(ValueError):
+            table.top(node_type=name)
+    with pytest.raises(TypeError):
+        pr.top(node_type=("film",))
+    plain = eg.read(tmp_path / "ratings.csv", out=tmp_path / "plain.eg", progress=False)
+    with pytest.raises(ValueError, match="node_types="):
+        plain.pagerank(progress=False).top(node_type="film")
 
 
 def test_an_identifier_of_two_types_is_refused_with_both(tmp_path):
@@ -191,3 +239,84 @@ def test_a_graph_of_two_types_is_that_of_prefixed_identifiers(tmp_path, seed):
                 return {frozenset(n for n in values if values[n] == part) for part in set(values.values())}
 
             assert parts(of(table, of_typed)) == parts(of(word.components(progress=False), of_word))
+
+
+def write_links(path, rows, names=("source_type", "source", "target_type", "target")):
+    """`rows` as the form of the name of `path` says."""
+    if path.suffix == ".parquet":
+        columns = zip(*rows, strict=True)
+        pq.write_table(pa.table(dict(zip(names, map(list, columns), strict=True))), path)
+        return path
+    text = "\n".join(",".join(map(str, row)) for row in [names, *rows]).encode()
+    path.write_bytes(gzip.compress(text) if path.suffix == ".gz" else text)
+    return path
+
+
+@pytest.mark.parametrize("form", ["csv", "csv.gz", "parquet"])
+@pytest.mark.parametrize("seed", range(6))
+def test_a_graph_of_the_types_of_each_row_is_that_of_prefixed_identifiers(tmp_path, form, seed):
+    # Types in the order of their names, of numbers or of text, so that both graphs have one order.
+    draw = random.Random(seed)
+    names = ["actor", "film", "user", "word of an author", "\u7535\u5f71"][:draw.randint(1, 5)]
+    is_text = seed % 2 == 1
+
+    def key(of_type: int, number: int):
+        return f"n{number}" if is_text else number
+
+    def prefixed(of_type: int, number: int):
+        return f"{of_type}n{number}" if is_text else 1000 * (of_type + 1) + number
+
+    ends = [(draw.randrange(len(names)), draw.randint(1, 20)) for _ in range(2 * draw.randint(1, 300))]
+    edges = list(zip(ends[::2], ends[1::2], strict=True))
+    if form == "csv":
+        edges.append(((0, 5), (0, 5)))
+    links = [(names[a[0]], key(*a), names[b[0]], key(*b)) for a, b in edges]
+    typed = eg.read(write_links(tmp_path / f"links.{form}", links), progress=False)
+    same = [("", prefixed(*a), "", prefixed(*b)) for a, b in edges]
+    same = eg.read(write_links(tmp_path / f"same.{form}", same, ("k", "source", "l", "target")), progress=False)
+    assert (typed.num_nodes, typed.num_edges) == (same.num_nodes, same.num_edges)
+    assert typed._info["dropped"] == same._info["dropped"]
+    named = {prefixed(t, n): (names[t], key(t, n)) for end in edges for t, n in end}
+    # The order of names is that of their hashes, which a word before them changes.
+    def order(table) -> list:
+        return sorted(table) if is_text else table
+
+    nodes = [named[row[0]] for row in rows(same.nodes())]
+    assert order([row[:2] for row in rows(typed.nodes())]) == order(nodes)
+    for call in ("kcore", "degrees"):
+        table, other = getattr(typed, call)(progress=False), getattr(same, call)(progress=False)
+        assert order(rows(table)) == order([(*named[row[0]], *row[1:]) for row in rows(other)])
+
+
+@pytest.mark.parametrize("form", ["csv", "parquet"])
+def test_the_columns_of_types_are_named_and_checked(tmp_path, form):
+    links = [("user", 1, "film", 1), ("film", 1, "actor", 1), ("user", 1, "user", 1)]
+    path = write_links(tmp_path / f"links.{form}", links, ("k", "source", "l", "target"))
+    expected = [("actor", 1), ("film", 1), ("user", 1)]
+    for types in (("k", "l"), (1, 3)):
+        g = eg.read(path, source_type=types[0], target_type=types[1], progress=False)
+        assert [row[:2] for row in rows(g.nodes())] == expected
+        assert g.num_edges == 2
+    assert eg.read(path, progress=False).num_nodes == 1
+    for options in ({"source_type": "k"}, {"target_type": "l"},
+                    {"source_type": "k", "target_type": "l", "node_types": TYPES},
+                    {"source_type": "k", "target_type": "l", "nodes": path}):
+        with pytest.raises(ValueError, match="source_type= and target_type= are "):
+            eg.read(path, progress=False, **options)
+    bad = write_links(tmp_path / f"bad.{form}", [*links, ("a:b", 2, "film", 2), ("", 3, "film", 3), ("x\ty", 4, "film", 4)],
+                      ("k", "source", "l", "target"))
+    with pytest.raises(eg.InvalidInput) as e:
+        eg.read(bad, source_type="k", target_type="l", progress=False)
+    said = " ".join(str(e.value).split())
+    assert "3 " in said and "k is no name of a type of node" in said and "k is empty" in said, said
+    g = eg.read(bad, source_type="k", target_type="l", skip_invalid=True, progress=False)
+    assert [row[:2] for row in rows(g.nodes())] == expected
+    many = write_links(tmp_path / f"many.{form}", [(f"t{i}", i, "film", 1) for i in range(64)],
+                       ("k", "source", "l", "target"))
+    with pytest.raises(eg.InvalidInput, match="more than 64 types") as e:
+        eg.read(many, source_type="k", target_type="l", progress=False)
+    assert 'leave out source_type="k" and target_type="l"' in str(e.value)
+    if form == "parquet":
+        numbers = write_links(tmp_path / "numbers.parquet", [(1, 1, 2, 1)])
+        with pytest.raises(eg.InvalidInput, match="source_type"):
+            eg.read(numbers, progress=False)

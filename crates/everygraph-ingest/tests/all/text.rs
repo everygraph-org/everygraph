@@ -21,7 +21,7 @@ pub(crate) type Row = (
     String,
     Option<u64>,
     Option<i64>,
-    Option<Vec<u8>>,
+    Option<[Vec<u8>; 2]>,
     Vec<Vec<u8>>,
 );
 
@@ -45,7 +45,7 @@ fn flatten(batches: &[Batch]) -> Vec<Row> {
                 id_text(&b.target, i),
                 b.weight.as_ref().map(|w| w[i].to_bits()),
                 b.time.as_ref().map(|t| t[i]),
-                b.kind.as_ref().map(|k| k.get(i).unwrap().to_vec()),
+                (b.types.as_ref()).map(|t| t.each_ref().map(|t| t.get(i).unwrap().to_vec())),
                 b.extra.iter().map(|e| e.get(i).unwrap().to_vec()).collect(),
             ));
         }
@@ -288,8 +288,7 @@ fn a_csv_with_a_header_reads_quotes_weights_times_types_and_extra_columns() {
     let options = TextOptions {
         weight: Some("value".into()),
         time: Some("TS".into()),
-        kind: Some("5".into()),
-        extra: vec!["note".into()],
+        extra: vec!["5".into(), "note".into()],
         ..TextOptions::default()
     };
     let (layout, rows, summary) = read(text, &options);
@@ -303,8 +302,8 @@ fn a_csv_with_a_header_reads_quotes_weights_times_types_and_extra_columns() {
             t.to_owned(),
             Some(w.to_bits()),
             Some(time),
-            Some(kind.as_bytes().to_vec()),
-            vec![note.as_bytes().to_vec()],
+            None,
+            [kind, note].map(|text| text.as_bytes().to_vec()).to_vec(),
         )
     };
     assert_eq!(
@@ -323,6 +322,31 @@ fn a_csv_with_a_header_reads_quotes_weights_times_types_and_extra_columns() {
     );
     assert_eq!((summary.lines, summary.rows), (3, 2));
     assert_same_everywhere(text, &options);
+}
+
+/// The types of the ends are read as the other columns are, also where they are longer than all of
+/// them.
+#[test]
+fn the_types_of_the_ends_are_read_in_every_block() {
+    let of = |row: usize| ["a person", "of a film", "x"][row % 3];
+    let rows = (0..40).map(|row| (row, of(row), of(row / 3)));
+    let text = rows
+        .clone()
+        .map(|(row, a, b)| format!("{a},{row},{b},{}\n", row % 5));
+    let text = format!(
+        "source_type,source,target_type,target\n{}",
+        text.collect::<String>()
+    );
+    let expected: Vec<Row> = rows
+        .map(|(row, a, b)| {
+            let types = [a, b].map(|name| name.as_bytes().to_vec());
+            let (source, target) = (format!("#{row}"), format!("#{}", row % 5));
+            (source, target, None, None, Some(types), Vec::new())
+        })
+        .collect();
+    let options = TextOptions::default();
+    assert_eq!(read(text.as_bytes(), &options).1, expected);
+    assert_same_everywhere(text.as_bytes(), &options);
 }
 
 #[test]
@@ -902,7 +926,7 @@ fn a_first_line_says_another_format_or_two_types_of_node() {
                             assert_eq!(rows, 4, "{first:?}");
                             let types = reader.layout().node_types.as_ref();
                             types.map(|types| {
-                                assert!(types.declared);
+                                assert_eq!(types.from, TypesFrom::Comment);
                                 assert_eq!(types.names, ["left", "right"]);
                                 "types"
                             })

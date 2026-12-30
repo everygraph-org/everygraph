@@ -84,6 +84,8 @@ pub(crate) struct Arguments {
     duplicates: String,
     ids: String,
     node_types: Option<(String, String)>,
+    source_type: Option<String>,
+    target_type: Option<String>,
     time_format: Option<String>,
     header: Option<bool>,
     skip_lines: u64,
@@ -123,6 +125,7 @@ impl Arguments {
                 decimal: self.decimal.as_deref().and_then(Decimal::named),
                 ids: IdType::named(&self.ids).unwrap_or_default(),
                 node_types: self.node_types.map(Into::into),
+                types: self.source_type.zip(self.target_type).map(Into::into),
                 comments: self.comments,
                 on_invalid: match self.skip_invalid {
                     true => OnInvalid::Skip,
@@ -720,8 +723,13 @@ impl Build<'_> {
             ..Request::default()
         };
         let options = input.options(run.threads);
-        build::plan(*sample, options, &everygraph_host::machine(None), &request)
-            .map_err(|r| crate::kernels::refused(&r, self.asked()).into())
+        build::plan(
+            sample.clone(),
+            options,
+            &everygraph_host::machine(None),
+            &request,
+        )
+        .map_err(|r| crate::kernels::refused(&r, self.asked()).into())
     }
 
     /// Takes the budget of `plan`, the build of `input`, from the process's ledger in one

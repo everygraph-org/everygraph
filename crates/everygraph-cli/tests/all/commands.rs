@@ -1497,7 +1497,9 @@ fn a_node_typed_before_the_graph_is_told_the_order() {
 /// result what its ledger held within the budget and that the rest are pages of the
 /// graph file: `components` on one thread reads a graph file of some 15 MB through its
 /// map within a budget of 24 MB. The rest it names is no more than the file. Within its
-/// budget, and with `--json`, the process says nothing more.
+/// budget, and with `--json`, the process says nothing more. A system that is short of
+/// memory drops pages of the file before the end of a run, which then has no note, so one
+/// run of a few is enough.
 #[test]
 fn a_process_above_its_budget_says_what_the_rest_is() {
     let dir = dir("commands", "memory-note");
@@ -1510,7 +1512,7 @@ fn a_process_above_its_budget_says_what_the_rest_is() {
     let out = run(&dir, &["ingest", "g.txt", "--undirected"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     std::fs::remove_file(dir.join("g.txt")).unwrap();
-    // A copy for `--json`: a run keeps its result in the file it read.
+    // A copy for the other runs: a run keeps its result in the file it read.
     std::fs::copy(dir.join("g.eg"), dir.join("h.eg")).unwrap();
     let components = ["run", "components", "g.eg", "--threads", "1", "--memory"];
     let note = |args: &[&str]| {
@@ -1525,9 +1527,15 @@ fn a_process_above_its_budget_says_what_the_rest_is() {
     // The peak is of resident pages on Linux; Windows counts the commit charge. The
     // pages of a file held in memory are not pages that the system can drop.
     if cfg!(target_os = "linux") && !everygraph_io::memory_backed(&dir) {
-        let (note, text) = note(&[&components[..], &["24MB"]].concat());
-        let note = note.unwrap_or_else(|| panic!("no note: {text}"));
-        assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
+        let mut runs = (0..5).map(|_| {
+            std::fs::copy(dir.join("h.eg"), dir.join("g.eg")).unwrap();
+            let (note, text) = note(&[&components[..], &["24MB"]].concat());
+            assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
+            note
+        });
+        let note = runs
+            .find_map(|note| note)
+            .expect("a note of one run of five");
         let note = note.replace('\n', " ");
         let megabytes = |figure: &str| {
             let (value, unit) = figure.split_once(' ').unwrap();

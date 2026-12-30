@@ -16,7 +16,7 @@ use everygraph_host::explain::shown_parameter;
 use everygraph_host::reading::Reading;
 use everygraph_host::render::Surface;
 use everygraph_host::render::dropped;
-use everygraph_host::text::{FORMAT_NOTE, command, format_of_file, phrases};
+use everygraph_host::text::{FORMAT_NOTE, command, format_of_file, phrases, wrap_clauses};
 use everygraph_ingest::graph::Graph;
 use everygraph_ingest::ids::{KeyKind, NodeType, NodeTypes};
 use everygraph_io::MmapSource;
@@ -279,7 +279,11 @@ impl Info<'_> {
         let of_types = of_types.collect::<Vec<_>>().join(", ");
         let of_types = match of_types.is_empty() {
             true => of_types,
-            false => format!("{dot}{of_types}"),
+            false => {
+                let start = 12 + width + dot.chars().count();
+                let types = wrap_clauses(&" ".repeat(start), 12, &of_types, WIDTH);
+                format!("{dot}{}", &types[start..])
+            }
         };
         let _ = writeln!(t, "  {}{nodes:>width$}{of_types}", label("nodes"));
         // The degrees count the pairs (`docs/spec/graph-semantics.md` § 3).
