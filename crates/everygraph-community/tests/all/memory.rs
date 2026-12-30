@@ -162,7 +162,8 @@ impl Checkpoint for Watched {
 /// budget that holds the most of its first count is not asked again. In one of just what it
 /// counted last it comes to its end too: until its first checkpoint it holds only the exact
 /// holders, and until each later one no more than the least of the count before (P-22). One
-/// byte less is refused at the last count, not before. On rows too wide for a table; on a
+/// byte less is refused at the last count, not before. And what each count calls enough ends
+/// the run, so a person who was refused at any of them needs one more try. On rows too wide for a table; on a
 /// community whose lists are cut into pieces; on a planted graph; on a dense graph
 /// without communities, whose second quotient graph has most of the entries of the first; and
 /// on a path, whose iterations have the most levels: what they hold does not grow with them.
@@ -187,7 +188,7 @@ fn a_run_holds_what_its_entry_declares() {
         [1, 3].map(iterations)
     });
     let calls: Vec<_> = calls.collect();
-    let (mut late, mut early) = (0, 0);
+    let (mut late, mut early, mut third) = (0, 0, 0);
     for (name, (n, pairs)) in graphs {
         let lists = Plain::from_pairs(n, &pairs);
         let csr = lists.csr();
@@ -278,6 +279,14 @@ fn a_run_holds_what_its_entry_declares() {
                 }
             };
             assert_eq!(said[0].1, 0, "{what}: {said:?}");
+            // What any count calls enough, one of a later iteration too, ends the whole run.
+            let mut enough: Vec<u64> = said.iter().map(|(holds, _)| holds.most).collect();
+            enough.dedup();
+            for room in enough {
+                let (ran, ..) = run(exact + room + BUFFERS, room);
+                assert!(ran.is_ok(), "{what}: {room} is not enough: {said:?}");
+            }
+            third += u32::from(matches!(&said[..], [_, b, c, ..] if c.0.least > b.0.least));
             assert!(said.len() <= 2 * *iterations as usize, "{what}: {said:?}");
             if needs > 0 {
                 let (ran, _, below) = run(exact + needs + BUFFERS, needs - 1);
@@ -291,8 +300,9 @@ fn a_run_holds_what_its_entry_declares() {
             early += u32::from(needs < first.most);
         }
     }
-    // The second count says more than the first is sure of, and less than its bound.
-    assert!(late > 0 && early > 0, "{late} {early}");
+    // The second count says more than the first is sure of, and less than its bound; and the
+    // third, of the next iteration, more than both.
+    assert!(late > 0 && early > 0 && third > 0, "{late} {early} {third}");
 }
 
 /// The bytes that the entry declares, holder by holder, are the same on 1 thread and on
