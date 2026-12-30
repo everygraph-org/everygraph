@@ -380,9 +380,8 @@ impl Settled {
 pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
     let memory = Memory::from(Arc::new(Budget::new(opening(budget).max(OPENING_LEAST))));
     let of_files = || {
-        let layout = dataset(asked, &memory).ok()?.layout().clone();
         Some(Settled {
-            layout,
+            layout: dataset(asked, &memory).ok()?.into_layout(),
             first_rows: [0; 2],
             has_ends: true,
         })

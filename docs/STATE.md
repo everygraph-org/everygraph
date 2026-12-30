@@ -73,17 +73,18 @@ at the end (#100).
   box of #100: the branch `measure-blocks` and `scratch/blocks-data` stay for it.
 - **The map:** the layers and the names of a map are in (#1212). #1230, the index of the names (#70, format 0.4 of the
   map file), is in its fix round. Then one pull request finishes the file: `regions.partner` leaves it, the checksum
-  of the header, and what #459 and #966 hold on `everygraph-map`. #1224 and #1230 both change the digests of
-  `a_map_holds_the_same_on_each_platform`: the second to enter sets them again. #1209 comes after #455.
+  of the header, and what #459 and #966 hold on `everygraph-map`. #1230 sets the digests of
+  `a_map_holds_the_same_on_each_platform` again, after #1224. #1209 comes after #455.
 - **#840:** `everygraph query` with five questions, and the same from Python, is in (#1214). Its author finishes it in a
   small pull request (how many rows leave and in which order, on each surface). Its boxes of times need a free host
   and the files of `data/` built again.
 - **The viewer:** the search by the names of groups, the colours and the figure are in (#1217). Next, on the index of
   #70: a node is found by its identifier. Then only bugs and what #722 needs.
-- **#455:** three iterations by default and no result below single nodes or below one community are in (#1208). In
-  its last round, approved: #1224 (worktree `wt-455-quality`), the same rule for a graph of several parts, `--quality low|normal|high` in
-  place of `--iterations`, the quality beside the other tools and the order of the visits. It enters before #1229.
-- **Red on `dev`:** nothing known. The mutants of the last diff are in the queue (#621).
+- **#455:** `--quality low|normal|high` and the rule for a graph of several parts are in (#1208, #1224). One more pull
+  request closes it: a true bound for the memory of a level's refinement, and the trial of the joint gain at high
+  resolutions. The worktree `wt-455-quality` stays while the large graphs run (their figures go to #60).
+- **Red on `dev`:** #1237, a test of the heap on macOS, which #1229 repairs; `main` waits for it. The mutants of the last
+  diff are in the queue (#621).
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.

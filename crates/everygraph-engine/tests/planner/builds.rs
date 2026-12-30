@@ -1576,6 +1576,24 @@ fn limit_cases() -> Vec<Row> {
         text.into_bytes()
     };
     all.push(Row::new("sorted by type", (1 << 18, &[4]), &[], sorted));
+    // The sizes of the in-lists, which a directed graph without its in-adjacency counts once its
+    // lists are written, take the most: two nodes for each row, in the sets of 12 types.
+    let counted_last = || {
+        let mut text = String::from("source_type source target_type target\n");
+        for row in 0..360_000 {
+            let of_type = row / 30_000;
+            text += &format!("type{of_type} {row} type{of_type} {}\n", row + 500_000);
+        }
+        text.into_bytes()
+    };
+    let refused = &[Identifiers, Identifiers, Identifiers, Counted];
+    let row = Row::new(
+        "in-lists counted last",
+        (10_000, &[1]),
+        refused,
+        counted_last,
+    );
+    all.push(row.directed(Sum).without_in_adjacency());
 
     // Inputs whose lists take the memory apart in every way: a path, whose rounds are many
     // and whose buckets are full; rows sorted by their source; text identifiers; a hub at the
