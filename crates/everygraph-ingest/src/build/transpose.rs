@@ -67,7 +67,6 @@ pub(super) const IN: Names = Names {
 /// What the transposition wrote.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Transposed {
-    /// Bytes written to spill files.
     /// Whether every bucket was held in memory.
     pub(super) in_memory: bool,
     /// Buckets of target nodes.

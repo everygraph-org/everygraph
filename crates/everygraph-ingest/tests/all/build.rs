@@ -2247,6 +2247,48 @@ fn the_sample_of_one_block_counts_its_identifiers() {
     assert!(identifiers(&long) > identifiers(&short) + 50_000 * 290);
 }
 
+/// What a plan says of the identifiers of an input is near what the input has, and not below it,
+/// where the rows are together by one end, as programs write them: the papers of a table have two
+/// authors each, one after the other, and the text of a graph has each edge once, by its smaller
+/// end. The source of truth is the identifiers that the text was made of. It fails when how often
+/// the first part sees each (Chao's estimate) is taken for all of them, when each part is taken to
+/// bring as many as the first, or when integers reach no further than the largest of the parts
+/// sampled, or past the last part.
+#[test]
+fn the_identifiers_said_of_an_input_are_near_those_that_it_has() {
+    const ROWS: u64 = 400_000;
+    let likely = |row: &dyn Fn(u64) -> String| {
+        let text: String = (0..ROWS).map(row).collect();
+        let options = Run::new(GraphOptions::default()).text_options();
+        let options = TextOptions {
+            ids: IdType::Auto,
+            ..options
+        };
+        let reader =
+            open_with_chunk(MemorySource::new(text.as_bytes()), &options, 1 << 18).unwrap();
+        let sample = Sample::within(&reader, &Memory::unlimited(), &Silent);
+        let sample = sample.unwrap().unwrap();
+        (sample.nodes(), sample.likely().nodes())
+    };
+    let any = |i: u64, of: u64| (i.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) % of;
+    let (papers, authors) = (ROWS / 2, ROWS / 8);
+    let (seen, said) = likely(&|i| format!("a{}\tp{}\n", any(i, authors), i / 2));
+    let truth = papers + authors;
+    assert!(seen < truth, "{seen}");
+    assert!((truth..2 * truth).contains(&said), "{said} of {truth}");
+
+    // Neighbours that are near, and any of them.
+    let each = 40;
+    let near = likely(&|i| format!("{}\t{}\n", i / each, i / each + 1 + i % each)).1;
+    let far = likely(&|i| format!("{}\t{}\n", i / each, any(i, ROWS / each))).1;
+    for (said, truth) in [(near, ROWS / each + each), (far, ROWS / each)] {
+        assert!(
+            (truth * 9 / 10..=truth * 11 / 10).contains(&said),
+            "{said} of {truth}"
+        );
+    }
+}
+
 /// The cut counts the in-lists of a directed graph that gets its in-adjacency, and of no
 /// other graph: the least of its plan is the same for an undirected graph with and
 /// without the option, and larger for a directed graph with it than without. The build tells its

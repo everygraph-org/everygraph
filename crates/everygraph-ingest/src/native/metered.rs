@@ -76,7 +76,6 @@ impl<'a, Sc> Metered<'a, Sc> {
     }
 
     /// What the files took since this was last asked, or since the first.
-    #[cfg(feature = "native")]
     pub(crate) fn taken(&self) -> Taken {
         let taken = &mut self.files.lock().taken;
         let now = *taken;

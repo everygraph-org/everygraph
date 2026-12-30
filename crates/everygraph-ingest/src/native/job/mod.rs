@@ -364,11 +364,11 @@ impl Job<Disk> {
 
 impl<F: Store> Job<F> {
     /// Opens the job `spec` in `root`, through `store`: finds its directory
-    /// ([`directories`]; the first that holds no other job), holds it for this run, and decides with the
-    /// checks of R-7 which kept phases this run uses; `progress` can stop the checks.
-    /// Files of the directory that no kept phase lists are removed, and a kept partial
-    /// graph that is not used. A name that is a link, or another user's directory, is
-    /// passed over.
+    /// (`directories`; the first that holds no other job), holds it for this run, and
+    /// decides with the checks of R-7 which kept phases this run uses; `progress` can stop
+    /// the checks. Files of the directory that no kept phase lists are removed, and a kept
+    /// partial graph that is not used. A name that is a link, or another user's directory,
+    /// is passed over.
     ///
     /// # Errors
     ///

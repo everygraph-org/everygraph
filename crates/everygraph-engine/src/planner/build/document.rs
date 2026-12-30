@@ -84,23 +84,18 @@ fn rows(sample: &Sample) -> Value {
     json!({"value": sample.rows, "low": low, "high": high, "basis": basis})
 }
 
-/// The distinct identifiers of the input (P-7): at least those of the sample, at most two
-/// a row and those of the table of nodes, and as many in each block as in the sample, or what
-/// the headers of its files name where no row was read; of an input not read, those of the
-/// model's guess, with no range.
+/// The distinct identifiers of the input (P-7), as they [likely](Sample::likely) are: at least
+/// those of the sample, at most two a row and those of the table of nodes. Of an input not read,
+/// with no range.
 fn distinct(sample: &Sample, declared: bool) -> Value {
+    let value = to_f64(sample.clone().likely().nodes());
     if !declared && !read(sample) {
-        let value = to_f64(sample.clone().guess_taken().nodes());
         return json!({"value": value, "low": 0, "high": NO_BOUND, "basis": "model"});
     }
     let low = to_f64(sample.distinct());
     let most = sample.rows.saturating_mul(2);
     let high = to_f64(most.saturating_add(sample.node_rows)).max(low);
-    let (value, basis) = if read(sample) {
-        (low * to_f64(sample.blocks), "sampled")
-    } else {
-        (to_f64(sample.nodes()), "model")
-    };
+    let basis = if read(sample) { "sampled" } else { "model" };
     json!({"value": value.clamp(low, high), "low": low, "high": high, "basis": basis})
 }
 
@@ -179,12 +174,12 @@ impl BuildPlan {
         build::files(sample, options, ledger, self.resident())
     }
 
-    /// The budget of what its largest stage holds by the sample, or of an input not read, by the
-    /// model's guess.
+    /// The budget of what its largest stage holds, were the input as it [likely](Sample::likely)
+    /// is.
     fn sampled_peak(&self) -> u64 {
         let BuildInput { sample, options } = &self.input;
         let pages = self.machine.pages;
-        let needs = build::needs(&sample.clone().guess_taken(), options, self.ledger(), pages);
+        let needs = build::needs(&sample.clone().likely(), options, self.ledger(), pages);
         budget_for(needs.sampled(pages), self.threads.get(), FileBytes::NONE)
     }
 

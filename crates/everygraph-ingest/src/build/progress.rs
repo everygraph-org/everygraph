@@ -20,7 +20,7 @@ pub enum BuildPhase {
     Identifiers,
     /// The items, the buckets and the lists. Counts rounds.
     Building,
-    /// The written file read back and checked ([`check`]). Counts its bytes.
+    /// The written file read back and checked ([`check`]). Counts the bytes read of it.
     Checking,
 }
 

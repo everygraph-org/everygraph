@@ -2521,7 +2521,8 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
     let figure = |value: f64, low: f64, high: f64, basis: &str| serde_json::json!({"value": value, "low": low, "high": high, "basis": basis});
     let no_bound = u64::MAX as f64;
 
-    // How the rows and the identifiers are known.
+    // How the rows and the identifiers are known: the text has more of these than two for each of
+    // so few rows.
     for (rows, distinct, blocks, of_rows, of_ids, basis) in [
         (
             0,
@@ -2544,7 +2545,7 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
             100,
             1,
             figure(1000.0, 1000.0, 1000.0, "exact"),
-            figure(100.0, 100.0, 2000.0, "sampled"),
+            figure(2000.0, 100.0, 2000.0, "sampled"),
             "sampled",
         ),
         (
@@ -2552,21 +2553,17 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
             100,
             3,
             figure(1000.0, 700.0, 1300.0, "sampled"),
-            figure(300.0, 100.0, 2000.0, "sampled"),
-            "sampled",
-        ),
-        (
-            1000,
-            900,
-            3,
-            figure(1000.0, 700.0, 1300.0, "sampled"),
-            figure(2000.0, 900.0, 2000.0, "sampled"),
+            figure(2000.0, 100.0, 2000.0, "sampled"),
             "sampled",
         ),
     ] {
         let mut sampled = input.clone();
         if basis == "model" {
             sampled.sample = Sample::new(&reader, rows, blocks);
+        } else if blocks == 1 {
+            sampled.sample.between = [rows; 2];
+        } else {
+            sampled.sample.between = [rows * 7 / 10, rows * 13 / 10];
         }
         (
             sampled.sample.rows,

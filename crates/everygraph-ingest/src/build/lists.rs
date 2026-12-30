@@ -60,7 +60,6 @@ pub(super) struct Filled<T: Copy, R> {
     pub(super) pass: BlockCounts,
     /// Nodes that no item starts at or, with `ends`, ends at.
     pub(super) isolates: u64,
-    /// Bytes written to spill files.
     /// What the build goes on with from the checkpoint at the cut.
     pub(super) resources: Resources,
 }

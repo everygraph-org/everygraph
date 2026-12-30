@@ -100,13 +100,14 @@ impl Progress for StopAt {
 }
 
 /// A caller that takes events late, as the Python package does on its own thread: a
-/// stop it asks for in answer to its `k`-th phase event (a begin or an end) is seen
-/// only once the build settles.
+/// stop it asks for in answer to its `k`-th phase event (the first begin of a phase, or its end)
+/// is seen only once the build settles.
 struct Late {
     k: usize,
     taken: AtomicUsize,
     asked: AtomicBool,
     seen: AtomicBool,
+    begun: Mutex<Vec<BuildPhase>>,
 }
 
 impl Late {
@@ -116,6 +117,7 @@ impl Late {
             taken: AtomicUsize::new(0),
             asked: AtomicBool::new(false),
             seen: AtomicBool::new(false),
+            begun: Mutex::default(),
         }
     }
 
@@ -127,8 +129,12 @@ impl Late {
 }
 
 impl Progress for Late {
-    fn begin(&self, _: BuildPhase, _: Option<u64>) {
-        self.take();
+    fn begin(&self, phase: BuildPhase, _: Option<u64>) {
+        let mut begun = self.begun.lock().unwrap();
+        if !begun.contains(&phase) {
+            begun.push(phase);
+            self.take();
+        }
     }
 
     fn end(&self, _: BuildPhase, _: u64) {

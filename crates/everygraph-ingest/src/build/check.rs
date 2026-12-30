@@ -3,6 +3,7 @@
 //! The check of a built graph ([`check`]).
 
 use std::alloc::Allocator;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, ReadError, Reservation, widen};
 use everygraph_format::adjacency::{AdjacencyEvents, AdjacencyIndex, FormatError, IndexError};
@@ -49,9 +50,17 @@ pub fn check<S: ByteSource>(
     memory: &Memory,
     progress: &dyn Progress,
 ) -> Result<Checked, BuildError> {
-    let begin = |bytes| progress.begin(BuildPhase::Checking, Some(bytes));
+    let total = AtomicU64::new(0);
+    let begin = |bytes| {
+        total.store(bytes, Ordering::Relaxed);
+        progress.begin(BuildPhase::Checking, Some(bytes));
+    };
     begin(source.len());
-    let source = Checking(Stoppable { source, progress });
+    let source = Checking {
+        source: Stoppable { source, progress },
+        total: &total,
+        read: AtomicU64::new(0),
+    };
     let checked = check_all(source, memory, &begin).map_err(|e| {
         if progress.stopped() {
             BuildError::Stopped
@@ -63,17 +72,25 @@ pub fn check<S: ByteSource>(
     Ok(checked)
 }
 
-/// A source whose reads count in the phase [`BuildPhase::Checking`].
-struct Checking<'a, S>(Stoppable<'a, S>);
+/// A source whose reads count in the phase [`BuildPhase::Checking`], up to its `total`: what
+/// opening the dictionary reads again is not in it.
+struct Checking<'a, S> {
+    source: Stoppable<'a, S>,
+    total: &'a AtomicU64,
+    read: AtomicU64,
+}
 
 impl<S: ByteSource> ByteSource for Checking<'_, S> {
     fn len(&self) -> u64 {
-        self.0.len()
+        self.source.len()
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
-        self.0.read_at(offset, buf)?;
-        (self.0.progress).advance(BuildPhase::Checking, widen(buf.len()));
+        self.source.read_at(offset, buf)?;
+        let bytes = widen(buf.len());
+        let before = self.read.fetch_add(bytes, Ordering::Relaxed);
+        let left = self.total.load(Ordering::Relaxed).saturating_sub(before);
+        (self.source.progress).advance(BuildPhase::Checking, bytes.min(left));
         Ok(())
     }
 }

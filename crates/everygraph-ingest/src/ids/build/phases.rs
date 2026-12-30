@@ -162,7 +162,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
     }
 
     /// Builds the dictionary, and tells `passed` of the keys that each pass is done with
-    /// ([`KeySource::passed`]).
+    /// (`KeySource::passed`).
     ///
     /// # Errors
     ///

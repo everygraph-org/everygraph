@@ -8,7 +8,8 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::num::NonZeroUsize;
 
 use everygraph_core::{
-    ByteSource, InsufficientBudget, Memory, MemoryKind, Rounding, page_tables, usize_of, widen,
+    ByteSource, InsufficientBudget, Memory, MemoryKind, Rounding, math, page_tables, usize_of,
+    widen,
 };
 
 use super::columns::{FromRow, Layouts, Tagged};
@@ -95,6 +96,11 @@ pub struct SampledIds {
     /// bitmap of integer identifiers holds: from 0, below 2^32 and below 64 per
     /// identifier the input's text can hold.
     pub largest: Option<u64>,
+    /// About how many distinct identifiers the input has, for what its plan says
+    /// ([`Sample::likely`]).
+    about: u64,
+    /// About the largest of them, where it has [`largest`](Self::largest).
+    reach: Option<u64>,
     /// Bytes the build's set of integer identifiers holds with the ones sampled that it
     /// can hold, which it reads until one it cannot hold ends it. None for text
     /// identifiers.
@@ -171,12 +177,17 @@ impl Sample {
         Self { copy, ..self }
     }
 
-    /// The same sample with its guess taken for what the input holds: an identifier for every
-    /// four rows (13 graphs of `datasets/README.md` have 2 to 38 rows for each), integers from 0,
-    /// or text of 16 bytes. It is for what its plan says; nothing is admitted or refused with it.
+    /// The same input as it likely is, for what its plan says: nothing is admitted or refused with
+    /// it. An input that was not read has an identifier for every four rows (13 graphs of
+    /// `datasets/README.md` have 2 to 38 rows for each), integers from 0, or text of 16 bytes.
     #[must_use]
-    pub fn guess_taken(mut self) -> Self {
+    pub fn likely(mut self) -> Self {
         let Some(ids) = self.guess.take() else {
+            for set in &mut self.sets {
+                set.nodes = set.about;
+                set.lengths = set.lengths.scaled(set.nodes);
+                set.largest = set.largest.and(set.reach);
+            }
             return self;
         };
         self.reader.copy = self.reader.copy.max(self.copy[1]);
@@ -206,7 +217,7 @@ impl Sample {
         let mut sample = self.clone();
         let rows = match end {
             files::End::Least => self.between[0],
-            files::End::Likely => return sample.guess_taken(),
+            files::End::Likely => return sample.likely(),
             files::End::Most => self.between[1],
         };
         sample.rows = rows;
@@ -280,6 +291,7 @@ impl Sample {
         for (set, &(ids, bytes)) in sample.sets.iter_mut().zip(named) {
             // A graph has no more.
             set.nodes = ids.max(node_rows).min(1 << 32);
+            set.about = set.nodes;
             set.lengths = KeyLengths::uniform(set.nodes, bytes.div_ceil(ids.max(1)));
         }
         Self {
@@ -329,7 +341,7 @@ impl Sample {
             guess: None,
             ..Self::new(table, 0, widen(blocks))
         };
-        input.sets[0].nodes = input.node_rows;
+        (input.sets[0].nodes, input.sets[0].about) = (input.node_rows, input.node_rows);
         if blocks == first {
             return Ok(Some(input));
         }
@@ -424,10 +436,14 @@ impl Sample {
             Some(*all)
         }));
         let mut hubs = vec![Hub::MOST; after[frequent.len()]];
+        // Of each set in the last part read: its largest, and of some of its ends, how many the
+        // first part has too.
+        let mut others = vec![(0, 0, 0); sampled_of.len()];
         let mut of_blocks = [in_all(seen, (first, passed)); 2];
         for block in sampled_blocks(blocks - first) {
             let block = first + block;
             let mut of_block = vec![Hub::default(); hubs.len()];
+            others.fill((0, 0, 0));
             let (seen, passed, _) = read(block, &mut |edges| {
                 let mut of_rows = sets.of_rows(edges);
                 each_row(edges, |row, source, target| {
@@ -435,6 +451,14 @@ impl Sample {
                         // Of a type that the first block has not.
                         return Ok(());
                     };
+                    for (set, key) in [(of_source, source), (of_target, target)] {
+                        let (largest, ends, again) = &mut others[set];
+                        *largest = key.max(*largest);
+                        if row % 8 == 0 {
+                            *ends += 1;
+                            *again += u64::from(sampled_of[set].0.binary_search(&key).is_ok());
+                        }
+                    }
                     if (of_source, source) != (of_target, target) {
                         if let Ok(h) = frequent[of_source].binary_search(&source) {
                             of_block[after[of_source] + h].sources += 1;
@@ -469,16 +493,27 @@ impl Sample {
         let sets = sampled_of.map(|(set, ((mut keys, detector), ends))| {
             let end = sets.end(set).unwrap_or(0);
             let kind = columns.kinds[end].unwrap_or_else(|| detector.kind());
+            // The integers of the last part reach as far beyond those of the middle one, by their
+            // places, as these do beyond those of the first.
+            let (largest, others, again) = others[set];
+            let further = largest.saturating_sub(keys.last().copied().unwrap_or(0));
+            let parts = widen(blocks - first);
+            let further = further.saturating_mul(parts - 1) / (parts / 2).max(1);
             let (ids, seen_as) = SampledIds::of(&mut keys, columns.ids[end], kind, limit);
             let surely = hubs[after[set]..after[set + 1]]
                 .iter()
                 .map(|hub| hub.surely);
             let of_rows = (ends, seen);
             let nodes = estimate(ends, in_rows(of_rows, rows), surely.sum(), seen_as);
+            let reach = ids.largest.map(|largest| largest.saturating_add(further));
+            let about = grown(seen_as, ends, (again, others), in_rows(of_rows, rows)).max(nodes);
+            let about = about.min(reach.map_or(1 << 32, |largest| largest.saturating_add(1)));
             let nodes = nodes.max(input.node_rows);
             SampledIds {
                 of_rows,
                 nodes,
+                about: about.max(ids.distinct).max(input.node_rows),
+                reach,
                 lengths: ids.lengths.scaled(nodes),
                 ..ids
             }
@@ -556,6 +591,8 @@ impl SampledIds {
             distinct: seen.distinct,
             nodes: seen.distinct,
             largest,
+            about: seen.distinct,
+            reach: None,
             bitmap,
             lengths,
         };
@@ -781,8 +818,30 @@ fn estimate(n: u64, total: u64, of_hubs: u64, seen: Frequencies) -> u64 {
     let g = f1 / (f2 + 1.0);
     let variance = (f2 + 1.0) * g * g * (g * g / 4.0 + g + 0.5);
     let from = from + 4.0 * variance.sqrt();
-    let among = from * (1.0 - everygraph_core::math::exp(-(draws as f64) / from));
+    let among = from * (1.0 - math::exp(-(draws as f64) / from));
     (among as u64).clamp(distinct, draws)
+}
+
+/// About the distinct values among `total`, whose first `n` are seen as `seen` says, where of some
+/// `others` in the middle the first have `again`.
+///
+/// Rows are often together by one of their ends, and then how often a part of them sees a value
+/// says little of the others. In rows with no order the middle has a value of the first part as
+/// often as that has one of its own once more, `1 - f1 / n` (Good 1953). Of a middle that has it
+/// `again` times as often, two parts have `2 - again` times the values of one, and so has each part
+/// that is twice as long: `d (total / n)^log2(2 - again)`.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "an estimate"
+)]
+fn grown(seen: Frequencies, n: u64, (again, others): (u64, u64), total: u64) -> u64 {
+    let of = |part: u64, all: u64| part as f64 / all.max(1) as f64;
+    let once_more = 1.0 - of(seen.once, n);
+    let again = (of(again, others) / once_more.max(f64::MIN_POSITIVE)).min(1.0);
+    let times = math::exp(math::log2(2.0 - again) * math::ln(of(total, n).max(1.0)));
+    (seen.distinct as f64 * times) as u64
 }
 
 /// A holder of a build's memory, as the build reserves it.

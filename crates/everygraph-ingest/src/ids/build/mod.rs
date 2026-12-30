@@ -241,7 +241,7 @@ pub trait KeySource: Sync {
     }
 
     /// Called while the dictionary is built: `keys` more distinct keys are through one of its
-    /// [`PASSES`].
+    /// `PASSES`.
     fn passed(&self, keys: u64) {
         let _ = keys;
     }

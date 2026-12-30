@@ -864,16 +864,23 @@ fn a_compressed_input_gives_the_same_graph() {
     schema::check("plan", &plan).unwrap_or_else(|e| panic!("{e}: {plan}"));
     assert_eq!(plan["input"]["compression"], "gzip");
     // What rests on the rows claims no range: a figure of the input not read is the
-    // model's, from 0 to no bound (P-7).
-    let open = |e: &serde_json::Value| {
+    // model's, from 0 to no bound (P-7). The scratch has the plain copy, which is at least as long
+    // as what it was compressed to.
+    let least = |e: &serde_json::Value| {
         assert_eq!(e["basis"], "model", "{plan}");
-        assert_eq!(e["low"].as_f64(), Some(0.0), "{plan}");
         assert_eq!(e["high"].as_f64(), Some(u64::MAX as f64), "{plan}");
+        e["low"].as_u64().unwrap()
     };
-    open(&plan["input"]["rows"]);
-    open(&plan["detected"]["ids"]["distinct"]);
-    open(&plan["estimate"]["scratch_bytes"]);
-    open(&plan["estimate"]["output_bytes"]);
+    for figure in [
+        &plan["input"]["rows"],
+        &plan["detected"]["ids"]["distinct"],
+        &plan["estimate"]["output_bytes"],
+    ] {
+        assert_eq!(least(figure), 0, "{plan}");
+    }
+    let copy = least(&plan["estimate"]["scratch_bytes"]);
+    let packed = plan["input"]["bytes"].as_u64().unwrap();
+    assert!((packed - 64..=text.len() as u64).contains(&copy), "{plan}");
     let distinct = plan["detected"]["ids"]["distinct"]["value"]
         .as_f64()
         .unwrap();
