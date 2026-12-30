@@ -94,11 +94,15 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
                     .map(|i| Some(i.cast_signed() * 1_000_000_007))
                     .collect(),
             )),
-            kind: Some(
-                (0..n)
-                    .map(|i| Some(vec![b'a' + (i % 3) as u8; 1 + (i % 50) as usize]))
-                    .collect(),
-            ),
+            types: Some([3_u64, 5].map(|letters| {
+                let name = |i| {
+                    Some(vec![
+                        if i % letters == 0 { b'a' } else { b'b' };
+                        1 + (i % 50) as usize
+                    ])
+                };
+                (0..n).map(name).collect()
+            })),
             optional: true,
         };
         let numbers = Table {
@@ -110,7 +114,7 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
             ),
             weight: None,
             time: None,
-            kind: None,
+            types: None,
             optional: false,
         };
         // Each is written out as text, of 36 bytes, in a step and in a dictionary.
@@ -122,7 +126,7 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
             ),
             weight: None,
             time: None,
-            kind: None,
+            types: None,
             optional: false,
         };
         let mut files = Vec::new();
@@ -197,7 +201,7 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
             ),
             weight: None,
             time: None,
-            kind: None,
+            types: None,
             optional: false,
         };
         files.push((
@@ -306,7 +310,7 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
             ids,
             weight: values.then(|| (0..n).map(|i| Some((i % 9) as f64)).collect()),
             time: values.then_some((TimeType::Micros, time)),
-            kind: None,
+            types: None,
             optional: values,
         };
         let file = table.write(&Writing {
@@ -381,7 +385,7 @@ fn the_problems_of_a_build_stay_within_its_ledger() {
         ),
         weight: None,
         time: None,
-        kind: None,
+        types: None,
         optional: true,
     };
     let text: String = (0..n)

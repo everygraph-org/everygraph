@@ -10,6 +10,7 @@
 
 use std::fmt;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::Path;
 
 use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, NodeArray, Reservation};
@@ -67,8 +68,8 @@ fn node(valid: Option<&Validity>, column: &Column, i: usize) -> Option<u32> {
 
 /// The rows a table shows.
 pub(crate) enum Rows {
-    /// The first rows, in graph order.
-    First(usize),
+    /// These rows, in graph order.
+    First(Range<usize>),
     /// These rows, in this order, with the budget they hold.
     Chosen(Ranked),
 }
@@ -76,7 +77,7 @@ pub(crate) enum Rows {
 impl Rows {
     pub(crate) fn len(&self) -> usize {
         match self {
-            Self::First(n) => *n,
+            Self::First(rows) => rows.len(),
             Self::Chosen(r) => r.rows.len(),
         }
     }
@@ -84,14 +85,14 @@ impl Rows {
     /// Row `i` of this order.
     fn row(&self, i: usize) -> u32 {
         match self {
-            Self::First(_) => u32::try_from(i),
+            Self::First(rows) => u32::try_from(rows.start + i),
             Self::Chosen(r) => u32::try_from(r.rows[i]),
         }
         .expect("a node number")
     }
 
     /// Rows `range` of this order.
-    fn ids(&self, range: std::ops::Range<usize>) -> Vec<u32> {
+    fn ids(&self, range: Range<usize>) -> Vec<u32> {
         range.map(|i| self.row(i)).collect()
     }
 }
@@ -101,6 +102,8 @@ impl Rows {
 pub(crate) struct Shown<'r> {
     pub(crate) table: &'r Table,
     pub(crate) rows: Rows,
+    /// The rows that they are the first of: all, or those of one type of node.
+    pub(crate) among: Range<usize>,
     /// What ranks them; `None` in the order of the table, with no rank.
     pub(crate) order: Option<First>,
     /// The limits of the call, for the refusal of a batch that does not fit.
@@ -809,15 +812,15 @@ pub(crate) mod tests {
         let memory = Memory::unlimited();
         let values = [0.123_456_7, 0.123_456_8, 0.5];
         let v = NodeArray::try_from_fn(&memory, "t", 3, |i| values[i]).unwrap();
-        assert_eq!(decimals(None, &Column::F64(v), &Rows::First(3)), 7);
+        assert_eq!(decimals(None, &Column::F64(v), &Rows::First(0..3)), 7);
         // Repeated values print alike, and a negative zero apart from zero.
         let values = [1.0, 1.0004, 1.0, -0.0, 0.0];
         let v = NodeArray::try_from_fn(&memory, "t", 5, |i| values[i]).unwrap();
-        assert_eq!(decimals(None, &Column::F64(v), &Rows::First(5)), 4);
+        assert_eq!(decimals(None, &Column::F64(v), &Rows::First(0..5)), 4);
         // Unsorted, the two values that print alike at three decimals are apart.
         let values = [1.0001, 2.0, 1.0002];
         let v = NodeArray::try_from_fn(&memory, "t", 3, |i| values[i]).unwrap();
-        assert_eq!(decimals(None, &Column::F64(v), &Rows::First(3)), 4);
+        assert_eq!(decimals(None, &Column::F64(v), &Rows::First(0..3)), 4);
     }
 
     /// Each form of a result's rows, in a budget of what the plan counts for them
@@ -908,13 +911,16 @@ pub(crate) mod tests {
                         let budget = std::sync::Arc::new(Budget::new(counted));
                         let memory = Memory::from(std::sync::Arc::clone(&budget));
                         let rows = match order {
-                            Some(first) => {
-                                Rows::Chosen(table.top(first, n as usize, &memory).unwrap())
-                            }
-                            None => Rows::First(n as usize),
+                            Some(first) => Rows::Chosen(
+                                table
+                                    .top(first, &(0..table.rows()), n as usize, &memory)
+                                    .unwrap(),
+                            ),
+                            None => Rows::First(0..n as usize),
                         };
                         let shown = Shown {
                             table: &table,
+                            among: 0..table.rows(),
                             rows,
                             order,
                             limits: (counted, None),

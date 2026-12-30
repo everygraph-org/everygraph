@@ -346,6 +346,15 @@ TABLES = {
     "latin-1, compressed": (gzip.compress(b"from,to\ncaf\xe9,b\n"), {}, True),
     "positions": ("5 6 1.5 7\n6 7 9007199254740993 8\n", {"weight": 3, "time": 4}, True),
     "a name that is a number": ("4,a,b\n1,2,3\n", {"weight": 4}, True),
+    "types of each row": ("source_type,source,target_type,target\nuser,1,film,1\nfilm,1,user,2\n", {}, True),
+    "columns of types": ("k,a,l,b\nuser,1,film,1\nfilm,1,user,2\n",
+                         {"source_type": "k", "target_type": 3, "source": 2, "target": "b"}, True),
+    "no type": ("k,a,l,b\nuser,1,film:x,1\nfilm,1,,2\nuser,1,film,2\n",
+                {"source_type": "k", "target_type": "l", "source": "a", "target": "b"}, False),
+    "an end that may be none": ("user,score,item\n5,0.5,a\n6,0.7,b\n", {}, False),
+    "a name that seldom has nodes": ("id,who,whom\n1,a,b\n2,b,c\n", {}, False),
+    "too many types": ("k,a,l,b\n" + "".join(f"type{i},{i},film,1\n" for i in range(64)),
+                       {"source_type": "k", "target_type": 3, "source": "a", "target": "b"}, False),
     "a unit": ("a,b,when\n1,2,1.5\n2,3,1.0000001\n", {"time": "when", "time_unit": "s"}, True),
     "comments": ("#ai,#ml\n% \x1b[2J" + "long " * 40 + "\na,b\n", {}, True),
     "no comments": ("#ai,#ml\na,b\n", {"comments": False}, True),
@@ -397,7 +406,9 @@ def same_words(command: str, python: str) -> None:
         command = command.replace(option, keyword)
     # A shell needs quotes around some names, such as `#ai`.
     command = re.sub(r"""--node-types (['"]?)([^\s'",]+),([^\s'",]+)\1""", r'node_types=("\2", "\3")', command)
-    assert command.split() == python.split()
+    # `->` is wider than `→`: the lines break at other parts, and a break replaces a bar.
+    ours, theirs = ([w for w in text.split() if w != "|"] for text in (command, python))
+    assert ours == theirs
     assert not any(ord(c) < 32 and c != "\n" for c in command + python), (command, python)
 
 
@@ -550,8 +561,9 @@ def test_every_way_forward_reads_the_same_edges(tmp_path, monkeypatch, name):
         eg.read(path, **asked, progress=False)
     assert raised.value.to_dict()["ways_forward"] == document["ways_forward"]
     ways = [(way, follow(way, path, asked)) for way in raised.value.ways_forward]
-    stated = lambda way: way.command.removeprefix("or ").split(": ")[0]  # noqa: E731
-    assert [stated(way) for way, read in ways if read] == expected
+    stated = [way.command.removeprefix("or ").split(": ")[0] for way, read in ways if read]
+    # The quotes are those of the shell of the system.
+    assert [shlex.split(way) for way in stated] == [shlex.split(way) for way in expected]
     invalid = {p["line"]: p["column"] for p in document.get("problems", [])}
     for way, (file, then) in ((way, read) for way, read in ways if read):
         words = ["ingest", file, *options(then).values()]

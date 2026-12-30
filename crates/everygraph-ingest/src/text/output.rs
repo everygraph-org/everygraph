@@ -11,11 +11,12 @@ use everygraph_core::{InsufficientBudget, ReadError};
 use super::header::CrossedType;
 use super::parse::EXCERPT;
 use super::{
-    Comments, Compression, Delimiter, Format, Ids, Layout, Reading, Strings, TimeFormat, Unclear,
-    digits,
+    Comments, Compression, Delimiter, Doubt, Format, Ids, Layout, NoEnd, Reading, Strings,
+    TimeFormat, Unclear, digits,
 };
 #[cfg(doc)]
 use super::{IdType, OnInvalid, TextOptions, TextReader};
+use crate::ids::is_type_name;
 use crate::table::{Edges, Passed};
 
 /// Rows parsed from one part of the input, column by column; all columns have the
@@ -30,8 +31,8 @@ pub struct Batch {
     pub weight: Option<Vec<f64>>,
     /// Times, if a time column was chosen: in the unit that [`Times`](super::Times) says.
     pub time: Option<Vec<i64>>,
-    /// Edge types, if a type column was chosen.
-    pub kind: Option<Strings>,
+    /// The types of node of the source and of the target, if columns give them.
+    pub types: Option<[Strings; 2]>,
     /// The extra columns, in the order of [`Layout::extra`].
     pub extra: Vec<Strings>,
 }
@@ -57,6 +58,10 @@ impl Batch {
             target: self.target.keys(),
             weight: self.weight.as_deref(),
             time: self.time.as_deref(),
+            types: self
+                .types
+                .as_ref()
+                .map(|types| types.each_ref().map(Strings::keys)),
             passed: Passed {
                 rows: self.len(),
                 text: 0,
@@ -86,6 +91,8 @@ pub enum ProblemKind {
     },
     /// The field is empty.
     Empty,
+    /// The field cannot name a type of node ([`is_type_name`]).
+    NotAType,
     /// The field is not a decimal integer.
     NotAnInteger,
     /// The field is a negative integer, in a column whose first lines gave
@@ -174,6 +181,7 @@ impl fmt::Display for Problem {
                 write!(f, "{} where the first row has {first}", fields(found))
             }
             ProblemKind::Empty => write!(f, "{column} is empty"),
+            ProblemKind::NotAType => write!(f, "{column} {NOT_A_TYPE}"),
             ProblemKind::NotAnInteger => write!(f, "{column} is not an integer"),
             ProblemKind::Negative => {
                 write!(f, "{column} is negative, in a column of unsigned integers")
@@ -246,6 +254,18 @@ pub(crate) fn nameless(names: Option<usize>, columns: usize) -> String {
     }
 }
 
+/// What is said of an end of the edges that may be none.
+pub(crate) fn doubtful(doubt: &Doubt) -> String {
+    let Doubt { column, sign, .. } = doubt;
+    match sign {
+        NoEnd::Name => format!("{column} may have the nodes of an edge, or not"),
+        NoEnd::Value(value) => {
+            format!("{column} has {value}, which may be a node of an edge, or not")
+        }
+        NoEnd::Type(of) => format!("{column} is {of}, which cannot be an end of an edge"),
+    }
+}
+
 /// What is said of a table of `columns` that has fewer than two for its ends.
 pub(crate) fn no_column_left(columns: usize) -> String {
     format!("it has {columns} columns, and fewer than two are left for the source and the target")
@@ -254,6 +274,25 @@ pub(crate) fn no_column_left(columns: usize) -> String {
 /// What is said of a column asked for as the source and as the target.
 pub(crate) fn same_column(name: &str) -> String {
     format!("{name} is asked for as the source and as the target")
+}
+
+/// What is said of a value that is to name a type of node, and cannot.
+pub(crate) const NOT_A_TYPE: &str =
+    "is no name of a type of node: a name has no `:`, no `,` and no blank at its ends";
+
+/// Whether `value`, of a column of types, names a type of node.
+pub(crate) fn type_of_node(value: &[u8]) -> Result<(), ProblemKind> {
+    let named = str::from_utf8(value).is_ok_and(|name| is_type_name(name) && name.trim() == name);
+    match value {
+        [] => Err(ProblemKind::Empty),
+        _ if named => Ok(()),
+        _ => Err(ProblemKind::NotAType),
+    }
+}
+
+/// What is said of a table whose `column` has the identifiers of nodes.
+pub(crate) fn table_of_nodes(column: &str) -> String {
+    format!("it is a table of nodes, as its column {column} says")
 }
 
 /// What is said of `id`, an identifier whose digits start with a zero, when it is known
@@ -478,6 +517,15 @@ pub enum TextError {
         /// The line that names them all, from 1.
         line: u64,
     },
+    /// An end of the edges is one only by its place, and it seldom has nodes.
+    Doubtful {
+        /// What the table may be.
+        doubt: Box<Doubt>,
+        /// The first line, from 1, where it has one name fewer than each row has fields.
+        short: Option<u64>,
+        /// How the text is read by the first answer.
+        layout: Box<Layout>,
+    },
     /// The first line leaves a column without a name, and the table is one of two or more by what
     /// that column is.
     Nameless {
@@ -499,6 +547,8 @@ pub enum TextError {
     SameColumn(String),
     /// A type of node has the name of the column of the other end.
     CrossedType(CrossedType),
+    /// This column has the identifiers of a table of nodes, `:ID`, and none has the ends of an edge.
+    OfNodes(String),
     /// Rows were invalid and [`OnInvalid::Refuse`] was in force.
     InvalidRows(Box<Summary>),
     /// The budget does not hold the sample the layout is settled from
@@ -571,10 +621,12 @@ impl fmt::Display for TextError {
                 f,
                 "its first line names {named} of {columns} columns, and line {line} all of them"
             ),
+            Self::Doubtful { doubt, .. } => f.write_str(&doubtful(doubt)),
             Self::Nameless { names, layout, .. } => f.write_str(&nameless(*names, layout.columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::CrossedType(crossed) => crossed.fmt(f),
+            Self::OfNodes(column) => f.write_str(&table_of_nodes(column)),
             Self::InvalidRows(summary) => match summary.invalid_rows {
                 1 => f.write_str("1 line is not a valid row"),
                 n => write!(f, "{n} lines are not valid rows"),

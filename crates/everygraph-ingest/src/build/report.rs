@@ -12,6 +12,7 @@ use everygraph_format::columns::ColumnError;
 use everygraph_format::container::ContainerError;
 use everygraph_format::identity::DigestError;
 
+use super::MAX_TYPES;
 #[cfg(doc)]
 use super::{Progress, check};
 use crate::ids::{DictionaryError, InvalidKeys};
@@ -31,7 +32,7 @@ pub enum Regime {
 
 /// What a build read and wrote: the ingest report of `docs/spec/graph-semantics.md`
 /// § 2.8, and how the build ran.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Report {
     /// Rows of edges read.
@@ -55,9 +56,8 @@ pub struct Report {
     pub pairs: u64,
     /// Nodes.
     pub nodes: u64,
-    /// Those of the type of the sources, where the ends of the edges are of two types: the
-    /// others are of the type of the targets.
-    pub sources: Option<u64>,
+    /// Those of each type, by its name; empty for a graph without types of node.
+    pub types: Vec<(String, u64)>,
     /// Nodes with no stored edge.
     pub isolates: u64,
     /// Entries of the out-adjacency.
@@ -158,6 +158,8 @@ pub enum BuildError {
     /// or `last` under `duplicates="sum"`, or one column read as the weight and the time
     /// (`docs/spec/eg-columns.md` § 6). Refused before any work.
     ColumnClash(String),
+    /// These two columns give more than [`MAX_TYPES`] types of node.
+    TooManyTypes([String; 2]),
     /// A column of the input has the name that a table gives to the types of a column of nodes
     /// ([`TYPE_COLUMNS`](super::TYPE_COLUMNS)), and the graph has types of node. Refused before
     /// any work.
@@ -197,6 +199,10 @@ impl fmt::Display for BuildError {
             Self::Format(e) => e.fmt(f),
             Self::Undirected => f.write_str("an undirected graph has no in-adjacency"),
             Self::Column(e) => e.fmt(f),
+            Self::TooManyTypes([source, target]) => write!(
+                f,
+                "{source} and {target} give more than {MAX_TYPES} types of node, as identifiers do"
+            ),
             Self::ColumnClash(name) => write!(f, "two stored columns would be named {name}"),
             Self::TypeColumn(name) => {
                 write!(

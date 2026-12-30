@@ -591,7 +591,12 @@ fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
         assert_eq!(held(&stages[0]), budget.peak(), "{name}");
         // Of scratch in memory a sampled text has nothing yet; a plain copy is taken from its
         // parts where it does not fit.
-        let in_memory = needs(&sample.scratch_in_memory(), &options, 0, Rounding::NONE);
+        let in_memory = needs(
+            &sample.clone().scratch_in_memory(),
+            &options,
+            0,
+            Rounding::NONE,
+        );
         let more = held(&in_memory.stages[0]) > budget.peak();
         assert_eq!(more, name == "the plain copy", "{name}");
         for stage in &stages[1..] {
@@ -661,7 +666,7 @@ fn the_plan_counts_what_opened_its_input() {
             },
             weight: None,
             time: None,
-            kind: Some(names(1)),
+            types: Some([names(1), names(7)]),
             optional: false,
         };
         let of_one = Writing {
@@ -1060,6 +1065,31 @@ fn an_input_that_changes_while_it_is_read_is_refused() {
     }
 }
 
+/// So is one where only the types of some rows change, to others that the table has.
+#[test]
+fn a_type_that_changes_while_it_is_read_is_refused() {
+    let table = |types: [&str; 2]| {
+        let rows = (0..4_000).map(|i| format!("{}\t{i}\tfilm\t{}\n", types[i / 2_000], i / 3));
+        let rows: String = rows.collect();
+        format!("{TYPED}{rows}").into_bytes()
+    };
+    let source = Changing::new(table(["user", "film"]), table(["film", "user"]));
+    let run = Run {
+        chunk: 4096,
+        ..Run::new(GraphOptions::default())
+    };
+    let progress = SwitchAt {
+        source: &source,
+        phase: BuildPhase::Identifiers,
+    };
+    let mut sink = MemorySource::new(Vec::new());
+    let result = run.build_into(&source, &mut sink, &progress);
+    assert!(
+        matches!(result, Err(BuildError::InputChanged)),
+        "{result:?}"
+    );
+}
+
 /// A write that fails at any point of the output ends the build with an error and
 /// leaves no graph in the sink.
 #[test]
@@ -1344,20 +1374,55 @@ fn planned_once_read(text: &str, graph: GraphOptions, samples: &[Sample]) -> Vec
 
 /// The plan once the input is read counts no item for the rows from an identifier to
 /// itself that the build drops: of 100,000 rows, all but 100 of them such rows, the lists
-/// take less than where the build keeps them.
+/// take less than where the build keeps them. One identifier in two types is no such row.
 #[test]
 fn the_plan_of_an_input_read_counts_no_item_for_the_loops_dropped() {
     let text: String = (0..100_000_u64)
         .map(|i| format!("{}\t{}\n", i % 100, i % 100 + u64::from(i % 1_000 == 0)))
         .collect();
-    let [dropped, kept] = [SelfLoops::Drop, SelfLoops::Keep].map(|self_loops| {
-        let graph = GraphOptions {
-            self_loops,
-            ..GraphOptions::default()
-        };
-        finishing(&planned_once_read(&text, graph, &[])[0])
+    let typed = |target: &str| {
+        let rows = text.lines().map(|line| line.split_once('\t').unwrap());
+        let rows = rows.map(|(a, b)| format!("user\t{a}\t{target}\t{b}\n"));
+        format!("{TYPED}{}", rows.collect::<String>())
+    };
+    for (text, are_loops) in [
+        (&text, true),
+        (&typed("user"), true),
+        (&typed("film"), false),
+    ] {
+        let [dropped, kept] = [SelfLoops::Drop, SelfLoops::Keep].map(|self_loops| {
+            let graph = GraphOptions {
+                self_loops,
+                ..GraphOptions::default()
+            };
+            finishing(&planned_once_read(text, graph, &[])[0])
+        });
+        assert_eq!(dropped < kept, are_loops, "{dropped} {kept}");
+    }
+}
+
+/// The header of a table whose rows give the types of their ends.
+const TYPED: &str = "source_type\tsource\ttarget_type\ttarget\n";
+
+/// The plan once the input is read counts the identifiers of every type, also of those that its
+/// sample had not: it is the same with a sample that had all of them.
+#[test]
+fn the_plan_of_an_input_read_counts_the_types_that_its_sample_had_not() {
+    let text = |type_of: &dyn Fn(u64) -> u64| {
+        let row = |i| format!("type{}\t{i}\ttype0\t{}\n", type_of(i), i / 3);
+        format!("{TYPED}{}", (0..100_000).map(row).collect::<String>())
+    };
+    let (sorted, mixed) = (text(&|i| i / 12_500), text(&|i| i % 8));
+    let graph = GraphOptions::default();
+    let samples = [&sorted, &mixed].map(|text| {
+        let source = MemorySource::new(text.as_bytes());
+        let reader = open_with_chunk(source, &Run::new(graph).text_options(), 1 << 16).unwrap();
+        let sample = Sample::within(&reader, &Memory::unlimited(), &Silent).unwrap();
+        sample.unwrap()
     });
-    assert!(dropped < kept, "{dropped} {kept}");
+    assert_eq!(samples.each_ref().map(|sample| sample.sets.len()), [1, 8]);
+    let plans = planned_once_read(&sorted, graph, &samples);
+    assert_eq!(plans[0], plans[1]);
 }
 
 /// The plan once an input of several blocks is read takes no list from its sample, whose
@@ -1379,10 +1444,70 @@ fn the_plan_of_an_input_read_counts_no_hub_of_its_sample() {
             .unwrap()
     });
     let options = BuildOptions::new(graph, NonZeroUsize::MIN);
-    let before = samples.map(|sample| finishing(&needs(&sample, &options, 0, Rounding::NONE)));
+    let before =
+        (samples.each_ref()).map(|sample| finishing(&needs(sample, &options, 0, Rounding::NONE)));
     assert!(before[0] < before[1], "{before:?}");
     let plans = planned_once_read(&even, graph, &samples);
     assert_eq!(plans[0], plans[1]);
+}
+
+/// The plan of a sample counts the rows of each node by its type: a node of another type with the
+/// same identifier has its own rows.
+#[test]
+fn the_plan_of_a_sample_counts_the_hubs_of_each_type() {
+    let plan = |[source, target]: [&str; 2]| {
+        let row = |i: u64| match (i % 4, 1 + i % 5_000) {
+            (0, other) => format!("{source}\t0\t{target}\t{other}\n"),
+            (_, other) => format!("{source}\t{other}\t{target}\t0\n"),
+        };
+        let text = format!("{TYPED}{}", (0..200_000).map(row).collect::<String>());
+        let source = MemorySource::new(text.as_bytes());
+        let graph = GraphOptions::default();
+        let reader = open_with_chunk(source, &Run::new(graph).text_options(), 1 << 16).unwrap();
+        let sample = Sample::within(&reader, &Memory::unlimited(), &Silent).unwrap();
+        let options = BuildOptions::new(graph, NonZeroUsize::MIN);
+        finishing(&needs(&sample.unwrap(), &options, 0, Rounding::NONE))
+    };
+    // Whichever type is the first by its name.
+    assert_eq!(plan(["film", "user"]), plan(["user", "film"]));
+}
+
+/// Of a row that is left out for one of its ends, the other is no node, whichever it is, though it
+/// has a type of its own. A weight that is no `f64` is told of a row that is kept.
+#[test]
+fn a_row_left_out_for_one_end_has_no_node() {
+    let long = "x".repeat(everygraph_ingest::ids::MAX_KEY_BYTES + 1);
+    let known = format!("0x{:040x}", 7);
+    let row = |source: &str, target: &str, weight: &str| {
+        format!("user\t{source}\taccount\t{target}\t{weight}\n")
+    };
+    let text = [
+        "source_type\tsource\ttarget_type\ttarget\tweight\n",
+        &row("anna", &known, "9007199254740993"),
+        &row("bruno", &long, "1"),
+        &row(&long, &format!("0x{:040x}", 9), "1"),
+        &row("anna", &known, "1"),
+    ]
+    .concat();
+    let options = TextOptions {
+        on_invalid: everygraph_ingest::text::OnInvalid::Skip,
+        weight: Some("weight".into()),
+        ..TextOptions::default()
+    };
+    // The text reads each line: the build leaves the rows out.
+    let reader = open_with_chunk(MemorySource::new(text.as_bytes()), &options, 1 << 18).unwrap();
+    let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+    let built = build(
+        &reader,
+        &options,
+        &Memory::unlimited(),
+        &MemoryScratch,
+        MemorySource::new(Vec::new()),
+        &Silent,
+    );
+    let report = built.unwrap().commit(Provenance::default()).unwrap().1;
+    assert_eq!((report.nodes, report.rows, report.rejected), (2, 4, 2));
+    assert_eq!(report.remarks.rounded_weights, 1);
 }
 
 /// Invalid rows and identifiers that do not fit their kind are refused before anything
@@ -1604,6 +1729,15 @@ fn the_parameters_name_each_rule_that_makes_another_graph() {
         assert_ne!(column(role, "3"), column(role, "4"), "{role}");
         assert_eq!(column(role, "3"), column(role, "c"), "{role}");
     }
+    // Nor are the types of the ends another graph's, though two columns have one name.
+    let types = |columns: [&str; 2]| {
+        let options = TextOptions {
+            types: Some(columns.map(str::to_owned)),
+            ..TextOptions::default()
+        };
+        of_text(b"kind,source,kind,target\na,1,b,2\n", &options)
+    };
+    assert_ne!(types(["1", "3"]), types(["3", "1"]));
     // Names of a header are not the positions of a text without one.
     let words = |header| {
         let options = TextOptions {
@@ -2159,7 +2293,8 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
             // identifiers read, not the sample's.
             let [needs, other] = self
                 .samples
-                .map(|s| read.needs(&s, &self.options, u64::MAX));
+                .each_ref()
+                .map(|s| read.needs(s, &self.options, u64::MAX));
             self.identifiers
                 .lock()
                 .unwrap()
@@ -2195,7 +2330,7 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
         let sample = Sample::within(&reader, &Memory::unlimited(), &Silent)
             .unwrap()
             .unwrap();
-        let mut more = sample;
+        let mut more = sample.clone();
         more.rows += 1_000;
         more.sets[0].nodes += 1_000;
         let mut options = BuildOptions::new(graph, NonZeroUsize::new(run.threads).unwrap());

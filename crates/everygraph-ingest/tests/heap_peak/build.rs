@@ -621,11 +621,14 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
     if cfg!(miri) {
         return;
     }
+    // The sets of identifiers: one, of the two ends, or of the 7 types that the rows give.
     for (text_keys, types, directed, threads) in [
-        (false, false, false, 1),
-        (true, false, true, 4),
-        (false, false, true, 2),
-        (false, true, true, 2),
+        (false, 1, false, 1),
+        (true, 1, true, 4),
+        (false, 1, true, 2),
+        (false, 2, true, 2),
+        (false, 7, true, 2),
+        (true, 7, false, 4),
     ] {
         let build_case = Build {
             text: text_keys,
@@ -642,10 +645,19 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
             ledger: None,
             repeats: 1,
         };
-        let text = edge_list(&build_case);
+        let mut text = edge_list(&build_case);
+        if types > 2 {
+            let mut typed = String::from("source_type source target_type target\n");
+            for (row, line) in text.lines().enumerate() {
+                let (source, target) = line.split_once(' ').unwrap();
+                let (of_source, of_target) = (row % types, splitmix(row as u64) % 7);
+                typed += &format!("type_{of_source} {source} type_{of_target} {target}\n");
+            }
+            text = typed;
+        }
         let pool = NonZeroUsize::new(threads).unwrap();
         let read = TextOptions {
-            node_types: types.then(|| ["user", "film"].map(str::to_owned)),
+            node_types: (types == 2).then(|| ["user", "film"].map(str::to_owned)),
             ..TextOptions::default()
         };
         let run = |ledger: Option<u64>| {
