@@ -7,10 +7,16 @@ const BYTES: usize = 120;
 /// The most characters of a name on the map.
 const CHARS: usize = 24;
 
-/// Cuts `name` to [`BYTES`]: after its last whole character within 117, and `…`.
+/// Cuts the name of a node to [`BYTES`].
 pub(crate) fn cut(name: &mut String) {
-    if name.len() > BYTES {
-        name.truncate(name.floor_char_boundary(BYTES - '…'.len_utf8()));
+    cut_to(name, BYTES);
+}
+
+/// Cuts `name` where it has more than `most` bytes: after its last whole character that leaves
+/// room for the `…` after it.
+pub(crate) fn cut_to(name: &mut String, most: usize) {
+    if name.len() > most {
+        name.truncate(name.floor_char_boundary(most - '…'.len_utf8()));
         name.push('…');
     }
 }

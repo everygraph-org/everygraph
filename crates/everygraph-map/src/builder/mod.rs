@@ -6,21 +6,26 @@
 //! The stages, each a function from what the ones before it made:
 //!
 //! 1. `frame`: the region table and the map order, from the tree.
-//! 2. `links`: the lists of the graph in map order, from one pass over them (two for a directed
+//! 2. `layers`: the values of each layer, with the statistics of every region.
+//! 3. `links`: the lists of the graph in map order, from one pass over them (two for a directed
 //!    graph), through a scratch space where they do not fit the memory; and `outer`: what joins
 //!    each region to those around it, from the same records.
-//! 3. `regions`: the matrix, the partners and the measures, from the tree's sibling graph and
+//! 4. `regions`: the matrix, the partners and the measures, from the tree's sibling graph and
 //!    the stored measures; then the main members.
-//! 4. `frame`: the discs and the places on the map, from the layout.
-//! 5. `shown` and `labels`: from which zoom each thing is drawn, and has its name.
-//! 6. `tiles`: the tiles, zoom after zoom.
+//! 5. `frame`: the discs and the places on the map, from the layout.
+//! 6. `shown` and `labels`: from which zoom each thing is drawn, and has its name; `given` has the
+//!    names of regions that come from a column.
+//! 7. `tiles`: the tiles, zoom after zoom.
 //!
 //! [`Plan`] counts the memory, the scratch space and the passes before anything is held. The
 //! bytes of the map do not depend on it, nor on the threads.
 
 mod amounts;
+mod column;
 mod frame;
+mod given;
 mod labels;
+mod layers;
 mod links;
 mod outer;
 mod plan;
@@ -30,7 +35,6 @@ mod shown;
 mod text;
 mod tiles;
 
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64};
@@ -38,21 +42,26 @@ use std::sync::atomic::{AtomicU32, AtomicU64};
 use everygraph_community::hierarchy::HierarchyError;
 use everygraph_community::map::StoredMap;
 use everygraph_community::map::measure::Counted;
+use everygraph_community::map::summary::Kept;
 use everygraph_core::{ByteSink, ByteSource, Memory, MemoryError, MemoryKind, NodeArray, widen};
 use everygraph_format::adjacency::AdjacencyIndex;
 use everygraph_format::container::{Container, ContainerError, ResultKey};
 use everygraph_kernels::edge_map::{self, Compressed};
 
 use crate::array::{array, whole};
+use crate::egmap;
 use crate::egmap::members::{MOST, NONE};
 use crate::egmap::{
-    EgmapError, Ends, Extent, LayoutKind, Level, MapInfo, MapWriter, Measure, Metadata, Origin,
-    Source, Values, Weight,
+    EgmapError, Ends, Extent, KnownLayer, LayoutKind, Level, MapInfo, MapWriter, Measure, Metadata,
+    Origin, Source, Values, Weight,
 };
 use crate::layout::{self, StoredLayout};
 use amounts::Amounts;
 use frame::Regions;
+use given::Given;
 use labels::Content;
+use layers::Layers;
+pub use layers::{Layer, LayerFrom};
 use links::{Degrees, Lists, Rows, chunk};
 use outer::Outer;
 pub use plan::{Plan, Stage};
@@ -82,6 +91,14 @@ pub struct Request<'a, S> {
     /// What a pair counted in the communities of the tree. The metadata names it, whether or not
     /// the map counts it too.
     pub weight: &'a Counted,
+    /// What the map can be coloured by, in the order that a reader shows.
+    pub layers: &'a [Layer<'a>],
+    /// The categories by which the regions have their names, stored for the tree
+    /// ([`everygraph_community::map::summary`]); without them each has that of its main node.
+    pub label: Option<&'a Kept<'a>>,
+    /// Whether `file` is a graph file that stays. The metadata then gives the keys of the results
+    /// that the map is made from; the graph of a map without them was in memory only.
+    pub stored: bool,
     /// The names of the nodes.
     pub names: &'a Name<'a>,
     /// The graph's name.
@@ -106,18 +123,34 @@ impl<S: ByteSource> fmt::Debug for Request<'_, S> {
     }
 }
 
-/// A measure that the map has not, and why.
+/// What the request asks for and the map has not, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeftOut {
-    /// What it counts.
-    pub counted: Counted,
-    /// Why it is no measure of this map.
+    /// What it is.
+    pub what: Asked,
+    /// Why the map has not it.
     pub why: &'static str,
 }
 
-/// Why a stored measure, or one that a stage adds up, is not in the map.
+/// A part of a map that a request asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// The measure that counts this.
+    Measure(Counted),
+    /// The layer of this place in [`Request::layers`].
+    Layer(usize),
+}
+
+/// Why a stored measure, or what a stage adds up, is not in the map.
 const NOT_STORED: &str = "it is not stored for this map tree";
 const PAST: &str = "a sum of it is past its type";
+
+/// The place, among those of the plan that are left, of a measure or a layer with a sum that is
+/// past its type.
+enum Past {
+    Measure(usize),
+    Layer(usize),
+}
 
 /// Why a map could not be built.
 #[derive(Debug)]
@@ -236,8 +269,8 @@ impl<'a, S: ByteSource> Stored<'a, S> {
 
 /// Writes the map of `request` into `sink`, which is empty, within `plan`: made for the same
 /// request with what `memory` has left now, on as many threads as it counts at most. A plan with
-/// scratch space needs `scratch`, whose bytes are of no use afterwards. Gives the measures that
-/// are not in the map.
+/// scratch space needs `scratch`, whose bytes are of no use afterwards. Gives the measures and the
+/// layers that are not in the map.
 ///
 /// # Errors
 ///
@@ -252,10 +285,15 @@ pub fn build<S: ByteSource + Sync, K: ByteSink, T: ByteSink + Send>(
     let room = plan::WAITING + widen(plan.workers) * plan::THREAD;
     let room = memory.reserve("map threads", MemoryKind::Anonymous, room);
     let _room = room.map_err(MemoryError::from)?;
+    let held = plan.layers.iter().map(layers::Known::held).sum();
+    let held = memory.reserve("map layers", MemoryKind::Anonymous, held);
+    let _held = held.map_err(MemoryError::from)?;
     let stored = Stored::open(request)?;
     let regions = Regions::read(&stored.tree, memory)?;
+    let given = Given::find(request, &regions, memory)?;
     let mut left_out = plan.left_out.clone();
     let mut known = plan.known.clone();
+    let mut layers: Vec<_> = plan.layers.iter().collect();
     loop {
         let build = Build {
             request,
@@ -263,16 +301,19 @@ pub fn build<S: ByteSource + Sync, K: ByteSink, T: ByteSink + Send>(
             plan,
             stored: &stored,
             regions: &regions,
+            given: given.as_ref(),
+            layers: &layers,
             amounts: Amounts::open(request.file, request.lists, &known)?,
         };
         let spare = scratch.as_deref_mut().filter(|_| plan.scratch > 0);
         let Some(past) = build.write(sink, spare)? else {
             return Ok(left_out);
         };
-        left_out.push(LeftOut {
-            counted: known.remove(past).counted,
-            why: PAST,
-        });
+        let what = match past {
+            Past::Measure(at) => Asked::Measure(known.remove(at).counted),
+            Past::Layer(at) => Asked::Layer(layers.remove(at).place),
+        };
+        left_out.push(LeftOut { what, why: PAST });
         sink.set_len(0).map_err(EgmapError::from)?;
     }
 }
@@ -280,23 +321,25 @@ pub fn build<S: ByteSource + Sync, K: ByteSink, T: ByteSink + Send>(
 /// The least and the largest amount of a measure, `None` where a sum is past its type.
 type Sums = Vec<Option<Ends>>;
 
-/// A build of the map with some measures.
+/// A build of the map with some measures and layers.
 struct Build<'a, S> {
     request: &'a Request<'a, S>,
     memory: &'a Memory,
     plan: &'a Plan,
     stored: &'a Stored<'a, S>,
     regions: &'a Regions,
+    given: Option<&'a Given<'a>>,
+    layers: &'a [&'a layers::Known],
     amounts: Amounts<'a>,
 }
 
 impl<S: ByteSource + Sync> Build<'_, S> {
-    /// Writes the map, or gives the place of a measure whose sums are past its type.
+    /// Writes the map, or gives what of it has a sum past its type.
     fn write<K: ByteSink, T: ByteSink + Send>(
         &self,
         sink: &mut K,
         scratch: Option<&mut T>,
-    ) -> Result<Option<usize>, BuildError> {
+    ) -> Result<Option<Past>, BuildError> {
         let (memory, regions) = (self.memory, self.regions);
         let nodes = regions.nodes[0] as usize;
         let info = MapInfo {
@@ -310,18 +353,31 @@ impl<S: ByteSource + Sync> Build<'_, S> {
 
         let (order, inverse) = frame::order(&self.stored.tree, regions, memory)?;
         let kinds = self.amounts.kinds.iter();
+        if nodes > 0 {
+            for (name, values) in [("order.map", &order), ("order.inverse", &inverse)] {
+                write(&mut writer, name, Values::U32(whole(values)))?;
+            }
+        }
+        for (place, layer) in self.layers.iter().enumerate() {
+            let layers = Layers {
+                request: self.request,
+                regions,
+                order: &order,
+                memory,
+            };
+            if !layers.write(&layers::name(place), layer, &mut writer)? {
+                return Ok(Some(Past::Layer(place)));
+            }
+        }
         let (degrees, of_nodes, of_regions) = if nodes == 0 {
             let none: Sums = kinds.map(|_| Some(Ends::default())).collect();
             (Degrees::none(memory)?, none.clone(), none)
         } else {
-            for (name, values) in [("order.map", &order), ("order.inverse", &inverse)] {
-                write(&mut writer, name, Values::U32(whole(values)))?;
-            }
             self.links(&inverse, &mut writer, scratch)?
         };
         drop(inverse);
         if let Some(past) = past(&of_nodes).or(past(&of_regions)) {
-            return Ok(Some(past));
+            return Ok(Some(Past::Measure(past)));
         }
 
         let of_siblings = self.measures(&mut writer)?;
@@ -329,13 +385,23 @@ impl<S: ByteSource + Sync> Build<'_, S> {
         let of_regions = of_regions.map(|(outer, own)| links::both_ends(outer, own));
         let of_regions: Sums = of_regions.collect();
         if let Some(past) = past(&of_regions) {
-            return Ok(Some(past));
+            return Ok(Some(Past::Measure(past)));
         }
         let levels = regions.levels(&self.stored.tree, memory)?;
 
         let undrawn = self.tiles(&order, &degrees, &mut writer)?;
-        let ends = of_regions.into_iter().zip(of_nodes);
-        writer.finish(&self.metadata(levels, undrawn, ends)?)?;
+        drop((order, degrees));
+        let room = memory.reserve("map metadata", MemoryKind::Anonymous, self.plan.described);
+        let _room = room.map_err(MemoryError::from)?;
+        let layers = self.layers.iter().map(|layer| layer.describe(self.request));
+        let metadata = metadata(
+            (self.request, self.stored),
+            self.plan.edges[1],
+            (levels, undrawn),
+            measures(&self.amounts.kinds, of_regions.into_iter().zip(of_nodes)),
+            layers.collect::<Result<_, _>>()?,
+        )?;
+        writer.finish(&metadata)?;
         Ok(None)
     }
 
@@ -417,6 +483,7 @@ impl<S: ByteSource + Sync> Build<'_, S> {
         go_on(self.request.stop)?;
         let discs = regions.place(layout, memory)?;
         regions.write(writer, &discs)?;
+        self.given.map_or(Ok(()), |given| given.write(writer))?;
         let places = frame::places(layout, regions, &discs, order, memory)?;
         let main = if order.is_empty() {
             array(memory, "map main members", 1, |_| [NONE; MOST])?
@@ -436,6 +503,7 @@ impl<S: ByteSource + Sync> Build<'_, S> {
             degrees,
             main: &main,
             name: self.request.names,
+            given: self.given,
             stop: self.request.stop,
         };
         let labels = labels::labels(&content, memory)?;
@@ -448,57 +516,65 @@ impl<S: ByteSource + Sync> Build<'_, S> {
         tiles.write(writer)?;
         Ok(shown.undrawn)
     }
+}
 
-    /// The metadata, with the least and the largest amount of each measure between two regions
-    /// and between two nodes.
-    fn metadata(
-        &self,
-        levels: Vec<Level>,
-        undrawn_nodes: u64,
-        ends: impl Iterator<Item = (Option<Ends>, Option<Ends>)>,
-    ) -> Result<Metadata, BuildError> {
-        let request = self.request;
-        let of = |((place, kind), (regions, nodes)): ((usize, &amounts::Kind), _)| {
-            let extent = |ends: Option<Ends>| Extent::of(ends.unwrap_or_default(), kind.float());
-            Measure {
-                name: format!("m{}", place + 1),
-                kind: kind.of.clone(),
-                between_regions: extent(regions),
-                between_nodes: extent(nodes),
-            }
-        };
-        let kinds = self.amounts.kinds.iter();
-        Ok(Metadata {
-            name: request.name.to_owned(),
-            description: request.description.to_owned(),
-            attribution: request.attribution.to_owned(),
-            zoom: RULE,
-            undrawn_nodes,
-            source: Source {
-                graph: Some(*request.tree.graph().as_bytes()),
-                nodes: self.stored.tree.nodes().into(),
-                edges: self.plan.edges[1],
-                directed: self.stored.directed,
-                view: None,
-                hierarchy: Origin::Result {
-                    operation: request.tree.operation().to_owned(),
-                    column: None,
-                    key: Some(digits(request.tree)?),
-                },
-                weight: Some(match request.weight {
-                    Counted::Pairs => Weight::Pairs,
-                    Counted::Events => Weight::Events,
-                    Counted::Sum(column) => Weight::Sum(column.clone()),
-                }),
-                layout: LayoutKind::NestedDiscs,
-                engine: request.engine.to_owned(),
-                seed: request.seed.into(),
+/// What the metadata says of the measures `kinds`, each with its least and its largest amount
+/// between two regions and between two nodes.
+fn measures(
+    kinds: &[amounts::Kind],
+    ends: impl Iterator<Item = (Option<Ends>, Option<Ends>)>,
+) -> Vec<Measure> {
+    let of = |((place, kind), (regions, nodes)): ((usize, &amounts::Kind), _)| {
+        let extent = |ends: Option<Ends>| Extent::of(ends.unwrap_or_default(), kind.float());
+        Measure {
+            name: format!("m{}", place + 1),
+            kind: kind.of.clone(),
+            between_regions: extent(regions),
+            between_nodes: extent(nodes),
+        }
+    };
+    kinds.iter().enumerate().zip(ends).map(of).collect()
+}
+
+/// The metadata of the map of `request`, whose graph has `edges` stored edges.
+fn metadata<S: ByteSource>(
+    (request, stored): (&Request<'_, S>, &Stored<'_, S>),
+    edges: u64,
+    (levels, undrawn_nodes): (Vec<Level>, u64),
+    measures: Vec<Measure>,
+    layers: Vec<KnownLayer>,
+) -> Result<Metadata, BuildError> {
+    let named = |(place, layer)| (layers::name(place), egmap::Layer::Known(Box::new(layer)));
+    Ok(Metadata {
+        name: request.name.to_owned(),
+        description: request.description.to_owned(),
+        attribution: request.attribution.to_owned(),
+        zoom: RULE,
+        undrawn_nodes,
+        source: Source {
+            graph: Some(*request.tree.graph().as_bytes()),
+            nodes: stored.tree.nodes().into(),
+            edges,
+            directed: stored.directed,
+            view: None,
+            hierarchy: Origin::Result {
+                operation: request.tree.operation().to_owned(),
+                column: None,
+                key: request.stored.then(|| digits(request.tree)).transpose()?,
             },
-            measures: kinds.enumerate().zip(ends).map(of).collect(),
-            levels,
-            layers: BTreeMap::new(),
-        })
-    }
+            weight: Some(match request.weight {
+                Counted::Pairs => Weight::Pairs,
+                Counted::Events => Weight::Events,
+                Counted::Sum(column) => Weight::Sum(column.clone()),
+            }),
+            layout: LayoutKind::NestedDiscs,
+            engine: request.engine.to_owned(),
+            seed: request.seed.into(),
+        },
+        measures,
+        levels,
+        layers: layers.into_iter().enumerate().map(named).collect(),
+    })
 }
 
 /// Writes the array `name`, whose values are in memory.

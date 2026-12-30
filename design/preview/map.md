@@ -10,7 +10,7 @@ leave open. A direction, not an obligation; the figures are invented.
 A region takes its name from its main node (ADR 0043). `--label COLUMN`, in Python
 `g.map(label="COLUMN")`, names it from a column of the nodes instead: the most common value
 among its members. A region whose most common value is missing keeps the name from its members.
-The panel lists the top values with their exact counts. Issues #1031, #1033.
+The panel lists the top values with their exact counts. Issue #1033.
 
 ```console
 $ everygraph map transfers.eg --label kind
@@ -33,7 +33,7 @@ built (`layers.*`, `docs/spec/egmap.md` § 5.6). `--layer NAME`, repeatable, in 
 `layers=["pagerank", "kind"]`, takes a stored result or a column of the nodes. With none, the
 map has the colours of its regions only. The file then holds what was asked for and nothing
 else: its size is known before, and a shared map shows no result that its author did not name.
-Adding a layer keeps the communities, the hierarchy and the layout. Issues #1031, #1033.
+Adding a layer keeps the communities, the hierarchy and the layout. Issue #1033.
 
 ```console
 $ everygraph map transfers.eg --layer pagerank --layer kind

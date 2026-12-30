@@ -111,7 +111,7 @@ impl Raw {
                 .collect(),
             zooms: (zooms.clone().min().unwrap_or(0), zooms.max().unwrap_or(0)),
             arrays: arrays.collect(),
-            metadata: map.metadata.to_json().to_string(),
+            metadata: map.metadata.to_text(),
             leaves: (0, 0),
         }
     }

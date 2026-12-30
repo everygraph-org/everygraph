@@ -41,13 +41,14 @@ use std::sync::Arc;
 
 use everygraph_community::map::MapOptions;
 use everygraph_core::{Budget, Memory, MemorySource, Pages};
-use everygraph_map::builder::{Plan, build};
+use everygraph_format::columns::ColumnType;
+use everygraph_map::builder::{Layer, LayerFrom, Plan, Request, build};
 use everygraph_map::egmap::{
     LayoutKind, MAX_DECODED_BYTES, MapReader, Node, RegionKind, Tile, tile_of_id,
 };
 use serde_json::{Value, json};
 
-use mapped::{Graph, Mapped, least, random};
+use mapped::{Graph, Mapped, Rows, TEXT, by, least, random};
 use support::framing::{holding_its_length, laid_out};
 use support::map::{bare, set_discs};
 use support::raw::{Array, Entry, Raw, directory, gzip};
@@ -378,14 +379,74 @@ fn middle(z: u32, own: u32) -> Tile {
 /// byte a node, or a buffer of a thread, is more.
 const UNRESERVED: u64 = 16 << 10;
 
-/// The map and the scratch space are vectors with their room made before.
+/// Without layers, with one of each kind and names of the regions, and with as many as the
+/// metadata has room for, of the kinds that take the most for a byte of their text. The map and
+/// the scratch space are vectors with their room made before.
 fn a_build_holds_no_more_than_its_ledger() {
-    let n = 20_000;
-    let rows = random(n, 10 * n, 11);
-    for (directed, which) in [(false, &[1][..]), (true, &[4, 1, 2])] {
-        let m = Mapped::new(Graph::new(n, directed, &rows), None, &MapOptions::default());
-        let bytes = m.map(which, &Memory::unlimited()).0.len();
+    let most = 2_000;
+    for (n, directed, which, layers) in [
+        (20_000, false, &[1][..], &[][..]),
+        (20_000, true, &[4, 1, 2], &["count", "word"]),
+        (40_000, false, &[1], &["far"]),
+        (300, false, &[1], &vec!["letter"; most]),
+    ] {
+        let rows = random(n, 10 * n, 11);
+        // Leaves of two nodes, each with a sum of floats that are far apart.
+        let pairs = (layers == ["far"]).then(|| (0..n).map(|v| v / 2).collect());
+        let m = Mapped::new(
+            Graph::new(n, directed, &rows),
+            pairs,
+            &MapOptions::default(),
+        );
+        let text = |of: &dyn Fn(u32) -> String| Rows::Text((0..n).map(|v| Some(of(v))).collect());
+        let m = m.with(|w| {
+            let count = (0..n).map(|v| (v % 9 > 0).then(|| i64::from(v)));
+            Rows::I64(count.collect()).of_nodes(w, "count", ColumnType::Int64);
+            let far = (0..n).map(|v| Some([f64::MIN_POSITIVE, 1e150][v as usize % 2]));
+            Rows::F64(far.collect()).of_nodes(w, "far", ColumnType::Float64);
+            text(&|v| format!("a word {}", v % 40)).of_nodes(w, "word", TEXT);
+            text(&|v| char::from_u32(0x23 + v % 256).unwrap().to_string())
+                .of_nodes(w, "letter", TEXT);
+        });
+        let label = by("word", 1);
+        let m = m.summed_up("word", 1);
+        let label = layers.contains(&"word").then_some(&label);
+        let layers: Vec<_> = (layers.iter())
+            .map(|name| Layer {
+                title: "",
+                unit: None,
+                from: LayerFrom::Column(name),
+            })
+            .collect();
         m.asked(which, |request| {
+            let request = &Request {
+                layers: &layers,
+                label,
+                ..*request
+            };
+            let mut sink = MemorySource::new(Vec::new());
+            let memory = Memory::unlimited();
+            let plan = Plan::new(request, &memory, 1).unwrap();
+            let none = None::<&mut MemorySource<_>>;
+            let left = build(request, &memory, &plan, &mut sink, none).unwrap();
+            // What is left out is for the caller, who asked for it.
+            let request = &Request {
+                layers: &layers[..layers.len() - left.len()],
+                ..*request
+            };
+            // What a plan knows of the layers, and a reference to each for the build, is in a stage.
+            let held = |layers| {
+                let request = &Request { layers, ..*request };
+                let before = counting::live();
+                let plan = Plan::new(request, &memory, 1).unwrap();
+                [
+                    (counting::live() - before) as u64,
+                    plan.stages[2].state - (size_of::<&()>() * layers.len()) as u64,
+                ]
+            };
+            let ([heap, said], [none, bare]) = (held(request.layers), held(&[]));
+            assert_eq!(heap - none, said - bare);
+            let bytes = sink.into_inner().len();
             for (threads, tight) in [(1, true), (4, true), (4, false)] {
                 let budget = tight.then(|| least(request, threads));
                 let ledger = Arc::new(ledger::Ledger::new(budget, Pages::HEAP, None));
@@ -399,8 +460,9 @@ fn a_build_holds_no_more_than_its_ledger() {
                     for (phase, bytes) in counting::untracked_by_phase() {
                         assert!(
                             bytes <= UNRESERVED,
-                            "directed {directed}, {threads} threads, tight {tight}: {bytes} \
-                             bytes beyond the ledger in {phase:?}"
+                            "{} layers, directed {directed}, {threads} threads, tight {tight}: \
+                             {bytes} bytes beyond the ledger in {phase:?}",
+                            request.layers.len()
                         );
                     }
                 });
