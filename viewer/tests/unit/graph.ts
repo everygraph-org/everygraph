@@ -176,8 +176,8 @@ export const broken = (source: Source, array: string, at: number, value: number 
   },
 });
 
-/** A tile with every region of a graph that is drawn (docs/spec/egmap.md § 3.1), and these nodes, all from zoom 0. */
-export function graphTile({ regions: listed, nodes, links, place = () => [0.5, 0.5] }: Graph, shown: Iterable<number> = Array(nodes).keys()): Tile {
+/** The regions of a graph that are drawn (docs/spec/egmap.md § 3.1), each with its id and how deep it is. */
+export function drawnIn(listed: Graph["regions"]): (GraphRegion & { readonly id: number; readonly depth: number })[] {
   /** Of each region, the root the first, how deep it is, and the kind and the radius that its children have around them. */
   const all = [{ depth: 0, kind: 5, limit: Infinity, isDrawn: false }];
   for (const { parent, kind = 0, r } of listed) {
@@ -185,7 +185,12 @@ export function graphTile({ regions: listed, nodes, links, place = () => [0.5, 0
     const isDrawn = !(kind === 2 && around.kind === 2) && 10 * r <= 9 * around.limit;
     all.push({ depth: around.depth + 1, kind, limit: isDrawn ? r : around.limit, isDrawn });
   }
-  const regions = listed.map((region, i) => ({ ...region, id: i + 1, depth: all[i + 1]!.depth })).filter(({ id }) => all[id]!.isDrawn);
+  return listed.map((region, i) => ({ ...region, id: i + 1, depth: all[i + 1]!.depth })).filter(({ id }) => all[id]!.isDrawn);
+}
+
+/** A tile with every region of a graph that is drawn, and these nodes, all from zoom 0. */
+export function graphTile({ regions: listed, nodes, links, place = () => [0.5, 0.5] }: Graph, shown: Iterable<number> = Array(nodes).keys()): Tile {
+  const regions = drawnIn(listed);
   const dots = [...shown];
   const degrees = new Uint32Array(nodes);
   for (const [a, b] of links) for (const end of [a, b]) degrees[end]!++;

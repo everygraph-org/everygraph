@@ -4,19 +4,16 @@
 
 import axe from "axe-core";
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { Clause } from "../../src/view/selection.ts";
 import type { Camera, Entity } from "../../src/view/view.ts";
-import { BAR, ofSplit, PANEL, percent, written } from "../../src/words.ts";
-import { graphFile, type Names } from "../graph-file.ts";
+import { BAR, NOTICE, ofSplit, PANEL, percent, written } from "../../src/words.ts";
 import { answerRange, type Server } from "../server.ts";
 import { counted, dumpOf } from "../unit/expected.ts";
 import type { Graph } from "../unit/graph.ts";
-import { atRest, drawn, moved, select as chosen, selection } from "./map.ts";
+import { atRest, drawn, lose, moved, select as chosen, selection } from "./map.ts";
 import { test } from "./page.ts";
+import { serves, TREE } from "./tree.ts";
 
-const serves = async (server: Server, graph: Graph, names?: Names): Promise<void> => {
-  const map = await graphFile(graph, undefined, names);
-  server.answer = (request, response) => answerRange(request, response, map);
-};
 /** What is said of the splits of a map without their strength, and of one of `full`, whose fixture has these numbers. */
 const NOT_COMPUTED = " The strength of the groups and of their splits was not computed.";
 const splitOfFull = (id: number): string => ` ${ofSplit({ isWeak: id % 2 === 1, bits: [1000.5 + id, 1200.25 - id] }, id === 0)}`;
@@ -192,8 +189,10 @@ for (const width of [1440, 720, 390]) {
       await viewer.keyboard.press("Tab");
       expect(await viewer.evaluate(() => (document.querySelector("div")!.shadowRoot!.activeElement as HTMLElement).innerText)).toBe(name);
     }
-    await viewer.keyboard.press("Tab");
-    await expect(bar.getByLabel(BAR.links)).toBeFocused();
+    for (const name of [BAR.nearer, BAR.further, BAR.all, BAR.links]) {
+      await viewer.keyboard.press("Tab");
+      await expect(bar.getByLabel(name, { exact: true })).toBeFocused();
+    }
   });
 }
 
@@ -219,6 +218,30 @@ test("the panel is open at the start where it is beside the map, and who closes 
   await expect(panel).toBeVisible();
   await select(viewer, { kind: "region", id: 1 });
   await expect(panel.locator("h2")).toHaveText("Group of 0");
+  // One that nobody closed opens for what is selected, 0.4 s later, if that is selected still.
+  for (const isLeft of [true, false]) {
+    await drawn(viewer, server, "meeting", { ...open, width: 720 });
+    await viewer.evaluate(() => { document.querySelector("div")!.style.width = "1440px"; });
+    await atRest(viewer);
+    await viewer.clock.pauseAt(await viewer.evaluate(() => Date.now() + 1000));
+    // The time counts from the picture that has it, and what is done before the next picture has none.
+    await viewer.evaluate((isLeft) => {
+      const end = window.map.on(() => {
+        end();
+        setTimeout(() => {
+          document.body.dataset["early"] = String(!document.querySelector("div")!.shadowRoot!.querySelector<HTMLElement>(".panel")!.hidden);
+          if (isLeft) window.map.set({ selection: [] }, "step");
+        }, 390);
+      });
+    }, isLeft);
+    await chosen(viewer, { kind: "region", id: 1 });
+    await viewer.clock.runFor(1000);
+    await expect(viewer.locator("body")).toHaveAttribute("data-early", "false");
+    await expect(panel, isLeft ? "nothing is selected" : "a group is").toBeVisible({ visible: !isLeft });
+    await viewer.clock.resume();
+  }
+  await toggle.click();
+  await toggle.click();
   await select(viewer, null);
   await expect(panel.locator(".kind")).toHaveText(PANEL.overview);
 });
@@ -363,6 +386,9 @@ test("links that come to 0 together are links, listed or not, and what no list h
   // One link is one.
   await look([[0, 1], [0, 4], [0, 2]], { hasAmounts: false });
   await expect(shown).toHaveText("Showing 1 of 1 · 50 % of the links. 1 more is not listed: it leads to a single node");
+  // One that is not listed and as much is of one other thing, and is said.
+  await look([[0, 1, 1], [0, 4, 1], [0, 2, 1]]);
+  await expect(saidIn(viewer)).toHaveText("2 nodes, 25 % of the graph. Most joined to 2 and, as much, to 1 other: 50 % of its links to the outside each, by value.");
   // Two amounts that a binary64 does not tell apart are two.
   await look([[0, 2, 2n ** 60n], [0, 3, 2n ** 60n + 1n]]);
   await expect(saidIn(viewer)).toHaveText("2 nodes, 25 % of the graph. Most joined to 3: 50 % of its links to the outside, by value.");
@@ -378,6 +404,12 @@ test("a sum of 0 is no graph without links, and no share is made of what may be 
   expect(await parts()).toEqual(["Inside the groups | 2 | 50 %", "Between them | 2 | 50 %"]);
   await select(viewer, { kind: "node", id: 0 });
   await expect(saidIn(viewer)).toHaveText(/Most joined to .+: 50 % of its links/);
+  // A largest amount of 0 has an empty bar, as each amount beside it.
+  await serves(server, row([2, 2, 2], [[0, 1, 5], [2, 3, 1], [1, 2, 0], [3, 4, 0]], { hasAmounts: true }));
+  await drawn(viewer, server, "meeting", open);
+  const pairs = section(viewer, PANEL.pairs("value")).locator(".row");
+  await expect(pairs.locator(".amount")).toHaveText(["≈ 0", "≈ 0"]);
+  expect(await pairs.locator(".bar i").evaluateAll((all) => all.map((bar) => (bar as HTMLElement).style.width))).toEqual(["0%", "0%"]);
   await serves(server, row([4], none, { hasAmounts: true }));
   await drawn(viewer, server, "meeting", open);
   await expect(saidIn(viewer)).toHaveText("All its nodes are in one group.");
@@ -660,6 +692,29 @@ const contents = async function* (viewer: Page, server: Server): AsyncGenerator<
       yield `${name}, ${entity === null ? "all" : `${entity.kind} ${entity.id}`}`;
     }
   }
+  // Several things, a notice, a view with nothing in it, the focus, and a map that the browser took the graphics from.
+  await serves(server, TREE);
+  await drawn(viewer, server, "meeting", open);
+  await viewer.evaluate(() => window.map.set({
+    notice: "", selection: [["region", 4, "or"], ["region", 6, "or"], ["region", 7, "and not"]].map(([kind, id, join]) => ({ kind: "point", value: { kind, id }, join }) as Clause),
+  }, "step"));
+  for (const notice of [NOTICE.otherMap, NOTICE.notHere, NOTICE.unread]) {
+    await viewer.evaluate((notice) => window.map.set({ notice }, "move"), notice);
+    await atRest(viewer);
+    yield `several, ${notice}`;
+  }
+  await select(viewer, { kind: "region", id: 2 });
+  await moved(viewer, { x: 0.8, y: 0.4, zoom: 7 });
+  await expect(viewer.locator(".nothing")).toBeVisible();
+  yield "nothing here";
+  await viewer.getByRole("application").focus();
+  await viewer.keyboard.press("ArrowDown");
+  await expect(viewer.locator(".tag")).toContainText("1 of 2");
+  yield "the focus";
+  await lose(viewer);
+  await expect(viewer.locator(".notices .empty")).toHaveText(NOTICE.lost);
+  yield "no graphics";
+  server.answer = answerRange;
 };
 
 test("no text beside the map or on it has a word of the format, a key of a path or a multiple of chance", async ({ viewer, server }) => {
@@ -687,8 +742,8 @@ test("axe-core finds nothing on the bar and on each content of the panel, dark a
       return {
         passes: passes.length,
         // The order of the headings is checked below: it does not find the one before in a shadow root.
-        // Nor does it know the colour of a canvas, on which the words of an empty map lie.
-        found: [...violations, ...incomplete.filter(({ id, nodes }) => id !== "heading-order" && nodes.some(({ html }) => !html.includes('class="empty"')))].map(({ id, nodes }) => `${id}: ${nodes.map(({ html, any }) => `${html.slice(0, 120)} ${any.map(({ message }) => message).join()}`).join(" | ")}`),
+        // Nor does it know the colour of a canvas, on which the words of an empty map lie, or what lies under the panel.
+        found: [...violations, ...incomplete.filter(({ id, nodes }) => id !== "heading-order" && nodes.some(({ html }) => !/class="(empty|tag)"/.test(html)))].map(({ id, nodes }) => `${id}: ${nodes.map(({ html, any }) => `${html.slice(0, 120)} ${any.map(({ message }) => message).join()}`).join(" | ")}`),
       };
     });
     expect(found, what).toEqual([]);

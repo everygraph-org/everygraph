@@ -10,12 +10,12 @@ import * as words from "../../src/words.ts";
 import { answerRange, mapBytes, type Server } from "../server.ts";
 import { dumpOf } from "../unit/expected.ts";
 import { tilesOfFile } from "./file.ts";
-import { atRest, captionIs, colours, drawn, isEmpty, moved, shown, strips, text } from "./map.ts";
+import { LABELS, atRest, back, captionIs, colours, drawn, lose, isEmpty, moved, shown, strips, text } from "./map.ts";
 import { test } from "./page.ts";
 import { said } from "./said.ts";
 
-const FULL = "Distance is not a measurement · 47 nodes · 130 links";
-const fullWith = (said: string): string => FULL.replace(" · ", ` · ${said} · `);
+const FULL = `Distance is not a measurement · ${LABELS.given} · 47 nodes · 130 links`;
+const fullWith = (said: string): string => FULL.replace(" · 47", ` · ${said} · 47`);
 
 /** What the page has started and ended since this was called. */
 interface Life { workers: { isEnded: boolean }[]; frames: number }
@@ -272,6 +272,27 @@ test("when the network is back, what is missing comes without a move, and the ca
   expect(server.asked.length).toBeGreaterThan(before);
 });
 
+test("a map whose graphics the browser took says so, moves still, and is drawn as before when they come back, with nothing loaded again", async ({ viewer, server }) => {
+  await drawn(viewer, server, "folded");
+  await viewer.evaluate(() => window.map.set({ selection: [{ kind: "point", value: { kind: "region", id: 1 }, join: "or" }] }, "step"));
+  await moved(viewer, { x: 0.5, y: 0.5, zoom: 2.5 });
+  const { width, height } = await viewer.evaluate(() => window.map.size);
+  const points = Array.from({ length: 400 }, (_, i) => [((i % 20) + 0.5) * width / 20, (Math.floor(i / 20) + 0.5) * height / 20] as const);
+  const [before, asked] = [await colours(viewer, points), server.asked.length];
+  expect(new Set(before.map(String)).size, "there is a picture").toBeGreaterThan(5);
+  // More than once: a map holds nothing of the graphics that went.
+  for (let i = 0; i < 2; i++) {
+    await lose(viewer);
+    await expect(viewer.locator(".notices .empty")).toHaveText(words.NOTICE.lost);
+    await moved(viewer, { x: 0.52, y: 0.5, zoom: 2.5 });
+    await moved(viewer, { x: 0.5, y: 0.5, zoom: 2.5 });
+    await back(viewer);
+    await expect(viewer.locator(".notices .empty")).toHaveCount(0);
+    expect(await colours(viewer, points)).toEqual(before);
+  }
+  expect(server.asked.length).toBe(asked);
+});
+
 test("what failed is asked for a few times, and again when the page is online or seen; a map that was stopped asks nothing", async ({ viewer, server }) => {
   await viewer.clock.install();
   const refuse: Server["answer"] = (_, response) => void response.writeHead(503).end();
@@ -313,7 +334,8 @@ test("what failed is asked for a few times, and again when the page is online or
     expect(await asked(async () => {}), "and it ends again").toBe(0);
     server.answer = answerRange;
     await asked(online);
-    await captionIs(viewer, FULL);
+    // Here is no name of a group.
+    await captionIs(viewer, "Distance is not a measurement · 47 nodes · 130 links");
     expect(await asked(() => seen("visible")), "nothing is missing").toBe(0);
     await viewer.evaluate(() => window.showing.stop());
   }

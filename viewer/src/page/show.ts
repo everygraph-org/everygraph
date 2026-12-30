@@ -128,7 +128,7 @@ export async function show(place: HTMLElement, from: string | File, options: Sho
     // The source has three quarters of it, and the tiles that stand in for others the rest.
     source = await openMap(from, bytes * 0.75, until);
     const drawn = await showMap(root, source, {
-      links, keepBytes: bytes * 0.25, tools: [bar, gestures, notices, tag, caption, panel], signal: until,
+      links, keepBytes: bytes * 0.25, tools: [bar, gestures, tag, notices, caption, panel], signal: until,
     });
     if (drawn === null) {
       source.close();

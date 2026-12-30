@@ -13,9 +13,10 @@ import { counted } from "../unit/expected.ts";
 import type { Graph } from "../unit/graph.ts";
 import { atRest, colours, drawn, moved, select, selection, text } from "./map.ts";
 import { test } from "./page.ts";
+import { serves } from "./tree.ts";
 
 /** Any map of the server is then this file. */
-const serves = (server: Server, map: Buffer): void => {
+const answersWith = (server: Server, map: Buffer): void => {
   server.answer = (request, response) => answerRange(request, response, map);
 };
 /** The part of the element, which is in a shadow root that the locators of Playwright look into. */
@@ -80,7 +81,7 @@ const WHEEL: Graph = {
 const TOTAL = Array.from({ length: FAR }, (_, i) => linksTo(i)).reduce((a, b) => a + b);
 
 test("the ends of a selection outside the view have markers on the border, at most one for each 320 px, and all amounts add up", async ({ viewer, server }) => {
-  serves(server, await graphFile(WHEEL));
+  await serves(server, WHEEL);
   for (const [width, height, zoom] of [[900, 700, 3], [1500, 900, 3.6], [420, 760, 3], [1300, 820, 2.1]] as const) {
     await drawn(viewer, server, "meeting", { hasOwnLines: true, width, height });
     for (const [entity, total] of [
@@ -127,13 +128,13 @@ test("the ends of a selection outside the view have markers on the border, at mo
 });
 
 test("the panel lists everything that a region is joined to, and a row goes there", async ({ viewer, server }) => {
-  serves(server, await graphFile(WHEEL));
+  await serves(server, WHEEL);
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
   await selected(viewer, { kind: "region", id: 1 });
   const panel = viewer.locator(PANEL_OF);
   await expect(panel.locator("h2")).toHaveText("Group of 0");
   await expect(panel.locator(".kind")).toHaveText("Group");
-  await expect(panel.locator(".stat")).toHaveText([`${PANEL.all}${written(TOTAL)}`]);
+  await expect(panel.locator(".stat")).toHaveText([`${PANEL.within}00 %`, `${PANEL.toOutside}${written(TOTAL)}100 %`]);
   // Its main node is the first row, before those that it is joined to.
   const joined = panel.locator("section", { hasText: PANEL.strongest });
   for (const count of [30, 50, 60]) {
@@ -166,7 +167,7 @@ test("a marker has the name and the amount, and the pointer over it says what it
     ],
     links: [[0, 4], [0, 5], [1, 8]], place: (node) => [node < 4 ? 0.15 : node < 8 ? 0.35 : 0.75, 0.45 + 0.02 * (node % 4)],
   };
-  serves(server, await graphFile(nested));
+  await serves(server, nested);
   await drawn(viewer, server, "meeting", { hasOwnLines: true });
   await selected(viewer, { kind: "region", id: 3 });
   await moved(viewer, { x: 0.15, y: 0.5, zoom: 4 });
@@ -177,6 +178,14 @@ test("a marker has the name and the amount, and the pointer over it says what it
   await viewer.mouse.move(box!.x + left + width / 2, box!.y + top + height / 2);
   await expect(viewer.locator(".gestures")).toHaveAttribute("title", "The group of 4");
   expect((await rows(viewer)).slice(1)).toEqual([["4", "2"], ["8", "1"]]);
+  // A name is cut where it has more than 24 characters, whichever way it is read.
+  for (const [name, says] of [["\u05d0".repeat(24), "\u05d0".repeat(24)], ["\u05d0".repeat(25), `${"\u05d0".repeat(6)}…${"\u05d0".repeat(4)}`], ["a".repeat(24), null]] as const) {
+    await serves(server, nested, { node: (id) => (id === 4 ? name : String(id)) });
+    await drawn(viewer, server, "meeting", { hasOwnLines: true });
+    await selected(viewer, { kind: "region", id: 3 });
+    await moved(viewer, { x: 0.15, y: 0.5, zoom: 4 });
+    expect((await found(viewer)).markers[0]!.text).toBe(says === null ? `${name}  2` : `\u2068${says}\u2069  2`);
+  }
   // Out of the view, what is selected is itself at the border.
   await moved(viewer, { x: 0.75, y: 0.5, zoom: 4 });
   expect((await found(viewer)).markers.map(({ text }) => text)).toEqual(["0"]);
@@ -191,7 +200,7 @@ test("a node has at most 105 lines around it, each other leaf a dash, and the ca
       place: (node) => (node === 0 ? [0.5, 0.5] : [0.5 + 0.4 * Math.cos(2 * Math.PI * node / shown), 0.5 + 0.4 * Math.sin(2 * Math.PI * node / shown)]),
     };
     // The tiles of a large star have the first of its leaves alone.
-    serves(server, await graphFile(star, Array(shown + 1).keys()));
+    answersWith(server, await graphFile(star, Array(shown + 1).keys()));
     await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
     await selected(viewer, { kind: "node", id: 0 });
     const { total, lines, dashes, ends, isHere } = await found(viewer);
@@ -227,7 +236,7 @@ test("the panel lists the links of a node with 262,144 of them", async ({ viewer
   };
   const failed: string[] = [];
   viewer.on("pageerror", ({ message }) => failed.push(message));
-  serves(server, await graphFile(star, Array(100).keys()));
+  answersWith(server, await graphFile(star, Array(100).keys()));
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
   await selected(viewer, { kind: "node", id: 0 });
   const panel = viewer.locator(PANEL_OF);
@@ -317,17 +326,17 @@ test("the choice of links is in the address of the page", async ({ page, server 
   await expect(choice).toHaveValue("none");
   await choice.selectOption("selection");
   await expect(caption).toContainText(CAPTION.untilSelected);
-  expect(page.url()).toBe(`${url}#links=selection`);
+  await expect(page).toHaveURL(`${url}#links=selection`);
   await choice.selectOption("automatic");
   await expect(caption).toContainText("connected pairs drawn");
-  expect(page.url()).toBe(url);
+  await expect(page).toHaveURL(url);
   // As when the reader changes the address, or goes back to one.
   await page.evaluate(() => { location.hash = "links=none"; });
   await expect(caption).toContainText(CAPTION.hidden);
 });
 
 test("a click selects what is there, and beside everything it clears the selection; a drag and a double click leave it", async ({ viewer, server }) => {
-  serves(server, await graphFile(WHEEL));
+  await serves(server, WHEEL);
   await viewer.clock.install();
   // The panel is closed, and nobody closed it: the map was narrow at first.
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 720 });
@@ -379,10 +388,11 @@ test("a click selects what is there, and beside everything it clears the selecti
 });
 
 test("in a narrow map the panel does not come over what was selected, but when it is asked for", async ({ viewer, server }) => {
-  serves(server, await graphFile(WHEEL));
+  await serves(server, WHEEL);
+  await viewer.clock.install();
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 720 });
   await select(viewer, { kind: "region", id: 1 });
-  await viewer.waitForTimeout(600);
+  await viewer.clock.runFor(1000);
   await expect(viewer.locator(PANEL_OF)).toBeHidden();
   await viewer.locator(".toggle").click();
   await expect(viewer.locator(`${PANEL_OF} h2`)).toHaveText("Group of 0");
@@ -390,7 +400,7 @@ test("in a narrow map the panel does not come over what was selected, but when i
 });
 
 test("the panel leaves the view where the reader brought it: later, when the map gets another width, and at the end of a flight", async ({ viewer, server }) => {
-  serves(server, await graphFile(WHEEL));
+  await serves(server, WHEEL);
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 600 });
   const toggle = viewer.locator(".toggle");
   await moved(viewer, { x: 0.5, y: 0.5, zoom: 2 });
@@ -428,7 +438,7 @@ test("the panel leaves the view where the reader brought it: later, when the map
 });
 
 test("under the pointer a region, a node and a band have their links lit, with the amounts of the eight strongest", async ({ viewer, server }) => {
-  serves(server, await graphFile(WHEEL));
+  await serves(server, WHEEL);
   await drawn(viewer, server, "meeting", { hasOwnLines: true });
   const plates = async (pointer: object | null): Promise<string[]> => {
     await viewer.evaluate((pointer) => window.map.set({ pointer } as never, "move"), pointer);
@@ -453,7 +463,7 @@ test("under the pointer a region, a node and a band have their links lit, with t
 });
 
 test("no two texts lie on each other: a name under an amount or a marker is not drawn", async ({ viewer, server }) => {
-  serves(server, await graphFile(WHEEL));
+  await serves(server, WHEEL);
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
   let covered = 0;
   const read = () => viewer.evaluate(() => {
@@ -510,7 +520,7 @@ test("a selection and a pan read the rows that they need alone, and no list of l
       return placeOf(node % NODES, NODES, x, y, 0.003);
     },
   };
-  serves(server, await graphFile(graph, Array(200).keys()));
+  answersWith(server, await graphFile(graph, Array(200).keys()));
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
   const arrays = await viewer.evaluate(() => [...window.map.source.about.arrays.values()].map(({ name, offset, length, chunk, count }) => ({ name, offset, length, chunk, count })));
   /** Where each chunk of an array is, from the file. */
@@ -580,7 +590,7 @@ test("lines, markers and bars that say something have a contrast of 3 to 1, and 
   for (const theme of ["dark", "light"] as const) {
     for (const asked of ["no-preference", "more"] as const) {
       await viewer.emulateMedia({ contrast: asked });
-      serves(server, map);
+      answersWith(server, map);
       await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300, height: 750, theme });
       /** The least contrast to the canvas of these lines, each in the middle of its way. */
       const least = async (which: "lines" | "lit"): Promise<number> => {
@@ -630,7 +640,7 @@ test("lines, markers and bars that say something have a contrast of 3 to 1, and 
 
 test("the caption does not flicker while a pointer goes over regions, of which each asks for its own links", async ({ viewer, server }) => {
   const map = await graphFile(WHEEL);
-  serves(server, map);
+  answersWith(server, map);
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
   const before = await text(viewer, ".caption");
   server.answer = (request, response) => void setTimeout(() => answerRange(request, response, map), 20);

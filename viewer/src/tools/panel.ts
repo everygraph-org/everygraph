@@ -156,7 +156,8 @@ export const panel: Tool = (map, place) => {
     return one?.kind === "region" && !(other.kind === "region" && other.id === one.id) && (path === undefined || path.includes(one.id));
   }
 
-  open(place.parentElement!.clientWidth > OVER_PX);
+  // The map measures itself after this, and nothing was in view before.
+  isOpen = place.parentElement!.clientWidth > OVER_PX;
   show();
   const end = map.on(() => {
     const { selection } = map.state;

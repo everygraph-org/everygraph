@@ -32,15 +32,20 @@ function keep({ map }: Showing): void {
     if (entry?.of !== of) return void follow(map, readAddress(location.hash.slice(1)), how);
     map.set({ selection: entry.selection, links: entry.links, notice: null, [how]: entry.goal ?? map.home }, "move");
   };
+  /** Undefined is the address that is there. */
+  const urlOf = (state: ViewState): string | undefined => {
+    const address = addressOf(map, state);
+    return address === undefined ? undefined : `${location.pathname}${location.search}${address === "" ? "" : `#${address}`}`;
+  };
   let [waiting, last] = [0, ""];
   const write = (state: ViewState): void => {
     clearTimeout(waiting);
     waiting = 0;
-    const [entry, address] = [entryOf(state), addressOf(map, state)];
-    const said = JSON.stringify([entry, address]);
+    const [entry, url] = [entryOf(state), urlOf(state)];
+    const said = JSON.stringify([entry, url]);
     if (said === last) return;
     last = said;
-    history.replaceState(entry, "", address === undefined ? undefined : `${location.pathname}${location.search}${address === "" ? "" : `#${address}`}`);
+    history.replaceState(entry, "", url);
   };
   back("camera");
   // Also when a person changes the address by hand.
@@ -51,7 +56,7 @@ function keep({ map }: Showing): void {
   });
   map.onStep((before) => {
     write(before);
-    history.pushState(entryOf(map.state), "");
+    history.pushState(entryOf(map.state), "", urlOf(map.state));
   });
   map.on(() => {
     if (waiting === 0) waiting = window.setTimeout(() => write(map.state), WRITE_MS);

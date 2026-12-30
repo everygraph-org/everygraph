@@ -136,7 +136,7 @@ function widenedFrom(map: MapHandle, { path }: Thing, called: Called, origin: En
   if (origin === null) return "";
   const [began, from] = [map.thing(origin), map.called(origin)];
   if (began === undefined || from === undefined) return "";
-  return `${PANEL.widened(called, began.path.length - path.length + (origin.kind === "node" ? 1 : 0), from)} `;
+  return PANEL.widened(called, began.path.length - path.length + (origin.kind === "node" ? 1 : 0), from);
 }
 
 /** The groups in a group, also those that the map does not draw. */

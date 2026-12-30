@@ -186,7 +186,8 @@ export const MAP = "Map. The arrows move through its groups and nodes, Enter sel
 export function tagOf(called: Called, place: { readonly rank: number; readonly of: number } | null): string {
   const { kind, name, nodes } = called;
   return [
-    titleOf(called), ...(kind === "node" || (kind === "group" && name === null) ? [] : [NODES(nodes)]),
+    // A number alone would be an amount.
+    kind === "node" && name !== null && /^\d+$/.test(name) ? `node ${name}` : titleOf(called), ...(kind === "node" || (kind === "group" && name === null) ? [] : [NODES(nodes)]),
     ...(place === null ? [] : [`${written(place.rank)} of ${written(place.of)}`]),
   ].join(" · ");
 }
@@ -248,9 +249,9 @@ export const PANEL = {
   around: "Show what is around it",
   beside: "Show what is beside it",
   widen: "Select the group around it",
-  /** `levels` up from what the reader began with. */
+  /** `levels` up from what the reader began with; the sentence of the group follows. */
   widened: (called: Called, levels: number, from: Called): string =>
-    `${capital(said(called))}, ${COUNT(levels, "level", "levels")} above ${from.kind === "node" && from.name !== null ? `node ${nameOf(from)}` : said(from)}${called.kind === "group" && called.name === null ? "" : `: ${NODES(called.nodes)}`}.`,
+    `${capital(said(called))}, ${COUNT(levels, "level", "levels")} above ${from.kind === "node" && from.name !== null ? `node ${nameOf(from)}` : said(from)}: `,
 
   read: "How to read the lines",
   thin: (amount: string): string => `Thin: ${amount}`,
