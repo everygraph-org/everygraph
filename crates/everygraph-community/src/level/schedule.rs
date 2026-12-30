@@ -266,19 +266,20 @@ fn rounds_of(nodes: u64) -> u32 {
     u32::try_from(rounds.clamp(4, MAX_ROUNDS.into())).expect("at most `MAX_ROUNDS`")
 }
 
-/// The most nodes of a sub-round of a level of `nodes` nodes: four times what an average one
-/// has where more sub-rounds or none are drawn for more nodes. It never grows for fewer nodes.
-/// More are a sub-round that the draw gave many blocks of short lists, which hardly ever
-/// happens: they are cut, so that what a sub-round needs is bounded on every graph.
+/// The most nodes of a sub-round of a level of `nodes` nodes, and no fewer of a level of more
+/// nodes: over three times those of an average one. A draw gives more only where the nodes are
+/// in few blocks, of short lists, and most of these come together; then the sub-round is cut
+/// ([`Block`]s stay whole). So what a sub-round needs is bounded on every graph.
 pub(super) fn most_nodes(nodes: u64) -> u64 {
     nodes.min(4 * ROUND_NODES.max(nodes / u64::from(MAX_ROUNDS)))
 }
 
 /// The most blocks of a level of at most `nodes` nodes and `entries` entries: under twice the
-/// [`BLOCKS_PER_ROUND`] of every sub-round, or blocks of `2^MAX_BLOCK_SHIFT` entries.
+/// [`BLOCKS_PER_ROUND`] of every sub-round, or blocks of `2^MAX_BLOCK_SHIFT` entries; and none
+/// without an entry but the last.
 fn most_blocks(nodes: u64, entries: u64) -> u64 {
     let drawn = 2 * BLOCKS_PER_ROUND * u64::from(rounds_of(nodes));
-    drawn.max(entries >> MAX_BLOCK_SHIFT) + 1
+    drawn.max(entries >> MAX_BLOCK_SHIFT).min(entries) + 1
 }
 
 /// `log2 E`, for blocks of `E` entries in local moving: at most [`MAX_BLOCK_SHIFT`],
