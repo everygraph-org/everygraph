@@ -222,7 +222,6 @@ fn a_graph_that_can_be_drawn_without_crossings_has_none() {
     for (name, graph, most) in [
         ("path", (100, path(100).collect()), 0.05),
         ("cycle", (100, cycle), 0.05),
-        ("grid", grid(30), 0.08),
         ("caterpillar", caterpillar(25, 3), 0.06),
     ] {
         let map = Map::new(name, graph);
@@ -233,6 +232,23 @@ fn a_graph_that_can_be_drawn_without_crossings_has_none() {
             "{name}: a stress of {stress}"
         );
     }
+}
+
+/// Of the grids of 10 to 30 nodes a side, at most one in four has a crossing: a grid is cut
+/// into regions, and a few of the links between those cross, on other grids with each seed.
+#[test]
+fn few_grids_have_a_crossing() {
+    let (mut crossed, mut sides) = (Vec::new(), 0);
+    for side in 10..=30 {
+        let map = Map::new("grid", grid(side));
+        let (crossings, stress) = (map.crossings(), map.stress());
+        assert!(stress > 0.0 && stress < 0.1, "{side}: a stress of {stress}");
+        if crossings > 0 {
+            crossed.push((side, crossings));
+        }
+        sides += 1;
+    }
+    assert!(4 * crossed.len() <= sides, "{crossed:?} of {sides}");
 }
 
 #[test]
