@@ -31,7 +31,8 @@ test("a group is found by its name, drawn or not, and by the keyboard alone one 
   await viewer.keyboard.type("HARBOUR");
   await expect(status(viewer)).toHaveText("4 found.");
   // The same name first, then those that begin so, then the others: the larger group before the smaller one.
-  expect(await hits(viewer)).toEqual([
+  // What a group is comes after its name.
+  await expect.poll(() => hits(viewer)).toEqual([
     ["Harbour", "30 nodes", "at the top"], ["harbour", "8 nodes", "in Harbour"], ["Harbour east", "20 nodes", "in Harbour"],
     ["The old Harbour", "19 nodes", "in Old town · not drawn: it fills the circle around it"],
   ]);
