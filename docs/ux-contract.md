@@ -1846,7 +1846,7 @@ The `refusal` of § 3.5, inside a plan whose `fits` is `false`. It is the docume
 | | `layout` | regions | (empty) |
 | | `tiles` | tiles | `1,204,118 tiles` |
 
-A whole-graph algorithm is a single phase. The queries on nodes, `planned #840`, have no
+A whole-graph algorithm is a single phase. The queries on nodes have no
 phases and no progress: they have a `limit` instead (§ 6.2, "cut short").
 
 ### 4.2 Anatomy of a progress line
@@ -3646,7 +3646,7 @@ are not the final ones. Ways forward: damping=0.85 (the default: the values
 always settle).
 ```
 
-**A result cut short**, `planned #840`. A query on nodes stops at its `limit` (a count of the
+**A result cut short.** A query on nodes stops at its `limit` (a count of the
 nodes or rows that it returns; for `path`, of the nodes that its search visits) or its
 `timeout` (seconds), and returns what it has. The result itself is marked, and the warning
 says where it stopped and how to go further.
@@ -3666,10 +3666,9 @@ says where it stopped and how to go further.
 
 ```text
 >>> near = g.khop("0x28c6…1d60", k=2, limit=10_000)
-<stdin>:1: TruncatedWarning: khop() stopped at its limit of 10,000 nodes,
-part of the way through hop 2. The result is partial and marked
-truncated=True.
-  to go further: g.khop("0x28c6…1d60", k=2, limit=100_000)
+<stdin>:1: TruncatedWarning: cut short: khop stopped at its limit of 10,000
+nodes. It was part of the way through hop 2, so the result is partial. To go
+further: limit=100_000.
 >>> near.truncated
 True
 ```
@@ -3686,7 +3685,7 @@ node                                        distance
 0xdac17f958d2ee523a2206206994597c13d831ec7         1
 0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48         1
 
-3 of 10,000 rows shown
+3 of 10,000 rows shown · direction out
 ! cut short: khop stopped at its limit of 10,000 nodes.
 
   It was part of the way through hop 2, so the result is partial.
@@ -3768,6 +3767,8 @@ declares them, with no default. A terminal, `--top N` and Python's `.top(N)` sho
 | `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
 | `components`, `communities` | a row for each group, with its number and its `nodes`, the largest first |
 | `bfs` | the nearest to the source, the source first |
+| `query neighbors`, `query edges-between` | the highest weight; without a weight the most `edges`. Of all the rows, also of a hub, unless `--limit` cuts before (`docs/api-sketch.md` § 5.3) |
+| `query khop`, `query common-neighbors` | the first in their own order, which says it all: the nearest, or the earliest in the graph. They have no `rank` |
 
 - A tie keeps the order of the graph, and of groups the order of their numbers. A row without a
   value is not among them.
@@ -3828,7 +3829,7 @@ stand for `everygraph-cli` and so on.
 |---|---|---|
 | S-1, S-2, G-20 | Runs each command with the two streams captured apart. With `--json`, standard output parses as exactly one document, valid against its schema, in every outcome: a result, a plan, an error, a stop. Without it, standard output is the result in its piped form, and standard error holds no result row. With standard output on `/dev/full`, each command has exit status 1 and says so; on a closed pipe it says nothing. | `cli/tests/all/` (`commands.rs`, `ingest.rs`, `output.rs`) |
 | S-3, M-13 | `progress=False` writes nothing to either stream; `progress=f` gives `f` the events and writes nothing. A run that did not converge records one `ConvergenceWarning` at the calling line. | `py/tests/test_progress.py`, `py/tests/test_kernels.py` |
-| M-12 | The same for a `khop` stopped at its limit: one `TruncatedWarning`, silent when it is ignored, raised under `"error"`, and the footer that says it. | `planned #840` |
+| M-12 | The same for a `khop` stopped at its limit: one `TruncatedWarning`, silent when it is ignored, raised under `"error"`, and the footer that says it. | `py/tests/test_queries.py` |
 | S-4, P-4 | Every command runs to completion with standard input closed. | `cli/tests/all/support/mod.rs` |
 | S-5 | The same command under two locales prints identical bytes. | `planned #467` |
 | S-6 – S-9, W-1 – W-6, G-14, N-1, N-2 | Recorded events are rendered for each surface, style and width, and compared with the words of the previews and with golden files. The formatters are tested on a table of inputs and strings. | `host/tests/all/render.rs`, `host/tests/all/text.rs`, `cli/tests/golden/` |
@@ -3853,7 +3854,7 @@ stand for `everygraph-cli` and so on.
 | R-1 – R-10, C-1 – C-3, C-7 – C-9 | At each phase of an ingest: a stop, then what is on the disk is what the stop block names; the same command again with other threads and another budget gives the same bytes. A crash is put between every write step. Each row of R-7 has its line. A failure in each phase leaves the scratch gone, or exactly what the error's last line says. | `ingest/tests/all/resume.rs`, `ingest/tests/all/crash.rs`, `ingest/tests/all/faults.rs`, `cli/tests/all/ingest.rs` |
 | C-4 | The work between two checks stays within the bounds in every kernel, and the 2 s bound is measured on an idle machine: `planned #1028`. The build has its test. | `ingest/tests/all/resume.rs` |
 | M-1 – M-4, M-6 – M-9 | Each kind of error and warning on each surface. The corpus of malformed inputs gives `file:line` locations that are checked against its own index. | `host/tests/all/render.rs`, `ingest/tests/all/corpus.rs`, `cli/tests/all/words.rs` |
-| M-10, M-11 | A query stopped at its limit exits with 0 and has `"truncated"` in its document. | `planned #840` |
+| M-10, M-11 | A query stopped at its limit exits with 0 and has `"truncated"` in its document. | `cli/tests/all/queries.rs` |
 | T-2 – T-5, T-7, T-8 | A lint over the catalogue: forbidden words, exclamation marks, full stops, ways forward, one meaning for a word: `planned #467`. Today every refusal of an operation and every usage error is tested for its ways. | `engine/tests/planner/registry.rs`, `cli/tests/all/commands.rs` |
 | T-1, T-6 | Not mechanical: read in review, where each new message shows in a golden file. | — |
 

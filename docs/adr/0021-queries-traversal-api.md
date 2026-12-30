@@ -1,7 +1,6 @@
 # ADR 0021: questions on nodes are a traversal API with limits, and a language only after a trial
 
 - **Status:** accepted
-- **Open:** #840, the queries on nodes from the command line and Python
 - **Open:** #1043, one shortest path between two nodes
 - **Open:** #91, all shortest paths, the `k` shortest, and paths with limits
 - **Open:** #110, the trial of a small language for shapes, and the language
@@ -45,8 +44,9 @@ Exploratory.
 
 ## Consequences
 
-- A query holds its memory through the budget, and is refused before it reads a list when its
-  answer could not fit. The language, if it is built, has the same rule and both guarantees.
+- A query is an entry of the registry as an algorithm is: its plan is admitted against the budget
+  before it reads a list, and the command line and Python are made from the entry. The language, if
+  it is built, has the same rule and both guarantees.
 - A cut by `limit` gives the same rows on every run. A cut by `timeout` does not.
 - The whole of the standard is not an aim: what is left out is refused, in words that say it.
 

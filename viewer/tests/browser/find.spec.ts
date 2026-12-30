@@ -193,7 +193,8 @@ test("every number of a hit is in the file, and the total is that of all names",
     const all = names.flatMap((name, id) => (id > 0 && name.toLowerCase().includes(text.toLowerCase()) ? [id] : []));
     await field(viewer).fill(text);
     await expect(status(viewer)).toHaveText(FIND.shown(Math.min(8, all.length), all.length));
-    await expect.poll(async () => (await hits(viewer)).flat().includes("…")).toBe(false);
+    // Until they are read, `…` is in the place of a size and of the name of the outermost group.
+    await expect.poll(async () => (await hits(viewer)).flat().some((said) => said === "…" || said.includes("in …"))).toBe(false);
     for (const [name, size, where] of await hits(viewer)) {
       const id = names.indexOf(name!);
       const around: number[] = [];

@@ -27,7 +27,7 @@ bin=$venv/bin
 packages=(pytest==9.2.0 networkx==3.7 scipy==1.18.1 pyarrow==26.0.1 pandas==3.1.1 jsonschema==4.26.0 numpy==2.5.5)
 # These have no wheel for a free-threaded Python: story 6 is skipped there.
 [[ $python == *t ]] || packages+=(polars==2.2.0 duckdb==2.0.1)
-[ -n "$wheels" ] || packages+=(maturin==1.16.0)
+[ -n "$wheels" ] || packages+=(maturin==1.16.0 mypy==2.5.0)
 index=${UV_DEFAULT_INDEX:-${UV_INDEX_URL:-https://pypi.org/simple}}
 install() { uv pip install -q --only-binary :all: "${packages[@]}"; }
 if ! install; then
@@ -43,6 +43,8 @@ else
   "$bin/maturin" develop --uv -q -m crates/everygraph-py/Cargo.toml
   # The stubs of the methods made from the registry are those the registry gives now.
   "$bin/python" tools/python_stubs.py --check
+  # The package has py.typed: a program that uses it passes a type checker, with the types that it gives.
+  "$bin/python" -m mypy --python-executable "$bin/python" crates/everygraph-py/tests/typed.py
   # The command, which tests/test_surfaces.py runs beside Python on the same files.
   cargo build -q -p everygraph-cli --locked
   EVERYGRAPH_CLI=${CARGO_TARGET_DIR:-$PWD/target}/debug/everygraph

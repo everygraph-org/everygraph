@@ -5,8 +5,8 @@
 //! A [`ViewSpec`] is a definition: predicates on node, pair and event columns, and node
 //! sets. Making one reads nothing. [`ViewSpec::build`] evaluates the predicates into
 //! bitsets, in parallel, and makes the [`View`] in one pass over the parent's lists,
-//! which counts its nodes and edges. The view runs as a mask until
-//! [`Filtered::hold`] materializes it by the planner's rule (`planner::view_form`).
+//! which counts its nodes and edges. The view is a mask until [`Filtered::hold`] gives it
+//! another form, which the caller chooses (the engine's `planner::view_form`).
 //!
 //! What a view keeps (`docs/api-sketch.md` § 3.3):
 //!
@@ -38,8 +38,9 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use everygraph_core::{ExactSum, Memory, NodeArray, par};
-use everygraph_engine::planner::{self, ViewForm};
-use everygraph_kernels::edge_map::{Error, Settings, Source, View, one_segment, one_segment_mut};
+use everygraph_kernels::edge_map::{
+    Error, Settings, Source, View, ViewForm, one_segment, one_segment_mut,
+};
 
 /// Words of a bitset per task: 65,536 rows.
 const GRAIN: NonZeroUsize = NonZeroUsize::new(1 << 10).expect("non-zero");
@@ -591,25 +592,19 @@ impl<'s, S: Source> Filtered<'s, '_, S> {
         &self.view
     }
 
-    /// Holds the view as the planner's rule says for work that reads every list
-    /// `passes` times (the most passes of the operation's counted work), with what `memory` has free:
-    /// materialized or as a mask. Returns the form.
+    /// Holds the view in `form`; its own lists, when it has them, in `memory`.
     ///
     /// # Errors
     ///
     /// As [`View::materialize`].
-    pub fn hold(&mut self, passes: u32, memory: &Memory) -> Result<ViewForm, Error> {
-        let form = planner::view_form(
-            passes,
-            self.view.nodes(),
-            self.view.entries(),
-            memory.available(),
-        );
+    pub fn hold(&mut self, form: ViewForm, memory: &Memory) -> Result<(), Error> {
         match form {
-            ViewForm::Materialized => self.view.materialize(memory)?,
-            ViewForm::Mask => self.view.release(),
+            ViewForm::Materialized => self.view.materialize(memory),
+            ViewForm::Mask => {
+                self.view.release();
+                Ok(())
+            }
         }
-        Ok(form)
     }
 
     /// The values of a per-pair column of the parent (one per entry), in the view's

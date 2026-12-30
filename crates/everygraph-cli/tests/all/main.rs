@@ -13,6 +13,7 @@ mod ingest;
 mod node_types;
 mod output;
 mod parquet;
+mod queries;
 mod support;
 mod tables;
 mod verify;

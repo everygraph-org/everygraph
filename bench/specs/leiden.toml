@@ -6,14 +6,14 @@
 # are integers, in u64 fixed point, so they are exact.
 #
 # Groups:
-# - `modes`: both modes, 1 iteration at 1 to 16 threads and 3 iterations at 16, lj and
-#   orkut. `hash_levels_low53` must be one value for each graph and iteration count of the
-#   deterministic mode, at every thread count. `check_modularity` evaluates the result
+# - `modes`: both modes, quality low at 1 to 16 threads and normal at 16, lj and orkut.
+#   `hash_levels_low53` must be one value for each graph and quality of the deterministic
+#   mode, at every thread count. `check_modularity` evaluates the result
 #   again on level 0 and must equal `modularity`.
 # - `sources`: the deterministic mode at 16 threads over the compressed format in the heap,
 #   mapped and streamed. The hash must equal that of `modes`.
-# - `quality`: deterministic, 16 threads, lj and orkut: 1, 3 and 10 iterations.
-# - `friendster`: in memory, both modes, 1 and 3 iterations, 16 threads, under 48 GiB (the
+# - `quality`: deterministic, 16 threads, lj and orkut: low, normal and high.
+# - `friendster`: in memory, both modes, low and normal, 16 threads, under 48 GiB (the
 #   graph takes 15 GB of the heap; the reservations of the kernel are at most 30 GiB).
 #
 # Time, an estimate: modes about 25 minutes, sources 5, quality 15, friendster 40. Disk:
@@ -25,7 +25,7 @@
 
 schema = 1
 name = "leiden"
-description = "The communities of the product: both modes, the sources, the iterations, Friendster in memory"
+description = "The communities of the product: both modes, the sources, the qualities, Friendster in memory"
 reference = "#457; docs/adr/0015-leiden-visiting-order.md"
 binaries = ["{bench}"]
 
@@ -65,12 +65,12 @@ needed_by = ["sources"]
 [[benchmark]]
 name = "modes"
 group = "modes"
-description = "the deterministic and the fast mode, 1 and 3 iterations"
+description = "the deterministic and the fast mode, quality low and normal"
 dataset_path = "export/{graph}"
-matrix = { graph = ["lj", "orkut"], mode = ["det", "fast"], iterations = [1, 3] }
-exclude = [{ iterations = 3, threads = 1 }, { iterations = 3, threads = 2 }, { iterations = 3, threads = 4 }, { iterations = 3, threads = 8 }]
-command = ["{bench}", "run", "--graph", "{dataset}", "--source", "raw", "--threads", "{threads}", "--mode", "{mode}", "--iterations", "{iterations}", "--check", "1"]
-conditions = { graph = "{graph}", code = "everygraph-community", algorithm = "Leiden, {iterations} iteration(s), {mode}", storage = "raw CSR in the heap", precision = "u64 fixed-point weights (integers, exact)", timing = "kernel only: excludes loading and evaluation" }
+matrix = { graph = ["lj", "orkut"], mode = ["det", "fast"], quality = ["low", "normal"] }
+exclude = [{ quality = "normal", threads = 1 }, { quality = "normal", threads = 2 }, { quality = "normal", threads = 4 }, { quality = "normal", threads = 8 }]
+command = ["{bench}", "run", "--graph", "{dataset}", "--source", "raw", "--threads", "{threads}", "--mode", "{mode}", "--quality", "{quality}", "--check", "1"]
+conditions = { graph = "{graph}", code = "everygraph-community", algorithm = "Leiden, quality {quality}, {mode}", storage = "raw CSR in the heap", precision = "u64 fixed-point weights (integers, exact)", timing = "kernel only: excludes loading and evaluation" }
 record_json = { hash = "/hash_levels" }
 metric = [
   { name = "seconds", json = "/seconds_all", reduce = "median", unit = "s" },
@@ -85,13 +85,13 @@ primary = "seconds"
 [[benchmark]]
 name = "sources"
 group = "sources"
-description = "deterministic, 1 iteration, over the other sources: the hash equals the raw rows'"
+description = "deterministic, quality low, over the other sources: the hash equals the raw rows'"
 dataset_path = "export/{graph}"
 threads = [16]
 repetitions = 1
 matrix = { graph = ["lj", "orkut"], source = ["compressed", "mmap", "streamed"] }
-command = ["{bench}", "run", "--graph", "{dataset}", "--store", "{stores}/store-{graph}", "--source", "{source}", "--threads", "{threads}", "--iterations", "1"]
-conditions = { graph = "{graph}", code = "everygraph-community", algorithm = "Leiden, 1 iteration, det", storage = "{source}" }
+command = ["{bench}", "run", "--graph", "{dataset}", "--store", "{stores}/store-{graph}", "--source", "{source}", "--threads", "{threads}", "--quality", "low"]
+conditions = { graph = "{graph}", code = "everygraph-community", algorithm = "Leiden, quality low, det", storage = "{source}" }
 record_json = { hash = "/hash_levels" }
 metric = [
   { name = "seconds", json = "/seconds_all", reduce = "median", unit = "s" },
@@ -103,14 +103,14 @@ primary = "seconds"
 [[benchmark]]
 name = "quality"
 group = "quality"
-description = "deterministic, 16 threads: what more iterations bring"
+description = "deterministic, 16 threads: what each quality brings"
 dataset_path = "export/{graph}"
 threads = [16]
 repetitions = 1
 warmup = 0
-matrix = { graph = ["lj", "orkut"], iterations = [1, 3, 10] }
-command = ["{bench}", "run", "--graph", "{dataset}", "--threads", "{threads}", "--check", "1", "--iterations", "{iterations}"]
-conditions = { graph = "{graph}", code = "everygraph-community", algorithm = "Leiden, {iterations} iteration(s), det", storage = "raw CSR in the heap" }
+matrix = { graph = ["lj", "orkut"], quality = ["low", "normal", "high"] }
+command = ["{bench}", "run", "--graph", "{dataset}", "--threads", "{threads}", "--check", "1", "--quality", "{quality}"]
+conditions = { graph = "{graph}", code = "everygraph-community", algorithm = "Leiden, quality {quality}, det", storage = "raw CSR in the heap" }
 metric = [
   { name = "seconds", json = "/seconds_all", reduce = "median", unit = "s" },
   { name = "modularity", json = "/modularity" },
@@ -130,9 +130,9 @@ threads = [16]
 repetitions = 1
 warmup = 0
 timeout = "40m"
-matrix = { mode = ["det", "fast"], iterations = [1, 3] }
-command = ["{bench}", "run", "--graph", "{dataset}", "--source", "raw", "--threads", "{threads}", "--mode", "{mode}", "--iterations", "{iterations}", "--budget-gib", "30"]
-conditions = { graph = "friendster", code = "everygraph-community", algorithm = "Leiden, {iterations} iteration(s), {mode}", storage = "raw CSR in the heap (15 GB)", memory = "limit 48 GiB, Leiden's reservations at most 30 GiB" }
+matrix = { mode = ["det", "fast"], quality = ["low", "normal"] }
+command = ["{bench}", "run", "--graph", "{dataset}", "--source", "raw", "--threads", "{threads}", "--mode", "{mode}", "--quality", "{quality}", "--budget-gib", "30"]
+conditions = { graph = "friendster", code = "everygraph-community", algorithm = "Leiden, quality {quality}, {mode}", storage = "raw CSR in the heap (15 GB)", memory = "limit 48 GiB, Leiden's reservations at most 30 GiB" }
 record_json = { hash = "/hash_levels" }
 metric = [
   { name = "seconds", json = "/seconds_all", reduce = "median", unit = "s" },

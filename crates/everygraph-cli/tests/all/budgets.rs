@@ -285,8 +285,11 @@ fn commands_of(dir: &Path) -> Vec<(Vec<String>, bool)> {
     let help = stdout(&run(dir, &["--help"]));
     let listed = help.split("Commands\n").nth(1).unwrap();
     let listed = listed.split("\n\n").next().unwrap();
+    // The words of a long command go on below it.
+    let commands = |line: &&str| line.starts_with("  ") && !line.starts_with("   ");
     let names = listed
         .lines()
+        .filter(commands)
         .map(|line| line.split_whitespace().next().unwrap());
     let mut commands = Vec::new();
     for name in names {
@@ -333,8 +336,8 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
     graphs(&dir);
     let mut seen = BTreeSet::new();
     for (words, variable) in commands_of(&dir) {
-        // The operations, with their plans, and the ingests have tables of their own.
-        if ["run", "explain", "ingest"].contains(&words[0].as_str()) {
+        // The operations and the queries, with their plans, and the ingests have tables of their own.
+        if ["run", "explain", "query", "ingest"].contains(&words[0].as_str()) {
             continue;
         }
         let outputs = match words.iter().any(|word| word == "--out") {
@@ -373,7 +376,7 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
 /// Every call of the registry on `graph`, whose node `node` it takes, with each of its flags
 /// and with a set of nodes for the option that reads one, its rows in a document and, one kind
 /// a call, ranked or in a file: it completes at the budgets that its refusals name, at the first
-/// of them in one try, and is refused before its work.
+/// of them in one try but for a query, and is refused before its work.
 fn every_operation(name: &str, graph: &str, node: &str) {
     let dir = support::dir("budgets", name);
     graphs(&dir);
@@ -392,12 +395,15 @@ fn every_operation(name: &str, graph: &str, node: &str) {
         let sets = sets.filter_map(|p| Some(vec![p["option"].as_str()?, &nodes]));
         let flags = flags.filter_map(|f| Some(vec![f[1]["option"].as_str()?]));
         for options in std::iter::once(Vec::new()).chain(flags).chain(sets) {
-            let mut args = vec!["run", op["name"].as_str().unwrap(), "g.eg"];
-            args.extend(
-                params()
-                    .filter(|p| p.get("argument").is_some())
-                    .map(|_| node),
-            );
+            let mut args: Vec<_> = op["command"].as_str().unwrap().split(' ').collect();
+            args.push("g.eg");
+            // A file of nodes stands in the place of a node.
+            let from_file = options.first() == Some(&"--nodes-from");
+            let nodes = params().filter(|p| p.get("argument").is_some());
+            args.extend(nodes.skip(usize::from(from_file)).map(|_| node));
+            let needed = params().filter(|p| p["required"] == true && p["argument"].is_null());
+            let needed: Vec<_> = needed.map(|p| p["option"].as_str().unwrap()).collect();
+            args.extend(needed.iter().flat_map(|option| [*option, "2"]));
             args.extend(&options);
             let what = format!("{}{}", args[1], options.first().unwrap_or(&""));
             let of = |more: &[&str]| {
@@ -415,6 +421,12 @@ fn every_operation(name: &str, graph: &str, node: &str) {
                 continue;
             }
             for case in [plain, of(outputs[ran % outputs.len()])] {
+                // What a query reads is known once the graph is open: the budget that opens it
+                // may be refused, and the next one holds the query.
+                if args[0] == "query" {
+                    case.completes(3);
+                    continue;
+                }
                 let refusals = case.completes(4);
                 let first = named(&refusals[0], false).swap_remove(0);
                 assert!(case.refused(&first.words).is_none(), "{case}: {first:?}");
@@ -441,6 +453,45 @@ fn every_operation_on_a_graph_of_three_nodes_completes_at_the_budget_that_is_nam
 #[test]
 fn every_operation_on_a_directed_graph_completes_at_the_budget_that_is_named() {
     every_operation("directed", "d.eg", "n1");
+}
+
+/// The nodes of a file are counted by its lines, whose list is made at its size: a budget with
+/// room for them holds one more than a power of two too, of lines of two bytes. A node that is
+/// given again is counted once in the answer.
+#[test]
+fn a_long_file_of_nodes_completes_at_the_budget_that_is_named() {
+    let dir = support::dir("budgets", "many-nodes");
+    graphs(&dir);
+    let lines = (1 << 22) + 1;
+    std::fs::write(dir.join("ones"), "1\n".repeat(lines)).unwrap();
+    let nodes = dir.join("ones").display().to_string();
+    let args = ["query", "neighbors", "g.eg", "--nodes-from", &nodes];
+    let args = args.map(str::to_owned).to_vec();
+    let refusals = case(&dir, "asked", (args, false), "s.eg").completes(3);
+    let last = refusals.last().unwrap()["smallest_budget_bytes"].as_u64();
+    let least = 4 * lines as u64;
+    assert!(last.unwrap() > least, "{refusals:?}");
+    assert!(last.unwrap() < 3 * least + (64 << 20), "{refusals:?}");
+}
+
+/// A node that the graph does not have is a row too, counted in every column that a graph can have.
+#[test]
+fn a_file_of_unknown_nodes_completes_at_the_budget_that_is_named() {
+    let dir = support::dir("budgets", "unknown-nodes");
+    let rows = (0..2_000).map(|i| format!("{i},{},1.5,{i}\n", i + 1));
+    let text = ["from,to,weight,time\n".to_owned()].into_iter().chain(rows);
+    std::fs::write(dir.join("e.csv"), text.collect::<String>()).unwrap();
+    let out = run(&dir, &["ingest", "e.csv", "--out", "g.eg", "--directed"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for lines in [40_000, 70_000, 100_000, 1_048_577, 1_500_000] {
+        std::fs::write(dir.join("unknown"), "zz\n".repeat(lines)).unwrap();
+        let nodes = dir.join("unknown").display().to_string();
+        let args = ["query", "neighbors", "g.eg", "--nodes-from", &nodes];
+        let args = args.map(str::to_owned).to_vec();
+        let refusals = case(&dir, &lines.to_string(), (args, false), "g.eg").completes(3);
+        let last = refusals.last().unwrap()["smallest_budget_bytes"].as_u64();
+        assert!(last.unwrap() > 40 * lines as u64, "{lines}: {refusals:?}");
+    }
 }
 
 /// How long the longest name is, no one knows before the graph is open: here one of 20,000 bytes
@@ -755,8 +806,8 @@ fn communities_say_at_each_count_what_they_need() {
             "communities",
             "h.eg",
             // Each later iteration counts again.
-            "--iterations",
-            "1",
+            "--quality",
+            "low",
             "--threads",
             "1",
             "--json",

@@ -28,11 +28,11 @@
     clippy::float_cmp
 )]
 
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_community::{
-    Communities, EdgeWeights, Objective, Options, leiden, leiden_weighted, weighted_table,
+    Communities, EdgeWeights, Objective, Options, Quality, leiden, leiden_weighted, weighted_table,
 };
 use everygraph_core::{Budget, ExactSum, Memory, par};
 use everygraph_format::adjacency::{Adjacency, encode};
@@ -840,7 +840,7 @@ fn best_single_move(l: &Lists, membership: &[u32]) -> f64 {
 }
 
 /// Leiden with direction used optimizes the Leicht–Newman modularity, on graphs whose
-/// arcs run mostly from lower to higher ids. After 50 iterations its result is a local
+/// arcs run mostly from lower to higher ids. At the highest quality its result is a local
 /// optimum: no single node gains by moving to a neighbour's community (a flipped sign of
 /// the skew term leaves gains, and so does the run that ignores direction). And it
 /// scores higher than the run that ignores direction, on every seed (a skew left out
@@ -852,7 +852,7 @@ fn leiden_optimizes_the_directed_modularity() {
         let l = Lists::new(&flow(4, 50, 200, 100, 8.0, 0.1, seed), true);
         let csr = Raw::new(&l.offsets, &l.targets).unwrap();
         let long = |use_direction| Options {
-            iterations: NonZeroU32::new(50).unwrap(),
+            quality: Quality::High,
             use_direction,
             seed,
             ..Options::default()

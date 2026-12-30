@@ -23,7 +23,40 @@ pub fn compute(g: &Graph, p: &Projection, kernel: &Kernel) -> Option<Output> {
     let n = p.len();
     let kept = |v: usize| p.kept_loops(v);
     Some(match kernel {
-        Kernel::Adjacency => adjacency(p),
+        Kernel::Adjacency => {
+            let (offsets, targets) = p.lists_with_loops(&p.out);
+            Output::Csr { offsets, targets }
+        }
+        Kernel::HasEdge { node } => {
+            let node = ix(*node);
+            let has = |v| p.out.has(node, v) || (ix(v) == node && kept(node) == 1);
+            Output::Ints((0..p.n).map(|v| Some(u64::from(has(v)))).collect())
+        }
+        Kernel::CommonNeighbors { node } => lists(n, |v| {
+            let near = p.undirected.list(ix(v)).iter().copied();
+            near.filter(|&u| p.undirected.has(ix(*node), u)).collect()
+        }),
+        Kernel::EdgesBetween { a, b } => {
+            let (offsets, targets) = p.lists_with_loops(&p.out);
+            let all = Adjacency {
+                offsets,
+                targets,
+                ..Adjacency::default()
+            };
+            lists(n, |u| {
+                let across = |v: u32| {
+                    (u.is_multiple_of(*a) && v.is_multiple_of(*b))
+                        || (u.is_multiple_of(*b) && v.is_multiple_of(*a))
+                };
+                let once = |v| p.directed || u <= v;
+                let kept = all
+                    .list(ix(u))
+                    .iter()
+                    .copied()
+                    .filter(|&v| across(v) && once(v));
+                kept.collect()
+            })
+        }
         Kernel::IngestReport => Output::Counts(p.report()),
         Kernel::Degree => Output::Ints(
             (0..n)
@@ -80,18 +113,11 @@ pub fn compute(g: &Graph, p: &Projection, kernel: &Kernel) -> Option<Output> {
     })
 }
 
-/// The out-adjacency with each kept loop listed once, in order, in its node's list.
-fn adjacency(p: &Projection) -> Output {
-    let mut offsets = vec![0u64];
-    let mut targets = Vec::with_capacity(p.out.entries());
-    for v in 0..p.len() {
-        let list = p.out.list(v);
-        let at = list.partition_point(|&u| ix(u) < v);
-        targets.extend_from_slice(&list[..at]);
-        if p.kept_loops(v) == 1 {
-            targets.push(u32::try_from(v).expect("u32 ids"));
-        }
-        targets.extend_from_slice(&list[at..]);
+/// The lists that `of` gives of the nodes `0..n`.
+fn lists(n: usize, of: impl Fn(u32) -> Vec<u32>) -> Output {
+    let (mut offsets, mut targets) = (vec![0], Vec::new());
+    for v in 0..n {
+        targets.extend(of(u32::try_from(v).expect("u32 ids")));
         offsets.push(to_u64(targets.len()));
     }
     Output::Csr { offsets, targets }

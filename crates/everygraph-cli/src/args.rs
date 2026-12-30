@@ -17,6 +17,7 @@ use everygraph_engine::planner::Origin;
 use everygraph_host::message::MEMORY_VARIABLE;
 
 use crate::failure::{Failure, usage};
+use crate::operations::Verb;
 use crate::render::parse_size;
 use crate::{compact, export, info, ingest, operations, output, run, verify};
 
@@ -47,6 +48,7 @@ pub(crate) enum Command {
     Ingest(ingest::Args),
     Run(run::RunArgs),
     Explain(run::ExplainArgs),
+    Query(run::QueryArgs),
     Info(info::Args),
     Export(export::Args),
     Verify(verify::Args),
@@ -60,6 +62,7 @@ impl Command {
             Self::Ingest(a) => Some(&mut a.common),
             Self::Run(a) => Some(a.0.common_mut()),
             Self::Explain(a) => Some(a.0.common_mut()),
+            Self::Query(a) => Some(a.0.common_mut()),
             Self::Export(a) => Some(&mut a.common),
             Self::Info(_) | Self::Verify(_) | Self::Compact(_) => None,
         }
@@ -147,8 +150,21 @@ pub(crate) struct Planned {
     out: Option<PathBuf>,
 }
 
+/// The options of `query`, which shows no progress: the others of [`Common`].
+#[derive(Clone, Debug, clap::Args)]
+pub(crate) struct Queried {
+    #[arg(long, short = 'm', value_name = "SIZE", value_parser = memory)]
+    memory: Option<Given>,
+    #[arg(long)]
+    json: bool,
+    #[arg(long, short = 'o', value_name = "FILE")]
+    out: Option<PathBuf>,
+    #[arg(long)]
+    overwrite: bool,
+}
+
 /// The option of the commands that compute on more threads than one.
-#[derive(Clone, Copy, Debug, clap::Args)]
+#[derive(Clone, Copy, Debug, Default, clap::Args)]
 pub(crate) struct Threads {
     #[arg(long, short = 't', value_name = "N", value_parser = threads)]
     pub(crate) threads: Option<NonZeroUsize>,
@@ -160,6 +176,18 @@ impl From<Planned> for Common {
             memory: p.memory,
             json: p.json,
             out: p.out,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<Queried> for Common {
+    fn from(q: Queried) -> Self {
+        Self {
+            memory: q.memory,
+            json: q.json,
+            out: q.out,
+            overwrite: q.overwrite,
             ..Self::default()
         }
     }
@@ -271,16 +299,20 @@ fn near_option(option: &str, command: &str) -> Option<String> {
     Some(format!("--{near}"))
 }
 
-/// A command that `word` is near to; an algorithm has the whole command that runs it.
-fn near_command(word: &str, algorithms: &[&str]) -> Option<String> {
+/// A command that `word` is near to; an operation has the whole command that runs it.
+fn near_command(word: &str) -> Option<String> {
     let everygraph = Everygraph::command();
+    let of = [Verb::Run, Verb::Query].map(|verb| (verb, verb.names()));
     let commands = everygraph.get_subcommands().map(clap::Command::get_name);
-    let near = nearest(word, commands.chain(algorithms.iter().copied()))?;
-    Some(if algorithms.contains(&near) {
-        format!("everygraph run {near}")
-    } else {
-        near.to_owned()
-    })
+    let names = of.iter().flat_map(|(_, names)| names).map(String::as_str);
+    let near = nearest(word, commands.chain(names))?;
+    let verb = of
+        .iter()
+        .find(|(_, names)| names.iter().any(|name| name == near));
+    Some(verb.map_or_else(
+        || near.to_owned(),
+        |(verb, _)| format!("everygraph {} {near}", verb.word()),
+    ))
 }
 
 /// The sentence of a name that does not exist, with the one it may have been meant to be.
@@ -299,20 +331,15 @@ fn from_clap(e: &clap::Error, args: &[OsString]) -> Failure {
         .map(|a| a.to_string_lossy().into_owned())
         .skip_while(|w| w.starts_with('-'))
         .collect();
-    let names: Vec<&str> = everygraph_engine::listing()
-        .iter()
-        .map(|l| l.entry.name)
-        .collect();
-    let verb = words
-        .first()
-        .map(String::as_str)
-        .filter(|w| matches!(*w, "run" | "explain"));
-    let command = match words.first().map(String::as_str) {
-        Some(verb @ ("run" | "explain")) => words
-            .get(1)
-            .filter(|w| names.contains(&w.as_str()))
+    let verb = [Verb::Run, Verb::Explain, Verb::Query]
+        .into_iter()
+        .find(|verb| words.first().is_some_and(|word| word == verb.word()));
+    let names = verb.map(Verb::names).unwrap_or_default();
+    let verb = verb.map(Verb::word);
+    let command = match (verb, words.first().map(String::as_str)) {
+        (Some(verb), _) => (words.get(1).filter(|&w| names.contains(w)))
             .map_or_else(|| verb.to_owned(), |name| format!("{verb} {name}")),
-        Some(c @ ("ingest" | "info" | "export" | "verify" | "compact")) => c.to_owned(),
+        (None, Some(c @ ("ingest" | "info" | "export" | "verify" | "compact"))) => c.to_owned(),
         _ => String::new(),
     };
     let context = |kind| e.get(kind).map(ToString::to_string).unwrap_or_default();
@@ -338,12 +365,19 @@ fn from_clap(e: &clap::Error, args: &[OsString]) -> Failure {
         }
         ErrorKind::InvalidSubcommand if verb.is_some() => {
             let asked = context(ContextKind::InvalidSubcommand);
-            let near = nearest(&asked, names.iter().copied()).map(str::to_owned);
-            unknown("algorithm", &asked, near)
+            let near = nearest(&asked, names.iter().map(String::as_str)).map(str::to_owned);
+            // One that another verb takes has its whole command.
+            let of_another = || near_command(&asked).filter(|near| near.contains(' '));
+            let near = near.or_else(of_another);
+            let kind = match verb {
+                Some("query") => "query",
+                _ => "algorithm",
+            };
+            unknown(kind, &asked, near)
         }
         ErrorKind::InvalidSubcommand => {
             let asked = context(ContextKind::InvalidSubcommand);
-            unknown("command", &asked, near_command(&asked, &names))
+            unknown("command", &asked, near_command(&asked))
         }
         ErrorKind::InvalidValue if value.is_empty() => format!("{option} needs a value."),
         ErrorKind::InvalidValue => {
@@ -360,8 +394,10 @@ fn from_clap(e: &clap::Error, args: &[OsString]) -> Failure {
             format!("{option} {value} is not {reason}.")
         }
         ErrorKind::MissingRequiredArgument => {
-            let missing = arg.trim_matches(['<', '>']).to_owned();
-            format!("{name} needs a {missing}.")
+            // `<NODE>`, `<NODE>...`, `--k <N>`.
+            let missing = arg.replace(['<', '>'], "");
+            let a = if missing.starts_with('-') { "" } else { "a " };
+            format!("{name} needs {a}{missing}.")
         }
         ErrorKind::MissingSubcommand | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
             format!("{name} needs a NAME: {}.", names.join(", "))
@@ -430,6 +466,15 @@ mod tests {
                 &["run", "pagernk", "g.eg"],
                 "Unknown algorithm pagernk: did you mean pagerank?",
             ),
+            (
+                &["run", "khop", "g.eg", "a"],
+                "Unknown algorithm khop: did you mean everygraph query khop?",
+            ),
+            (
+                &["query", "has_edge", "g.eg", "a", "b"],
+                "Unknown query has_edge: did you mean has-edge?",
+            ),
+            (&["query", "khop", "g.eg", "a"], "query khop needs --k N."),
             (
                 &["run", "frobnicate", "g.eg"],
                 "Unknown algorithm frobnicate.",

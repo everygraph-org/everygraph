@@ -15,6 +15,7 @@ use parquet::basic::{
 };
 use parquet::column::writer::ColumnWriter;
 use parquet::data_type::{ByteArray, FixedLenByteArray, Int96};
+use parquet::file::metadata::{ParquetMetaDataReader, ParquetMetaDataWriter};
 use parquet::file::properties::{WriterProperties, WriterVersion};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
@@ -394,10 +395,15 @@ pub enum Values {
 /// A file whose schema is the message `schema`, of required columns: one row group of
 /// `columns`, in their order, or no row group when there is no column.
 pub fn columns(schema: &str, columns: &[Values]) -> Vec<u8> {
+    in_groups(schema, columns, usize::from(!columns.is_empty()))
+}
+
+/// That of [`columns`], with `groups` row groups of them.
+pub fn in_groups(schema: &str, columns: &[Values], groups: usize) -> Vec<u8> {
     let schema = Arc::new(parse_message_type(schema).unwrap());
     let props = Arc::new(WriterProperties::builder().build());
     let mut writer = SerializedFileWriter::new(Vec::new(), schema, props).unwrap();
-    if !columns.is_empty() {
+    for _ in 0..groups {
         let mut group = writer.next_row_group().unwrap();
         for values in columns {
             let mut col = group.next_column().unwrap().unwrap();
@@ -458,6 +464,39 @@ pub fn empty_of(columns: &[(&str, PhysicalType, Option<LogicalType>)]) -> Vec<u8
 /// A gzip level for [`Writing::compression`].
 pub fn gzip() -> Compression {
     Compression::GZIP(GzipLevel::default())
+}
+
+/// A file of one row, whose `count` columns are integers with the names `name` and a number.
+pub fn wide(count: i32, name: &str) -> Vec<u8> {
+    let fields: String = (0..count)
+        .map(|i| format!("required int32 {name}{i}; "))
+        .collect();
+    let row: Vec<_> = (0..count).map(|i| Values::Int32(vec![i])).collect();
+    columns(&format!("message m {{ {fields} }}"), &row)
+}
+
+/// `file`, whose footer declares `bytes` for the pages of each column chunk once they are
+/// decompressed.
+pub fn declaring(mut file: Vec<u8>, bytes: i64) -> Vec<u8> {
+    let end = file.len() - 8;
+    let footer: [u8; 4] = file[end..][..4].try_into().unwrap();
+    let start = end - u32::from_le_bytes(footer) as usize;
+    let metadata = ParquetMetaDataReader::decode_metadata(&file[start..end]).unwrap();
+    let declared = metadata.row_groups().iter().map(|group| {
+        let columns = group.columns().iter().map(|column| {
+            let column = column.clone().into_builder();
+            column.set_total_uncompressed_size(bytes).build().unwrap()
+        });
+        let group = group.clone().into_builder();
+        let group = group.set_column_metadata(columns.collect());
+        group.build().unwrap()
+    });
+    let declared = declared.collect();
+    let metadata = metadata.into_builder().set_row_groups(declared).build();
+    file.truncate(start);
+    let writer = ParquetMetaDataWriter::new(&mut file, &metadata);
+    writer.finish().unwrap();
+    file
 }
 
 /// The Thrift compact protocol, written.
@@ -589,6 +628,8 @@ pub struct Crafted {
     /// them: these are optional, each one page of nulls, a run of some bytes.
     pub columns: usize,
     pub null_columns: usize,
+    /// Groups around the last column, one inside the other.
+    pub levels: usize,
 }
 
 impl Crafted {
@@ -617,6 +658,7 @@ impl Crafted {
             groups: 1,
             columns: 2,
             null_columns: 0,
+            levels: 0,
         }
     }
 
@@ -753,12 +795,18 @@ impl Crafted {
 
         let mut c = Compact::default();
         c.begin(None).i32(1, 1);
-        c.list(2, 12, u64::try_from(self.columns).unwrap() + 1);
+        let elements = 1 + self.columns + self.levels;
+        c.list(2, 12, u64::try_from(elements).unwrap());
         c.begin(None)
             .binary(4, b"schema")
             .i32(5, i32::try_from(self.columns).unwrap())
             .end();
         for (column, name) in names.iter().enumerate() {
+            if column + 1 == self.columns {
+                for _ in 0..self.levels {
+                    c.begin(None).binary(4, b"group").i32(5, 1).end();
+                }
+            }
             c.begin(None).i32(1, self.physical);
             if let Some(n) = self.type_length {
                 c.i32(2, n);

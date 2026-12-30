@@ -1,4 +1,4 @@
-1256 rows of a release build	0c706599b812f289
+1256 rows of a release build	059bb3517967d55f
 0000-empty-u-s0	default	81d23fd7003c2305
 0000-empty-u-s0	one iteration	81d23fd7003c2305
 0000-empty-u-s0	weighted	81d23fd7003c2305
@@ -850,11 +850,11 @@
 0212-gnm-d-s1144	default	d6425d2bf6b44b79
 0212-gnm-d-s1144	one iteration	e176f7d302459079
 0212-gnm-d-s1144	weighted	2d1d154b447d2fb5
-0212-gnm-d-s1144	weighted cpm	9ee096700ae46d53
+0212-gnm-d-s1144	weighted cpm	324debd49a3f3f62
 0213-union-u-s1145	default	0cf8a4743aed4662
 0213-union-u-s1145	one iteration	153daaaca5f4a060
 0213-union-u-s1145	weighted	a138fc264440f758
-0213-union-u-s1145	weighted cpm	3fe2a471ae1996c1
+0213-union-u-s1145	weighted cpm	f628b667140c0257
 0214-tree-d-s1146	default	f3af63b68335534a
 0214-tree-d-s1146	one iteration	9c22b892d11dec97
 0214-tree-d-s1146	weighted	04f110ab1aa752aa
@@ -954,7 +954,7 @@
 0238-tree-u-s1170	default	f5570ed8cb7485b7
 0238-tree-u-s1170	one iteration	1b0fd6dd33d35509
 0238-tree-u-s1170	weighted	d9ec7e844c1ecf4a
-0238-tree-u-s1170	weighted cpm	bbcf2f9dfe504ca4
+0238-tree-u-s1170	weighted cpm	30475cde2b5e358a
 0239-star-d-s1171	default	9724dce0736067c7
 0239-star-d-s1171	one iteration	9724dce0736067c7
 0239-star-d-s1171	weighted	8ad55e3dd17bf201
@@ -1078,7 +1078,7 @@
 0269-union-u-s1201	default	682c9d830f19cd6c
 0269-union-u-s1201	one iteration	550b8216199ee7d8
 0269-union-u-s1201	weighted	c8a5a208d13af937
-0269-union-u-s1201	weighted cpm	bd54836c53df1b26
+0269-union-u-s1201	weighted cpm	6d5e26eea361c820
 0270-planted-u-s1202	default	4b3a09d6d32e4ade
 0270-planted-u-s1202	one iteration	355ee971d004afac
 0270-planted-u-s1202	weighted	477d1fff90df53e8

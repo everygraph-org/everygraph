@@ -35,12 +35,6 @@ impl Strengths {
         self.mass.as_ref().unwrap_or(&self.of).whole()
     }
 
-    /// The mass of all the nodes together.
-    pub(crate) fn total_mass(&self) -> u64 {
-        let nodes = |m: &NodeArray<u64>| m.iter().sum();
-        self.mass.as_ref().map_or(self.total, nodes)
-    }
-
     /// `next`, the strengths of the quotient of the partition `map` (values below
     /// `count`), with the summed masses and skews of its communities.
     pub(crate) fn above<S: Source>(

@@ -408,14 +408,13 @@ pub fn left_out(columns: &[&str], nodes: u64, rows: u64) -> Vec<String> {
 const LOWERED: &str = "ids: read in lowercase: one address in two cases is one node";
 
 /// What the build of `report` left out of the graph, each with its count, and what it read
-/// otherwise than the `input`, of `layout`, has it, after the weights of the graph in figures.
-#[must_use]
+/// otherwise than the `input`, of `layout`, has it, after the weights of the graph in figures:
+/// these are given last, when nothing of the input is held.
 pub fn changes(
     report: &Report,
     layout: &Layout,
     input: &Path,
-    weights: Option<&Total>,
-) -> (Vec<String>, Vec<String>) {
+) -> impl FnOnce(Option<&Total>) -> (Vec<String>, Vec<String>) + use<> {
     let dropped = dropped(
         report.rejected,
         report.dropped_self_loops,
@@ -472,9 +471,12 @@ pub fn changes(
         .map(|(name, nodes)| format!("{} {name}", count(*nodes)))
         .collect();
     let nodes = (!types.is_empty()).then(|| format!("nodes: {}", types.join(", ")));
-    let weights = weights.map(weight_text);
-    let said = nodes.into_iter().chain(weights).chain(lowered).chain(notes);
-    (dropped, said.collect())
+    let read: Vec<String> = lowered.into_iter().chain(notes).collect();
+    |weights| {
+        let weights = weights.map(weight_text);
+        let said = nodes.into_iter().chain(weights).chain(read);
+        (dropped, said.collect())
+    }
 }
 
 /// The text of `events` on `surface` in `style`, in lines of at most `width` columns

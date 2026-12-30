@@ -15,10 +15,11 @@ use std::path::{Path, PathBuf};
 use everygraph_core::{Budget, ByteSource, Memory, MemoryKind, NodeArray, NodeId};
 use everygraph_engine::planner::Refusal;
 use everygraph_engine::run::{self, Validity};
+use everygraph_format::columns::TimeUnit;
 use everygraph_format::container::Container;
 use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, KeyKind, Named};
-use everygraph_io::table::{Format, TableError, TableWriter, Type, Values};
-use everygraph_kernels::result::{ColumnSpec, Domain, ResultColumnType, is_valid};
+use everygraph_io::table::{self, Format, TableError, TableWriter, TimeForm, Type, Values};
+use everygraph_kernels::result::{ColumnSpec, Domain, EdgeNames, ResultColumnType, is_valid};
 use serde_json::Value;
 
 use crate::opening::AHEAD;
@@ -293,20 +294,33 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
             return Ok(form);
         }
         let nodes = self.dictionary.len();
-        let (mut longest, mut average) = (0, 0);
-        if self.written.kind == Kind::Text {
-            let mut total = 0;
-            for id in 0..nodes {
-                let text = self.text(id)?;
-                longest = longest.max(text.capacity());
-                total += text.len() as u64;
-            }
-            average = total.div_ceil(u64::from(nodes).max(1));
-        } else {
-            for id in (0..nodes).step_by((nodes as usize).div_ceil(1000).max(1)) {
-                average = average.max(self.text(id)?.len() as u64);
-            }
+        let step = match self.written.kind {
+            Kind::Text => 1,
+            Kind::Unsigned | Kind::Signed => (nodes as usize).div_ceil(1000).max(1),
+        };
+        self.form_of((0..nodes).step_by(step))
+    }
+
+    /// The form of the identifiers of the nodes `ids`, each read once. Where it was not asked for
+    /// before, it is what [`form`](Self::form) says from now on: for the few rows of a query, which
+    /// reads no identifier that it does not show.
+    ///
+    /// # Errors
+    ///
+    /// A key could not be read.
+    pub fn form_of(&self, ids: impl Iterator<Item = u32>) -> Result<IdForm, DictionaryError> {
+        let (mut longest, mut most, mut total, mut read) = (0, 0, 0, 0_u64);
+        for id in ids {
+            let text = self.text(id)?;
+            longest = longest.max(text.capacity());
+            most = most.max(text.len() as u64);
+            total += text.len() as u64;
+            read += 1;
         }
+        let (longest, average) = match self.written.kind {
+            Kind::Text => (longest, total.div_ceil(read.max(1))),
+            Kind::Unsigned | Kind::Signed => (0, most),
+        };
         Ok(*self.form.get_or_init(|| IdForm {
             written: self.written,
             longest: longest.max(self.written.type_name.unwrap_or(0)),
@@ -382,6 +396,8 @@ pub enum Cells<'a> {
     F64(Read<'a, f64>),
     /// `true` or `false`.
     Bool(Read<'a, bool>),
+    /// Times.
+    Time(TimeForm, Read<'a, i64>),
 }
 
 impl Cells<'_> {
@@ -400,6 +416,7 @@ impl Cells<'_> {
             Self::F32(_) => Type::F32(nullable),
             Self::F64(_) => Type::F64(nullable),
             Self::Bool(_) => Type::Bool(nullable),
+            Self::Time(form, _) => Type::Time(*form, nullable),
         };
         vec![(name.to_owned(), ty)]
     }
@@ -408,9 +425,21 @@ impl Cells<'_> {
 /// A column to write: its name, whether it holds nulls, and its values.
 pub type Column<'a> = (&'a str, bool, Cells<'a>);
 
-/// The columns of the result `table`: of one of a row for each node, `node` before its own.
+/// How the times `values` of a column in `unit` are written, `None` where it has none.
+pub fn time_form(unit: TimeUnit, values: impl IntoIterator<Item = Option<i64>>) -> TimeForm {
+    let unit = match unit {
+        TimeUnit::Second => table::TimeUnit::Second,
+        TimeUnit::Millisecond => table::TimeUnit::Millisecond,
+        TimeUnit::Microsecond => table::TimeUnit::Microsecond,
+        TimeUnit::Nanosecond => table::TimeUnit::Nanosecond,
+    };
+    TimeForm::of(unit, values.into_iter().flatten())
+}
+
+/// The columns of the result `table` of a graph whose edges have these `names`: of one of a row
+/// for each node, `node` before its own.
 #[must_use]
-pub fn of_result(table: &run::Table) -> Vec<Column<'_>> {
+pub fn of_result<'a>(table: &'a run::Table, names: &'a EdgeNames) -> Vec<Column<'a>> {
     fn read<'a, T: Copy + Send + Sync>(
         values: &'a NodeArray<T>,
         valid: Option<&'a Validity>,
@@ -425,12 +454,18 @@ pub fn of_result(table: &run::Table) -> Vec<Column<'_>> {
             run::Column::Node(v) => Cells::Node(read(v, valid)),
             run::Column::U32(v) => Cells::U32(read(v, valid)),
             run::Column::U64(v) => Cells::U64(read(v, valid)),
-            run::Column::I64(v) => Cells::I64(read(v, valid)),
+            run::Column::I64(v) => match names.unit(spec) {
+                Some(unit) => {
+                    let read = read(v, valid);
+                    Cells::Time(time_form(unit, (0..v.len()).map(&read)), read)
+                }
+                None => Cells::I64(read(v, valid)),
+            },
             run::Column::F32(v) => Cells::F32(read(v, valid)),
             run::Column::F64(v) => Cells::F64(read(v, valid)),
             run::Column::Bool(v) => Cells::Bool(read(v, valid)),
         };
-        (spec.name, spec.nullable, cells)
+        (names.name(table.schema(), spec), spec.nullable, cells)
     });
     each.into_iter().chain(own).collect()
 }
@@ -489,15 +524,26 @@ pub fn written_from<S: ByteSource>(
     Ok([("batch of rows", batch), ("buffers of the file", file)])
 }
 
+/// The key of what a file says of its result: that of its schema in Arrow (`docs/api-sketch.md`
+/// § 3.4).
+pub const META: &str = "everygraph";
+
+/// What a file of a result of `operation` says of it: how it was `truncated`, if it was. Nothing
+/// that changes from one run to the next, so the same result is the same file.
+#[must_use]
+pub fn meta(operation: &str, truncated: Option<Value>) -> String {
+    serde_json::json!({"operation": operation, "truncated": truncated}).to_string()
+}
+
 /// Writes `columns`, of `rows` rows, to `path` in `format`, with the identifiers of `nodes`,
-/// a batch at a time, each held in `memory`. `written` hears of the rows of each batch, and
-/// stops the writing with `false`. Returns the bytes of the file.
+/// a batch at a time, each held in `memory`, and its [`meta`] under [`META`]. `written` hears of
+/// the rows of each batch, and stops the writing with `false`. Returns the bytes of the file.
 ///
 /// # Errors
 ///
 /// [`WriteError`]; there is then no file at `path` that was not there before.
 pub fn write_rows<S: ByteSource>(
-    (path, format): (&Path, Format),
+    (path, format, meta): (&Path, Format, &str),
     nodes: &Nodes<'_, S>,
     memory: &Memory,
     (columns, rows): (&[Column<'_>], usize),
@@ -510,7 +556,7 @@ pub fn write_rows<S: ByteSource>(
         .reserve("a batch of rows", MemoryKind::Anonymous, bytes)
         .map_err(TableError::Memory)?;
     write(
-        (path, format),
+        (path, format, &[(META, meta)]),
         (memory, &WriteError::Table),
         &schema,
         |writer| {
@@ -530,7 +576,8 @@ pub fn write_rows<S: ByteSource>(
     )
 }
 
-/// Writes a table of columns `schema` to `path` in `format`, its writer held in `memory`:
+/// Writes a table of columns `schema` to `path` in `format`, with what is `said` of it
+/// ([`TableWriter::create`]), its writer held in `memory`:
 /// `fill` writes its batches. Returns the bytes of the file.
 ///
 /// # Errors
@@ -538,7 +585,7 @@ pub fn write_rows<S: ByteSource>(
 /// `failed`, of why the file could not be written, or that the budget has no room for its
 /// buffer; what `fill` returns. There is then no file at `path` that was not there before.
 pub fn write<E>(
-    (path, format): (&Path, Format),
+    (path, format, said): (&Path, Format, &[(&str, &str)]),
     (memory, failed): (&Memory, &dyn Fn(TableError) -> E),
     schema: &[(String, Type)],
     fill: impl FnOnce(&mut TableWriter) -> Result<(), E>,
@@ -547,7 +594,7 @@ pub fn write<E>(
     let io = |e| failed(TableError::Io(e));
     let file = File::create(&partial).map_err(io)?;
     let mut guard = Partial(Some(partial.clone()));
-    let mut writer = TableWriter::create(file, format, schema, memory).map_err(failed)?;
+    let mut writer = TableWriter::create(file, format, schema, said, memory).map_err(failed)?;
     fill(&mut writer)?;
     let bytes = writer.finish().map_err(io)?;
     everygraph_io::persist(&partial, path).map_err(io)?;
@@ -564,6 +611,7 @@ enum Batch {
     F32(Vec<Option<f32>>),
     F64(Vec<Option<f64>>),
     Bool(Vec<Option<bool>>),
+    Time(TimeForm, Vec<Option<i64>>),
 }
 
 impl Batch {
@@ -581,6 +629,7 @@ impl Batch {
             Cells::F32(read) => Self::F32(range.map(read).collect()),
             Cells::F64(read) => Self::F64(range.map(read).collect()),
             Cells::Bool(read) => Self::Bool(range.map(read).collect()),
+            Cells::Time(form, read) => Self::Time(*form, range.map(read).collect()),
         })
     }
 
@@ -593,6 +642,7 @@ impl Batch {
             Self::F32(v) => Values::F32(v),
             Self::F64(v) => Values::F64(v),
             Self::Bool(v) => Values::Bool(v),
+            Self::Time(form, v) => Values::Time(*form, v),
         }]
     }
 }

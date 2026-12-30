@@ -311,6 +311,12 @@ impl std::fmt::Debug for InListsCounter {
 }
 
 impl InListsCounter {
+    /// The bytes that the two arrays of a counter of `nodes` nodes take.
+    #[must_use]
+    pub const fn bytes_for(nodes: u32) -> u64 {
+        widen(size_of::<[u32; 2]>() + size_of::<u8>()) * nodes as u64
+    }
+
     /// A counter for an adjacency of `nodes` nodes, under `memory`.
     ///
     /// # Errors

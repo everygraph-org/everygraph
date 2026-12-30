@@ -250,7 +250,8 @@ else:
     d = Path(words[2]).parent
     answer = json.loads((d / "answers.json").read_text())[int(after("--seed"))]
     pl.read_parquet(d / "names.parquet").with_columns(community=pl.Series(answer["labels"])).write_parquet(after("--out"))
-    print(json.dumps({{"meta": {{"run": {{"wall_ns": 1}}, "modularity": answer["modularity"]}}}}))
+    assert after("--quality") == "normal"
+    print(json.dumps({{"meta": {{"run": {{"wall_ns": 1}}, "modularity": answer["modularity"], "iterations": 2}}}}))
 """
 
 

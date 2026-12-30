@@ -3,7 +3,8 @@
 //! S6 (`docs/spec/graph-semantics.md` § 5.5) through the crate's own aggregation: on
 //! every graph of the oracle's CI corpus, kept loops in the lists, the partition of each
 //! level of a Leiden run has the same table and modularity, bit for bit, as its quotient
-//! graph under singletons, without weights and with real ones.
+//! graph under singletons, without weights and with real ones. And the version of a kept result
+//! changes with what stands behind a word of its key.
 
 use everygraph_core::Memory;
 use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, Source};
@@ -12,8 +13,9 @@ use everygraph_oracle::projection::Projection;
 
 use crate::aggregate::{Quotient, dense, quotient};
 use crate::array::{Whole, array};
+use crate::leiden::Quality;
 use crate::quality::{CommunityTable, tally};
-use crate::{EdgeWeights, Options, leiden, leiden_weighted, weighted_table};
+use crate::{EdgeWeights, Options, hierarchy, leiden, leiden_weighted, map, weighted_table};
 
 /// The quotient graph of a partition of a graph with `weights` (`membership` as
 /// [`table`](crate::table) takes it). Node `c` of the quotient is the `c`-th community
@@ -169,5 +171,30 @@ fn the_encoding_window_does_not_change_the_bytes() {
                 e.graph.name
             );
         }
+    }
+}
+
+/// The iterations behind `low`, `normal` and `high`, with the versions of the hierarchy and of the
+/// map that had them, the present ones last.
+const BEHIND: [([u32; 3], u32, u32); 1] = [([1, 3, 10], 3, 5)];
+
+/// The key of a kept result has the word of its quality and not the number behind it: with another
+/// number and the same version, an older result would be served for the new one.
+#[test]
+fn another_number_behind_a_quality_is_another_version() {
+    let numbers = Quality::ALL.map(Quality::iterations);
+    let now = (numbers, hierarchy::VERSION, map::VERSION);
+    assert_eq!(
+        BEHIND.last(),
+        Some(&now),
+        "a new number behind a quality needs a new `hierarchy::VERSION` and `map::VERSION`; then \
+         add a row to `BEHIND`, and change none"
+    );
+    for pair in BEHIND.windows(2) {
+        let ((old, hierarchy, map), (new, next_hierarchy, next_map)) = (pair[0], pair[1]);
+        assert!(
+            old == new || (hierarchy < next_hierarchy && map < next_map),
+            "{new:?} iterations in place of {old:?} with no new version of both"
+        );
     }
 }

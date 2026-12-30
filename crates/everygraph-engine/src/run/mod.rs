@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Whole-graph operations by name, through their registry entries (ADR 0032): the key a
+//! Operations and queries by name, through their registry entries (ADR 0032): the key a
 //! stored result is found by (`docs/spec/eg-container.md` § 6), and the run of an entry's
-//! kernel on the lists of a graph file.
+//! kernel, or of a query, on the lists of a graph file.
 //!
 //! [`stored`] finds a result in the graph file before it is computed, and [`store`]
 //! keeps one there (`docs/api-sketch.md` § 2.8), when the entry's result says it is kept.
@@ -19,6 +19,11 @@
 //! on a claim lowered to that plan; or it begins again on the threads that fit; or it is
 //! refused, and gives back what it built.
 //!
+//! A query runs on the thread that calls it, with no pool: nothing but a build of the in-lists
+//! that the file does not hold starts a thread. It reads the lists of its nodes where the file
+//! has them, with what the file says of each pair, and stops between them when it is asked to or
+//! when its `timeout` is over.
+//!
 //! An undirected graph's out-lists are its lists. A directed graph's kernels read what
 //! their entry's needs say (`docs/spec/graph-semantics.md` § 3): the in-lists, the
 //! undirected projection merged from both, or the out-lists alone. In-lists that the file
@@ -30,6 +35,7 @@ mod timed;
 use std::any::Any;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use everygraph_core::par::{self, Stopped, ThreadsError, Watch};
 use everygraph_core::{
@@ -45,7 +51,7 @@ use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw};
 pub use everygraph_kernels::operation::Unsupported;
 use everygraph_kernels::operation::{
     Args, BuiltValue, Checkpoint, Holds, KernelRunner, KernelSource as Source, Needs, Own,
-    Representation,
+    PairValues, Query, QueryInput, Representation, Runs, TIMEOUT, Value,
 };
 pub use everygraph_kernels::operation::{Call, KernelInput};
 pub use everygraph_kernels::result::{
@@ -54,7 +60,7 @@ pub use everygraph_kernels::result::{
 
 use crate::planner::{self, CannotRun, Request, Supply, Tier};
 use crate::represent::{self, Builder, DERIVED, Encoded};
-use crate::weights::{self, Beside, PairColumns, Weights};
+use crate::weights::{self, Beside, PairColumns, Pairs, Weights};
 pub(crate) use results::kept_schema;
 pub use results::{kept, key, run_json, store, stored};
 use timed::Timed;
@@ -435,6 +441,7 @@ pub fn execute<S: ByteSource + Sync>(
     clock: Option<&dyn Clock>,
 ) -> Result<Table, RunError> {
     let follow = Follow {
+        stop: None,
         begin: &|phase, _| begin(phase),
         counted: &|_, _| {},
         clock,
@@ -457,6 +464,10 @@ pub struct Follow<'a> {
     pub clock: Option<&'a dyn Clock>,
     /// Counts the entries the run reads, and stops it.
     pub watch: &'a Arc<Watch>,
+    /// Asked by a query whether to stop, on the thread that computes it: for a caller that has no
+    /// other thread to tell the `watch`. It is asked between lists and within long ones, so it
+    /// costs next to nothing.
+    pub stop: Option<&'a (dyn Fn() -> bool + Sync)>,
 }
 
 /// [`execute`], followed by `follow`, then `finish` on its table, as one run: `finish` is
@@ -488,7 +499,9 @@ pub fn execute_then<S: ByteSource + Sync, T>(
         session,
         completed: false,
     };
-    let mut told = Told::new(follow);
+    // A query that builds nothing starts no thread.
+    let pool = !plan.call().entry().is_query() || plan.builds_first().next().is_some();
+    let mut told = Told::new(follow, pool);
     let mut again = None;
     let (table, goes_on) = loop {
         let plan = again.as_ref().unwrap_or(plan);
@@ -500,7 +513,7 @@ pub fn execute_then<S: ByteSource + Sync, T>(
             next: Mutex::new(None),
         };
         let session = &mut *built.session;
-        let work = || {
+        let mut work = || {
             if plan.kept() {
                 let (call, nodes) = (plan.call(), lists.index.nodes());
                 let kept = stored(lists.file, call, lists.directed, nodes, memory)?;
@@ -519,9 +532,17 @@ pub fn execute_then<S: ByteSource + Sync, T>(
                 table
             })
         };
-        let ran = par::with_threads_until(plan.threads(), follow.watch, work)
-            .map_err(RunError::Threads)?
-            .map_err(|Stopped| RunError::Stopped)?;
+        let ran = if pool {
+            par::with_threads_until(plan.threads(), follow.watch, work)
+                .map_err(RunError::Threads)?
+                .map_err(|Stopped| RunError::Stopped)?
+        } else {
+            let ran = work();
+            if follow.watch.stopped() {
+                return Err(RunError::Stopped);
+            }
+            ran
+        };
         let e = match ran {
             Ok(table) => break (table, gate.next().take()),
             Err(e) => e,
@@ -548,6 +569,8 @@ pub fn execute_then<S: ByteSource + Sync, T>(
 /// What a caller was told of a run, and its times, over the times that it began.
 struct Told<'a> {
     follow: &'a Follow<'a>,
+    /// Whether the run has a pool of its own, and not the calling thread alone.
+    pool: bool,
     /// The phases that began.
     phases: Vec<&'static str>,
     /// The wall time when the first did.
@@ -560,9 +583,10 @@ struct Told<'a> {
 }
 
 impl<'a> Told<'a> {
-    fn new(follow: &'a Follow<'a>) -> Self {
+    fn new(follow: &'a Follow<'a>, pool: bool) -> Self {
         Self {
             follow,
+            pool,
             phases: Vec::new(),
             fixed_ns: None,
             from_ns: None,
@@ -574,7 +598,11 @@ impl<'a> Told<'a> {
     /// counted, for a run has a pool of its own.
     fn pool_ns(&self) -> Option<u64> {
         let clock = self.follow.clock?;
-        par::sum_over_threads(|| clock.thread_cpu_ns())
+        if self.pool {
+            par::sum_over_threads(|| clock.thread_cpu_ns())
+        } else {
+            clock.thread_cpu_ns()
+        }
     }
 
     /// Phase `p` begins, a pass of which reads `pass` entries.
@@ -612,11 +640,11 @@ fn attempt<S: ByteSource + Sync>(
     session: &mut Session,
     told: &mut Told<'_>,
 ) -> Result<Table, RunError> {
-    let (plan, clock) = (gate.plan, told.follow.clock);
+    let (plan, follow) = (gate.plan, told.follow);
     // Whatever its end, the run leaves what it holds of the file through the system.
     session.left = session.left.at_least(plan.files());
     let mut begin = |p: &planner::Phase, pass| told.begin(p, pass);
-    let ran = compute(plan, lists, gate.memory, session, &mut begin, clock, gate);
+    let ran = compute(plan, lists, gate.memory, session, &mut begin, follow, gate);
     let ran = ran.map_err(|e| match e {
         RunError::Kernel(Error::Spread) => {
             RunError::Refused(Box::new(planner::Refusal::spread(plan)))
@@ -821,7 +849,7 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
                 Weights::of(
                     self.file,
                     [self.plan.weighs(), self.plan.edges()],
-                    needs,
+                    (needs, self.plan.shape()),
                     self.memory,
                 )
             })
@@ -858,13 +886,7 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
         if !self.reads(needs, Representation::InLists) {
             return self.alone((kernel, args), out, directed, &beside(None)?, own, loopless);
         }
-        let (index, inn) = match self.file.supplied(self.plan, Representation::InLists) {
-            Some((index, data)) => (index, Compressed::mapped(index, data)?),
-            None => {
-                let kept = self.lists(Representation::InLists, session)?;
-                (kept.index(), Compressed::new(kept))
-            }
-        };
+        let (index, inn) = self.in_lists(session)?;
         let beside = beside(Some(index))?;
         EdgeMap::with_pair(out, &inn, self.memory, settings, |o, i| {
             let lanes = KernelInput {
@@ -879,6 +901,77 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
             Ok::<_, Error>((made, o.scans() + i.scans()))
         })?
         .map_err(RunError::Kernel)
+    }
+
+    /// The in-lists that the plan supplies, with their index.
+    fn in_lists<'l>(
+        &'l self,
+        session: &'l Session,
+    ) -> Result<(&'l AdjacencyIndex, Compressed<'l>), Error> {
+        Ok(
+            match self.file.supplied(self.plan, Representation::InLists) {
+                Some((index, data)) => (index, Compressed::mapped(index, data)?),
+                None => {
+                    let kept = self.lists(Representation::InLists, session)?;
+                    (kept.index(), Compressed::new(kept))
+                }
+            },
+        )
+    }
+
+    /// Runs the `query` of the plan on the out-lists, and on the in-lists when the plan
+    /// supplies them, with what the file says of their pairs, until the watch of `follow` stops
+    /// it or its `timeout` is over by the clock of `follow`: a caller without one gives no
+    /// query that has a `timeout`.
+    fn query(
+        &self,
+        query: Query,
+        session: &Session,
+        follow: &Follow<'_>,
+    ) -> Result<Output, RunError> {
+        let (needs, args) = (self.plan.needs(), self.plan.call().args());
+        let out = self.out.as_ref();
+        let out = out.ok_or(Error::Invalid("a query reads the compressed lists"))?;
+        let inn = self.reads(needs, Representation::InLists);
+        let inn = inn.then(|| self.in_lists(session)).transpose()?;
+        let weights = Weights::of(
+            self.file,
+            [self.plan.weighs(), self.plan.edges()],
+            (needs, self.plan.shape()),
+            self.memory,
+        )?;
+        let of_out = weights.pairs(needs, false, self.file.index.entries())?;
+        let of_inn = (inn.as_ref())
+            .map(|(index, _)| weights.pairs(needs, true, index.entries()))
+            .transpose()?;
+        let seconds = match args.value(TIMEOUT) {
+            Some(&Value::Real(seconds)) => Some(seconds),
+            _ => None,
+        };
+        let limit = follow.clock.zip(seconds);
+        let limit = limit.map(|(clock, seconds)| (clock, clock.now_ns(), seconds));
+        let deadline = || {
+            let over = |(clock, start, seconds): (&dyn Clock, u64, f64)| {
+                let spent = Duration::from_nanos(clock.now_ns().saturating_sub(start));
+                spent.as_secs_f64() >= seconds
+            };
+            follow.watch.stopped()
+                || follow.stop.is_some_and(|stop| stop())
+                || limit.is_some_and(over)
+        };
+        let input = QueryInput {
+            out,
+            inn: inn.as_ref().map(|(_, lists)| lists),
+            directed: self.file.directed,
+            pairs: [
+                of_out.values(),
+                of_inn
+                    .as_ref()
+                    .map_or_else(PairValues::default, Pairs::values),
+            ],
+            deadline: &deadline,
+        };
+        Ok(query(args, &input, self.memory)?)
     }
 
     /// Runs `kernel` with `args` on the lists `source` of a graph that is `directed` or
@@ -920,18 +1013,19 @@ impl<F: Fn(AccessHint)> Drop for Advised<'_, F> {
 /// Runs the kernel of `plan` on its tier: the raw copy of the out-lists, or the compressed
 /// lists of `lists`, held in memory or streamed in the plan's read mode; after the builds
 /// of the representations the plan builds first, for the session to keep or for the kernel
-/// to free. `begin` is called as each phase starts; a stream's reads are timed by `clock`;
-/// the kernel says what it counted to `gate`.
+/// to free; or its query on the compressed lists. `begin` is called as each phase starts; a
+/// stream's reads are timed by the clock of `follow`, whose watch and clock stop a query; the
+/// kernel says what it counted to `gate`.
 fn compute<S: ByteSource + Sync>(
     plan: &planner::Plan,
     lists: &FileAdjacency<'_, S>,
     memory: &Memory,
     session: &mut Session,
     begin: &mut dyn FnMut(&planner::Phase, u64),
-    clock: Option<&dyn Clock>,
+    follow: &Follow<'_>,
     gate: &Gate<'_>,
 ) -> Result<Ran, RunError> {
-    let call = plan.call();
+    let (call, clock) = (plan.call(), follow.clock);
     let advise = |hint| {
         let supplied = |&rep| Some(lists.supplied(plan, rep)?.1);
         let beside = Representation::ALL.iter().filter_map(supplied);
@@ -1024,8 +1118,10 @@ fn compute<S: ByteSource + Sync>(
     for &d in needs.declared() {
         own.extend((session.value(Representation::Own(d))).map(|value| Own::kept(d, value)));
     }
-    let kernel = (needs, call.entry().kernel, call.args());
-    let (mut output, made) = edges.run(kernel, &own, session)?;
+    let (mut output, made) = match call.entry().runs {
+        Runs::Kernel(kernel) => edges.run((needs, kernel, call.args()), &own, session)?,
+        Runs::Query(query) => (edges.query(query, session, follow)?, 0),
+    };
     if plan.builds(Representation::Degrees) {
         let out = adjacency(lists.index, lists.data)?;
         let inn = edges.lists(Representation::InLists, session)?;

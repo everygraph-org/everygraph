@@ -27,58 +27,64 @@ the viewer and the documents are on top. One less when the tests of a lane take 
 at the end (#100).
 
 - **A stacked pull request** runs its whole gate only after the lower one is merged.
-- **#984 holds only a graph that is wrong with nothing said,** and closes before the trial (16 boxes on 30
-  December). A right table that is refused with a message, or a note that is missing, is #1216. One general rule or
-  a refusal, and no case for each form.
-- **The order until the trial version:** #1210 (#984); beside it the ingest lane (the boxes of #1022, the disk,
-  #839 with #837), #840 and after it
-  #722, and #434 (it holds #60, #472, #448, #53, #54); #1025; the rest of #298 and #1027; the default of #455;
-  #450; #1045. Then #1126, when #1031, #722 and #1208 are in.
-- **One night with a free host** is for the times of #1134 (#60 waits for them): no lane then.
+- **Only the features of the trial version** are built now: #839, #1022, #1025, #837, #298, #1027, #840, #722,
+  #455 and #450, with #1226 (the memory of a build) and #1216 (the layout of a text). Nothing else is added to it.
+- **Nothing provisional** (the owner's word, `CLAUDE.md` § 4): what a pull request adds or changes has its final
+  form and no known defect or weakness when it enters.
+- **The estimate given to the owner:** the features in `dev` on 5 or 6 January, then the whole reading. Say it to
+  the monitor session when something moves it by more than half a day.
+- **Then development stops for one whole reading** (#1227, the owner's word of 30 December): all the code of the
+  product and all its tests, by readers who did not write them, written again where one would write it otherwise
+  today. Then the pre-release (#1045). #434, with #60, #472, #448, #53 and #54, and the rest of the viewer
+  (#77, #1061, #1127) come after.
+- **No limit on the length of a function,** by a lint or by a list (the owner's word). `CONTRIBUTING.md` has the
+  two rules: "One function, one step" and "The best form known today".
+- **One window with a free host,** at the start of #1227, is for the times of #1134, the quality on twitter-2010,
+  com-friendster and the baseline of speed.
 
 ## In flight
 
 - **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
   takes one mechanism from every issue that has some. At least two of the four themes are of these.
-  - *A budget that is named always works* (#298, #874, #1022, #1027). What a plan counts is in (#1182),
-    and one refusal for an opening (#1187, #874 closed), and so are the bitmap of the identifiers and a Parquet
-    file with very many row groups (#1219, #1205 closed). Next, on the branch `1022-parquet-names`: six small boxes
-    of #1022 on rare Parquet files, and a bug that the long test of the budgets found: with 2.2 million rows and 32
-    types of node, a build at a budget that the plan admitted is refused in the middle. Then the disk (#1022) from the branch `1022-disk` (design:
-    `scratch/lane298/disk-design2.txt`; the page for a person: `design/preview/disk.md` there). Then the open boxes
-    of #298.
-  - *Text and identifiers* (`everygraph-ingest`): #984. The rule for a column without a name is closed and in
-    `dev` (#1190): a rare form that is still wrong is a box. The types of node and format 0.3 are in (#1191).
-    The types of each row, `--top N --node-type T` and the question for an end that may be a measure or a date
-    are in (#1207). #1210 has one must-fix left (the way that replaces an arrow, when a column stands before it), which
-    needs no further round: `0 -> 1`, `0: 1`, a header without its last name (read, with a note), hashes of git and
-    codes such as `CSE 101`. It closes #984.
+  - *A budget that is named always works* (#298, #874, #1022, #1027). What a plan counts is in (#1182), and one
+    refusal for an opening (#1187), the bitmap of the identifiers and a Parquet file with very many row groups
+    (#1219). In review: #1229, six small boxes of #1022 on rare Parquet files, and the build that was refused in the
+    middle at a budget that its plan admitted. Then the disk (#1022), built and tried on the branch
+    `298-every-plan-counts-the-memory-its` on top of #1229. Then the open boxes of #298.
+  - *The memory of a build, declared once* (#1226, ADR 0047 in #1234): a stage is a table of terms, the plan sums them
+    and the run can reserve only through one. The author writes the record again in this one form, for every stage; a
+    reviewer tries the prototype. The first pull request comes straight after the disk, before #839 and #1025.
+  - *The layout of a text in one form* (#1216): the design is approved, and the code begins in new files
+    (`text/layout/`). It joins the old files when #1229 and the disk are in. The columns of #839 come on top of it,
+    and the stage of the readers of #1226 comes last.
   - *Results and options* is done (#1024, #1178).
-  - *The trial on three systems*: the default budget is in (#852). #450 is last.
+  - *The trial on three systems*: the default budget is in (#852). The first part of #450 is #1232 (licences in the
+    wheels, the tests of Python on Windows and macOS), a draft: on Windows the path of a graph is shown with
+    `\\?\`, and the repair needs `everygraph-ingest`; the trial by profiles is last.
+  - *The previews* of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
   - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both come after
     #1022 on `everygraph-ingest`.
-- **Communities with weights** are kept in the file and checked (#1192, #302 closed). So #722, the map
-  from the command line, waits for `everygraph-cli` and `-host` only, and comes after #840.
+- **#722**, the map from the command line: its plan is approved. The new files (the four steps of a map, the server on
+  127.0.0.1 with a secret in its address, the page inside the program) are on the local branch `722-new-files`; the
+  shared files wait for #1229, and the map file for #1230.
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
   after #839 (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until then a
   trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
   box of #100: the branch `measure-blocks` and `scratch/blocks-data` stay for it.
-- **The map:** the layers and the names of a map are in (#1212, #1031 closed). #70 (the index of the names, format
-  0.4 of the map file) has its writer, its readers and its fuzzing; its pull request opens on `dev`. #1209 (paths, rings and grids that cross
-  themselves) comes after #455.
-- **#840** (#1214): `everygraph query` with five questions, and the same from Python, is in its fix round (4 must-fixes). Its boxes of
-  times need a free host and the files of `data/` built again.
-- **#434** starts when `everygraph-engine` is free (#1214 and #1210 hold it in review), and a lane that compiles ends:
-  five are the most.
-- **The viewer,** the longest chain to 0.1 (#72, #1039, #76, #462): #1211 is in (#1032 closed, two boxes of #72
-  left). #1217 (#1129: search, colours, a figure) is in the check of its fixes, and closes one of them.
-- **#455:** three iterations by default and no result below single nodes or below one community are in (#1208). The
-  second pull request (branch `455-the-default-and-the-quality-mode`, worktree `wt-455-quality`) has the same rule for
-  a graph of several parts, `--quality low|normal|high` in place of `--iterations`, the quality beside the other tools
-  and the order of the visits.
-- **Red on `dev`:** the run of #1219 was red for one test of 900 s, which #1221 bounds (22 s now); `main` waits for the
-  next run. #1215 (a limit on the bytes read, too tight for
-  4 threads) closes with #1214.
+- **The map:** the layers and the names of a map are in (#1212). #1230, the index of the names (#70, format 0.4 of the
+  map file), is in its fix round. Then one pull request finishes the file: `regions.partner` leaves it, the checksum
+  of the header, and what #459 and #966 hold on `everygraph-map`. #1230 sets the digests of
+  `a_map_holds_the_same_on_each_platform` again, after #1224. #1209 comes after #455.
+- **#840:** `everygraph query` with five questions, and the same from Python, is in (#1214). Its author finishes it in a
+  small pull request (how many rows leave and in which order, on each surface). Its boxes of times need a free host
+  and the files of `data/` built again.
+- **The viewer:** the search by the names of groups, the colours and the figure are in (#1217). Next, on the index of
+  #70: a node is found by its identifier. Then only bugs and what #722 needs.
+- **#455:** `--quality low|normal|high` and the rule for a graph of several parts are in (#1208, #1224). One more pull
+  request closes it: a true bound for the memory of a level's refinement, and the trial of the joint gain at high
+  resolutions. The worktree `wt-455-quality` stays while the large graphs run (their figures go to #60).
+- **Red on `dev`:** #1237, a test of the heap on macOS, which #1229 repairs; `main` waits for it. The mutants of the last
+  diff are in the queue (#621).
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.

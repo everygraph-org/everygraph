@@ -242,6 +242,8 @@ fn planned(c: &Choice<'_>) -> Plan {
     let resident = c.resident(regime, tier, &cost, &stages);
     let advice = request.force.advice.unwrap_or(match tier {
         Tier::Raw => AccessHint::Normal,
+        // A query leaves the lists of the file as they are: other queries read them too.
+        Tier::Compressed if cost.access == Access::Named => AccessHint::Normal,
         Tier::Compressed => advice(false, regime, cost.data, c.room(&stages)),
     });
     let phases = c.phases(&cost, advice);

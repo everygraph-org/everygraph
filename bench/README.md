@@ -72,7 +72,7 @@ of lists (`NAMED` in `crates/everygraph-bench/src/export.rs`):
 |---|---|
 | Out-lists, which are symmetric for an undirected graph | `lj`, `orkut`, `friendster`, `roadnet-ca`, `forest-20`, `rmat-20-a570`, `europe-osm`; `twitter-dir` (twitter-2010), `web-google-out`, `sx-stackoverflow-out` |
 | In-lists | `twitter-dir-in` (twitter-2010) |
-| The union of out- and in-lists | `twitter-sym` (twitter-2010), `web-google`; `uk-2005`, without the nodes that have no entry (the others keep their order) |
+| The union of out- and in-lists | `twitter-sym` (twitter-2010), `sk-2005-sym`, `web-google`; `uk-2005`, without the nodes that have no entry (the others keep their order) |
 
 A spec that reads an export makes it in its first preparation step:
 `{everygraph_bench} --data {data} export NAME…`.

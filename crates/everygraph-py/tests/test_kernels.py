@@ -623,7 +623,7 @@ def test_communities_say_at_each_count_what_they_need(tmp_path, validate):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             try:
-                got = g.communities(iterations=1, memory=memory, threads=1, progress=events.append)
+                got = g.communities(quality="low", memory=memory, threads=1, progress=events.append)
             except eg.InsufficientBudget as refused:
                 got = refused.to_dict()
         for event in events:
