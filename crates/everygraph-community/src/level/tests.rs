@@ -253,7 +253,8 @@ fn refinement_against_a_reference(
         let g = LevelGraph::new(&plan, w, &k);
         let schedule = Schedule::refining(g, &ranks, &memory, &ctx).unwrap();
         let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
-        let rcomm = refine(g, &memory, &st, &schedule, &tables, &ctx).unwrap();
+        let refining = Refining::new(g, &memory, &st).unwrap();
+        let rcomm = refine(g, &memory, &st, refining, &schedule, &tables, &ctx).unwrap();
         let got: Vec<u32> = (0..plan.nodes())
             .filter_map(|v| plan.node(v))
             .map(|v| rcomm.load(v, Relaxed).get())
@@ -392,6 +393,19 @@ fn refinement_follows_its_sequential_reference() {
     }
 }
 
+/// In a clique of 17 nodes at a resolution of 17/16 every node is well connected to the rest, and
+/// two of them gain exactly 0 together: `1 - 17/16 * 16 * 16 / 272`. A join of no gain is none.
+#[test]
+fn refinement_joins_nothing_for_a_gain_of_zero() {
+    let pairs = (0..17).flat_map(|u| (u + 1..17).map(move |v| (u, v, 1)));
+    let (offsets, targets, _) = weighted_lists(17, &pairs.collect::<Vec<_>>());
+    let lists = (offsets, targets);
+    for (resolution, joins) in [(17.0 / 16.0, false), (1.0, true)] {
+        let met = refinement_against_a_reference(&lists, &refined_by(1, resolution, false));
+        assert_eq!(met.joins > 0, joins, "{resolution}: {met:?}");
+    }
+}
+
 /// Eight hubs, each joined to one node of each of 33,000 triangles and to a leaf: with every
 /// node in one community, a hub finds more refined communities than a table holds. A leaf can
 /// only join its hub, and the leaves have the last ids. Kills a hub that never joins another,
@@ -415,15 +429,19 @@ fn refinement_of_rows_too_wide_for_a_table_follows_its_sequential_reference() {
     }
 }
 
-/// Deterministic local moving from singletons, against a sequential reference written
-/// from the module documentation: blocks of `2^b` entries cut from the prefix sums of
+/// Deterministic local moving, from singletons or from all nodes in one community when they are
+/// `together`, against a sequential reference written from the module documentation: blocks of `2^b` entries cut from the prefix sums of
 /// the degrees, a sub-round drawn per block, every active node of a sub-round deciding
-/// against the state at its start, the singleton rule, swap prevention (of two opposite
-/// directions between two communities, the one of larger total gain stays; a cancelled
-/// node stays active), the neighbours of a deciding node woken, and sweeps until one
-/// gains at most the share `stop` of what the first one gained. Returns the moves made and the
-/// moves cancelled.
-fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f64) -> (u64, u64) {
+/// against the state at its start, its own label when nobody has it, the singleton rule, swap
+/// prevention (of two opposite directions between two communities, the one of larger total gain
+/// stays), the moves into one community that lose together held back, a node that stays for one
+/// of the two still active, the neighbours of a deciding node woken, and sweeps until one
+/// gains at most the share `stop` of what the first one gained. Returns the moves made, those
+/// cancelled, those held back and those to a community of the node's own.
+fn local_moving_against_a_reference(
+    (n, seed, resolution, together): (u32, u64, f64, bool),
+    stop: f64,
+) -> [u64; 4] {
     let (offsets, targets) = random_lists(n, seed);
     let csr = Raw::new(&offsets, &targets).unwrap();
     let memory = Memory::unlimited();
@@ -443,7 +461,9 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
             iteration: 0,
         };
         let ranks = Ranks::new(k.of.whole());
-        let st = Moving::new(&plan, &memory, &k, &ranks, None, &ctx).unwrap();
+        let mut comm: Vec<u32> = (0..n).map(|v| if together { 0 } else { v }).collect();
+        let bound = together.then_some(&comm[..]);
+        let st = Moving::new(&plan, &memory, &k, &ranks, bound, &ctx).unwrap();
         let g = LevelGraph::new(&plan, Weights::Unit, &k);
         let schedule = Schedule::moving(g, &ranks, &memory, &ctx).unwrap();
         let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
@@ -459,11 +479,14 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
         let round: Vec<Vec<u32>> = round.iter().map(|blocks| blocks.concat()).collect();
         let list =
             |u: u32| &targets[offsets[u as usize] as usize..offsets[u as usize + 1] as usize];
-        let mut comm: Vec<u32> = (0..n).collect();
-        let mut sigma: Vec<u64> = k.of.iter().copied().collect();
-        let mut size: Vec<u32> = (0..n).map(|_| 1).collect();
+        let mut sigma: Vec<u64> = (0..n).map(|_| 0).collect();
+        let mut size: Vec<u32> = (0..n).map(|_| 0).collect();
+        for (&c, k) in comm.iter().zip(k.of.iter()) {
+            sigma[c as usize] += k;
+            size[c as usize] += 1;
+        }
         let mut active: Vec<bool> = (0..n).map(|_| true).collect();
-        let (mut made, mut cancelled, mut sweeps) = (0, 0, 0);
+        let (mut made, mut cancelled, mut held, mut left, mut sweeps) = (0, 0, 0, 0, 0);
         let mut first = None;
         while sweeps < MAX_SWEEPS {
             sweeps += 1;
@@ -488,7 +511,8 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
                         kud as f64 - f * s as f64
                     };
                     let mut best = None::<(f64, u32)>;
-                    for (&d, &kud) in &sums {
+                    let own = (u != c && sigma[u as usize] == 0).then_some((u, 0));
+                    for (d, kud) in sums.iter().map(|(&d, &kud)| (d, kud)).chain(own) {
                         let x = value(kud, d);
                         let better = best.is_none_or(|(y, bd)| {
                             x > y || (x == y && before(st.salt.whole(), st.salt[u as usize], d, bd))
@@ -512,6 +536,7 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
                 for &(c, d, _, g) in &moves {
                     *sums.entry((c, d)).or_insert(0_u64) += g;
                 }
+                let mut joining = std::collections::BTreeMap::<u32, Vec<_>>::new();
                 for (c, d, u, g) in moves {
                     let own = sums[&(c, d)];
                     let back = sums.get(&(d, c));
@@ -520,7 +545,30 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
                         active[u as usize] = true;
                         continue;
                     }
+                    joining.entry(d).or_default().push((c, d, u, g));
+                }
+                let mut moves = Vec::new();
+                for mut of in joining.into_values() {
+                    of.sort_by_key(|&(_, _, u, g)| (std::cmp::Reverse(g), u));
+                    // What the first `i` gain, less `2·γ·c·m·m` for each two of them.
+                    let worth = |i: usize| {
+                        let mass = |j: usize| k.of[of[j].2 as usize] as f64;
+                        let pairs = (0..i).flat_map(|a| (0..a).map(move |b| (a, b)));
+                        let pairs: f64 = pairs.map(|(a, b)| mass(a) * mass(b)).sum();
+                        let gain: u64 = of[..i].iter().map(|m| m.3).sum();
+                        let lost = 2.0 * resolution * pairs * ctx.coefficient * ctx.inv_total();
+                        gain as f64 - lost * super::GAIN_SCALE
+                    };
+                    let kept = (1..=of.len()).rev().find(|&i| worth(i) >= 0.0);
+                    for m in of.split_off(kept.expect("one alone gains")) {
+                        held += 1;
+                        active[m.2 as usize] = true;
+                    }
+                    moves.append(&mut of);
+                }
+                for (c, d, u, g) in moves {
                     made += 1;
+                    left += u64::from(sigma[d as usize] == 0);
                     gain += g;
                     comm[u as usize] = d;
                     sigma[c as usize] -= k.of[u as usize];
@@ -538,23 +586,35 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
             moved.sweeps, sweeps,
             "{n} nodes, seed {seed}, resolution {resolution}"
         );
-        assert_eq!(got, comm, "{n} nodes, seed {seed}, resolution {resolution}");
+        assert_eq!(
+            got, comm,
+            "{n} nodes, seed {seed}, resolution {resolution}, {together}"
+        );
         assert_eq!(moved.moves, made);
-        (made, cancelled)
+        [made, cancelled, held, left]
     })
 }
 
 #[test]
 fn local_moving_follows_its_sequential_reference() {
-    for (n, seed, resolution) in [(2000, 1, 1.0), (2000, 2, 4.0), (20_000, 3, 1.0)] {
+    let mut met = [0; 4];
+    for case in [
+        (2000, 1, 1.0, false),
+        (2000, 2, 4.0, false),
+        (2000, 2, 4.0, true),
+        (20_000, 3, 1.0, false),
+    ] {
         for stop in [1.0, 0.5, 0.2, 0.1, 0.03, 0.0] {
-            let (made, cancelled) = local_moving_against_a_reference(n, seed, resolution, stop);
+            let of = local_moving_against_a_reference(case, stop);
+            // From one community, the first sweep only takes nodes out.
             assert!(
-                made > 0 && cancelled > 0,
-                "{n}, {seed}, {stop}: {made} moves, {cancelled} cancelled"
+                of[0] > 0 && (case.3 || of[1] > 0),
+                "{case:?}, {stop}: {of:?}"
             );
+            met.iter_mut().zip(of).for_each(|(sum, x)| *sum += x);
         }
     }
+    assert!(met.iter().all(|&x| x > 0), "{met:?}");
 }
 
 /// Lists and per-entry weights in the units of `A` from weighted pairs `u < v`.
@@ -612,7 +672,12 @@ fn commit_case(bound: &[u32], moves: &[(u32, u32, u32, u64)]) -> (Vec<u32>, Vec<
                 Move::new(node, from, to, Gain(gain))
             })
             .collect();
-        let (gain, made) = commit(LevelGraph::new(&plan, Weights::Unit, &k), &st, &mut list);
+        let (gain, made) = commit(
+            LevelGraph::new(&plan, Weights::Unit, &k),
+            &st,
+            &mut list,
+            &ctx,
+        );
         let comm = (0..plan.nodes())
             .filter_map(|v| plan.node(v))
             .map(|v| st.comm.load(v, Relaxed).get())
@@ -659,6 +724,51 @@ fn commit_keeps_the_stronger_direction() {
     assert_eq!((comm[4], comm[5], comm[6]), (5, 5, 5));
     assert_eq!((active[4], active[5], active[6]), (false, true, false));
     assert_eq!(done, (u64::MAX, 2));
+}
+
+/// Of the nodes that join one community at once, only as many as gain together, the largest gain
+/// first: two nodes of degree 2 of the cycle lose 2·2·2/20² = 0.02 between them.
+#[test]
+fn commit_holds_back_the_moves_that_lose_together() {
+    let alone: Vec<u32> = (0..10).collect();
+    let units = |gain: f64| Gain::of(gain).0;
+    let into_9 = |node: u32, gain: f64| (node, 9, node, units(gain));
+    for (gains, joined) in [
+        // One alone always goes.
+        (&[0.001][..], 1),
+        (&[0.001, 0.02], 2),
+        (&[0.001, 0.018], 1),
+        // Three lose 0.06 and four 0.12: here the third loses what two gain.
+        (&[0.009, 0.025, 0.025], 2),
+        (&[0.011, 0.025, 0.025], 3),
+        (&[0.03, 0.03, 0.031, 0.031], 4),
+    ] {
+        let moves = gains
+            .iter()
+            .zip(1..)
+            .map(|(&gain, node)| into_9(node, gain));
+        // A move elsewhere is not theirs to pay for.
+        let moves: Vec<_> = moves.chain([(7, 6, 7, units(0.001))]).collect();
+        let (comm, active, (gain, made)) = commit_case(&alone, &moves);
+        let mut kept: Vec<_> = moves[..gains.len()].iter().collect();
+        kept.sort_by_key(|m| std::cmp::Reverse(m.3));
+        kept.truncate(joined);
+        let mut want = alone.clone();
+        want[7] = 6;
+        kept.iter().for_each(|m| want[m.2 as usize] = 9);
+        assert_eq!(comm, want, "{gains:?}");
+        assert_eq!(made, joined as u64 + 1, "{gains:?}");
+        let sum: u64 = kept.iter().map(|m| m.3).sum();
+        assert_eq!(gain, sum + units(0.001), "{gains:?}");
+        // Those held back look again.
+        for m in &moves {
+            assert_eq!(
+                active[m.2 as usize],
+                !(kept.contains(&m) || m.2 == 7),
+                "{gains:?}"
+            );
+        }
+    }
 }
 
 /// The sub-rounds of local moving in the deterministic mode, as `(sub-round, node)`.

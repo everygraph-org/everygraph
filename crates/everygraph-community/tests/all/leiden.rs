@@ -32,10 +32,13 @@
 )]
 
 use std::collections::HashMap;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
-use everygraph_community::{Communities, LevelStats, Mode, Options, leiden, modularity};
+use everygraph_community::{
+    Communities, CommunityTable, EdgeWeights, LevelStats, Mode, Objective, Options, leiden,
+    leiden_weighted, modularity, weighted_table,
+};
 use everygraph_core::{Budget, Memory, NodeArray, par};
 use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_kernels::edge_map::{Compressed, Error, Raw, Settings, Source, View};
@@ -700,8 +703,7 @@ fn call_on<S: everygraph_kernels::operation::KernelSource>(
 /// each connected; the facts `communities` and `modularity` (recomputed by the oracle,
 /// at the resolution for modularity, at 1 for the Constant Potts Model); and, unless
 /// the call sets `deterministic` to false, the same bits on raw arrays at 1 thread and
-/// on the compressed lists at 4 threads with small chunks. Modularity is not compared with
-/// the singletons': nodes that decide together can end below it.
+/// on the compressed lists at 4 threads with small chunks.
 fn communities_of_the_registry(
     g: &everygraph_oracle::graph::Graph,
     resolution: f64,
@@ -825,27 +827,185 @@ proptest::proptest! {
     }
 }
 
-/// A star at a resolution where one leaf with the hub is the best partition: nodes of
-/// one sub-round decide together, so three leaves join the hub at once, a modularity
-/// below that of the singletons (−0.5158 against −0.5095 at γ = 1.834).
-/// Neither mode promises the singletons' modularity; what is exact still holds.
+/// A star of `n` nodes.
+fn star(n: u32) -> Pairs {
+    (n, (1..n).map(|v| (0, v)).collect())
+}
+
+/// `a` nodes, each joined to the same `b` others.
+fn sides(a: u32, b: u32) -> Pairs {
+    let pairs = (0..a).flat_map(|u| (0..b).map(move |v| (u, a + v)));
+    (a + b, pairs.collect())
+}
+
+/// No run ends below the communities that it begins with, each node alone, nor below all the
+/// nodes in one, and no iteration below the one before, at any resolution. Nodes that decide
+/// together can lose together: many leaves of a star join its hub at once. And a node can join a
+/// community that the one which drew it leaves, as with ten hubs of the same leaves: kills a level
+/// that ends below its start.
 #[test]
-fn a_star_at_a_high_resolution_keeps_what_is_exact() {
-    use everygraph_oracle::generators::{Decorations, Family, GraphSpec, generate};
-    use everygraph_oracle::graph::{Duplicates, SelfLoops, Semantics};
-    let spec = GraphSpec {
-        name: "star".into(),
-        family: Family::Star { n: 10 },
-        directed: false,
-        decorations: Decorations::default(),
-        semantics: Semantics {
-            self_loops: SelfLoops::Drop,
-            duplicates: Duplicates::Collapse,
-        },
-        seed: 0,
+fn a_run_never_ends_below_where_it_began() {
+    let graphs: [(&str, Pairs); 8] = [
+        ("star of 10", star(10)),
+        ("star of 100", star(100)),
+        ("star of 1,000", star(1_000)),
+        ("ten hubs", sides(10, 1_000)),
+        ("karate", karate()),
+        ("ring", ring(12, 6)),
+        ("planted", planted(20, 40, 700, 20, 1)),
+        ("planted, sparse", planted(8, 100, 100, 20, 2)),
+    ];
+    let memory = Memory::unlimited();
+    let below = |x: f64, y: f64| x < y - 1e-12 * y.abs().max(1.0);
+    for (name, pairs) in graphs {
+        let arcs = support::weighted(pairs, 5);
+        let lists = support::Lists::new(&arcs, true);
+        let csr = Raw::new(&lists.offsets, &lists.targets).unwrap();
+        let sums: Vec<f64> = lists
+            .out
+            .iter()
+            .zip(&lists.inn)
+            .map(|(a, b)| a + b)
+            .collect();
+        let (out, inn) = (&lists.out[..], &lists.inn[..]);
+        let directed = EdgeWeights::Directed { out, inn };
+        let alone: Vec<u32> = (0..lists.nodes()).collect();
+        for (of, w, objective, use_direction) in [
+            (
+                "modularity",
+                EdgeWeights::Unit,
+                Objective::Modularity,
+                false,
+            ),
+            (
+                "weighted",
+                EdgeWeights::Pairs(&sums),
+                Objective::Modularity,
+                false,
+            ),
+            ("directed", directed, Objective::Modularity, true),
+            ("cpm", EdgeWeights::Unit, Objective::Cpm, false),
+            (
+                "weighted cpm",
+                EdgeWeights::Pairs(&sums),
+                Objective::Cpm,
+                false,
+            ),
+        ] {
+            let table =
+                |of: &[u32]| weighted_table(&csr, w, &memory, settings(1 << 16), of).unwrap();
+            let (alone, whole) = (table(&alone), table(&vec![0; alone.len()]));
+            for resolution in [
+                0.02, 0.1, 0.5, 1.0, 1.2, 1.834, 5.0, 20.0, 50.0, 100.0, 1_000.0,
+            ] {
+                let worth = |table: &CommunityTable| match objective {
+                    Objective::Cpm => table.cpm(resolution),
+                    Objective::Modularity if use_direction => {
+                        table.directed_modularity(resolution).unwrap()
+                    }
+                    Objective::Modularity => table.modularity(resolution),
+                };
+                let first = worth(&alone).max(worth(&whole));
+                for (mode, seed) in [Mode::Deterministic, Mode::Fast]
+                    .into_iter()
+                    .flat_map(|mode| (0..3).map(move |seed| (mode, seed)))
+                {
+                    let mut before = first;
+                    for iterations in [1, 3, 10] {
+                        let options = Options {
+                            mode,
+                            iterations: NonZeroU32::new(iterations).unwrap(),
+                            objective,
+                            resolution,
+                            use_direction,
+                            seed,
+                        };
+                        let run = || leiden_weighted(&csr, w, &memory, settings(1 << 16), &options);
+                        // The fast mode has one result on one thread.
+                        let now = on(1, run).unwrap().quality;
+                        assert!(
+                            !below(now, before),
+                            "{name}, {of} at {resolution}, {mode:?}, seed {seed}: \
+                             {now} with {iterations} iterations, {before} before"
+                        );
+                        before = now;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where no cut is worth more than none, the graph is whole: every node on one side of these has
+/// the same neighbours, so each cut has a modularity of 0 at the most, as the whole has. A node
+/// with no edge is a community still.
+#[test]
+fn a_graph_is_not_cut_for_nothing() {
+    for (a, b) in [(2, 100), (3, 300), (10, 1_000), (30, 30)] {
+        let graph = support::Plain::from_pairs(a + b + 1, &sides(a, b).1);
+        for iterations in [1, 3, 10] {
+            for (mode, seed) in [Mode::Deterministic, Mode::Fast]
+                .into_iter()
+                .flat_map(|mode| (0..8).map(move |seed| (mode, seed)))
+            {
+                let options = Options {
+                    mode,
+                    iterations: NonZeroU32::new(iterations).unwrap(),
+                    seed,
+                    ..Options::default()
+                };
+                let found = leiden(
+                    &graph.csr(),
+                    &Memory::unlimited(),
+                    settings(1 << 16),
+                    &options,
+                )
+                .unwrap();
+                let what = format!("{a} and {b}, {options:?}");
+                assert_eq!((found.count, found.modularity), (2, 0.0), "{what}");
+                let want = (0..=a + b).map(|v| u32::from(v == a + b));
+                assert!(found.membership.iter().copied().eq(want), "{what}");
+            }
+        }
+    }
+}
+
+/// Where joins are held back, where a level takes back the communities that it began with and
+/// where a cut for nothing is undone, the result has the same bits on any number of threads and
+/// with any chunks. A level takes its start back with some of these seeds in every case but the
+/// first, and the last case is cut without the rule against it.
+#[test]
+fn moves_that_lose_together_are_undone_alike_on_any_threads() {
+    let of = |objective, resolution| Options {
+        objective,
+        resolution,
+        ..Options::default()
     };
-    let g = generate(&spec);
-    communities_of_the_registry(&g, 1.834_103_684_436_34, 2, 600).unwrap();
+    let cases = [
+        ("star", star(1_000), of(Objective::Cpm, 0.1)),
+        ("star", star(1_000), of(Objective::Modularity, 1.834)),
+        ("hubs", sides(10, 1_000), of(Objective::Modularity, 1.2)),
+        ("hubs", sides(10, 1_000), of(Objective::Cpm, 0.2)),
+        ("hubs", sides(3, 3_000), of(Objective::Modularity, 1.0)),
+    ];
+    for (name, (n, pairs), options) in cases {
+        let lists = support::Plain::from_pairs(n, &pairs);
+        for seed in 0..8 {
+            let options = Options { seed, ..options };
+            let run = |threads, chunk| {
+                let memory = Memory::unlimited();
+                let ran = on(threads, || {
+                    leiden(&lists.csr(), &memory, settings(chunk), &options)
+                });
+                hash(&ran.unwrap())
+            };
+            let one = run(1, 1 << 16);
+            for (threads, chunk) in [(1, 8), (4, 8), (4, 1 << 16), (16, 8), (16, 1 << 16)] {
+                let what = format!("{name}, {options:?}, {threads} threads, chunks of {chunk}");
+                assert_eq!(run(threads, chunk), one, "{what}");
+            }
+        }
+    }
 }
 
 /// A view that leaves out nodes gives the same bits as a mask over its parent's lists and

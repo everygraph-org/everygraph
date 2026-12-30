@@ -3,8 +3,7 @@
 - **Status:** accepted
 - **Open:** #1134, what refinement reads on com-friendster at three budgets
 - **Open:** #60, Leiden out of core
-- **Open:** #455, a mode of higher quality, block order against id order on more families, and the
-  results below single nodes at a high resolution ("Consequences")
+- **Open:** #455, a mode of higher quality, and block order against id order on more families
 - **Open:** #61, our quality against the reference tools on six families of graphs
 - **Open:** #259, where the time goes
 
@@ -25,8 +24,8 @@ found, then a quotient graph for the next level.
 
 - **No community is disconnected.** The communities of the last level are split into their
   connected parts, in every mode.
-- **Three iterations are the default.** `iterations=1` gives an answer sooner, with communities a
-  little less good.
+- **Three iterations are the default,** in both modes. `iterations=1` gives an answer sooner, with
+  communities a little less good.
 - **An iteration ends** when refinement joins no two nodes, or when it leaves more than 80 % of
   them alone. Nodes without a neighbour are left out of that count. A level where no node moves
   does not end it: a community can still hold several refined ones, which move as wholes on the
@@ -35,15 +34,24 @@ found, then a quotient graph for the next level.
   a level that another one follows leaves at most `0.8·m`. There are at most
   `log(m) / log(1.25) + 2` levels, 101 for the 2^32 nodes that a graph can have, with at most
   `5·m` of these nodes on all of them together. A level makes at most 20 sweeps.
-- **No iteration is run that can move nothing.** A node moves only to a community that it has an
-  edge to. When no edge leaves a community, each later iteration would give the same communities
-  with every draw, so the run ends with those, and with the levels that it has.
+- **No iteration is run where no two communities can merge.** A node joins only a community that it
+  has an edge to. When no edge leaves a community, a later iteration could only take one apart,
+  which the levels that built it did not do. So the run ends with those, and with the levels that
+  it has.
+- **No result is worth less than single nodes, and no iteration ends below its start.** At the end
+  of the moves of a level, what its communities are worth is counted without rounding. Where that
+  is less than at the start of the level, the level takes back the communities that it began with.
+  This holds in both modes, for each objective, seed and resolution.
+- **A graph is not cut for nothing.** Where the communities at the end of an iteration are worth no
+  more than all the nodes in one, the result is the connected parts of the graph.
 - **The deterministic mode is the default** (ADR 0014).
 
 **One level**
 
 - **Local moving stops** when a sweep gains at most a tenth of what the first sweep of that level
   gained. The rule has no unit, so it holds on each level, on each graph and for each objective.
+- **A node can also leave for a community of its own,** which is worth nothing: more than the one it
+  is in, when that has grown too large for it.
 - **Refinement takes the best gain among the well-connected** (Traag et al. 2019, Algorithm A.2,
   with no draw). A node joins only when it is well connected to the rest of its community, and only
   a refined community that is.
@@ -60,9 +68,22 @@ found, then a quotient graph for the next level.
 
 A gap under 0.0002 of modularity on one family does not refuse a variant: no person can see it. The
 issue had the rule before any run, with neither the first point nor a definition of the spread.
-Both, and the sentence on 0.0002, were added **after** two batches of seeds were seen, and before
-the last check, on seeds that nothing had used
-([FINDINGS](../FINDINGS.md#the-default-of-the-communities)).
+Both, and the sentence on 0.0002, were added **after** two batches of seeds were seen. No dated
+trace shows that they were written before the rows of the last check
+([FINDINGS](../FINDINGS.md#the-default-of-the-communities)). The sentence on 0.0002 decides the
+choice: without it none of the four variants of the last check passes. The rule has not changed
+since, and it was asked again on seeds 101 to 121, after the repair of the joint moves.
+
+**A later change of the schedule** is not worse when, on each graph of the last check, its mean
+modularity is not below that of the default before by more than 0.0002, on seeds that no choice has
+seen, the same for both. That is less than the noise of some graphs. So a graph has enough seeds
+when the standard error of the mean difference, seed by seed, is at most 0.0001: `(σ / 0.0001)²`
+seeds, with `σ` the standard deviation of the difference on one seed. 21 seeds are enough for `σ` up
+to 0.0004; planted-20x100-80-8 has a `σ` of 0.0035 and needs about 1,200. Where a graph is too large
+for that, the difference stands with its standard error, and does not decide. The number of seeds
+was added when the repair of the joint moves had been seen on seeds 61 to 81: planted-20x100-80-8 was
+0.0008 below there, with a standard error of 0.0011, and 0.0003 above on 2,000 more seeds, with one
+of 0.0001.
 
 **The order, in the deterministic mode.** A sweep visits the nodes in sub-rounds. All the nodes
 of a sub-round decide on the state at its start, and then their moves are applied together.
@@ -76,6 +97,9 @@ of a sub-round decide on the state at its start, and then their moves are applie
 - **Swap prevention.** When some nodes go from community C to D while others go from D to C, only
   the direction with the larger total gain is applied. On a tie it is the moves to the smaller
   label.
+- **Joint gain.** Each node counts the community that it joins without the others that join it at
+  once. Of those, only as many are applied as gain together, the largest gain first. The edges
+  between them are not looked at, so the sum is on the safe side.
 - **Refinement draws a sub-round for each block too,** the same blocks as local moving, with or
   without directions. One worker visits a block in the
   order of the ids. A node that is still alone decides on the state at the start of the sub-round
@@ -128,27 +152,65 @@ of the level: with a fixed 2^12 a coarse level of 38 nodes was one block, and th
 orkut fell to 0.003.
 
 **The default** ([FINDINGS](../FINDINGS.md#the-default-of-the-communities)). One iteration, the
-default before, was below the best reference by more than the spread on 17 of 23 graphs. Of 90
-sets of options, the present one passes on new seeds on every family but one: the planted graphs,
-where it is 0.00004 below on lfr-0.2 and 0.00012 on lfr-0.4. A gap under 0.0002 of modularity on
-one family is one that no person can see, so it is still the default. It costs 2.1 to 2.8 times
-the instructions of one iteration before, and 31 more bytes for each node.
+default before, was below the best reference by more than the spread on 17 of 23 graphs. Of 101
+sets of options, the present one passes on seeds 31 to 51 on every family but one: the planted
+graphs, where it is 0.00004 below on lfr-0.2 and 0.00012 on lfr-0.4. A gap under 0.0002 of
+modularity on one family is one that no person can see, so it is still the default. On seeds 101 to 121, with the
+repair of the joint moves and on the 18 small and middle graphs, it fails on lfr-0.2 alone, by
+0.00002. Without the repair it would have failed there on two families, by 0.0073 on lfr-0.2. It
+costs 2.1 to 2.8 times the instructions of one iteration before, and 35 more bytes for each node.
 
 - *Two iterations with prolongation* cost less, 2.0 to 2.4 times, but the last communities then
   move on the finer levels, and the levels of the result are no longer those of the run. They fail
   on the same two graphs, on web-google and on europe-osm.
 - *The random choice of the original refinement* is above the best gain on no graph of 19 where the
   seeds show a difference, and takes 0.97 to 1.42 times the instructions.
-- *The best gain without the test of good connection* takes 0.93 to 0.98 times the instructions,
-  and is below on web-google by 0.00005, which is enough to fail there.
+- *The best gain without the test of good connection* takes 0.93 to 0.98 times the instructions.
+  It fails on two families, and the rule forgives a small gap on one: on web-google it is 0.00005
+  below the present refinement, and on the planted graphs it is no better.
+- *A stop at a fifth* takes 0.99 times the instructions, and on seeds 11 to 17 it fails on the
+  planted graphs alone, as a tenth does. So the letter of the rule would let it in. It was left
+  out before the last check, for another reason: on 15 graphs it was better on two, the same on five
+  and worse on eight, on w-karate by 0.0018. One instruction in a hundred is not worth that.
 - *A limit of ten levels* cut europe-osm while communities still merged: 12,876 of them in place of
   3,017, and modularity 0.99850 in place of 0.99894, at the same cost.
 - *A share of the first sweep* in place of a fixed gain moves the quality little between a
   twentieth and a fifth. It is taken because it has no unit: a fixed gain means another thing on
   each graph and for the other objective.
 
+**Joint moves** ([FINDINGS](../FINDINGS.md#moves-that-lose-together)). All the nodes of a sub-round
+decide on the same state, so many can join one community at once, each with a gain that is true
+only alone. The harm was there before the present default, and three iterations with the new stop
+made it worse at a resolution of 50 and 100. Four rules repair it, and each is needed:
+
+- *Joint gain.* A star of 100 nodes, with the Constant Potts Model at 0.1: 18 of 21 runs
+  ended below single nodes, which are worth 0, with a mean of −8.3. The best that there is, 4.5,
+  is now the result of all 21. Without this rule every run loses, takes back the communities that it
+  began with, and ends at 0.9.
+- *A community of its own.* The same star gives 1.0 without it, in place of 4.5: a node that joined
+  what grew too large had nowhere to go. At a resolution of 1 it is worth 0.0001 on ego-facebook and
+  0.00003 on web-google.
+- *No level below its start.* The other two look at one sub-round, and a sweep can still lose: a node
+  joins a community that the node which drew it leaves. Ten hubs with the same 1,000 leaves, at a
+  resolution of 1.2: without this rule 48 of 60 runs end below single nodes, the worst at −0.102
+  where these have −0.030.
+- *No cut for nothing.* Three hubs with the same 3,000 leaves: each cut in equal parts has a
+  modularity of 0, as the whole graph has, so the seed alone decides. Of 100 seeds the whole graph
+  came out with 94 before the present default, with 58 before the repair, with 12 after the first
+  three rules, and with all 100 now.
+
+The third and the fourth are for what is left, and ordinary graphs do not need them. At a resolution
+of 1, on 14 small graphs with 21 seeds and on four middle ones with 7, neither changes a run.
+
+The four take 0.99 to 1.03 times the instructions, and no more memory: the moves are sorted
+where they are, and the communities that a level began with are held as it is.
+
+**A resolution of 1 needed the repair too.** With seed 103 the default as it was chosen gave lfr-0.2
+a modularity of 0.624, where every other seed gives 0.778. No run of the last check had shown it.
+
 **Refinement in blocks.** It reads the file 1.1 to 1.7 times on six graphs, in place of 15 to 54
-with a draw for each node. The quality is in or above the spread between seeds of that draw in
+with a draw for each node. (These are without the pass for the cuts, which reads it once more:
+"Consequences".) The quality is in or above the spread between seeds of that draw in
 all of 18 cases: the best gain and the random one, one iteration and three, with and without
 directions. Long chains lose a little: a path of 300,000 nodes goes from 0.99575 to 0.99516,
 lower with every seed, and europe-osm with three iterations from 0.99892 to 0.99891. With one
@@ -161,7 +223,7 @@ graph whose groups hold blocks, and more iterations change nothing. The present 
 groups with every seed. On a forest it makes levels where no node moves, for the same partition.
 There each community is a whole tree, so the later iterations are not run.
 
-**The memory.** These figures are of one iteration, with a level state of 49 bytes a node, 31 less
+**The memory.** These figures are of one iteration, with a level state of 49 bytes a node, 35 less
 than now; com-friendster has not run with the present default (#455). On 16 threads it holds
 18.0 GB in the ledger. What its plan says:
 
@@ -197,18 +259,19 @@ long on a graph with few communities.
 
 ## Consequences
 
-- **At a high resolution the deterministic mode can end below single nodes, and says nothing.** All
-  the nodes of a sub-round decide on the state at its start, so many can join one community at once,
-  each with a gain that is true only alone. On eight small graphs with 21 seeds each: at a resolution
-  of 1 and of 5 no run does. At 1.834 the stars do: 9 runs of 21 on 10 nodes, 19 on 100 and 21 on
-  1,000. At 20, all 21 on ego-facebook; at 100, 16 there and all 21 on planted-20x100-80-8. The loss
-  is not small: ego-facebook at 20 has a mean modularity of −0.65, where single nodes have −0.012
-  and the fast mode 0.196. The default before had this too, and worse on that graph (−2.87 with
-  seed 1, against −1.09). The next change of #455 repairs it.
 - Out of core, a sweep of local moving and the refinement read the file about once each. What
   reads it most is the build of the first quotient graph: it takes the lists of the members of each
   community, and nearly every list costs a page of its own. It reads 24 to 541 times the file,
   where all of level 0 reads 7 to 35 times. #60 builds it in one pass, in the order of the nodes.
+- **The default reads about three times as much as before** when its budget is below the memory of
+  the graph: 480 times the file on web-google in place of 161, and 630 in place of 213 on
+  com-youtube, for it has three iterations. The refinement also reads every list once more in each
+  iteration, for the weights that a good connection asks for: 2.11 times the file in place of 1.10,
+  and 2.49 in place of 1.48 (windows of 64 KiB, 4 threads).
+- **A budget that was enough can be refused now.** The plan has 84 bytes for each node of the graph
+  where it had 49: 80 for the refinement, which keeps the cut of each refined community and what a
+  sub-round decided, and 4 for the communities of the iteration before. The run reserves all of
+  them at its start, so the peak of a small budget grows by as much.
 - Coarser levels are in memory only (#60).
 - A run whose budget is less than its plan at the start can be refused at a count. Each iteration
   makes a new quotient graph of the whole graph, whose size nobody knows before: so a run counts

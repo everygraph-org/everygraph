@@ -21,10 +21,16 @@
 //! and each level visits its entries a bounded number of times ([`MAX_SWEEPS`]).
 //!
 //! A further iteration starts again from level 0, in the communities of the previous result.
-//! **There is none where nothing can move:** a node only moves to a community that it has an
-//! entry of positive weight to, so once no such entry leaves its community, every later
-//! iteration would give the same communities, whatever its draws. The run ends there, with the
-//! levels that it has.
+//! **There is none where no two communities can merge:** a node joins only a community that it
+//! has an entry of positive weight to. Once no such entry leaves a community, a later iteration
+//! could only take one apart, which the levels that built it did not do. The run ends there,
+//! with the levels that it has.
+//!
+//! **No level ends below its start,** so no iteration does, and no run ends below single nodes.
+//! What the communities of a level are worth is exact ([`Worth`]): where they are worth less than
+//! those that the level began with, it takes those back. Nor does a run cut the graph for nothing:
+//! where its communities are worth no more than all the nodes in one, they are the connected
+//! parts of the graph.
 //!
 //! [`MAX_SWEEPS`]: crate::level::MAX_SWEEPS
 
@@ -40,10 +46,10 @@ use everygraph_kernels::edge_map::{EdgeMap, Error, NodeCells, Settings, Source};
 use crate::aggregate::{Dense, Quotient, dense, quotient_with};
 use crate::array::{GRAIN, Whole, array};
 use crate::level::{
-    Ctx, LevelGraph, Moving, Ranks, Schedule, Strengths, Weights, local_move, refine, split,
-    strengths,
+    Ctx, LevelGraph, Moving, Ranks, Refining, Schedule, Strengths, Weights, local_move, refine,
+    split, strengths,
 };
-use crate::quality::{CommunityTable, tally};
+use crate::quality::{CommunityTable, Worth, tally};
 use crate::table::Tables;
 use crate::weights::{EdgeWeights, Scaled, power_of_two, scaled};
 
@@ -242,6 +248,8 @@ struct Level {
     /// entry of positive weight leaves one.
     score: (f64, f64),
     closed: bool,
+    /// What its communities are worth: those that the next level or iteration starts with.
+    worth: Worth,
     stats: LevelStats,
 }
 
@@ -293,7 +301,7 @@ fn level<S: Source>(
     memory: &Memory,
     tables: &Tables,
     (w, k): (Weights<'_>, &Strengths),
-    bound: Option<&[u32]>,
+    bound: Option<(&[u32], Worth)>,
     ctx: &Ctx<'_>,
     ledger: Option<&Ledger<'_>>,
 ) -> Result<Level, Error> {
@@ -314,7 +322,8 @@ fn level<S: Source>(
     let ranks = Ranks::new(k.of.whole());
     let g = LevelGraph::new(plan, w, k);
     let schedule = Schedule::moving(g, &ranks, memory, ctx)?;
-    let mut st = Moving::new(plan, memory, k, &ranks, bound, ctx)?;
+    let communities = || Moving::new(plan, memory, k, &ranks, bound.map(|b| b.0), ctx);
+    let mut st = communities()?;
     let moved = local_move(g, memory, &st, &schedule, tables, ctx, STOP)?;
     (stats.sweeps, stats.moves) = (moved.sweeps, moved.moves);
     (stats.parallel_rounds, stats.serial_rounds) = (moved.parallel_rounds, moved.serial_rounds);
@@ -329,7 +338,20 @@ fn level<S: Source>(
     };
     // Of the refinement only its communities outlive it, and so of local moving.
     step();
-    let rcomm = refine(g, memory, &st, &schedule, tables, ctx)?;
+    let mut refining = Refining::new(g, memory, &st)?;
+    // Moves that were decided at once can lose together: then the level has the communities
+    // that it began with. So no level, and no iteration, ends below its start.
+    let unit = ctx.options.resolution * ctx.coefficient;
+    let start = bound.map_or(refining.alone, |b| b.1);
+    if refining.worth.below(start, unit) {
+        drop(refining);
+        drop(st);
+        st = communities()?;
+        st.end(memory)?;
+        refining = Refining::new(g, memory, &st)?;
+    }
+    let worth = refining.worth;
+    let rcomm = refine(g, memory, &st, refining, &schedule, tables, ctx)?;
     step();
     drop(schedule);
     let comm = st.into_communities();
@@ -351,6 +373,14 @@ fn level<S: Source>(
             d
         } else {
             drop(d);
+            // Communities that are worth no more than all the nodes in one cut the graph for
+            // nothing: then each connected part of it is one.
+            let whole = Worth::new(k.total, 1, |_| (k.total_mass(), 0));
+            if !whole.below(worth, unit) {
+                plan.vertices((), |(): &mut (), (), _, v, _| {
+                    comm.store(v, plan.node(0).expect("a node"), Relaxed);
+                })?;
+            }
             let parts = split(plan, memory, w, &comm)?;
             drop(comm);
             dense(plan, memory, |v| parts.load(v, Relaxed).get())?
@@ -370,6 +400,7 @@ fn level<S: Source>(
             map,
             next: None,
             score: score(&table, ctx.options),
+            worth: table.worth(ctx.options),
             closed: table.closed(),
             stats,
         });
@@ -382,6 +413,7 @@ fn level<S: Source>(
         map: Some(d.map),
         next: Some((q, kq, bound)),
         score: (0.0, 0.0),
+        worth,
         closed: false,
         stats,
     })
@@ -531,6 +563,7 @@ pub(crate) fn leiden_with<S: Source>(
         Objective::Cpm => unit,
     };
     let tables = Tables::new(memory, n, entries)?;
+    let mut worth = None;
     for iteration in 0..options.iterations.get() {
         result.iterations += 1;
         result.levels.clear();
@@ -538,7 +571,7 @@ pub(crate) fn leiden_with<S: Source>(
         let before = (iteration > 0)
             .then(|| array(memory, "communities before", n as usize, |v| membership[v]))
             .transpose()?;
-        let bound = before.as_ref().map(Whole::whole);
+        let bound = before.as_ref().map(Whole::whole).zip(worth);
         let mut ctx = Ctx {
             options,
             total,
@@ -562,6 +595,7 @@ pub(crate) fn leiden_with<S: Source>(
                     result.levels.push(map);
                 }
             }
+            worth = Some(out.worth);
             let Some((q, kq, bound)) = out.next.take() else {
                 break;
             };
@@ -575,7 +609,7 @@ pub(crate) fn leiden_with<S: Source>(
                     memory,
                     &tables,
                     of,
-                    Some(bound.whole()),
+                    Some(bound.whole()).zip(worth),
                     &ctx,
                     ledger,
                 )

@@ -14,48 +14,65 @@ use super::schedule::{Together, drive, take};
 use super::{Best, Ctx, LevelGraph, Moving, SERIAL, Schedule, real, signed};
 use crate::aggregate::Failed;
 use crate::array::{Whole, array};
+use crate::quality::Worth;
 use crate::shared::{Sums, visit};
 use crate::table::Tables;
 
 /// The refinement state: the refined partition inside the communities of local moving.
-struct Refining<'g> {
+pub(crate) struct Refining<'g> {
     rcomm: NodeCells<'g>,
     /// The mass and the skew of each refined community.
     rsigma: NodeArray<AtomicU64>,
     rdelta: NodeArray<AtomicI64>,
     /// The weight between each refined community and the rest of its community.
     cut: NodeArray<AtomicI64>,
+    /// What the communities of local moving are worth, and what each node alone is.
+    pub(crate) worth: Worth,
+    pub(crate) alone: Worth,
 }
 
 impl<'g> Refining<'g> {
     /// Every node alone.
-    fn new<S: Source>(
+    pub(crate) fn new<S: Source>(
         g: LevelGraph<'_, '_, 'g, S>,
         memory: &Memory,
         st: &Moving<'g>,
     ) -> Result<Self, Error> {
         let n = g.plan.nodes() as usize;
         let skews = if g.skew.is_some() { n } else { 0 };
-        let r = Self {
-            rcomm: g.plan.node_cells(memory)?,
+        let rcomm = g.plan.node_cells(memory)?;
+        let cut = array(memory, "refined cuts", n, |_| AtomicI64::new(0))?;
+        let cuts = cut.whole();
+        // The weight inside the communities, and that of the nodes to themselves.
+        let (between, own) = g
+            .plan
+            .scan((), all, |sums: &mut (u64, u64), (), _, row, _| {
+                let (u, b) = (row.node, st.comm.load(row.node, Relaxed));
+                let mut e = 0;
+                g.w.each(&row, |v, x| {
+                    if v == u {
+                        sums.1 += x;
+                    } else if st.comm.load(v, Relaxed) == b {
+                        e += x;
+                    }
+                });
+                sums.0 += e;
+                cuts[u.index()].store(i64::try_from(e).expect("below 2^62"), Relaxed);
+            })?;
+        let load = |of: &[AtomicI64], c: usize| of.get(c).map_or(0, |x| x.load(Relaxed));
+        let (sigma, delta) = (st.sigma.whole(), st.delta.whole());
+        let skew = |v: usize| g.skew.map_or(0, |s| s[v]);
+        let of_communities = |c: usize| (sigma[c].load(Relaxed), load(delta, c));
+        Ok(Self {
+            rcomm,
             rsigma: array(memory, "refined masses", n, |v| AtomicU64::new(g.mass[v]))?,
             rdelta: array(memory, "refined skews", skews, |v| {
                 AtomicI64::new(g.skew.map_or(0, |s| s[v]))
             })?,
-            cut: array(memory, "refined cuts", n, |_| AtomicI64::new(0))?,
-        };
-        let cut = r.cut.whole();
-        g.plan.scan((), all, |(): &mut (), (), _, row, _| {
-            let (u, b) = (row.node, st.comm.load(row.node, Relaxed));
-            let mut e = 0;
-            g.w.each(&row, |v, x| {
-                if v != u && st.comm.load(v, Relaxed) == b {
-                    e += x;
-                }
-            });
-            cut[u.index()].store(i64::try_from(e).expect("below 2^62"), Relaxed);
-        })?;
-        Ok(r)
+            cut,
+            worth: Worth::new(own + between, n, of_communities),
+            alone: Worth::new(own, n, |v| (g.mass[v], skew(v))),
+        })
     }
 
     /// Whether `u` is still the refined community that it started as.
@@ -155,11 +172,11 @@ pub(crate) fn refine<'g, S: Source>(
     g: LevelGraph<'_, '_, 'g, S>,
     memory: &Memory,
     st: &Moving<'g>,
+    r: Refining<'g>,
     schedule: &Schedule,
     tables: &Tables,
     ctx: &Ctx<'_>,
 ) -> Result<NodeCells<'g>, Error> {
-    let r = Refining::new(g, memory, st)?;
     let by = By {
         g,
         memory,
