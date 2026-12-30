@@ -7,6 +7,7 @@
 //! existing file built from the same input with the same options is the cache and is
 //! opened; any other file in the way is never replaced unless `overwrite` says so (§ 2.7).
 
+use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,7 +17,7 @@ use everygraph_engine::planner::{self, Origin, RefusedAt, Request};
 use everygraph_engine::weights::Total;
 use everygraph_format::container::Provenance;
 use everygraph_host::build::{self, Asked, AskedRun, NotAdmitted, PrepareError, Prepared};
-use everygraph_host::disks::Disks;
+use everygraph_host::disks::{Disks, When};
 use everygraph_host::message::{self, Message, PythonCall};
 use everygraph_host::render::{self, Surface};
 use everygraph_ingest::build::{
@@ -609,8 +610,10 @@ fn make(
     if let Some(out) = out {
         everygraph_io::can_create(out).map_err(|e| unwritten("ingest", out, e))?;
     }
-    let checked = disks.check(&admitted.build.plan.room_on_disk(), &spec, build.asked());
-    let warnings = checked.map_err(|refused| {
+    build::can_scratch(&root).map_err(|e| unwritten("ingest", &root, e))?;
+    let checked = disks.check(&admitted.build.plan.room_on_disk(), When::Before(&spec));
+    let warnings = checked.map_err(|no_room| {
+        let refused = no_room.refusal("ingest", Some((build.asked(), "out")));
         build.send_refused(input, &admitted.build.plan, &target, &refused);
         error::document(&refused)
     })?;
@@ -634,10 +637,7 @@ fn make(
     };
     let kept = &job.found().kept;
     build.send(input, &admitted.build.plan, &target, Some(job.found()));
-    for warning in &warnings {
-        let (document, text) = crate::text::warning(warning);
-        events.send(Event::Warning(document, text));
-    }
+    events.warn(&warnings);
     // A run that continues a stopped one is served the phases it kept (G-17).
     for phase in kept {
         events.send(Event::Kept(phase.name()));
@@ -648,8 +648,11 @@ fn make(
     }
     while input.compressed() {
         admitted = build.copy(&job, input, admitted, &opening.memory)?;
-        (disks.check_copied(&admitted.build.plan.room_on_disk(), &spec))
+        let room = admitted.build.plan.room_on_disk();
+        (build.room(&disks, &room, When::Copied(&spec)))
             .map_err(|e| build.end(&job, WriteError::Build(e.into())))?;
+        let document = build.document(input, &admitted.build.plan, &target, Some(job.found()));
+        events.send(Event::Needs(document.to_string()));
     }
     let (written, report) = build.write(&job, input, admitted, target, &disks)?;
     let phases = native::written(&job.wrote(), report.edges).to_string();
@@ -865,10 +868,14 @@ impl Build<'_> {
     /// read.
     fn tell(&self, input: &Prepared, document: &serde_json::Value) {
         self.events.send(Event::Plan(document.to_string()));
-        if let Some(warning) = input.reading.warning() {
-            let (document, text) = crate::text::warning(&warning);
-            self.events.send(Event::Warning(document, text));
-        }
+        self.events.warn(input.reading.warning().as_slice());
+    }
+
+    /// Whether `disks` have room for the files of the build, which take `room`, once its work has
+    /// begun; warns where they may not.
+    fn room(&self, disks: &Disks<'_>, room: &Room, when: When<'_>) -> io::Result<()> {
+        self.events.warn(&disks.check(room, when)?);
+        Ok(())
     }
 
     /// The plan document that [`send`](Self::send) sends, after the summary of the input.
@@ -942,7 +949,7 @@ impl Build<'_> {
             ..Provenance::default()
         };
         let keep = || !self.events.stopped();
-        let room = |room: &Room| disks.check_counted(room);
+        let room = |room: &Room| self.room(disks, room, When::Counted);
         let checkpoint = planner::Checkpoint::new(plan, budget, self.events).with_disks(&room);
         let built = input.write(plan, &memory, job, target, provenance, &checkpoint, &keep);
         // The result compares the build's peak with what the build counted, not with the

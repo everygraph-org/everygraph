@@ -6,11 +6,11 @@ from __future__ import annotations
 import base64
 import gzip
 import io
+import itertools
 import os
 import pathlib
 import random
 import re
-import shutil
 import struct
 import subprocess
 import sys
@@ -630,8 +630,8 @@ def test_system_errors_keep_their_class(tmp_path, validate):
     eg.read(path, out=tmp_path / "e.eg", progress=False)
     if os.geteuid() == 0:
         pytest.skip("root reads any file")
-    # A scratch directory that cannot be written fails the read once it is planned: the
-    # plan first, then the `error` event of the IoError document, not a stop (G-16).
+    # A scratch directory that cannot be written is refused before the work, as an output is:
+    # the `error` event of the IoError document, not a stop (G-16).
     locked = tmp_path / "locked"
     locked.mkdir(mode=0o500)
     events = []
@@ -639,8 +639,8 @@ def test_system_errors_keep_their_class(tmp_path, validate):
         eg.read(path, out=tmp_path / "other.eg", temp_dir=locked, progress=events.append)
     for event in events:
         validate(event, "urn:everygraph:schema:event:1")
-    assert [event["event"] for event in events] == ["plan", "error"]
-    assert events[1]["error"]["error"] == "IoError" and str(locked) in events[1]["error"]["path"]
+    assert [event["event"] for event in events] == ["error"]
+    assert events[0]["error"]["error"] == "IoError" and events[0]["error"]["path"] == str(locked)
     locked.rmdir()
     for locked in (path, tmp_path / "e.eg"):
         locked.chmod(0)
@@ -797,36 +797,61 @@ def test_each_phase_of_a_read_counts_to_its_end_in_its_unit(tmp_path, validate, 
     assert ends["identifiers"]["done"] == g.num_nodes <= ends["identifiers"]["total"] <= 1.07 * g.num_nodes
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="needs a file with a hole larger than the disk")
-def test_a_read_that_its_disk_cannot_take_is_refused_before_it(tmp_path, validate):
-    """P-5: the plain copy of a compressed input takes no fewer bytes than the input, but for the frames of a text
-    that does not compress: here a file whose length is more than its disk has free, most of it a hole. The class, the
-    attributes and the document are those of the command, the plan says that it does not fit, and nothing is written.
-    It fails when a read has no check of its disk, or makes its scratch before it."""
-    path = tmp_path / "e.csv.gz"
-    # More text than a plan reads: what comes after it is no gzip.
-    path.write_bytes(gzip.compress(b"source,target\n" + b"1,2\n" * 4_000_000))
-    size = shutil.disk_usage(tmp_path).free + (64 << 30)
-    try:
-        os.truncate(path, size)
-    except OSError as e:
-        pytest.skip(f"no file of {size} bytes here: {e}")
-    events = []
-    with pytest.raises(eg.InsufficientDisk) as refused:
-        eg.read(path, out=tmp_path / "e.eg", progress=events.append)
-    refused = refused.value
-    assert (refused.step, refused.path) == ("ingest", str(tmp_path))
-    assert refused.needs_bytes >= 0.99 * size
-    assert refused.needs_bytes > refused.available_bytes > 0
-    said = str(refused)
-    assert "ingest writes at least " in said and 'temp_dir="DIR"' in said
-    assert said.endswith("Nothing was written.")
+def test_a_read_that_its_disk_cannot_take_is_refused_before_it(on_a_small_disk, tmp_path, validate):
+    """P-5: the weights of a graph take no less than 8 bytes each, twice, and here that is more than the disk of its
+    file has. The class, the attributes and the document are those of the command, the plan says that it does not fit,
+    and nothing is written. The sources of truth are the free bytes that the system says and the size of the graph on
+    a disk that has room. It fails when a read has no check of its disk, or makes its scratch before it."""
+    rows = [f"{i % 700},{i * 37 % 701},{i % 9}.5" for i in range(20_000)]
+    (tmp_path / "e.csv").write_text("source,target,weight\n" + "\n".join(rows) + "\n")
+    disk, (free, whole, events, refused, left) = on_a_small_disk("""
+import json, pathlib, shutil, sys
+import everygraph as eg
+disk, home = map(pathlib.Path, sys.argv[1:])
+ask = {"weight": "weight", "directed": True}
+whole = eg.read(home / "e.csv", out=home / "e.eg", progress=False, **ask).file.stat().st_size
+events = []
+try:
+    eg.read(home / "e.csv", out=disk / "e.eg", temp_dir=home, progress=events.append, **ask)
+except eg.InsufficientDisk as e:
+    print(json.dumps([shutil.disk_usage(disk).free, whole, events, e.to_dict() | {"text": str(e)},
+                      [p.name for at in (disk, home) for p in at.iterdir()]]))
+""")
+    assert (refused["error"], refused["step"], refused["path"]) == ("InsufficientDisk", "ingest", f"{disk}/e.eg")
+    assert free == refused["available_bytes"] < refused["needs_bytes"] <= whole
+    said = refused["text"]
+    assert "e.eg takes at least " in said and 'out="FILE"' in said and said.endswith("Nothing was written.")
     for event in events:
         validate(event, "urn:everygraph:schema:event:1")
     assert [event["event"] for event in events] == ["plan", "error"]
     assert events[0]["plan"]["fits"] is False
-    assert events[0]["plan"]["refusal"]["needs_bytes"] == refused.needs_bytes
-    assert list(tmp_path.iterdir()) == [path]
+    assert events[0]["plan"]["refusal"]["needs_bytes"] == refused["needs_bytes"]
+    assert sorted(name for name in left if name != "disk") == ["e.csv", "e.eg"]
+
+
+def test_a_long_read_of_a_compressed_input_says_twice_what_it_needs(tmp_path, monkeypatch, capsys):
+    """P-7: before its plain copy is there its plan is a guess and says so, and then the line is said again, with what
+    the same rows in a plain file need: that plan is the source of truth, but for the scratch, which has the copy. It
+    fails when a guess is said as a measurement, or when the figures of the second plan are not said."""
+    from everygraph import _progress
+
+    monkeypatch.setattr(_progress._native, "long", lambda _: True)
+    # Rows that come again: they compress to less than the guess has it.
+    text = "".join(f"{i % 97} {i % 89}\n" for i in range(20_000)).encode()
+    (tmp_path / "e.txt").write_bytes(text)
+    (tmp_path / "e.txt.gz").write_bytes(gzip.compress(text))
+    needs = {}
+    for name in ("e.txt", "e.txt.gz"):
+        eg.read(tmp_path / name, out=tmp_path / f"{name}.eg")
+        lines = capsys.readouterr().err.splitlines()
+        needs[name] = [(re.split(" [·|] ", line), after) for line, after in itertools.pairwise(lines)
+                       if line.startswith("  needs ")]
+    [(plain, _)] = needs["e.txt"]
+    (guess, says_so), (known, after) = needs["e.txt.gz"]
+    assert says_so == "            a guess until the input is decompressed"
+    assert after.startswith("  reading "), after
+    assert [known[0], known[2]] == [plain[0], plain[2]] != [guess[0], guess[2]]
+    assert "about" in known[1] and known[1] not in (plain[1], guess[1])
 
 
 def test_a_read_refused_at_its_cut_ends_its_events_with_the_refusal(tmp_path, validate):

@@ -171,6 +171,11 @@ class Progress:
                     text = _native.plan_text(phase, True)
                     # A read printed its headline and summary, and the empty line after them.
                     say(text.lstrip("\n") + "\n")
+        elif kind == "needs":
+            # Of a compressed input whose plain copy is there: in the place of the guess.
+            if self.printing and self.long and not self.continuing:
+                self.clear()
+                say(_native.needs_text(phase))
         elif kind == "warning":
             # Attributed to the user's line, past the operation's method, `_operation`, `_call`
             # and its function that starts the engine; or past `read`, which starts it itself.

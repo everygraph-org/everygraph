@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use everygraph_core::par::{self, Watch};
 use everygraph_core::to_f64;
+use everygraph_host::message::Warning;
 use everygraph_ingest::build::{BuildPhase, Progress};
 use pyo3::exceptions::PyKeyboardInterrupt;
 use pyo3::prelude::*;
@@ -44,6 +45,9 @@ pub(crate) enum Event {
     Input(String, bool),
     /// The plan document of the run, admitted or refused (`docs/ux-contract.md` G-16).
     Plan(String),
+    /// The plan document of the build made again on the plain copy of its input: its `needs` line
+    /// is printed with `progress=True`, and nothing is sent to a progress function (G-16).
+    Needs(String),
     /// A phase starts; its count, when known.
     Begin(&'static str, Option<u64>),
     /// A phase of a calculation starts, whose progress is what its [`Watch`] counts.
@@ -100,6 +104,14 @@ impl Events {
     pub(crate) fn send(&self, event: Event) {
         let t = self.start.elapsed().as_secs_f64();
         let _ = self.to.send(Message::Event(event, t));
+    }
+
+    /// Sends the `warnings`, each with its document and its text.
+    pub(crate) fn warn(&self, warnings: &[Warning]) {
+        for warning in warnings {
+            let (document, text) = crate::text::warning(warning);
+            self.send(Event::Warning(document, text));
+        }
     }
 
     /// Whether the caller asked to stop: the work drops its result.
@@ -219,6 +231,7 @@ fn told(
             tell("input", text, Value::Count(Some(u64::from(*continuing))), t)
         }
         Event::Plan(document) => tell("plan", document, Value::Count(None), t),
+        Event::Needs(document) => tell("needs", document, Value::Count(None), t),
         Event::Begin(name, total) => {
             *phase = Some(Phase::Named(name));
             tell("begin", name, Value::Count(*total), t)
@@ -239,12 +252,12 @@ fn told(
 
 /// Runs `work` on a pool of `threads` threads. `on_event(kind, phase, value, t, peak)`
 /// is called on this thread for each event, `kind` being `input` (with the summary's
-/// text in place of the phase), `plan` (with the plan document), `warning` (with its
-/// document, and its text in place of the count), `begin`, `advance`,
-/// `read` (how far a calculation is: its passes and the entries it read), `end` or `kept`,
-/// `value` the count (or `None`), `t` the seconds since the start, `peak` what `peak`
-/// gives: the most bytes the work's budget has held. While a phase runs with no event of
-/// its own, `advance` or `read` comes at every look for a signal.
+/// text in place of the phase), `plan` (with the plan document), `needs` (with that of a
+/// build planned again), `warning` (with its document, and its text in place of the count),
+/// `begin`, `advance`, `read` (how far a calculation is: its passes and the entries it
+/// read), `end` or `kept`, `value` the count (or `None`), `t` the seconds since the start,
+/// `peak` what `peak` gives: the most bytes the work's budget has held. While a phase runs
+/// with no event of its own, `advance` or `read` comes at every look for a signal.
 ///
 /// # Errors
 ///

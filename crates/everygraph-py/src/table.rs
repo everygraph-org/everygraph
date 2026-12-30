@@ -6,6 +6,7 @@
 //! stream interface (`__arrow_c_stream__`), with the result's metadata under the key
 //! `everygraph` of the schema.
 
+use std::ffi::CString;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,15 +26,15 @@ use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, Reservation};
 use everygraph_format::columns::TimeUnit;
-use everygraph_host::disks::short_of_file;
-use everygraph_host::message::{self, Known};
+use everygraph_host::disks::may_fill;
+use everygraph_host::message;
 use everygraph_host::table::{
-    Cells, Nodes, Read, WriteError, of_type, write_rows, written_bytes, written_from,
+    Cells, Nodes, Read, WriteError, most_bytes, of_type, write_rows, written_from,
 };
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, TimeForm};
 use everygraph_kernels::result::Validity;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeWarning, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyList, PyTuple};
 
@@ -727,6 +728,16 @@ impl Table {
                 })
                 .collect::<PyResult<Vec<_>>>()
                 .map_err(|e| Fail::from(internal(&e)))?;
+            let rows = (&columns[..], self.rows);
+            let most = most_bytes(format, &nodes, rows).map_err(ids)?;
+            // The table is there: that its disk may fill is said, and it is written.
+            if let Some(low) = may_fill("write()", &path, most, true) {
+                let (_, text) = crate::text::warning(&low);
+                if let Err(e) = Python::attach(|py| warn(py, text)) {
+                    raised = Some(e);
+                    return Err(internal(&"stopped").into());
+                }
+            }
             #[expect(
                 clippy::redundant_closure_for_method_calls,
                 reason = "the method alone is not general over the lifetime of the attachment"
@@ -738,12 +749,6 @@ impl Table {
                     false
                 }
             };
-            let rows = (&columns[..], self.rows);
-            let bytes = written_bytes(format, &nodes, rows).map_err(ids)?;
-            if let Some(short) = short_of_file(&path, bytes, Known::UpTo) {
-                let asked = (message::PythonCall::Written(&call.0), "path");
-                return Err(error::document(&short.refusal("write()", Some(asked))));
-            }
             let holds = written_from(format, &nodes, rows).map_err(ids)?;
             let written = self.graph.with_table(&holds, |budget| {
                 let memory = Memory::from(Arc::clone(budget));
@@ -828,6 +833,12 @@ impl Table {
 /// A row number: below 2^32, as a table has one row per node at most.
 fn row(r: usize) -> u32 {
     u32::try_from(r).unwrap_or(u32::MAX)
+}
+
+/// Warns with `text` at the line that called the method of this table.
+fn warn(py: Python<'_>, text: String) -> PyResult<()> {
+    let text = CString::new(text)?;
+    PyErr::warn(py, &py.get_type::<PyRuntimeWarning>(), &text, 2)
 }
 
 /// A failure that no input should reach.

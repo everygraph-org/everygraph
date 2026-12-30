@@ -177,58 +177,54 @@ def test_a_disk_that_fills_under_a_table_is_a_refusal(table: pathlib.Path) -> No
     ranks.write(table.parent / "ranks.csv")
 
 
-# In a process of its own, for its disk is one that only that process sees: a small one at the
-# first argument, with a graph of the folder of the second.
 ON_A_SMALL_DISK = """
-import json, pathlib, shutil, sys
+import json, pathlib, shutil, sys, warnings
 import everygraph as eg
 disk, home = map(pathlib.Path, sys.argv[1:])
 g = eg.read(home / "path.csv", progress=False)
 ranks = g.pagerank(progress=False)
-sizes = {}
-for table, name in ((ranks, "ranks.csv"), (ranks, "ranks.json"), (g.nodes(), "nodes.csv")):
-    whole = table.write(home / name).stat().st_size
-    free = shutil.disk_usage(disk).free
-    try:
-        table.write(disk / name)
-        said = None
-    except eg.InsufficientDisk as refused:
-        said = refused.to_dict() | {"text": str(refused)}
-    sizes[name] = {"whole": whole, "free": free, "said": said, "left": [p.name for p in disk.iterdir()]}
+free = shutil.disk_usage(disk).free
+# So many rows that their file fits, and the most that it may take does not.
+most = ranks.write(home / "ranks.csv").stat().st_size
+fits = ranks.head(len(ranks) * free * 95 // 100 // most)
+seen = {}
+for table, name in ((ranks, "ranks.csv"), (ranks, "ranks.json"), (g.nodes(), "nodes.csv"), (fits, "fits.csv")):
+    whole = table.write(home / name, overwrite=True).read_bytes()
+    with warnings.catch_warnings(record=True) as told:
+        warnings.simplefilter("always")
+        try:
+            is_whole = table.write(disk / name).read_bytes() == whole
+            said = None
+        except eg.InsufficientDisk as refused:
+            is_whole, said = False, refused.to_dict() | {"text": str(refused)}
+    warned = [(w.category.__name__, w.filename, str(w.message)) for w in told]
+    seen[name] = [len(whole), is_whole, said, warned, [p.name for p in disk.iterdir()]]
     (disk / name).unlink(missing_ok=True)
-print(json.dumps(sizes))
+print(json.dumps([free, seen]))
 """
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="needs a small disk")
-def test_a_table_that_its_disk_cannot_take_is_refused_before_it(tmp_path: pathlib.Path) -> None:
-    """P-5: `write` compares the bytes that its file takes with the disk, as `run --out` does, and
-    writes nothing where they do not fit: a table of numbers and one of identifiers alone, which
-    takes fewer. The sources of truth are the free bytes that the system says, and the size of each
-    file on a disk that has room. It fails when `write` has no check, leaves a part of a file, or
-    counts too few bytes."""
+def test_a_table_is_written_where_its_disk_may_have_no_room(on_a_small_disk, tmp_path: pathlib.Path) -> None:
+    """P-5: `write` compares the most bytes that its file takes with the disk. Where they do not fit it warns, at the
+    line of its call, and writes: a file that fits after all is whole, and one that does not is refused once the disk
+    is full, with no part of it left. The sources of truth are the free bytes that the system says, and each file on a
+    disk that has room. It fails when an estimate refuses a table, when `write` does not warn, or when it warns of a
+    file that surely fits."""
     rows = 10_000
     (tmp_path / "path.csv").write_text("a,b\n" + "".join(f"{v},{v + 1}\n" for v in range(rows)))
-    disk = os.environ.get("EVERYGRAPH_TEST_SMALL_DISK")
-    call = [sys.executable, "-c", ON_A_SMALL_DISK]
-    if disk is None:
-        disk = str(tmp_path / "disk")
-        os.mkdir(disk)
-        mounted = 'mount -t tmpfs -o size=256k none "$1" || exit 77; shift; exec "$@"'
-        call = ["unshare", "--user", "--map-root-user", "--mount", "sh", "-c", mounted, "sh", disk, *call]
-    ran = subprocess.run([*call, disk, str(tmp_path)], capture_output=True, text=True, check=False)
-    if disk == str(tmp_path / "disk") and ran.returncode != 0 and "Traceback" not in ran.stderr:
-        pytest.skip(f"no small disk here: {ran.stderr}")
-    assert ran.returncode == 0, ran.stderr
-    sizes = json.loads(ran.stdout)
-    assert sizes.pop("nodes.csv")["said"] is None
-    for name, seen in sizes.items():
-        said = seen["said"]
+    disk, (free, seen) = on_a_small_disk(ON_A_SMALL_DISK)
+    size, is_whole, said, warned, _ = seen.pop("nodes.csv")
+    assert (is_whole, said, warned) == (True, None, []) and size < free
+    for name, (size, is_whole, said, warned, left) in seen.items():
+        [(kind, file, text)] = warned
+        assert (kind, file) == ("RuntimeWarning", "<string>") and f"{name} takes up to " in text, name
+        assert "stops if the disk fills" in " ".join(text.split())
+        if name == "fits.csv":
+            assert (is_whole, said) == (True, None) and size <= free
+            continue
+        assert size > free and left == [], name
         assert (said["error"], said["step"], said["path"]) == ("InsufficientDisk", "write()", f"{disk}/{name}")
-        assert said["available_bytes"] == seen["free"] < seen["whole"] <= said["needs_bytes"], name
-        assert f"{name} takes up to " in said["text"] and said["text"].endswith("Nothing was written.")
-        assert f'table.write(path="FILE")' in said["text"]
-        assert seen["left"] == [], name
+        assert f"write() could not write {name}: its disk is full." in said["text"]
 
 
 def test_a_table_writes_what_it_shows(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
