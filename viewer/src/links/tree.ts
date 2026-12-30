@@ -20,11 +20,10 @@ export interface Region {
   readonly to: number;
 }
 
-/** A region of which the children, by rank, are those `from` to `to`, `to` not included. */
-export interface Holder {
-  readonly id: number;
-  readonly from: number;
-  readonly to: number;
+/** A region of which the children, by rank, are those `first` to `last`, `last` not included. */
+export interface Holder extends Region {
+  readonly first: number;
+  readonly last: number;
 }
 
 export interface Child extends Region {
@@ -41,7 +40,7 @@ export interface Inside {
   readonly nodes: readonly (readonly [from: number, to: number])[];
   /** How many regions and nodes these are. */
   readonly members: number;
-  /** The region, and those in it that are never drawn, whose children these are. */
+  /** The region, and those in it that are never drawn, whose children these are: each after the one around it. */
   readonly holders: readonly Holder[];
   /** The scale from which it is open. */
   readonly open: number;
@@ -92,6 +91,39 @@ export class Tree {
     }
   }
 
+  /** The ids of the children of a region, drawn or not: the first one, and the one after the last. */
+  children(id: number): Promise<[first: number, last: number]> {
+    return Promise.all([this.#firstIn(id), this.#firstIn(id + 1)]);
+  }
+
+  /** The regions that hold this one, drawn or not, from the outermost in, and itself; none for the root. */
+  async path(id: number): Promise<number[]> {
+    const path: number[] = [];
+    for (; id > 0; id = await this.#parent(id)) path.push(id);
+    return path.reverse();
+  }
+
+  /** The same for the innermost region that holds the node at a map position. */
+  async pathTo(position: number): Promise<number[]> {
+    const path: number[] = [];
+    for (let id = 0; ;) {
+      let [low, high] = await this.children(id);
+      const last = high;
+      // The nodes of the children follow each other in their order.
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if ((await this.region(middle)).to <= position) low = middle + 1;
+        else high = middle;
+      }
+      if (low === last || (await this.region(low)).from > position) return path;
+      path.push(id = low);
+    }
+  }
+
+  async isDrawn(id: number): Promise<boolean> {
+    return (await this.#nearest(id))?.id === id;
+  }
+
   async region(id: number): Promise<Region> {
     return (await this.#regions(id, id + 1))[0]!;
   }
@@ -134,6 +166,7 @@ export class Tree {
     await this.#gather(region, id === 0 ? null : region, inside);
     inside.regions.sort((a, b) => a.id - b.id);
     inside.nodes.sort(([a], [b]) => a - b);
+    inside.holders.sort((a, b) => a.id - b.id);
     const members = inside.nodes.reduce((sum, [from, to]) => sum + to - from, inside.regions.length);
     const own = openFrom(region.r, members, inside.regions.length === 0);
     const around = nearest?.id ?? 0;
@@ -146,10 +179,10 @@ export class Tree {
   async #gather(
     holder: Region, drawn: Region | null, into: { regions: Child[]; nodes: [number, number][]; holders: Holder[] },
   ): Promise<void> {
-    const [from, to] = await Promise.all([this.#firstIn(holder.id), this.#firstIn(holder.id + 1)]);
+    const [from, to] = await this.children(holder.id);
     need(to - from <= MOST_CHILDREN, `array regions.parent: region ${holder.id} has more than ${MOST_CHILDREN} children`);
     const children = await this.#regions(from, to);
-    into.holders.push({ id: holder.id, from, to });
+    into.holders.push({ ...holder, first: from, last: to });
     const rest = children.at(-1)?.to ?? holder.from;
     need(rest <= holder.to, `array regions.nodes: the children of region ${holder.id} have more nodes than it`);
     if (rest < holder.to && this.#hasNodes) into.nodes.push([rest, holder.to]);

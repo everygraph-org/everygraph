@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // Where the reader is on the map, and the ways to move. Pure functions: the clock is `core`'s.
 
+import type { Selection } from "./selection.ts";
+
 /** The map is the square from 0 to 1. At zoom z it is 256 · 2^z CSS pixels wide, as its tiles are. */
 export interface Camera {
   readonly x: number;
@@ -25,12 +27,16 @@ export interface ViewState {
   readonly camera: Camera;
   /** Where the camera flies to; the camera itself when it is there. Tiles are asked for here alone. */
   readonly goal: Camera;
-  /** What is under the pointer. */
+  /** What is under the pointer, or has the focus of the keyboard. */
   readonly pointer: Pointed | null;
-  /** What a click chose: it stays until another one. */
-  readonly selection: Entity | null;
+  /** Whether that is the focus of the keyboard. */
+  readonly isFocus: boolean;
+  /** What was chosen: it stays until another choice. */
+  readonly selection: Selection;
   /** Which lines there are: those of the zoom, those of the selection alone, or none. */
   readonly links: LinkChoice;
+  /** What is said over the map until the reader takes it away. */
+  readonly notice: string | null;
 }
 
 export const LINK_CHOICES = ["automatic", "selection", "none"] as const;
@@ -85,6 +91,13 @@ export function fit(discs: readonly Disc[], { width, height }: Size, margin: num
   const [w, h] = [Math.max(width - 2 * margin, 1), Math.max(height - 2 * margin, 1)];
   return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, zoom: Math.log2(Math.min(w / (x1 - x0), h / (y1 - y0)) / 256) };
 }
+
+/** Whether discs are whole in the view of a camera. */
+export const isWhole = (camera: Camera, size: Size, discs: readonly Disc[]): boolean => discs.every(({ x, y, r }) => {
+  const [px, py] = toScreen(camera, size, x, y);
+  const wide = r * scaleOf(camera.zoom);
+  return px >= wide && py >= wide && px + wide <= size.width && py + wide <= size.height;
+});
 
 /** How far a camera may go. */
 export interface Limits {
