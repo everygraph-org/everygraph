@@ -230,7 +230,10 @@ None is built. Each one gets a page in `preview/` first.
 - **The matrix of a region's parts, and an icicle of the region tree** (#504). The icicle is the
   tree that a screen reader walks (#197).
 - **Two partitions side by side**: a table first, and a picture if a trial says yes (#64).
-- **Places that the user gives,** such as a geographic map, are research (#985).
+- **Each node where the data says:** airports, roads, an embedding (#985). A road network without its
+  geography looks wrong to everybody. A trial decides the form: what a region is, what a tile leaves
+  out, which keys say the axes. To move groups by hand stays out: a place on the map says who is near
+  whom.
 - No raster of the density of edges: no evidence of its value.
 
 ## Figures
