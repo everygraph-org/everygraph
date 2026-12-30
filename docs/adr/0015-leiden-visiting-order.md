@@ -141,9 +141,17 @@ in graph files take a new version, so that an older one is not served.
 
 All figures are for 16 threads and exploratory unless a line says otherwise.
 
-**The order.** Visits in the order of the ids cost 2.0 to 2.1 points of modularity against blocks
-of 64 in random order (com-livejournal and orkut, fast mode, idle host), while Louvain and Leiden
-in the same order differ by 0.4 at most. The random order takes 1.38 to 1.63 times as long.
+**The order** ([FINDINGS](../FINDINGS.md#the-order-of-the-visits)). In the fast mode the drawn order
+is a reason for quality. Visits in the order of the ids cost 2.0 to 2.1 points of modularity against
+blocks of 64 in random order (com-livejournal and orkut, one iteration, idle host), while Louvain
+and Leiden in the same order differ by 0.4 at most. The random order took 1.38 to 1.63 times as long.
+With the present default, on 18 small and middle graphs, the draw wins by more than the spread between seeds on two:
+by 0.023 on soc-epinions1 and by 0.00001 on web-google.
+
+**In the deterministic mode the draw is no reason for quality.** On the same 18 graphs neither order is
+better by more than the spread on any: the largest gaps are 0.0032 on w-karate and 0.0021 on
+com-youtube, both for the ids. The draw is kept so that both modes have one rule, and because no
+result would be better without it. @READS@
 
 **Blocks and swap prevention.** A 4 KiB page of Friendster holds the lists of about 26 nodes, so a
 draw for each node reads each page again in many sub-rounds. With blocks, local moving reads the
@@ -292,8 +300,8 @@ long on a graph with few communities.
 
 ## What would change it
 
-- On the families of the validation matrix, block order does not beat id order by more than the
-  spread between seeds, or costs more time than its quality is worth (#455).
+- In the deterministic mode, the order of the ids is better than the drawn one by more than the
+  spread between seeds on a family, or reads clearly less from the disk.
 - The default falls below the best reference tool by more than the spread, and by 0.0002 or more, on
   a family.
 - The reads of refinement do not follow the model on com-friendster (#1134).
