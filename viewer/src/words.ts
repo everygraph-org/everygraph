@@ -2,6 +2,7 @@
 // Every sentence that the viewer shows, for any graph: no word of one field of use.
 
 import { FORMAT } from "./format/bytes.ts";
+import type { Join } from "./view/selection.ts";
 
 /** What the reader calls a circle or a node. The format calls each circle a region; the reader finds "group". */
 export interface Called {
@@ -80,6 +81,38 @@ export function said(called: Called): string {
   return kind !== "group" ? nameOf(called) : `the group ${isGiven ? "" : "of "}${nameOf(called)}`;
 }
 
+/** The things of one list inside a sentence. */
+const listed = (all: readonly string[], and = " and "): string =>
+  (all.length < 3 ? all.join(and) : `${all.slice(0, -1).join(", ")}${and}${all.at(-1)}`);
+
+/** One of several things that are selected. */
+export interface ClauseSaid {
+  readonly called: Called;
+  readonly join: Join;
+}
+/** How many are selected, of what kinds; where a clause takes nodes away it is a part of them. */
+export function severalOf(clauses: readonly ClauseSaid[]): string {
+  const added = clauses.filter(({ join }) => join === "or").map(({ called }) => called);
+  const groups = added.reduce((sum, { kind, groups }) => sum + (kind === "group" ? 1 : kind === "small" ? groups : 0), 0);
+  const nodes = added.filter(({ kind }) => kind === "node").length;
+  const said = listed([
+    ...(groups === 0 ? [] : [GROUPS(groups)]), ...(nodes === 0 ? [] : [NODES(nodes)]), ...(added.some(({ kind }) => kind === "ungrouped") ? ["the nodes in no group"] : []),
+  ]);
+  return added.length < clauses.length ? `a part of ${said}` : said;
+}
+/** What its row says before the name of one that adds nothing. */
+export const JOINED: Readonly<Record<Join, string>> = { or: "", and: "only those in", "and not": "without" };
+/** What the clauses select, in their order. The words of the model ("or") are those of a filter, and no person picks so. */
+export function sentenceOf(clauses: readonly ClauseSaid[]): string {
+  const runs: { readonly join: Join; readonly all: string[] }[] = [];
+  for (const { called, join } of clauses) {
+    const one = called.kind === "node" && called.name !== null ? `node ${nameOf(called)}` : said(called);
+    if (runs.at(-1)?.join === join) runs.at(-1)!.all.push(one);
+    else runs.push({ join, all: [one] });
+  }
+  return `${capital(runs.map(({ join, all }, i) => (join === "or" ? `${i === 0 ? "" : "and "}${listed(all)}` : join === "and" ? `of these, only those in ${listed(all, " and in ")}` : `without ${listed(all)}`)).join("; "))}.`;
+}
+
 /** The part that one amount is of two, neither of them negative: whole only where nothing is missing. */
 export function percent(part: number | bigint, rest: number | bigint): string {
   if (Number(rest) === 0) return "100 %";
@@ -109,6 +142,9 @@ export const CAPTION = {
   untilSelected: "no links drawn until you select",
   /** What is selected, and how much joins it to the rest: out of it and into it in a graph with directions. */
   selected: (called: Pick<Called, "kind" | "groups">): string => `One ${called.kind === "small" ? `circle of ${SMALL(called.groups)}` : called.kind === "ungrouped" ? "circle of nodes in no group" : called.kind} selected`,
+  several: (what: string, nodes: number): string => `${capital(what)} selected: ${NODES(nodes)}`,
+  /** What the two parts of a label are; a group can have a name that a user gave it. */
+  label: (isGiven: boolean): string => `bold: ${isGiven ? "the name of the group, or of its main node" : "the main node of the group"} · light: how many nodes it has`,
   leaving: (amount: string, isOne: boolean): string => `: ${amount} ${isOne ? "leaves" : "leave"} it`,
   both: (out: string, into: string): string => `: ${out} out of it and ${into} into it`,
   outside: ", outside the view",
@@ -136,8 +172,34 @@ export const BAR = {
   whole: "Whole map",
   /** In the place of the steps for which there is no room. */
   between: "…",
+  zoom: "Zoom",
+  nearer: "Zoom in",
+  further: "Zoom out",
+  all: "Show the whole graph",
   links: "Links on the map",
   choices: { automatic: "Links: automatic", selection: "Links: selection", none: "Links: none" },
+};
+
+/** What the map itself says to who cannot see it, or sees a part of it. */
+export const MAP = "Map. The arrows move through its groups and nodes, Enter selects, plus and minus zoom, 0 shows the whole graph";
+/** The tag beside a thing: its name, how many nodes it has, and its place among its siblings. */
+export function tagOf(called: Called, place: { readonly rank: number; readonly of: number } | null): string {
+  const { kind, name, nodes } = called;
+  return [
+    titleOf(called), ...(kind === "node" || (kind === "group" && name === null) ? [] : [NODES(nodes)]),
+    ...(place === null ? [] : [`${written(place.rank)} of ${written(place.of)}`]),
+  ].join(" · ");
+}
+export const NOTICE = {
+  nothing: "Nothing here",
+  /** The one way out of it; null for the whole map. */
+  show: (called: Called | null): string =>
+    (called === null ? BAR.all : `Show ${titleOf(called, true)}${called.kind === "group" && called.name === null ? "" : `, ${NODES(called.nodes)}`}`),
+  dismiss: "Dismiss",
+  otherMap: "This link was made on another map. What it points to may not be here: this is the whole map.",
+  notHere: "This link points to something that this map does not have: this is the whole map.",
+  lost: "The browser took the graphics away from this map. The map comes back when the browser gives them back.",
+  unread: "A part of the map could not be loaded. Try again.",
 };
 
 /** What the panel says. */
@@ -176,6 +238,38 @@ export const PANEL = {
   main: "Main nodes",
   /** The unit of a degree, in which a loop counts twice. */
   neighbours: (hasLoops: boolean): string => (hasLoops ? "degree" : "neighbours"),
+  toOutside: "To the outside",
+  within: "Inside it",
+  groupsInside: "Groups inside it",
+  /** `isNamed` as in the list of the largest groups. */
+  insideShown: (n: number, all: number, hasHidden: boolean): string =>
+    `Showing ${written(n)} of ${written(all)}.${hasHidden ? " Not drawn: it fills the circle around it, or it is one of the small groups in a circle of them. Select it to see it." : ""}`,
+  hidden: "not drawn",
+  around: "Show what is around it",
+  beside: "Show what is beside it",
+  widen: "Select the group around it",
+  /** `levels` up from what the reader began with. */
+  widened: (called: Called, levels: number, from: Called): string =>
+    `${capital(said(called))}, ${COUNT(levels, "level", "levels")} above ${from.kind === "node" && from.name !== null ? `node ${nameOf(from)}` : said(from)}${called.kind === "group" && called.name === null ? "" : `: ${NODES(called.nodes)}`}.`,
+
+  read: "How to read the lines",
+  thin: (amount: string): string => `Thin: ${amount}`,
+  wide: (amount: string): string => `Wide: ${amount}, on one scale for the whole map`,
+  pale: "Pale: a weak line among those of its group",
+  strong: "Strong: the strongest there",
+
+  severalKind: "Selected",
+  clauses: "Go to one, or take it away",
+  remove: (called: Called): string => `Take ${said(called)} away`,
+  together: "Together",
+  insideUnit: (unit: string): string => `${unit} inside`,
+  outsideUnit: (unit: string): string => `${unit} to the outside`,
+  outUnit: (unit: string): string => `${unit} out of it`,
+  inUnit: (unit: string): string => `${unit} into it`,
+  unknown: "not known",
+  whyUnknown: "Not known: the file does not have this amount for these nodes, or it is too much to read here.",
+  noMatch: "No node is in all of this.",
+  oneAlone: "What it is joined to is listed for one group or node alone.",
   outside: "Links to the outside",
   own: "Its links",
   all: "All together",

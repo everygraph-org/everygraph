@@ -40,22 +40,22 @@ export interface Contents {
 }
 
 /** The most entries that are read for the pairs of one region, for its outer row, or for the links of one node. */
-const MOST_ENTRIES = 262_144;
+export const MOST_ENTRIES = 262_144;
 /** The most members of a region that are read: a node with as many links, and all that they lead to. */
 export const MOST_MEMBERS = MOST_ENTRIES + 1;
 /** A parent of more children has no matrix (docs/spec/egmap.md § 5.3). */
-const MOST_IN_MATRIX = 65_535;
+export const MOST_IN_MATRIX = 65_535;
 
-type Span = readonly [from: number, to: number];
+export type Span = readonly [from: number, to: number];
 
 /** A list of the file: where the rows start, and what they have. */
-interface List {
+export interface List {
   readonly starts: string;
   readonly values: string;
 }
-const MATRIX: List = { starts: "matrix.offsets", values: "matrix.pairs" };
-const OUTER: List = { starts: "outer.offsets", values: "outer.regions" };
-const ADJACENCY: List = { starts: "adjacency.offsets", values: "adjacency.targets" };
+export const MATRIX: List = { starts: "matrix.offsets", values: "matrix.pairs" };
+export const OUTER: List = { starts: "outer.offsets", values: "outer.regions" };
+export const ADJACENCY: List = { starts: "adjacency.offsets", values: "adjacency.targets" };
 
 export async function contentsOf(
   source: Source, tree: Tree, amounts: Amounts, inside: Inside, signal: AbortSignal,
@@ -103,7 +103,7 @@ export async function contentsOf(
   const join = (a: number, b: number, joint: Joint): void =>
     void pairs.push(a < b ? { a, b, ...joint } : { a: b, b: a, ...turned(joint) });
   await Promise.all([
-    ...holders.map(async ({ from }, i) => {
+    ...holders.map(async ({ first: from }, i) => {
       const { values, joint } = await read(MATRIX, "matrix", blocks[i]!);
       for (const [entry, ranks] of values.entries()) {
         const [a, b] = [at.get(from + (ranks >>> 16) - 1), at.get(from + (ranks & 0xffff) - 1)];
@@ -161,7 +161,7 @@ export async function contentsOf(
 
 const LOOPS = "adjacency.loops";
 /** Which of these nodes, map positions that increase, have a kept loop. */
-async function loopsIn(source: Source, tree: Tree, nodes: readonly number[]): Promise<number[]> {
+export async function loopsIn(source: Source, tree: Tree, nodes: readonly number[]): Promise<number[]> {
   const count = source.about.arrays.get(LOOPS)?.count ?? 0;
   if (count === 0 || nodes.length === 0) return [];
   const firstFrom = async (position: number): Promise<number> => {
@@ -180,7 +180,7 @@ async function loopsIn(source: Source, tree: Tree, nodes: readonly number[]): Pr
 
 /** How many entries say the pairs of a region; more than can be when the file has not all of them. */
 async function entriesOf(source: Source, tree: Tree, { region, regions, nodes, members, holders }: Inside): Promise<number> {
-  if (members > MOST_MEMBERS || holders.some(({ from, to }) => to - from > MOST_IN_MATRIX)) return Infinity;
+  if (members > MOST_MEMBERS || holders.some(({ first, last }) => last - first > MOST_IN_MATRIX)) return Infinity;
   const spans = await Promise.all([
     ...holders.map(({ id }) => spanOf(source, tree, MATRIX, id, id + 1)),
     ...regions.filter(({ parent }) => parent !== region.id).map(({ id }) => spanOf(source, tree, OUTER, id, id + 1)),
@@ -230,13 +230,14 @@ export function readAhead(source: Source, amounts: Amounts, signal: AbortSignal)
 }
 
 /** Where the entries of the rows `from` to `to` are, `to` not included. */
-async function spanOf(source: Source, tree: Tree, list: List, from: number, to: number): Promise<Span> {
+export async function spanOf(source: Source, tree: Tree, list: List, from: number, to: number): Promise<Span> {
   const [[start], [end]] = await Promise.all([from, to].map((row) => tree.values(list.starts, row, row + 1))) as [[Amount], [Amount]];
   return checkedStarts(source, list, [start, end]) as [number, number];
 }
 
-/** What leaves and enters a region. */
+/** What is inside a region, and what leaves and enters it. */
 export interface Outer {
+  readonly inside: Both;
   /** Its outer row: the regions outside its parent that a pair joins to it; none when they are too many. */
   readonly row: readonly { readonly region: Region; readonly joint: Joint }[];
   /** All that crosses its edge, and in a graph with directions each way of it in the main measure. */
@@ -246,16 +247,17 @@ export interface Outer {
 export async function outerOf(source: Source, tree: Tree, amounts: Amounts, id: number, signal: AbortSignal): Promise<Outer> {
   const [from, end] = await spanOf(source, tree, OUTER, id, id + 1);
   const to = end - from > MOST_ENTRIES ? from : end;
-  const [ids, joint, ways, links] = await Promise.all([
+  const [ids, joint, ways, links, inside] = await Promise.all([
     source.values(OUTER.values, from, to, signal), amounts.of("outer", from, to, signal),
     ...[amounts.main, amounts.pairs].map((measure) =>
       Promise.all(amounts.crossingOf(measure).map(async (array) => (await tree.values(array, id, id + 1))[0]!))) as [Promise<Amount[]>, Promise<Amount[]>],
+    Promise.all([amounts.main, amounts.pairs].map(async ({ name }) => (await tree.values(`measures.${name}.internal`, id, id + 1))[0]!)) as Promise<[Amount, Amount]>,
   ]);
   const row = Array.from(ids, Number);
   for (const one of row) need(one < source.about.regions, `array ${OUTER.values}: there is no region ${one}`);
   const regions = await tree.regions(row);
   return {
-    row: regions.map((region, i) => ({ region, joint: joint(i) })),
+    row: regions.map((region, i) => ({ region, joint: joint(i) })), inside: { amount: inside[0], links: linkCount(inside[1]) },
     total: { links: linkCount(links.reduce(add)), amount: ways.reduce(add), ways: amounts.isDirected ? ways as unknown as Ways : null },
   };
 }
@@ -344,7 +346,7 @@ function finder({ regions, nodes }: Inside): (position: number) => number | unde
 async function volumesOf(tree: Tree, amounts: Amounts, { regions, holders }: Inside): Promise<Map<number, Amount>> {
   const volumes = new Map<number, Amount>();
   if (regions.length === 0) return volumes;
-  await Promise.all(holders.map(async ({ from, to }) => {
+  await Promise.all(holders.map(async ({ first: from, last: to }) => {
     const [internal, ...crossing] = await Promise.all(
       [`measures.${amounts.counted.name}.internal`, ...amounts.crossingOf(amounts.counted)].map((array) => tree.values(array, from, to)));
     for (const [i, inside] of internal!.entries()) {

@@ -123,7 +123,8 @@ am I, and what do I look at. The page answers them before any click.
   and how much. Which way is said of what one looks at. On a real map the ends of a hundred bands
   were the first thing that one saw, and nobody could follow them.
 - **The reader finds one word, "group".** "Region" is the word of the format and of the code: on a
-  road network it would be a place on the ground. No key of a path and no multiple of chance is on
+  road network it would be a place on the ground. In the same way it finds "links", and never edges.
+  A test looks for the other words in what the page can say. No key of a path and no multiple of chance is on
   the page.
 - **A circle of many small groups is counted by what it holds,** and says so: `2,731 small groups`
   over its nodes, or `2,731` over `groups` where there is less room. On one line the short form was
@@ -147,8 +148,7 @@ viewer:
 - **What is selected and lies outside the view has a marker on the border.**
 - **What opens beside the map does not move what was in view:** the view is scaled into the free
   area. The view never jumps by itself: the hand keeps the control.
-
-- **Shift+click adds one thing or takes it away;** on empty space it does nothing. On the map
+- **Shift+click adds a group or a node, or takes it away;** on empty space it does nothing. On the map
   Shift+Enter does the same with what has the focus.
 - **The panel says the selection in words and counts it as one set of nodes:** what is in two clauses
   counts once. Each clause is a button that flies there, and has its own button to remove it, 24 px
@@ -156,8 +156,14 @@ viewer:
 - An amount that the file cannot give exactly is not said, with the reason. It is never estimated.
 - **Each change of the selection and each flight is one entry of the browser's history,** so Back
   undoes it. A pan, a zoom and a double click replace the current entry.
-- **"More like this" takes the next larger group,** and the sentence says where it began: "The group
-  of X, 2 levels above node Y".
+- **"Select the group around it" takes the next larger group,** and the sentence says where it began:
+  "The group of X, 2 levels above node Y". Beside it "Show what is around it" and "Show what is
+  beside it" move the view alone: a button says what it does. "More like this" was not taken: it
+  promises likeness, and a larger group is not like a node.
+- **Several are "2 groups" or "1 group and 3 nodes", and the sentence joins them by "and":** "The group
+  of X and the group of Y". A person picked one and the other, while "or" is a word of a filter,
+  which the address and Python keep. What keeps the common nodes alone says so in other words: "The
+  group of X; of these, only those in the group of Y". What takes nodes away is "without".
 - **A touch screen has all that a pointer has.** One finger moves, two zoom, a tap selects. What is
   selected has the tag that is under a pointer, and the panel has its links. Nothing is only under
   the pointer.

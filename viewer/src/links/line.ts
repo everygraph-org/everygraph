@@ -7,10 +7,13 @@ import type { Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
 import type { Called } from "../words.ts";
 import type { Both, Ways } from "./amounts.ts";
+import type { Span } from "./contents.ts";
 import type { Main, Split } from "./names.ts";
 import type { Where } from "./reach.ts";
 import type { Amount } from "./rule.ts";
 import type { Sums } from "./sums.ts";
+import type { Thing, Way } from "./things.ts";
+import type { Together } from "./together.ts";
 
 export interface End {
   readonly kind: "region" | "node";
@@ -86,6 +89,8 @@ export interface Lit {
   readonly ends: readonly Far[];
   /** All its links together, and each way in a graph with directions. */
   readonly total: (Both & { readonly ways: Ways | null }) | null;
+  /** Of a region, what is inside it, and whether its part of that and `total` is one of the main measure; null for anything else. */
+  readonly inside: (Both & { readonly isShared: boolean }) | null;
   /** What `ends` do not have: of a region, its links to single nodes outside the regions around it, and what no row says. */
   readonly unlisted: Both;
   readonly measure: Measure;
@@ -126,6 +131,8 @@ export interface Held {
   /** Those with the most between them, the most first. */
   readonly strongest: readonly (Both & { readonly ends: readonly [Placed, Placed] })[];
   readonly measure: Measure;
+  /** What the narrowest line of the map stands for, and the widest one, in the measure that the width goes by; `px` is how wide they are. */
+  readonly widths: { readonly ends: readonly [narrow: { readonly amount: Amount; readonly px: number }, wide: { readonly amount: Amount; readonly px: number }]; readonly measure: Measure };
   /** Whether a part of them, and the order of the pairs, is one of the main measure; else it is one of the number of links. */
   readonly isShared: boolean;
 }
@@ -174,8 +181,18 @@ export interface LineLayer {
   mains(id: number): readonly Main[] | undefined;
   /** Null where nobody computed it. */
   split(id: number): Split | null | undefined;
-  /** The regions around a point that have at least this radius, from the outermost one in; none that has every node or one alone. */
-  way(at: Pick<Place, "x" | "y">, least: number): readonly Placed[] | undefined;
+  /** Where it is in the tree of the map. */
+  thing(name: Name): Thing | undefined;
+  /** What a selection has, by the keys of its things: `spans` are its nodes by their map positions. */
+  together(things: readonly Thing[], spans: readonly Span[]): Together | undefined;
+  /** What is there from a thing or the whole map; null for nothing. */
+  next(name: Name, way: Way): Promise<Thing | null>;
+  /** The discs of all that is in the region around it, itself among them, or of that region; none stands for the whole map. */
+  beside(name: Name): Promise<readonly Place[]>;
+  /** The thing that an address calls so; null when the map has none. */
+  find(key: string): Promise<Thing | null>;
+  /** The regions around a point that have at least this radius, from the outermost one in; none that has every node or one alone. Of those that are never drawn, the ones that `shown` has. */
+  way(at: Pick<Place, "x" | "y">, least: number, shown: readonly number[]): readonly Placed[] | undefined;
   /** Whether nothing more comes for the tiles that it was asked for last. */
   readonly isSettled: boolean;
   /** Why something will not come. */

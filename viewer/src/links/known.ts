@@ -14,17 +14,17 @@ interface Entry<V> {
  * What a picture needs of each region, as far as it is here: who asks gets it or undefined, and
  * is called when it came. It holds what the last picture asked for and nothing else.
  */
-export class Known<V> {
-  readonly #load: (id: number, stop: AbortSignal) => Promise<V>;
+export class Known<V, K extends number | string = number> {
+  readonly #load: (id: K, stop: AbortSignal) => Promise<V>;
   readonly #changed: () => void;
-  readonly #entries = new Map<number, Entry<V>>();
+  readonly #entries = new Map<K, Entry<V>>();
 
-  constructor(load: (id: number, stop: AbortSignal) => Promise<V>, changed: () => void) {
+  constructor(load: (id: K, stop: AbortSignal) => Promise<V>, changed: () => void) {
     this.#load = load;
     this.#changed = changed;
   }
 
-  get(id: number): V | undefined {
+  get(id: K): V | undefined {
     let entry = this.#entries.get(id);
     if (entry === undefined) {
       entry = { stop: new AbortController(), isLoading: false, isUsed: true };
@@ -36,14 +36,14 @@ export class Known<V> {
   }
 
   /** What is here, and nothing is loaded for it. */
-  peek(id: number): V | undefined {
+  peek(id: K): V | undefined {
     const entry = this.#entries.get(id);
     if (entry?.value !== undefined) entry.isUsed = true;
     return entry?.value;
   }
 
   /** Loads what is here once more, since more of it is needed now; until that came, `get` gives what there is. */
-  renew(id: number): void {
+  renew(id: K): void {
     const entry = this.#entries.get(id);
     if (entry !== undefined && !entry.isLoading) void this.#fill(id, entry);
   }
@@ -75,12 +75,12 @@ export class Known<V> {
     return [...this.#entries.values()].some(({ failure }) => mayPass(failure));
   }
 
-  #leave(id: number, entry: Entry<V>): void {
+  #leave(id: K, entry: Entry<V>): void {
     this.#entries.delete(id);
     entry.stop.abort();
   }
 
-  async #fill(id: number, entry: Entry<V>): Promise<void> {
+  async #fill(id: K, entry: Entry<V>): Promise<void> {
     entry.isLoading = true;
     try {
       entry.value = await this.#load(id, entry.stop.signal);
@@ -91,3 +91,6 @@ export class Known<V> {
     if (!entry.stop.signal.aborted) this.#changed();
   }
 }
+
+/** One of any kind, for what is done with all of them. */
+export type AnyKnown = Pick<Known<unknown>, "sweep" | "stop" | "retry" | "isSettled" | "failure" | "isMissing">;

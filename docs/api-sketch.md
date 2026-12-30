@@ -1424,19 +1424,22 @@ clause and not a node: Shift+click on a node inside a selected region adds nothi
 the panel says so. The viewer has the clicks and the search; the brush, the lasso and the
 visible modes come after a preview.
 
-*"More like this."* From a selected node, each step widens the selection to the region
-that holds it, then to its parent, up to the top: the `point` clause is replaced by one on
-the larger region. The panel always says the region in words, "Region *Lending hub* (2
-levels above 0x28c6…1d60): 41,207 addresses", because a relaxed range without words is
-often read wrongly. Neighbours, components and paths need the engine; a static map offers
+*"Select the group around it."* From a selected node, each step widens the selection to the
+region that holds it, then to its parent, up to the top: the `point` clause is replaced by
+one on the larger region. The panel always says the region in words, "The group of Lending
+hub, 2 levels above node 0x28c6…1d60: 41,207 nodes", because a relaxed range without words
+is often read wrongly. Neighbours, components and paths need the engine; a static map offers
 the neighbours that it holds.
 
 *The sentence.* The panel says the selection in one sentence, which is `str(selection)`
 and the accessible description of the map (planned #197): a region or node by its name; a
 `list` by its count and origin ("100 nodes from Python"); an `interval` by its layer and
 ends ("pagerank from 0.001 to 0.01"); a `match` by its text; a `predicate` by its
-expression; a `set` by its name. Joins read "or", "and", "but not". An approximate count
-says why ("about: 0.001 falls inside a bin").
+expression; a `set` by its name. For a person a region is a "group", and the joins are not the
+words of the model: what "or" adds is joined by "and", since the person picked one and the
+other; "and" reads "of these, only those in …", and "and not" reads "without …". So "The group
+of A and the group of B; of these, only those in the group of C; without node D" is
+`select=A&also=B&and=C&not=D`. An approximate count says why ("about: 0.001 falls inside a bin").
 
 *In the files.* A resolved selection is a sorted list of half-open intervals of map
 positions (`docs/spec/egmap.md` § 5.5): a region is one interval, a node one position.
@@ -1447,8 +1450,11 @@ whole regions, and the sentence says so. A summary map has no nodes: it refuses 
 on a node with a message.
 
 *Where it travels.* The URL holds clauses only, each once, in the order that they resolve:
-`select=` the first `point`, `also=` those joined by "or", `and=`, `not=`. A value is a
-region key or a node identifier; `layer:start..end` an interval; `~text` a match;
+`select=` the first `point`, `also=` those joined by "or", `and=`, `not=`. The first clause
+has none before it and joins by "or". A value is the key of a region, its place among its
+siblings from the outermost region in (`5.2` is the second one in the fifth), or a node of the
+graph, `n` and its number in the graph (`n17`); values that join in the same way and follow one
+another share one name (`also=10,7`). `layer:start..end` an interval; `~text` a match;
 `where:expression` a predicate; `win=` the time window. A saved selection is written as
 its clauses, so a link needs no name that its reader lacks. A highlight is not in the URL.
 `g.filter(nodes=clause.value)` is the view of a `predicate` clause, and `m.where(text)`

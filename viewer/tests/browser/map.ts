@@ -5,7 +5,8 @@ import { expect, type Page } from "@playwright/test";
 import type { MapHandle } from "../../src/core/map.ts";
 import type { Line, LineRule, Lit } from "../../src/links/line.ts";
 import type { Showing } from "../../src/page/viewer.ts";
-import type { Camera } from "../../src/view/view.ts";
+import { oneOf, only } from "../../src/view/selection.ts";
+import type { Camera, Entity } from "../../src/view/view.ts";
 import type { Server } from "../server.ts";
 
 declare global {
@@ -41,7 +42,7 @@ export async function shown(
     const place = document.createElement("div");
     place.style.cssText = css;
     document.body.replaceChildren(place);
-    const given: LineRule = () => ({ of: () => ({ lines, bandsEnd: new Map(), loops: [] }), isSettled: true, isMissing: false, failure: undefined, lit: (what) => (what && lit) ?? null, sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, split: () => undefined, way: () => [], overview: null, retry() {}, sweep() {}, stop() {} });
+    const given: LineRule = () => ({ of: () => ({ lines, bandsEnd: new Map(), loops: [] }), isSettled: true, isMissing: false, failure: undefined, lit: (what) => (what && lit) ?? null, sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, split: () => undefined, way: () => [], thing: () => undefined, together: () => undefined, next: async () => null, beside: async () => [], find: async () => null, overview: null, retry() {}, sweep() {}, stop() {} });
     window.showing = await window.viewer.show(place, url, { theme, ...(hasOwnLines ? {} : { links: given }) });
     if (window.showing.map !== null) window.map = window.showing.map;
     const toggle = place.shadowRoot!.querySelector<HTMLElement>(".toggle[aria-expanded=true]");
@@ -57,6 +58,12 @@ export async function drawn(viewer: Page, server: Server, name: string, drawing:
   await shown(viewer, server, name, drawing);
   await atRest(viewer);
 }
+
+/** The one thing that is selected; null for none and for several. */
+export const selection = async (viewer: Page): Promise<Entity | null> => oneOf(await viewer.evaluate(() => window.map.state.selection));
+/** Selects one thing or none, as a step. */
+export const select = (viewer: Page, entity: Entity | null): Promise<void> =>
+  viewer.evaluate((selection) => window.map.set({ selection }, "step"), entity === null ? [] : only(entity));
 
 /** Moves the view, and waits until it is whole. */
 export async function moved(viewer: Page, camera: Camera): Promise<Camera> {

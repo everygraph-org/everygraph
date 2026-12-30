@@ -10,7 +10,7 @@ import { graphFile, type Names } from "../graph-file.ts";
 import { answerRange, type Server } from "../server.ts";
 import { counted, dumpOf } from "../unit/expected.ts";
 import type { Graph } from "../unit/graph.ts";
-import { atRest, drawn, moved } from "./map.ts";
+import { atRest, drawn, moved, select as chosen, selection } from "./map.ts";
 import { test } from "./page.ts";
 
 const serves = async (server: Server, graph: Graph, names?: Names): Promise<void> => {
@@ -22,9 +22,8 @@ const NOT_COMPUTED = " The strength of the groups and of their splits was not co
 const splitOfFull = (id: number): string => ` ${ofSplit({ isWeak: id % 2 === 1, bits: [1000.5 + id, 1200.25 - id] }, id === 0)}`;
 const open = { hasOwnLines: true, hasPanel: true, width: 1440, height: 900 } as const;
 const camera = (viewer: Page): Promise<Camera> => viewer.evaluate(() => window.map.state.camera);
-const selection = (viewer: Page): Promise<Entity | null> => viewer.evaluate(() => window.map.state.selection);
 const select = async (viewer: Page, selection: Entity | null): Promise<void> => {
-  await viewer.evaluate((selection) => window.map.set({ selection }, "step"), selection);
+  await chosen(viewer, selection);
   await atRest(viewer);
 };
 const section = (viewer: Page, title: string): Locator => viewer.locator(".panel section", { has: viewer.locator("h3", { hasText: title }) });

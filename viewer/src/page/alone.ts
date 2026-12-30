@@ -1,31 +1,60 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// viewer.html: the map that its address names (`?map=`), or one that the user chooses. What the
-// picture means beside the map is after the `#`: `links=selection` or `links=none`.
+// viewer.html: the map that its address names (`?map=`), or one that the user chooses. What one
+// looks at is after the `#` (view/address.ts), and each step is an entry of the browser's history.
 
-import { LINK_CHOICES } from "../view/view.ts";
+import { readAddress } from "../view/address.ts";
+import type { ViewState } from "../view/view.ts";
 import { FOLDER, NO_MAP } from "../words.ts";
 import { sayInstead, show, type Showing } from "./show.ts";
+import { addressOf, follow, idOf, isHome } from "./state.ts";
 
 const place = document.body;
 const from = new URLSearchParams(location.search).get("map");
 const isFolder = location.protocol === "file:";
 
-/** Holds the address and the map to each other. */
+/** A browser refuses an address that changes with each picture of a moving view. */
+const WRITE_MS = 250;
+
+/** What an entry of the history has: all of it, while the address waits for the key of what is selected. */
+interface Entry extends Pick<ViewState, "selection" | "links"> {
+  readonly of: string;
+  /** Null for the whole map, which another window has at another zoom. */
+  readonly goal: ViewState["goal"] | null;
+}
+
+/** Holds the address and the history to the map. */
 function keep({ map }: Showing): void {
   if (map === null) return;
-  const read = (): void => {
-    const said = new URLSearchParams(location.hash.slice(1)).get("links");
-    map.set({ links: LINK_CHOICES.find((choice) => choice === said) ?? "automatic" }, "move");
+  const of = idOf(map.source.about);
+  const entryOf = ({ selection, links, goal }: ViewState): Entry => ({ of, selection, links, goal: isHome(map, goal) ? null : goal });
+  const back = (how: "camera" | "goal"): void => {
+    const entry = history.state as Entry | null;
+    if (entry?.of !== of) return void follow(map, readAddress(location.hash.slice(1)), how);
+    map.set({ selection: entry.selection, links: entry.links, notice: null, [how]: entry.goal ?? map.home }, "move");
   };
-  read();
-  window.addEventListener("hashchange", read);
+  let [waiting, last] = [0, ""];
+  const write = (state: ViewState): void => {
+    clearTimeout(waiting);
+    waiting = 0;
+    const [entry, address] = [entryOf(state), addressOf(map, state)];
+    const said = JSON.stringify([entry, address]);
+    if (said === last) return;
+    last = said;
+    history.replaceState(entry, "", address === undefined ? undefined : `${location.pathname}${location.search}${address === "" ? "" : `#${address}`}`);
+  };
+  back("camera");
+  // Also when a person changes the address by hand.
+  window.addEventListener("popstate", () => {
+    clearTimeout(waiting);
+    [waiting, last] = [0, ""];
+    back("goal");
+  });
+  map.onStep((before) => {
+    write(before);
+    history.pushState(entryOf(map.state), "");
+  });
   map.on(() => {
-    const all = new URLSearchParams(location.hash.slice(1));
-    const { links } = map.state;
-    if ((all.get("links") ?? "automatic") === links) return;
-    if (links === "automatic") all.delete("links");
-    else all.set("links", links);
-    history.replaceState(null, "", `${location.pathname}${location.search}${all.size > 0 ? `#${all}` : ""}`);
+    if (waiting === 0) waiting = window.setTimeout(() => write(map.state), WRITE_MS);
   });
 }
 

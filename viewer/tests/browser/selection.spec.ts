@@ -11,7 +11,7 @@ import { graphFile } from "../graph-file.ts";
 import { answerRange, type Server } from "../server.ts";
 import { counted } from "../unit/expected.ts";
 import type { Graph } from "../unit/graph.ts";
-import { atRest, colours, drawn, moved, text } from "./map.ts";
+import { atRest, colours, drawn, moved, select, selection, text } from "./map.ts";
 import { test } from "./page.ts";
 
 /** Any map of the server is then this file. */
@@ -23,7 +23,7 @@ const PANEL_OF = ".panel";
 
 /** Selects, and waits until the names of what it is joined to are there, and the panel. */
 async function selected(viewer: Page, entity: Entity | null): Promise<void> {
-  await viewer.evaluate((selection) => window.map.set({ selection }, "step"), entity);
+  await select(viewer, entity);
   if (entity !== null) {
     const panel = viewer.locator(PANEL_OF);
     if (!(await panel.isVisible())) await viewer.locator(".toggle").click();
@@ -149,11 +149,11 @@ test("the panel lists everything that a region is joined to, and a row goes ther
   expect(all[0]).toEqual([String(10 + 4 * strongest), "40"]);
   await joined.locator(".row").first().click();
   await atRest(viewer);
-  const { selection, camera } = await viewer.evaluate(() => window.map.state);
-  expect(selection).toEqual({ kind: "region", id: strongest + 2 });
+  const { camera } = await viewer.evaluate(() => window.map.state);
+  expect(await selection(viewer)).toEqual({ kind: "region", id: strongest + 2 });
   expect(Math.hypot(camera.x - WHEEL.regions[strongest + 1]!.x, camera.y - WHEEL.regions[strongest + 1]!.y)).toBeLessThan(1e-3);
   await panel.locator(".clear").click();
-  await expect.poll(() => viewer.evaluate(() => window.map.state.selection)).toBeNull();
+  await expect.poll(() => selection(viewer)).toBeNull();
   await expect(panel.locator(".kind")).toHaveText(PANEL.overview);
 });
 
@@ -334,7 +334,6 @@ test("a click selects what is there, and beside everything it clears the selecti
   await viewer.setViewportSize({ width: 1300, height: 700 });
   await viewer.evaluate(() => { document.querySelector("div")!.style.width = "1300px"; });
   await atRest(viewer);
-  const selection = (): Promise<Entity | null> => viewer.evaluate(() => window.map.state.selection);
   const top = (await viewer.locator(".gestures").boundingBox())!.y;
   /** Where a place of the map is on the page. */
   const at = async (x: number, y: number): Promise<[number, number]> => {
@@ -349,7 +348,7 @@ test("a click selects what is there, and beside everything it clears the selecti
   // the two, and until the panel would have come, so that a busy machine does not make them slower.
   await viewer.clock.pauseAt(await viewer.evaluate(() => Date.now() + 1000));
   await viewer.mouse.click(...middle);
-  expect(await selection()).not.toBeNull();
+  expect(await selection(viewer)).not.toBeNull();
   await viewer.clock.runFor(250);
   await expect(viewer.locator(PANEL_OF)).toBeHidden();
   await viewer.mouse.down({ clickCount: 2 });
@@ -358,7 +357,7 @@ test("a click selects what is there, and beside everything it clears the selecti
   await expect(viewer.locator(PANEL_OF)).toBeHidden();
   await viewer.clock.resume();
   await atRest(viewer);
-  expect(await selection()).toBeNull();
+  expect(await selection(viewer)).toBeNull();
   expect(await viewer.evaluate(() => window.map.state.camera.zoom)).toBeCloseTo(zoom + 1, 5);
   await viewer.evaluate(() => window.map.set({ camera: window.map.home }, "move"));
   await atRest(viewer);
@@ -367,22 +366,22 @@ test("a click selects what is there, and beside everything it clears the selecti
   await viewer.mouse.move(middle[0] + 30, middle[1]);
   await viewer.mouse.up();
   await atRest(viewer);
-  expect(await selection()).toBeNull();
+  expect(await selection(viewer)).toBeNull();
   const { x, y } = WHEEL.regions[5]!;
   await viewer.mouse.click(...await at(x, y));
-  expect(await selection()).toMatchObject({ kind: "region", id: 6 });
+  expect(await selection(viewer)).toMatchObject({ kind: "region", id: 6 });
   // The panel comes after the time of a second click, and what was in the view stays in it.
   await expect(viewer.locator(PANEL_OF)).toBeVisible();
   await expect.poll(() => viewer.evaluate(() => window.map.size.width)).toBeLessThan(width);
   await atRest(viewer);
   await viewer.mouse.click(...await at(0.86, 0.14));
-  expect(await selection()).toBeNull();
+  expect(await selection(viewer)).toBeNull();
 });
 
 test("in a narrow map the panel does not come over what was selected, but when it is asked for", async ({ viewer, server }) => {
   serves(server, await graphFile(WHEEL));
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 720 });
-  await viewer.evaluate(() => window.map.set({ selection: { kind: "region", id: 1 } }, "step"));
+  await select(viewer, { kind: "region", id: 1 });
   await viewer.waitForTimeout(600);
   await expect(viewer.locator(PANEL_OF)).toBeHidden();
   await viewer.locator(".toggle").click();
