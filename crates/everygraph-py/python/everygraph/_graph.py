@@ -19,7 +19,8 @@ from ._plan import Plan
 from ._progress import Progress, say
 from ._table import Table
 
-Node = str | int | bytes
+Identifier = str | int | bytes
+Node = Identifier | tuple[str, Identifier]
 Nodes = Node | Iterable[Node]
 Size = str | int
 ProgressArg = bool | Callable[[dict[str, Any]], None]
@@ -158,6 +159,17 @@ def _choice(name: str, value: str, options: tuple[str, ...]) -> str:
     return value
 
 
+def _node_types(value: Any) -> tuple[str, str]:
+    """The names of the types of node of the source and of the target."""
+    names = tuple(value) if isinstance(value, (tuple, list)) else ()
+    if len(names) != 2 or not all(isinstance(name, str) for name in names):
+        raise TypeError(f"node_types takes two names, of the nodes of the source and of the target, not {value!r}")
+    if not _native.are_node_types(*names):
+        raise ValueError(f"node_types={names!r}: two names that differ, each of 1 to 255 bytes, no , or :, and no "
+                         "blank at its ends")
+    return names
+
+
 def read(
     data: str | os.PathLike[str],
     *,
@@ -174,6 +186,9 @@ def read(
     self_loops: Literal["drop", "keep"] = "drop",
     duplicates: Literal["events", "collapse", "sum"] = "events",
     ids: Literal["auto", "uint64", "int64", "string"] = "auto",
+    node_types: tuple[str, str] | None = None,
+    source_type: str | int | None = None,
+    target_type: str | int | None = None,
     header: bool | None = None,
     skip_lines: int = 0,
     separator: str | None = None,
@@ -214,6 +229,19 @@ def read(
 
         >>> g = eg.read("transfers", time="day", nodes="accounts.parquet")
 
+    Where the two ends are two types of node that may have the same identifiers, such as users
+    and films that both count from 1, `node_types` gives each a name. A call then takes a node as
+    `("film", 1)` where nodes of both types have the identifier, and each column of nodes of a
+    result has the column of their types before it::
+
+        >>> g = eg.read("ratings.csv", node_types=("user", "film"))
+        >>> g.bfs(("film", 1))
+
+    Where a column gives the type of each end, and there may be more than two, `source_type` and
+    `target_type` name these columns; those of a table that `g.export` wrote are found::
+
+        >>> g = eg.read("links.csv", source_type="from_kind", target_type="to_kind")
+
     What the first lines do not say of a text is said here: whether the first names the
     columns (`header`), how many lines above the table to pass over (`skip_lines`), what is
     between two columns (`separator`, one mark, `"tab"` or `"space"`), and the mark before
@@ -250,6 +278,19 @@ def read(
                          f"not {time_format!r}")
     if separator is not None and not _native.is_separator(separator):
         raise ValueError(f"separator takes one mark, as ';' or ':', or 'tab' or 'space', not {separator!r}")
+    if node_types is not None:
+        node_types = _node_types(node_types)
+        if nodes is not None:
+            raise ValueError("node_types= names two types of node, and a table of nodes does not say the type "
+                             "of each: give one of node_types= and nodes=.")
+    if (source_type is None) != (target_type is None):
+        raise ValueError("source_type= and target_type= are the types of the two ends: give both.")
+    if source_type is not None and node_types is not None:
+        raise ValueError("source_type= and target_type= are columns with the types of node, and node_types= names "
+                         "them: give one of the two.")
+    if source_type is not None and nodes is not None:
+        raise ValueError("source_type= and target_type= are the types of the nodes of the edges, and a table of "
+                         "nodes does not say the type of each: give one of them and nodes=.")
     if header is not None and not isinstance(header, bool):
         raise TypeError(f"header takes True or False, not {header!r}")
     if isinstance(skip_lines, bool) or not isinstance(skip_lines, int) or skip_lines < 0:
@@ -266,6 +307,9 @@ def read(
     def column(name: str, value: str | int | None) -> str | None:
         if value is None:
             return None
+        if isinstance(value, (list, tuple)) and len(value) > 1:
+            raise TypeError(f"{name} takes one column, not {len(value)}: join them into one text column first, "
+                            "with DuckDB (chain || ':' || address) or Polars (pl.concat_str)")
         if isinstance(value, bool) or not isinstance(value, (str, int)):
             raise TypeError(f"{name} takes the name of a column or its position from 1, not {value!r}")
         return str(value)
@@ -288,6 +332,9 @@ def read(
         "self_loops": self_loops,
         "duplicates": duplicates,
         "ids": ids,
+        "node_types": node_types,
+        "source_type": column("source_type", source_type),
+        "target_type": column("target_type", target_type),
         "comments": comments,
         "skip_invalid": skip_invalid,
         "threads": None if threads is None else pool,
@@ -385,9 +432,18 @@ def _is_node(kind: type) -> bool:
     return issubclass(kind, (str, bytes, numbers.Integral))
 
 
-def _keys(nodes: Node | Iterable[Node], operation: str) -> list[Any]:
-    """The identifiers of a node set given as identifiers."""
+def _kind_of(node: Any, types: list[str] | None) -> type:
+    """The type of the identifier of `node`: a graph with types of node takes a pair of a type and one too."""
+    is_pair = types and isinstance(node, tuple) and len(node) == 2 and isinstance(node[0], str)
+    return type(node[1] if is_pair else node)
+
+
+def _keys(nodes: Node | Iterable[Node], operation: str, types: list[str] | None) -> list[Any]:
+    """The identifiers of a node set given as identifiers, in a graph with these types of node.
+    A pair that starts with one of them is a node."""
     if _is_node(type(nodes)):
+        return [nodes]
+    if types and isinstance(nodes, tuple) and len(nodes) == 2 and nodes[0] in types:
         return [nodes]
     if hasattr(nodes, "__arrow_c_stream__") or hasattr(nodes, "columns"):
         raise TypeError(f"{operation}: give the nodes as identifiers, not as a table")
@@ -395,20 +451,24 @@ def _keys(nodes: Node | Iterable[Node], operation: str) -> list[Any]:
         raise TypeError(f"{operation}: a set of nodes takes no weights, every node in it counts "
                         "the same: give the identifiers alone, as in list(nodes)")
     keys = list(nodes)
-    for kind in set(map(type, keys)):
+    kinds = set(map(type, keys))
+    if types and tuple in kinds:
+        kinds = {_kind_of(key, types) for key in keys}
+    for kind in kinds:
         if not _is_node(kind):
-            raise TypeError(f"a node is an integer, a text or bytes, not of the type {kind.__name__}")
+            pair = " or a pair of its type and one of them," if types else ""
+            raise TypeError(f"a node is an integer, a text or bytes,{pair} not of the type {kind.__name__}")
     return keys
 
 
-def _value(op: Op, param: dict[str, Any], value: Any) -> tuple[Any, Any]:
-    """The value of `param`, one of the operation `op`, as the result records it, and as the engine takes
-    it: a set of nodes as the list of its identifiers. Checks it against the parameter's type and range."""
+def _value(op: Op, param: dict[str, Any], value: Any, graph: _native.Graph) -> tuple[Any, Any]:
+    """The value of `param`, one of the operation `op` on `graph`, as the result records it, and as the engine
+    takes it: a set of nodes as the list of its identifiers. Checks it against the parameter's type and range."""
     name, kind = param["name"], param["type"]
     if param["column"]:
         return value, value
     if kind == "nodes":
-        keys = None if value is None else _keys(value, op["name"])
+        keys = None if value is None else _keys(value, op["name"], graph.node_types)
         if keys == [] and name != op["rows"]:
             raise ValueError(f"{name}: an empty node set")
         return keys is not None, keys
@@ -435,7 +495,7 @@ def _value(op: Op, param: dict[str, Any], value: Any) -> tuple[Any, Any]:
             raise ValueError(f"{name}={value!r}: {what}" + (f", {within}" if within else ""))
         return number, number
     if kind == "node":
-        if not _is_node(type(value)):
+        if not _is_node(_kind_of(value, graph.node_types)):
             raise TypeError(f"{op['name']}() takes one node, not {_kind(value)}.")
     elif not isinstance(value, str):
         raise TypeError(f"{name} must be the name of an edge column")
@@ -497,21 +557,23 @@ class Graph(Operations):
         return None if f is None else pathlib.Path(f)
 
     def nodes(self) -> Table:
-        """One row per node, in graph order: `node`."""
+        """One row per node, in graph order: `node`, with `node_type` before it in a graph with
+        types of node."""
         return Table(self._native.nodes(), self._meta("nodes", {}, 0.0, 0), "in graph order")
 
     # --- questions about the whole graph ---------------------------------------
 
-    def top(self, by: str, n: int = 10, **run: Any) -> Table:
+    def top(self, by: str, n: int = 10, *, node_type: str | None = None, **run: Any) -> Table:
         """The `n` nodes with the highest value of a per-node measure (`"degree"`,
         `"edges"`, `"weight"`, on a directed graph also each with `in_` and `out_`,
         `"pagerank"`, `"core"`, `"triangles"`, `"clustering"`), largest first, ties in graph
-        order, with `rank`. The same as `g.pagerank().top(n)` and so on::
+        order, with `rank`; of the nodes of the type `node_type` where that is given. The same
+        as `g.pagerank().top(n)` and so on::
 
             >>> g.top("degree", 100)
         """
         _choice("by", by, tuple(_MEASURES))
-        return getattr(self, _MEASURES[by])(**run).top(n, by=by)
+        return getattr(self, _MEASURES[by])(**run).top(n, by=by, node_type=node_type)
 
     def explain(self, operation: str, /, **parameters: Any) -> Plan:
         """How `operation` would run, with these parameters: the same as calling it with
@@ -605,7 +667,7 @@ class Graph(Operations):
         native: dict[str, Any] = {}
         parameters = dict(public or {})
         for param in op["params"]:
-            parameters[param["name"]], native[param["name"]] = _value(op, param, values[param["name"]])
+            parameters[param["name"]], native[param["name"]] = _value(op, param, values[param["name"]], self._native)
         for flag, _ in op["flags"]:
             if not isinstance(values[flag], bool):
                 raise TypeError(f"{flag} must be True or False")
@@ -616,7 +678,8 @@ class Graph(Operations):
             order = "in graph order" if op["domain"] == "nodes" else "in the order of the result"
         # The plan shows each node as it was given, and a set as whether it was given, not by
         # their numbers in the graph.
-        typed = json.dumps({p["name"]: parameters[p["name"]] for p in op["params"] if p["type"] in ("node", "nodes")},
+        typed = {p["name"]: parameters[p["name"]] for p in op["params"] if p["type"] in ("node", "nodes")}
+        typed = json.dumps({name: ":".join(map(str, node)) if isinstance(node, tuple) else node for name, node in typed.items()},
                            default=lambda v: v.decode("utf-8", "backslashreplace") if isinstance(v, bytes) else int(v))
         return self._call(name, parameters, run, force,
                           lambda settings, events: self._native.run(name, native, settings, events, typed),

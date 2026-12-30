@@ -15,7 +15,8 @@
 //! What is left of it picks the options, a bit each: rows that start with `#`, a weight and
 //! a time column, identifiers that are integers, invalid rows left out, integers in
 //! hexadecimal, an extra column; and the form that the next byte says: lines to pass over, the
-//! separator, whether there is a header, the decimal mark, the format of the times.
+//! separator, whether there is a header, the decimal mark, the format of the times, and columns
+//! with the types of the ends.
 //!
 //! The rows, the refusals and their lines are the same when every row is left to the general
 //! parser, and none is read 8 bytes at a time.
@@ -126,6 +127,7 @@ fn run(bytes: &[u8], seen: &mut Outcome) {
         time_format: (form >= 81)
             .then(|| TimeFormat::new("%d/%m/%Y").expect("a day, a month and a year")),
         comments: !bit(0),
+        types: (form >= 162).then(|| ["1", "3"].map(str::to_owned)),
         weight: bit(1).then(|| "3".to_owned()),
         time: bit(1).then(|| "4".to_owned()),
         time_unit: (bit(1) && bit(2)).then_some(TimeUnit::Milliseconds),
@@ -251,7 +253,7 @@ fn digest(batch: Batch) -> (u64, u64) {
         id(&batch.target, row, &mut h);
         batch.weight.as_ref().map(|w| w[row].to_bits()).hash(&mut h);
         batch.time.as_ref().map(|t| t[row]).hash(&mut h);
-        for column in &batch.extra {
+        for column in batch.types.iter().flatten().chain(&batch.extra) {
             column.get(row).hash(&mut h);
         }
         let rows = rows.wrapping_mul(FACTOR).wrapping_add(h.finish());

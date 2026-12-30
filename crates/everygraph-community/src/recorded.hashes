@@ -1,4 +1,4 @@
-1256 rows of a release build	e54af8d48ff6b744
+1256 rows of a release build	0c706599b812f289
 0000-empty-u-s0	default	81d23fd7003c2305
 0000-empty-u-s0	one iteration	81d23fd7003c2305
 0000-empty-u-s0	weighted	81d23fd7003c2305
@@ -55,8 +55,8 @@
 0013-path-u-s101	one iteration	64917c744f42e4a2
 0013-path-u-s101	weighted	1583d40848ee5c64
 0013-path-u-s101	weighted cpm	4da459b73f78b468
-0014-cycle-u-s102	default	a22a99ee68a0ee61
-0014-cycle-u-s102	one iteration	83f795951d505121
+0014-cycle-u-s102	default	a2e2cce164a7b68b
+0014-cycle-u-s102	one iteration	a2e2cce164a7b68b
 0014-cycle-u-s102	weighted	3732957b714e5db9
 0014-cycle-u-s102	weighted cpm	1cfcab3eee06a07e
 0015-cycle-u-s103	default	c3ae2a5b8c18c5d9
@@ -86,7 +86,7 @@
 0021-grid-u-s109	default	8ecb9856884e9e66
 0021-grid-u-s109	one iteration	d4c813aa72d9888b
 0021-grid-u-s109	weighted	1cdbcb59630c4e74
-0021-grid-u-s109	weighted cpm	1bc49dbc7230a6c2
+0021-grid-u-s109	weighted cpm	e4eb2bda705cb3ac
 0022-grid-u-s110	default	bcbc046449a3937e
 0022-grid-u-s110	one iteration	3534797e25841ce2
 0022-grid-u-s110	weighted	e9a9081f765ffb3a
@@ -191,8 +191,8 @@
 0047-path-d-s101	one iteration	64917c744f42e4a2
 0047-path-d-s101	weighted	1583d40848ee5c64
 0047-path-d-s101	weighted cpm	4da459b73f78b468
-0048-cycle-d-s102	default	a22a99ee68a0ee61
-0048-cycle-d-s102	one iteration	83f795951d505121
+0048-cycle-d-s102	default	a2e2cce164a7b68b
+0048-cycle-d-s102	one iteration	a2e2cce164a7b68b
 0048-cycle-d-s102	weighted	3732957b714e5db9
 0048-cycle-d-s102	weighted cpm	1cfcab3eee06a07e
 0049-cycle-d-s103	default	c3ae2a5b8c18c5d9
@@ -222,7 +222,7 @@
 0055-grid-d-s109	default	8ecb9856884e9e66
 0055-grid-d-s109	one iteration	d4c813aa72d9888b
 0055-grid-d-s109	weighted	1cdbcb59630c4e74
-0055-grid-d-s109	weighted cpm	1bc49dbc7230a6c2
+0055-grid-d-s109	weighted cpm	e4eb2bda705cb3ac
 0056-grid-d-s110	default	bcbc046449a3937e
 0056-grid-d-s110	one iteration	3534797e25841ce2
 0056-grid-d-s110	weighted	e9a9081f765ffb3a
@@ -606,7 +606,7 @@
 0151-power_law-u-s1083	default	fc8fc059cdfb84d3
 0151-power_law-u-s1083	one iteration	4002da4338a32730
 0151-power_law-u-s1083	weighted	feb498e369cc8ec1
-0151-power_law-u-s1083	weighted cpm	3ec134dfee4402fd
+0151-power_law-u-s1083	weighted cpm	27802467a103bcb4
 0152-gnm-d-s1084	default	cc57070526b0cb10
 0152-gnm-d-s1084	one iteration	019c0c53e0d3075d
 0152-gnm-d-s1084	weighted	6232026abaad3f87
@@ -622,7 +622,7 @@
 0155-tree-d-s1087	default	f03f0117ab4310e9
 0155-tree-d-s1087	one iteration	3dd3437ed608a918
 0155-tree-d-s1087	weighted	ce6feed3d5b764e2
-0155-tree-d-s1087	weighted cpm	56bc922a72f238f9
+0155-tree-d-s1087	weighted cpm	903df404d3672286
 0156-power_law-d-s1088	default	24a25caf7a4992e3
 0156-power_law-d-s1088	one iteration	356a722452368697
 0156-power_law-d-s1088	weighted	1d91bbe7aba11512
@@ -786,7 +786,7 @@
 0196-union-u-s1128	default	2e20f5d2833034e4
 0196-union-u-s1128	one iteration	602b6de0ff9592db
 0196-union-u-s1128	weighted	5d6d59344353dde9
-0196-union-u-s1128	weighted cpm	3ef9d18abd8b113b
+0196-union-u-s1128	weighted cpm	ca509d276d8aa4ee
 0197-union-u-s1129	default	2543f435769dcca3
 0197-union-u-s1129	one iteration	2543f435769dcca3
 0197-union-u-s1129	weighted	b23f2f60d0caa0e0
@@ -850,11 +850,11 @@
 0212-gnm-d-s1144	default	d6425d2bf6b44b79
 0212-gnm-d-s1144	one iteration	e176f7d302459079
 0212-gnm-d-s1144	weighted	2d1d154b447d2fb5
-0212-gnm-d-s1144	weighted cpm	324debd49a3f3f62
+0212-gnm-d-s1144	weighted cpm	9ee096700ae46d53
 0213-union-u-s1145	default	0cf8a4743aed4662
 0213-union-u-s1145	one iteration	153daaaca5f4a060
 0213-union-u-s1145	weighted	a138fc264440f758
-0213-union-u-s1145	weighted cpm	f628b667140c0257
+0213-union-u-s1145	weighted cpm	3fe2a471ae1996c1
 0214-tree-d-s1146	default	f3af63b68335534a
 0214-tree-d-s1146	one iteration	9c22b892d11dec97
 0214-tree-d-s1146	weighted	04f110ab1aa752aa
@@ -882,7 +882,7 @@
 0220-tree-u-s1152	default	a636a4fdb7d7a79a
 0220-tree-u-s1152	one iteration	7e220952ffa5f62d
 0220-tree-u-s1152	weighted	7d057b7cb7349fcc
-0220-tree-u-s1152	weighted cpm	3e91454494b29bb3
+0220-tree-u-s1152	weighted cpm	aaefebd203471f85
 0221-planted-u-s1153	default	9de69e2db077164c
 0221-planted-u-s1153	one iteration	c4e96a96fedbd8ca
 0221-planted-u-s1153	weighted	68c749dbacb31f07
@@ -1026,7 +1026,7 @@
 0256-tree-d-s1188	default	67f90d4c23e92cd8
 0256-tree-d-s1188	one iteration	f5f5de8835ab9160
 0256-tree-d-s1188	weighted	68aec9dfbe5e4c6d
-0256-tree-d-s1188	weighted cpm	a54695033334d818
+0256-tree-d-s1188	weighted cpm	10ef999993e4c7b6
 0257-union-u-s1189	default	184137ca13b4878a
 0257-union-u-s1189	one iteration	bc8110f5062c5b05
 0257-union-u-s1189	weighted	303070f82b3b0a48
@@ -1078,7 +1078,7 @@
 0269-union-u-s1201	default	682c9d830f19cd6c
 0269-union-u-s1201	one iteration	550b8216199ee7d8
 0269-union-u-s1201	weighted	c8a5a208d13af937
-0269-union-u-s1201	weighted cpm	6d5e26eea361c820
+0269-union-u-s1201	weighted cpm	bd54836c53df1b26
 0270-planted-u-s1202	default	4b3a09d6d32e4ade
 0270-planted-u-s1202	one iteration	355ee971d004afac
 0270-planted-u-s1202	weighted	477d1fff90df53e8
@@ -1203,8 +1203,8 @@
 0300-planted-d-s505	one iteration	9c3551f3ca26e947
 0300-planted-d-s505	weighted	6e3dea189c686eb2
 0300-planted-d-s505	weighted cpm	86ce7b85a01eb4ba
-0301-cycle-u-s600	default	a22a99ee68a0ee61
-0301-cycle-u-s600	one iteration	83f795951d505121
+0301-cycle-u-s600	default	a2e2cce164a7b68b
+0301-cycle-u-s600	one iteration	a2e2cce164a7b68b
 0301-cycle-u-s600	weighted	3732957b714e5db9
 0301-cycle-u-s600	weighted cpm	1cfcab3eee06a07e
 0302-path-u-s601	default	ed9c4d4e41f1f64d
@@ -1223,8 +1223,8 @@
 0305-planted-u-s604	one iteration	a251a3db5dff41bd
 0305-planted-u-s604	weighted	75d8812370fea311
 0305-planted-u-s604	weighted cpm	e8e1c40d8227b2ce
-0306-cycle-d-s600	default	a22a99ee68a0ee61
-0306-cycle-d-s600	one iteration	83f795951d505121
+0306-cycle-d-s600	default	a2e2cce164a7b68b
+0306-cycle-d-s600	one iteration	a2e2cce164a7b68b
 0306-cycle-d-s600	weighted	3732957b714e5db9
 0306-cycle-d-s600	weighted cpm	1cfcab3eee06a07e
 0307-path-d-s601	default	ed9c4d4e41f1f64d

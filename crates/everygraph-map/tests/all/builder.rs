@@ -315,7 +315,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0x1FB5_4DAD_39BC_B77B, 0x4838_D653_CB90_A1A7];
+    let expected = [0xF411_F476_2240_41A7, 0x6C0B_F421_2F09_4828];
     assert_eq!([false, true].map(of), expected);
 }
 

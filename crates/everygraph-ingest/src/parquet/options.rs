@@ -28,6 +28,12 @@ pub struct ParquetOptions {
     pub time_unit: Option<TimeUnit>,
     /// The type of the identifiers. Their columns say it: another one is refused.
     pub ids: IdType,
+    /// The types of node of the source and of the target, where they are two: then the same
+    /// identifier in the two columns is two nodes.
+    pub node_types: Option<[String; 2]>,
+    /// The columns that give the type of node of the source and of the target of each row, each of
+    /// text. Default: as in [`TextOptions::types`](crate::text::TextOptions::types).
+    pub types: Option<[String; 2]>,
     /// How many of the files, the first ones, are a table of nodes: each of their rows is an
     /// identifier, and a node of the graph also when no edge has it.
     pub node_files: usize,
@@ -49,6 +55,8 @@ impl Default for ParquetOptions {
             time: None,
             time_unit: None,
             ids: IdType::Auto,
+            node_types: None,
+            types: None,
             node_files: 0,
             node_id: None,
             on_invalid: OnInvalid::Refuse,

@@ -76,16 +76,20 @@ class Table:
         of = self._of if self._of is not None else self.num_rows
         return self._derived(self._native.head(_count(n, "n")), self._order, of)
 
-    def top(self, n: int = 10, *, by: str | None = None) -> Table:
+    def top(self, n: int = 10, *, by: str | None = None, node_type: str | None = None) -> Table:
         """The first `n` rows, with a `rank` column from 1. Without `by`, they are the
         rows that the operation is about: the nodes with the highest score or the most
         triangles, the nodes nearest to the source of a search, and of components and
         communities a row for each group, the largest first, as `sizes()` gives them.
         `by` takes any numeric column, the largest value first. Ties keep the table's
-        order; rows whose value is null are left out::
+        order; rows whose value is null are left out. In a graph with types of node,
+        `node_type` takes the nodes of one, and without it those of all are together::
 
             >>> g.pagerank().top(5)
+            >>> g.pagerank().top(5, node_type="film")
         """
+        if node_type is not None and not isinstance(node_type, str):
+            raise TypeError("node_type must be a str")
         if by is not None:
             end = "highest"
         elif self._native.first is None:
@@ -93,12 +97,13 @@ class Table:
         else:
             end, by = self._native.first
         if end == "groups":
-            return self.sizes().top(n)
+            return self.sizes().top(n, node_type=node_type)
         rows, lowest = _count(n, "n"), end == "lowest"
         with self._calling("top"):
-            native = self._native.top(rows, by, lowest)
+            native = self._native.top(rows, by, lowest, node_type)
         order = ", the smallest first" if lowest else ""
-        return self._derived(native, f"top {n:,} of {self.num_rows:,} rows by {by}{order}")
+        of_type = f" of {node_type}" if node_type is not None else ""
+        return self._derived(native, f"top {n:,}{of_type} of {self.num_rows:,} rows by {by}{order}")
 
     def sizes(self) -> Table:
         """For a table that assigns each node to a component or a core: one row per

@@ -672,9 +672,9 @@ fn the_bits_of_a_version_do_not_change() {
         ("no edge", 0x2D77_5E65_792B_F7A3),
         ("path", 0x7297_521E_CA86_A1F0),
         ("star", 0xD35C_90B9_0846_3F7E),
-        ("grid", 0x3328_5CAA_1149_CB02),
-        ("uneven", 0xC542_0F3C_97FE_172E),
-        ("nested", 0xEDB4_208B_8021_7D3E),
+        ("grid", 0x918A_7003_82F8_6F59),
+        ("uneven", 0xE63C_9933_90A6_C956),
+        ("nested", 0x06C2_F494_4307_5252),
         ("nested, default", 0x9CCF_9413_ECC7_11F9),
         ("linked cliques", 0x14A5_D81A_3A50_8ADC),
     ];

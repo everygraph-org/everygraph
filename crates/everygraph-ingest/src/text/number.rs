@@ -9,6 +9,7 @@
 //! it makes its row invalid, so that none is read as the wrong one in silence.
 
 use std::borrow::Cow;
+use std::net::Ipv4Addr;
 
 use super::ProblemKind;
 use super::parse::float;
@@ -306,9 +307,17 @@ impl Numbers {
         plain.or_else(|| as_it_is(b)).ok_or(ProblemKind::NotANumber)
     }
 
-    /// Whether the marks in the text `b` are those of one number.
+    /// Whether the marks in the text `b` are those of one number. `192.168.100.100` is an address.
     pub(super) fn is_one(b: &[u8]) -> bool {
-        Written::of(b).is_some_and(|number| number.says() != Says::Nothing)
+        let is_address = || std::str::from_utf8(b).is_ok_and(|b| b.parse::<Ipv4Addr>().is_ok());
+        Written::of(b).is_some_and(|number| number.says() != Says::Nothing) && !is_address()
+    }
+
+    /// Whether the text `b` is a whole number with a currency apart from it, `EUR 5` or `$5`:
+    /// `SOX2` has the form of a name.
+    pub(super) fn is_amount(b: &[u8]) -> bool {
+        Written::of(b).is_some_and(|number| number.currency.is_some())
+            && !b.iter().all(u8::is_ascii_alphanumeric)
     }
 }
 

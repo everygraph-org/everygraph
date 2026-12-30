@@ -275,7 +275,7 @@ fn reference_graphs() -> Vec<(&'static str, Pairs)> {
 ///
 /// Except on `planted-20x100-80-8`, a planted partition near the limit of detection
 /// (two thirds of each node's edges leave its block). The deterministic runs are pinned with a
-/// small margin: default 0.2828, one iteration 0.2660, against 0.2909. The fast mode is not
+/// small margin: default 0.2848, one iteration 0.2768, against 0.2909. The fast mode is not
 /// deterministic (ADR 0014) and on this graph moves with the schedule, so its gate there asks only
 /// for two thirds of the best.
 #[test]
@@ -299,7 +299,7 @@ fn modularity_is_within_the_gates_of_networkx_and_igraph() {
             .fold(f64::MIN, f64::max);
         let s = Lists::from_pairs(n, &pairs);
         let gates = if name == "planted-20x100-80-8" {
-            [0.280, 0.263, 0.19].map(|q| Some(1.0 - q / best))
+            [0.282, 0.274, 0.19].map(|q| Some(1.0 - q / best))
         } else {
             [Some(0.01), Some(0.03), Some(0.03)]
         };
@@ -827,15 +827,29 @@ proptest::proptest! {
     }
 }
 
+/// A star of `n` nodes.
+fn star(n: u32) -> Pairs {
+    (n, (1..n).map(|v| (0, v)).collect())
+}
+
+/// `a` nodes, each joined to the same `b` others.
+fn sides(a: u32, b: u32) -> Pairs {
+    let pairs = (0..a).flat_map(|u| (0..b).map(move |v| (u, a + v)));
+    (a + b, pairs.collect())
+}
+
 /// No run ends below the communities that it begins with, each node alone, nor below all the
 /// nodes in one, and no iteration below the one before, at any resolution. Nodes that decide
-/// together can lose together: many leaves of a star join its hub at once.
+/// together can lose together: many leaves of a star join its hub at once. And a node can join a
+/// community that the one which drew it leaves, as with ten hubs of the same leaves: kills a level
+/// that ends below its start.
 #[test]
 fn a_run_never_ends_below_where_it_began() {
-    let star = |n: u32| (n, (1..n).map(|v| (0, v)).collect());
-    let graphs: [(&str, Pairs); 6] = [
+    let graphs: [(&str, Pairs); 8] = [
         ("star of 10", star(10)),
+        ("star of 100", star(100)),
         ("star of 1,000", star(1_000)),
+        ("ten hubs", sides(10, 1_000)),
         ("karate", karate()),
         ("ring", ring(12, 6)),
         ("planted", planted(20, 40, 700, 20, 1)),
@@ -881,7 +895,9 @@ fn a_run_never_ends_below_where_it_began() {
             let table =
                 |of: &[u32]| weighted_table(&csr, w, &memory, settings(1 << 16), of).unwrap();
             let (alone, whole) = (table(&alone), table(&vec![0; alone.len()]));
-            for resolution in [0.02, 0.3, 1.0, 1.834, 5.0, 20.0, 100.0, 1_000.0] {
+            for resolution in [
+                0.02, 0.1, 0.5, 1.0, 1.2, 1.834, 5.0, 20.0, 50.0, 100.0, 1_000.0,
+            ] {
                 let worth = |table: &CommunityTable| match objective {
                     Objective::Cpm => table.cpm(resolution),
                     Objective::Modularity if use_direction => {
@@ -903,7 +919,6 @@ fn a_run_never_ends_below_where_it_began() {
                             resolution,
                             use_direction,
                             seed,
-                            ..Options::default()
                         };
                         let run = || leiden_weighted(&csr, w, &memory, settings(1 << 16), &options);
                         // The fast mode has one result on one thread.
@@ -926,9 +941,8 @@ fn a_run_never_ends_below_where_it_began() {
 /// with no edge is a community still.
 #[test]
 fn a_graph_is_not_cut_for_nothing() {
-    let sides = |a: u32, b: u32| (0..a).flat_map(move |u| (0..b).map(move |v| (u, a + v)));
     for (a, b) in [(2, 100), (3, 300), (10, 1_000), (30, 30)] {
-        let graph = support::Plain::from_pairs(a + b + 1, &sides(a, b).collect::<Vec<_>>());
+        let graph = support::Plain::from_pairs(a + b + 1, &sides(a, b).1);
         for quality in [Quality::Low, Quality::Normal, Quality::High] {
             for (mode, seed) in [Mode::Deterministic, Mode::Fast]
                 .into_iter()
@@ -951,6 +965,44 @@ fn a_graph_is_not_cut_for_nothing() {
                 assert_eq!((found.count, found.modularity), (2, 0.0), "{what}");
                 let want = (0..=a + b).map(|v| u32::from(v == a + b));
                 assert!(found.membership.iter().copied().eq(want), "{what}");
+            }
+        }
+    }
+}
+
+/// Where joins are held back, where a level takes back the communities that it began with and
+/// where a cut for nothing is undone, the result has the same bits on any number of threads and
+/// with any chunks. A level takes its start back with some of these seeds in every case but the
+/// first, and the last case is cut without the rule against it.
+#[test]
+fn moves_that_lose_together_are_undone_alike_on_any_threads() {
+    let of = |objective, resolution| Options {
+        objective,
+        resolution,
+        ..Options::default()
+    };
+    let cases = [
+        ("star", star(1_000), of(Objective::Cpm, 0.1)),
+        ("star", star(1_000), of(Objective::Modularity, 1.834)),
+        ("hubs", sides(10, 1_000), of(Objective::Modularity, 1.2)),
+        ("hubs", sides(10, 1_000), of(Objective::Cpm, 0.2)),
+        ("hubs", sides(3, 3_000), of(Objective::Modularity, 1.0)),
+    ];
+    for (name, (n, pairs), options) in cases {
+        let lists = support::Plain::from_pairs(n, &pairs);
+        for seed in 0..8 {
+            let options = Options { seed, ..options };
+            let run = |threads, chunk| {
+                let memory = Memory::unlimited();
+                let ran = on(threads, || {
+                    leiden(&lists.csr(), &memory, settings(chunk), &options)
+                });
+                hash(&ran.unwrap())
+            };
+            let one = run(1, 1 << 16);
+            for (threads, chunk) in [(1, 8), (4, 8), (4, 1 << 16), (16, 8), (16, 1 << 16)] {
+                let what = format!("{name}, {options:?}, {threads} threads, chunks of {chunk}");
+                assert_eq!(run(threads, chunk), one, "{what}");
             }
         }
     }

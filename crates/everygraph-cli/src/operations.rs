@@ -16,8 +16,11 @@ use std::path::PathBuf;
 
 use clap::builder::PossibleValuesParser;
 use clap::{Arg, ArgAction, ArgMatches, Command};
+use everygraph_core::ByteSource;
 use everygraph_engine::planner::Keep;
 use everygraph_engine::{Listed, WEIGHT_COLUMN};
+use everygraph_host::text::python_string;
+use everygraph_ingest::ids::{Dictionary, KeyKind};
 use everygraph_kernels::operation::{Literal, Param, Type, Value};
 use serde_json::{Value as Json, json};
 
@@ -199,6 +202,7 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
                     .value_parser(args::rows),
             );
             cmd = cmd.arg(Arg::new("by").long("by").value_name("COLUMN"));
+            cmd = cmd.arg(Arg::new("node-type").long("node-type").value_name("TYPE"));
             if verb == Verb::Run {
                 cmd = cmd.arg(
                     Arg::new("dry-run")
@@ -263,6 +267,73 @@ pub(crate) struct ParsedCall {
     pub(crate) flags: Vec<(&'static str, bool)>,
     /// What it does with a kept result.
     pub(crate) keep: Keep,
+}
+
+/// How the nodes of a graph are named: whether the identifiers of each type are integers, with
+/// the name of the type; one without a name for a graph without types.
+#[derive(Clone, Debug)]
+pub(crate) struct Names(pub(crate) Vec<(Option<String>, bool)>);
+
+impl Default for Names {
+    /// Those of a graph that is not open yet: text.
+    fn default() -> Self {
+        Self(vec![(None, false)])
+    }
+}
+
+impl Names {
+    /// Those of `dictionary`.
+    pub(crate) fn of<S: ByteSource>(dictionary: &Dictionary<'_, S>) -> Self {
+        let sets = dictionary.sets().iter();
+        let of = sets.map(|of| {
+            let integers = of.set().kind() == KeyKind::Integers;
+            (of.name().map(str::to_owned), integers)
+        });
+        Self(of.collect())
+    }
+
+    /// The names of the types.
+    pub(crate) fn types(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().filter_map(|(name, _)| name.as_deref())
+    }
+
+    /// Whether identifiers of some type are integers.
+    pub(crate) fn are_integers(&self) -> bool {
+        self.0.iter().any(|&(_, integers)| integers)
+    }
+
+    /// The type that the node `text`, as typed, starts with, and its identifier: a number where
+    /// those of the type are integers, else text.
+    fn parts<'t>(&self, text: &'t str) -> (Option<&'t str>, Json) {
+        let typed = text.split_once(':').and_then(|(name, id)| {
+            let mut types = self.0.iter();
+            let of = types.find(|(of, _)| of.as_deref() == Some(name))?;
+            Some((Some(name), id, of.1))
+        });
+        let (name, id, integers) = typed.unwrap_or((None, text, self.are_integers()));
+        let number = (id.parse::<i64>().map(Json::from))
+            .or_else(|_| id.parse::<u64>().map(Json::from))
+            .ok()
+            .filter(|_| integers);
+        (name, number.unwrap_or_else(|| id.into()))
+    }
+
+    /// The node `text`, as typed, in the document of a plan: a number where the identifiers are
+    /// integers, else text.
+    pub(crate) fn document(&self, text: &str) -> Json {
+        match self.parts(text) {
+            (None, node) => node,
+            (Some(_), _) => text.into(),
+        }
+    }
+
+    /// The node `text`, as typed, in Python: `("film", 1)` where it gives a type.
+    pub(crate) fn python(&self, text: &str) -> String {
+        match self.parts(text) {
+            (None, node) => node.to_string(),
+            (Some(name), node) => format!("({}, {node})", python_string(name)),
+        }
+    }
 }
 
 /// What `matches`, the matches of the subcommand `name` of `listing`, ask.
@@ -449,6 +520,11 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
                 "--by COLUMN",
                 "rank the rows by this column of the result, the highest first",
             ),
+            (
+                "--node-type TYPE",
+                "of the nodes of this type alone, in a graph with types of node; the \
+                 calculation is of the whole graph",
+            ),
             ("--dry-run", "print the plan, and run and write nothing"),
             (
                 "--out FILE",
@@ -461,6 +537,7 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         common.extend([
             ("--top N", "the plan of run with --top N"),
             ("--by COLUMN", "the plan of run with --by COLUMN"),
+            ("--node-type TYPE", "the plan of run with --node-type TYPE"),
             (
                 "--out FILE",
                 "the plan of run with --out FILE; nothing is written",

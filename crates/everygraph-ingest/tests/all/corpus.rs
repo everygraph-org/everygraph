@@ -42,7 +42,6 @@ fn options(keys: &[&str]) -> TextOptions {
             "target" => options.target = Some(value.to_owned()),
             "weight" => options.weight = Some(value.to_owned()),
             "time" => options.time = Some(value.to_owned()),
-            "kind" => options.kind = Some(value.to_owned()),
             "extra" => options.extra.push(value.to_owned()),
             "header" => {
                 options.header = if value == "yes" {

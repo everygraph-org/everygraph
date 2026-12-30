@@ -10,6 +10,7 @@ mod degrees;
 mod disk;
 mod export;
 mod ingest;
+mod node_types;
 mod output;
 mod parquet;
 mod support;

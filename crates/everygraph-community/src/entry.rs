@@ -198,7 +198,9 @@ const ENDS: u64 = 128;
 ///   community, its mass and its cut (20). In the deterministic mode the blocks of the
 ///   schedule, no more than the nodes (8), and what each node decided, with the change of the
 ///   cut (12); and for the nodes of a sub-round their list (4) and the communities that gained
-///   (20). In the fast mode the schedule (4) and a frontier as it is cut (8);
+///   (20). In the fast mode the schedule (4) and a frontier as it is cut (8). A sub-round with
+///   nearly every node has them in few blocks, so of the 80 bytes in all a run takes at most
+///   about 72, but on a graph of a few nodes;
 /// - the quotient graph's build: the communities of local moving and of refinement (8),
 ///   the members (4), and for each refined community where its members start, the entries
 ///   before it and its number of keys (20);

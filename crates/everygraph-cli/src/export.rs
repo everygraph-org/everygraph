@@ -25,9 +25,9 @@ use everygraph_host::message;
 use everygraph_host::render::{MadeReport, left_out};
 use everygraph_host::text::{command, option};
 use everygraph_ingest::graph::{Graph, OpenError, Recorded, stated};
-use everygraph_ingest::ids::{IdColumnType, KeyKind};
+use everygraph_ingest::ids::{Dictionary, IdColumnType, KeyKind, Named};
 use everygraph_ingest::text::{IdType, TextOptions, TextReader};
-use everygraph_io::table::{Format, TableError, TableWriter};
+use everygraph_io::table::{Format, TableError, TableWriter, Type};
 use everygraph_io::{FileSource, MmapSource};
 use serde_json::json;
 
@@ -113,7 +113,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let nodes = Nodes::new(graph::dictionary(&graph, path, &memory, limits)?);
     let record =
         (graph.container().graph_record()).map_err(|e| graph::container_error(path, &e))?;
-    names_come_back(&graph, &nodes, &record, (path, format, limits))?;
+    names_come_back(&nodes, &record, (path, format, limits))?;
     if topology {
         let _ = writeln!(
             io::stderr(),
@@ -150,10 +150,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     };
     lines.start(Phase::told("writing", "rows", Some(total)));
     let mut rows = 0_u64;
-    let schema = [
-        ("source", nodes.file_type(false)),
-        ("target", nodes.file_type(false)),
-    ];
+    let schema = ends(&ids);
     let refused = |e: &InsufficientBudget| past_plan(limits, e);
     let failed = table::not_written(out, &refused);
     let written =
@@ -181,8 +178,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         seconds,
         read_again: match format {
             Format::Csv | Format::Parquet => {
-                let ids = nodes.dictionary().column();
-                read_again(&graph, ids, &record, (out, format, &memory))
+                read_again(&graph, nodes.dictionary(), &record, (out, format, &memory))
             }
             // `ingest` reads no file of these.
             Format::Arrow | Format::Json => None,
@@ -212,6 +208,12 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         output::document(&doc).map_err(|failure| failure.written(out))?;
     }
     Ok(0)
+}
+
+/// The columns of a table of edges, with their types.
+fn ends(ids: &IdForm) -> Vec<(String, Type)> {
+    let columns = ["source", "target"].map(|end| ids.columns(end, false));
+    columns.into_iter().flatten().collect()
 }
 
 /// What an export holds of the graph `file` through the system: all of it, for it reads every
@@ -256,22 +258,23 @@ fn past_plan(limits: Limits, e: &InsufficientBudget) -> Failure {
 /// byte is read as no text. The names are read unless the `record` counts none that is not
 /// UTF-8 and the `format` holds a NUL byte: a graph built before that count has none.
 fn names_come_back<S: ByteSource + Sync>(
-    graph: &Graph<S>,
     nodes: &Nodes<'_, Section<'_, S>>,
     record: &Provenance,
     (path, format, limits): (&Path, Format, Limits),
 ) -> Result<(), Failure> {
     let dictionary = nodes.dictionary();
     // The names of the other kinds are written in digits and letters.
-    let any_bytes = matches!(dictionary.kind(), KeyKind::Bytes | KeyKind::Fixed { .. });
+    let of_bytes = (dictionary.sets().iter())
+        .map(Named::set)
+        .filter(|set| matches!(set.kind(), KeyKind::Bytes | KeyKind::Fixed { .. }));
     let are_text = (record.parameters.get("counts.not_utf8")).is_some_and(|n| n == "0");
     let csv = matches!(format, Format::Csv);
-    if !any_bytes || are_text && !csv {
+    if are_text && !csv {
         return Ok(());
     }
     let (mut name, mut not_text, mut with_nul) = (Vec::new(), (0, None), (0, None));
-    for id in 0..graph.nodes() {
-        (dictionary.normalized_key(NodeId::new(id), &mut name))
+    for (set, id) in of_bytes.flat_map(|set| (0..set.len()).map(move |id| (set, id))) {
+        (set.normalized_key(NodeId::new(id), &mut name))
             .map_err(|e| graph::unread(path, limits, e))?;
         let (count, first) = if !are_text && std::str::from_utf8(&name).is_err() {
             &mut not_text
@@ -298,14 +301,14 @@ fn names_come_back<S: ByteSource + Sync>(
 /// The command that reads `out`, the edges of `graph` in `format`, as the same graph; `None`
 /// when an ingest without options does.
 ///
-/// The names `source` and `target` say that the edges have a direction, and an ingest drops
-/// the loops. How the identifiers are read, the types of Parquet say, and of a text its first
-/// rows, so the reader is asked; an option that it might not need is named when it does not
-/// answer in `memory`. Where the graph that an ingest writes by itself has a file in its way,
-/// which may be `graph`, the command names a free one.
+/// The names `source` and `target` say that the edges have a direction, `source_type` and
+/// `target_type` the type of each end, and an ingest drops the loops. How the identifiers are read,
+/// the types of Parquet say, and of a text its first rows, so the reader is asked; an option that it
+/// might not need is named when it does not answer in `memory`. Where the graph that an ingest
+/// writes by itself has a file in its way, which may be `graph`, the command names a free one.
 fn read_again<S: ByteSource + Sync>(
     graph: &Graph<S>,
-    ids: IdColumnType,
+    dictionary: &Dictionary<'_, Section<'_, S>>,
     record: &Provenance,
     (out, format, memory): (&Path, Format, &Memory),
 ) -> Option<String> {
@@ -314,15 +317,22 @@ fn read_again<S: ByteSource + Sync>(
         .parameters
         .get("self_loops")
         .is_some_and(|l| l == "keep");
-    let ids = match ids {
+    let mut ids = dictionary.sets().iter().map(|of| match of.set().column() {
         IdColumnType::UInt { .. } => IdType::Integer,
         IdColumnType::Int { .. } => IdType::Signed,
         _ => IdType::String,
+    });
+    // The identifiers of every type are in the same two columns.
+    let first = ids.next().unwrap_or(IdType::String);
+    let ids = if ids.all(|of| of == first) {
+        first
+    } else {
+        IdType::String
     };
     let understood = matches!(format, Format::Parquet)
         || FileSource::open(out).is_ok_and(|text| {
             TextReader::open_within(text, &TextOptions::default(), memory)
-                .is_ok_and(|reader| reader.layout().ids == ids)
+                .is_ok_and(|reader| reader.layout().all_ids() == ids)
         });
     let options = [
         (!graph.directed()).then(|| "--undirected".to_owned()),
@@ -376,7 +386,8 @@ fn edges<S: ByteSource>(
     let mut flush = |sources: &mut Vec<Option<u32>>, targets: &mut Vec<Option<u32>>| {
         let s = nodes.ids(sources.iter().copied()).map_err(unread)?;
         let t = nodes.ids(targets.iter().copied()).map_err(unread)?;
-        writer.write(&[s.values(), t.values()]).map_err(failed)?;
+        let values: Vec<_> = s.values().chain(t.values()).collect();
+        writer.write(&values).map_err(failed)?;
         rows += sources.len() as u64;
         lines.advance(sources.len() as u64);
         sources.clear();
@@ -514,7 +525,7 @@ impl Lists {
         let longest = self.ids.longest;
         let all = usize::try_from(self.rows).unwrap_or(usize::MAX);
         let row = 2 * widen(size_of::<Option<u32>>()) + 2 * self.ids.ids_bytes(1);
-        let columns = [self.ids.file_type(false); 2];
+        let columns: Vec<Type> = ends(&self.ids).into_iter().map(|(_, ty)| ty).collect();
         let sizes = |lists: usize| {
             let entries = Batch::entries_for(lists.max(self.largest));
             let rows = lists.min(all);
@@ -658,7 +669,6 @@ mod tests {
             assert_eq!(total, graph.edges());
             let lines = Lines::new(PIPED, false);
             lines.start(Phase::told("writing", "rows", Some(total)));
-            let id = nodes.file_type(false);
             let failed = |e: TableError| -> crate::failure::Failure { panic!("{e:?}") };
             let ids = nodes.form().unwrap();
             let batch = super::Lists::of(&adjacency, None, ids, Format::Csv).batch(u64::MAX);
@@ -666,7 +676,7 @@ mod tests {
             table::write(
                 (&dir.join("g.csv"), Format::Csv),
                 (&memory, &failed),
-                &[("source", id), ("target", id)],
+                &super::ends(&ids),
                 |writer| {
                     rows = super::edges(
                         (&adjacency, None),
@@ -697,13 +707,8 @@ mod tests {
             assert!(record.parameters.remove(*key).is_some(), "{key}");
         }
         (record.parameters).insert("ids".to_owned(), "integer".to_owned());
-        let named = super::names_come_back(
-            &graph_file,
-            &nodes,
-            &record,
-            (graph, Format::Csv, (0, None)),
-        );
-        let ids = nodes.dictionary().column();
+        let named = super::names_come_back(&nodes, &record, (graph, Format::Csv, (0, None)));
+        let ids = nodes.dictionary();
         let again = super::read_again(&graph_file, ids, &record, (out, Format::Csv, &memory));
         (named.is_ok(), again)
     }
@@ -864,7 +869,7 @@ mod tests {
             let file = opened(&graph);
             let nodes = Nodes::new(file.dictionary(&memory).unwrap());
             let ids = nodes.form().unwrap();
-            let columns = [ids.file_type(false); 2];
+            let columns: Vec<_> = super::ends(&ids).into_iter().map(|(_, ty)| ty).collect();
             let longest = ids.longest;
             let row = 2 * widen(size_of::<Option<u32>>()) + 2 * ids.ids_bytes(1);
             for format in [Format::Csv, Format::Json, Format::Arrow, Format::Parquet] {

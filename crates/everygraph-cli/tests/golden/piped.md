@@ -99,7 +99,7 @@ g.eg | 172 kB | created <date> UTC from g.txt
   ids       text
   dropped   1 self-loop
   file      generation 5 | 30 sections | 16.4 kB reclaimable
-  format    0.2: a later version may not open this file; keep your data
+  format    0.3: a later version may not open this file; keep your data
   checked   each block of 4.1 kB, when a run first reads it
 
   computed so far, dates in UTC
@@ -231,7 +231,7 @@ w.eg | 115 kB | created <date> UTC from w.csv
   ids       text
   columns   amount (weight)
   file      generation 2 | 21 sections | 4.1 kB reclaimable
-  format    0.2: a later version may not open this file; keep your data
+  format    0.3: a later version may not open this file; keep your data
   checked   each block of 4.1 kB, when a run first reads it
 
   computed so far, dates in UTC
@@ -260,7 +260,7 @@ w.eg | 139 kB | created <date> UTC from w.csv
   ids       text
   columns   amount (weight)
   file      generation 3 | 25 sections | 8.2 kB reclaimable
-  format    0.2: a later version may not open this file; keep your data
+  format    0.3: a later version may not open this file; keep your data
   checked   each block of 4.1 kB, when a run first reads it
 
   computed so far, dates in UTC

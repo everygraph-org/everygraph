@@ -6,7 +6,9 @@
 use super::meta::{Field, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
-    IdType, Nameless, Reading, TimeUnit, Times, column_at, has_no_name, of_whole, source_and_target,
+    Doubt, IdType, Nameless, NoEnd, Reading, TimeUnit, Times, column_at, column_of_nodes,
+    ends_of_types, has_no_name, is_of_no_nodes, of_doubtful, of_questions, of_whole, say_direction,
+    source_and_target, types_before, types_by_role, types_in_order,
 };
 
 /// What was picked in the columns of a file: how they are read, and where each one is among
@@ -19,7 +21,7 @@ pub(super) struct Picked {
     pub(super) weight: Option<usize>,
     pub(super) time: Option<usize>,
     pub(super) times: Option<Times>,
-    pub(super) ids: IdType,
+    pub(super) types: Option<[usize; 2]>,
 }
 
 /// How a column is asked for.
@@ -40,6 +42,7 @@ pub(super) struct Asked {
     pub(super) target: Option<Ask>,
     pub(super) weight: Option<Ask>,
     pub(super) time: Option<Ask>,
+    pub(super) types: Option<[Ask; 2]>,
     pub(super) node: Option<Ask>,
 }
 
@@ -52,6 +55,7 @@ impl Asked {
             target: given(&options.target),
             weight: given(&options.weight),
             time: given(&options.time),
+            types: options.types.clone().map(|types| types.map(Ask::Given)),
             node: given(&options.node_id),
         }
     }
@@ -236,46 +240,56 @@ impl<'a> Table<'a> {
 }
 
 impl Table<'_> {
-    /// What the identifiers of the two `ends` are read as, and the type of the source. They are
-    /// refused where a type is of no identifier, and where the two are not of one type.
-    fn ids(self, [source, target]: [usize; 2]) -> Result<(Role, Leaf), ParquetError> {
-        let role = self.id(source, "a source")?;
-        let is_role = role == self.id(target, "a target")?;
-        let leaves = [
-            self.leaf(source, "a source")?,
-            self.leaf(target, "a target")?,
+    /// What the identifiers of each of the two `ends` are read as, and its type. They are refused
+    /// where a type is of no identifier, and where the two are not of one type and are nodes of
+    /// one, and not of `two_types`.
+    fn ids(
+        self,
+        [source, target]: [usize; 2],
+        two_types: bool,
+    ) -> Result<[(Role, Leaf); 2], ParquetError> {
+        let ids = [
+            (self.id(source, "a source")?, self.leaf(source, "a source")?),
+            (self.id(target, "a target")?, self.leaf(target, "a target")?),
         ];
-        if !is_role || !leaves[0].is_of_type(leaves[1]) {
-            let [of_source, of_target] = leaves.map(describe);
+        let [(of_source, source_leaf), (of_target, target_leaf)] = ids;
+        if !two_types && (of_source != of_target || !source_leaf.is_of_type(target_leaf)) {
+            let [of_source, of_target] = [source_leaf, target_leaf].map(describe);
             return Err(ParquetError::TwoTypes([
                 (self.name(source), of_source),
                 (self.name(target), of_target),
             ]));
         }
-        Ok((role, leaves[0]))
+        Ok(ids)
     }
 
-    /// The two ends, `asked` being those asked for, where the weight and the time are the columns
-    /// `others`. Where a column has no name, the rule is that of a text ([`of_whole`]). No value is
-    /// read here, and a type is no form of its list: no column is passed over, so that a column
-    /// without a name is an end only where two columns are all that is left, and the file is
-    /// refused where one is before an end. Where the types make a graph of no answer, the ends are
-    /// those of the first, whose types are then the refusal: it is what the file is without its
-    /// columns that have no name.
+    /// The two ends, `asked` being those that `options` ask for, where the weight and the time are
+    /// the columns `others`, and the types of the nodes are asked for in the columns `of_types`.
+    /// Where a column has no name, the rule is that of a text ([`of_whole`]). No value is read here,
+    /// and a type is no form of its list: no column is passed over, so that a column without a name
+    /// is an end only where two columns are all that is left, and the file is refused where one is
+    /// before an end. Where the types make a graph of no answer, the ends are those of the first,
+    /// whose types are then the refusal: it is what the file is without its columns that have no
+    /// name.
     fn ends(
         self,
         asked: [Option<usize>; 2],
-        others: [Option<usize>; 2],
+        (others, of_types): ([Option<usize>; 2], Option<[usize; 2]>),
+        options: &ParquetOptions,
     ) -> Result<[usize; 2], ParquetError> {
+        let types = options.node_types.as_ref();
+        let is_asked = options.source.is_some() || options.target.is_some();
         let columns = self.fields.len();
         let names = self.names().take(columns);
-        let has_role = |at: usize| others.contains(&Some(at));
+        let has_role = |at: usize| {
+            others.contains(&Some(at)) || of_types.is_some_and(|types| types.contains(&at))
+        };
         let ends = |passed: &[usize]| source_and_target(asked, has_role, passed, names.clone());
         let is_nameless: Vec<bool> = names.clone().map(has_no_name).collect();
         let is_free =
             |at: &usize| is_nameless[*at] && !asked.contains(&Some(*at)) && !has_role(*at);
         let nameless: Vec<usize> = (0..columns).filter(is_free).collect();
-        if columns < 2 || nameless.is_empty() {
+        if columns < 2 {
             return Ok(ends(&[]));
         }
         let passing = |passed: &[usize]| {
@@ -290,19 +304,76 @@ impl Table<'_> {
             weight: others[0],
             time: others[1],
             directed: None,
+            node_types: types.map(|types| {
+                types_in_order(types, ([source, target], others), names.clone(), is_asked)
+            }),
+            types: of_types,
         };
-        match of_whole(&nameless, [&[], &[]], passing, |ends| *ends) {
-            Ok((tables, is_read))
-                if is_read || tables.iter().all(|(_, ends)| self.ids(*ends).is_err()) =>
-            {
-                Ok(tables[0].1)
+        let is_graph = |ends: &[usize; 2]| self.ids(*ends, types.is_some()).is_ok();
+        let name = |at: usize| names.clone().nth(at).unwrap_or_default();
+        // An end that only its place says may be none, where its name is seldom that of nodes; and it
+        // is none where no identifier has its type.
+        let sign = |at: usize| match self.id(at, "an end") {
+            Err(ParquetError::WrongType { of, .. }) => Some(NoEnd::Type(of)),
+            _ => is_of_no_nodes(|at| names.clone().nth(at), at).then_some(NoEnd::Name),
+        };
+        let is_free = |at: &usize| !asked.contains(&Some(*at)) && !has_role(*at);
+        let doubtful = (0..columns).filter(|at| is_free(at) && sign(*at).is_some());
+        let doubtful: Vec<usize> = doubtful.collect();
+        let is_doubted = |&[source, target]: &[usize; 2]| {
+            !say_direction(name(source), name(target))
+                && [source, target]
+                    .iter()
+                    .any(|at| doubtful.contains(at) && !nameless.contains(at))
+        };
+        let read = if nameless.is_empty() {
+            ends(&[])
+        } else {
+            match of_whole(&nameless, [&[], &[]], passing, |ends| *ends) {
+                Ok((tables, is_read))
+                    if is_read || !tables.iter().any(|(_, ends)| is_graph(ends)) =>
+                {
+                    tables[0].1
+                }
+                Ok((tables, _)) => {
+                    // A column with a name may be no end either: each answer then says what it is
+                    // too.
+                    let tables = if tables.iter().any(|(_, ends)| is_doubted(ends)) {
+                        let mut questions = [&nameless[..], &doubtful[..]].concat();
+                        questions.sort_unstable();
+                        questions.dedup();
+                        of_questions(&questions, &[], passing, |ends| *ends)
+                    } else {
+                        tables
+                    };
+                    let readings = tables.into_iter().map(reading).collect();
+                    return Err(ParquetError::Nameless(readings));
+                }
+                // Fewer than two columns are left: the refusal of the one that is not there says it.
+                Err(()) => return Ok(ends(&[])),
             }
-            Ok((tables, _)) => {
-                let readings = tables.into_iter().map(reading).collect();
-                Err(ParquetError::Nameless(readings))
+        };
+        if say_direction(name(read[0]), name(read[1])) {
+            return Ok(read);
+        }
+        let mut passed = nameless;
+        passed.retain(|at| !read.contains(at));
+        let is_left = |at: &usize| read.contains(at) || is_free(at) && !passed.contains(at);
+        let is_only = (0..columns).filter(is_left).count() == 2;
+        let mut signs = read.into_iter().filter(|at| doubtful.contains(at));
+        let first = signs.find_map(|at| Some((self.name(at), sign(at)?)));
+        match of_doubtful(read, [&doubtful, &passed], is_only, passing, |ends| *ends) {
+            Err(tables) if tables.iter().any(|(_, ends)| is_graph(ends)) => {
+                let (column, sign) = first.expect("an end is doubtful");
+                Err(ParquetError::Doubtful(Box::new(Doubt {
+                    column,
+                    sign,
+                    readings: tables.into_iter().map(reading).collect(),
+                    names: names.map(str::to_owned).collect(),
+                })))
             }
-            // Fewer than two columns are left: the refusal of the one that is not there says it.
-            Err(()) => Ok(ends(&[])),
+            // It is one table; or no answer is a graph by its types, and the ends are refused.
+            _ => Ok(read),
         }
     }
 }
@@ -320,6 +391,9 @@ fn integer(leaf: Leaf) -> bool {
         && matches!(leaf.logical, Logical::Plain | Logical::Unsigned)
 }
 
+/// The role of a column of types, in messages.
+const TYPE: &str = "a type of node";
+
 /// The columns that are `asked` for in `table`, of edges, read as `options` say, and the fields to
 /// read (each a leaf, once).
 pub(super) fn edges(
@@ -330,9 +404,29 @@ pub(super) fn edges(
     let find = |asked: &Option<Ask>| asked.as_ref().map(|asked| table.find(asked)).transpose();
     let weight = find(&asked.weight)?;
     let time = find(&asked.time)?;
-    let asked = [find(&asked.source)?, find(&asked.target)?];
+    let types = asked.types.as_ref();
+    let types = types
+        .map(|[source, target]| Ok::<_, ParquetError>([table.find(source)?, table.find(target)?]));
+    let types = types.transpose()?;
     let of_fields = table.fields.len();
-    let [source, target] = table.ends(asked, [weight, time])?;
+    let mut asked = [find(&asked.source)?, find(&asked.target)?];
+    if let Some(names) = options.node_types.as_ref().filter(|_| asked == [None; 2])
+        && let Some(ends) = ends_of_types(
+            names,
+            |at| {
+                [weight, time].contains(&Some(at)) || types.is_some_and(|types| types.contains(&at))
+            },
+            table.names().take(of_fields),
+        )
+    {
+        asked = ends.map(Some);
+    }
+    if asked == [None; 2]
+        && let Some(column) = column_of_nodes(table.names().take(of_fields))
+    {
+        return Err(ParquetError::OfNodes(column.to_owned()));
+    }
+    let [source, target] = table.ends(asked, ([weight, time], types), options)?;
     if let Some(at) = [source, target]
         .into_iter()
         .find(|at| *at >= of_fields && !asked.contains(&Some(*at)))
@@ -349,12 +443,29 @@ pub(super) fn edges(
     if source == target {
         return Err(ParquetError::SameColumn(table.name(source)));
     }
-    let (role, leaf) = table.ids([source, target])?;
-    if ![IdType::Auto, role.ids()].contains(&options.ids) {
-        return Err(ParquetError::IdsOfType {
-            column: table.name(source),
-            of: describe(leaf),
-        });
+    let types = types.or_else(|| {
+        let found = types_before([source, target], table.names().take(of_fields));
+        let is_free = |at: &usize| ![weight, time].contains(&Some(*at));
+        found.filter(|types| options.node_types.is_none() && types.iter().all(is_free))
+    });
+    for at in types.into_iter().flatten() {
+        if table.id(at, TYPE)? != Role::Bytes {
+            return Err(table.wrong(at, table.leaf(at, TYPE)?, TYPE));
+        }
+    }
+    // The identifiers of two types of node are each of their own type, but where the rows give
+    // the types, and each column has identifiers of every one.
+    let has_types = types.is_none()
+        && (options.node_types.is_some()
+            || types_by_role([&table.name(source), &table.name(target)]).is_some());
+    let ids = table.ids([source, target], has_types)?;
+    for (at, (role, leaf)) in [source, target].into_iter().zip(ids) {
+        if ![IdType::Auto, role.ids()].contains(&options.ids) {
+            return Err(ParquetError::IdsOfType {
+                column: table.name(at),
+                of: describe(leaf),
+            });
+        }
     }
     let weighted = weight
         .map(|at| {
@@ -383,11 +494,12 @@ pub(super) fn edges(
         })
     };
     let plan = Plan {
-        role,
+        roles: ids.map(|(role, _)| role),
         source: slot(source),
         target: slot(target),
         weight: weighted.map(|value| value.at(&mut slot)),
         time: timed.map(|value| value.at(&mut slot)),
+        types: types.map(|types| types.map(&mut slot)),
     };
     let picked = Picked {
         plan,
@@ -405,7 +517,7 @@ pub(super) fn edges(
             }
             Value::Column(_, Time::Timestamp(_) | Time::Date | Time::Int96) => Times::Dates,
         }),
-        ids: role.ids(),
+        types,
     };
     Ok((picked, read))
 }
@@ -415,31 +527,35 @@ pub(super) fn edges(
 const IDENTIFIERS: [&str; 2] = ["id", "node"];
 
 /// The column of `table`, of nodes, that has their identifiers: the one `asked` for, else the
-/// one named for them, else the first.
+/// one named for them, or `:ID`, else the first.
 pub(super) fn nodes(
     table: Table<'_>,
     asked: Option<&Ask>,
 ) -> Result<(Picked, Vec<usize>), ParquetError> {
     let named = |name: &&str| table.names().position(|n| n.eq_ignore_ascii_case(name));
+    let of_role = || column_of_nodes(table.names()).as_ref().and_then(named);
     let at = match asked {
         Some(asked) => table.find(asked)?,
-        None => IDENTIFIERS.iter().find_map(named).unwrap_or(0),
+        None => (IDENTIFIERS.iter().find_map(named))
+            .or_else(of_role)
+            .unwrap_or(0),
     };
     let role = table.id(at, "the identifier of a node")?;
     let picked = Picked {
         plan: Plan {
-            role,
+            roles: [role; 2],
             source: 0,
             target: 0,
             weight: None,
             time: None,
+            types: None,
         },
         source: at,
         target: at,
         weight: None,
         time: None,
         times: None,
-        ids: role.ids(),
+        types: None,
     };
     Ok((picked, vec![at]))
 }

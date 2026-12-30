@@ -116,14 +116,15 @@ impl BuildOptions {
 
 /// The parameters that a build of a table read as `columns` with `graph` records in its
 /// provenance, before what the build itself finds (graph order, isolated nodes): the
-/// direction, self-loops, duplicates, the identifier type, the source and target
-/// columns, the weight and time columns when there are, the column of the identifiers of a
-/// table of nodes, whether these are names of a header and their positions, since two columns
-/// may have one name, how the times are read, what the caller said of the form of a text, and
-/// the rules that change which rows and identifiers there are: comments passed over, invalid
-/// rows skipped, and zeros at the start of an integer dropped. Two builds with the same
-/// parameters from the same input make the same graph, so a file whose provenance holds these
-/// is the cache of that build (`docs/api-sketch.md` § 2.7).
+/// direction, self-loops, duplicates, the identifier type (two, where the source and the target are
+/// nodes of two types with identifiers of two types, whose names are there then), the source and
+/// target columns, the weight and time columns when there are, the column of the identifiers of a
+/// table of nodes, the columns that give the type of each end, whether these are names of a header
+/// and their positions, since two columns may have one name, how the times are read, what the caller
+/// said of the form of a text, and the rules that change which rows and identifiers there are:
+/// comments passed over, invalid rows skipped, and zeros at the start of an integer dropped. Two
+/// builds with the same parameters from the same input make the same graph, so a file whose
+/// provenance holds these is the cache of that build (`docs/api-sketch.md` § 2.7).
 #[must_use]
 pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap<String, String> {
     let columns = columns.into();
@@ -142,6 +143,10 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Times::As(format) => format.to_string(),
         Times::Since1970(unit) => unit.name().to_owned(),
     });
+    let ids = [0, 1].map(|end| match (columns.ids[end], columns.kinds[end]) {
+        (IdType::String, Some(_)) => "as_written",
+        (ids, _) => ids.name(),
+    });
     let read = [
         Some(columns.source),
         Some(columns.target),
@@ -154,6 +159,9 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
     };
     let mut positions = read.each_ref().map(position).to_vec();
     positions.extend(columns.node.is_some().then(|| position(&columns.node)));
+    let types = columns.types.into_iter().flatten().map(Some);
+    let types: Vec<Option<Column>> = types.collect();
+    positions.extend(types.iter().map(position));
     let positions = positions.join(",");
     let [source, target, weight, time] = read.map(|column| column.map(|column| column.name));
     let values = [
@@ -162,9 +170,10 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Some(duplicates.into()),
         // The reader has settled which: never `auto`. Text whose addresses and UUIDs are joined
         // in any case is another one than text kept as it is written.
-        Some(match (columns.ids, columns.kind) {
-            (IdType::String, Some(_)) => "as_written".into(),
-            (ids, _) => ids.name().into(),
+        Some(if ids[0] == ids[1] {
+            ids[0].to_owned()
+        } else {
+            ids.join(",")
         }),
         source,
         target,
@@ -178,10 +187,14 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Some(columns.drops_zeros.to_string()),
         columns.node.map(|column| column.name),
         columns.form,
+        columns.node_types.map(|types| types.join(",")),
     ];
+    let types = types
+        .into_iter()
+        .map(|column| column.map(|column| column.name));
     PARAMETERS
         .into_iter()
-        .zip(values)
+        .zip(values.into_iter().chain(types))
         .filter_map(|(k, v)| Some((k.to_owned(), v?)))
         .collect()
 }

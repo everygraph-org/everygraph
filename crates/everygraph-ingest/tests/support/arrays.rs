@@ -51,6 +51,8 @@ pub struct Arrays {
     pub target: Ids,
     pub weight: Option<Vec<f64>>,
     pub time: Option<Vec<i64>>,
+    /// The names of the types of the two ends.
+    pub types: Option<[Ids; 2]>,
     /// The rows of a block.
     pub block: usize,
     /// The rows of a batch.
@@ -165,6 +167,8 @@ impl EdgeTable for Arrays {
                 target: target.keys(rows.clone()),
                 weight: (self.weight.as_ref().filter(|_| of_edges)).map(|w| &w[rows.clone()]),
                 time: (self.time.as_ref().filter(|_| of_edges)).map(|t| &t[rows.clone()]),
+                types: (self.types.as_ref())
+                    .map(|types| types.each_ref().map(|names| names.keys(rows.clone()))),
                 passed,
             })?;
         }

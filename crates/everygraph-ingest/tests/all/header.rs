@@ -33,7 +33,7 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
         ),
         ("From Account;To Account\na;b\n", &auto, true, Sure),
         ("src_ip src_port dst_ip\na b c\n", &auto, true, Sure),
-        ("note,Weight,x\na,b,c\n", &auto, true, Sure),
+        ("note,x,Weight\na,b,c\n", &auto, true, Sure),
         ("who,whom,amount\na,b,c\n", &weighted, true, Sure),
         ("payer,payee\n", &auto, true, Sure),
         // `parent` alone, or with another word, is a word.
@@ -47,7 +47,7 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
         ("anna,bruno,12\n", &auto, false, Guessed),
         (
             "anna,2024-01-02,bruno\ncarla,x,dora\n",
-            &auto,
+            &by_place,
             false,
             Guessed,
         ),
@@ -241,6 +241,9 @@ fn read_by_names(text: &str, options: &TextOptions) -> Read {
             Ok(header.map(|_| [layout.source, layout.target]))
         }
         Err(TextError::Nameless { readings, .. }) => Err((readings.into_iter())
+            .map(|reading| (reading.nameless, [reading.source, reading.target]))
+            .collect()),
+        Err(TextError::Doubtful { doubt, .. }) => Err((doubt.readings.into_iter())
             .map(|reading| (reading.nameless, [reading.source, reading.target]))
             .collect()),
         Err(error) => panic!("{text}: {error:?}"),
@@ -447,6 +450,14 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
         ];
         Err(named.into_iter().chain(others).collect())
     };
+    // A third column whose name is seldom that of nodes is in the condition of the option that has it.
+    let or_amount = Err(vec![(ends(&[1], &[]), [0, 1]), (ends(&[2], &[1]), [0, 2])]);
+    // So is a first one of codes with a point.
+    let of_codes = Err(vec![
+        (ends(&[0], &[1]), [0, 2]),
+        (ends(&[1], &[0]), [1, 2]),
+        (ends(&[0, 1], &[]), [0, 1]),
+    ]);
     for (text, expected) in [
         // The first column counts from 0 or 1.
         ("Unnamed: 0,who,whom\n0,a,b\n1,b,c\n", Ok([1, 2])),
@@ -475,32 +486,34 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
             "Unnamed: 0,a,b,score\nr1,p,q,0.4\nr2,s,t,0.7\n",
             first.clone(),
         ),
-        ("Unnamed: 0,friend,count\nanna,bruno,3\n", first.clone()),
+        // A column with a name that may be none is in the condition too.
+        (
+            "Unnamed: 0,friend,count\nanna,bruno,3\n",
+            Err(vec![(ends(&[0], &[]), [0, 1]), (ends(&[2], &[0]), [1, 2])]),
+        ),
         (
             "\"Unnamed: 0\",\"who\",\"whom\"\n\"x\",\"a\",\"b\"\n",
             first.clone(),
         ),
         (
             ",icd_b,patients\n250.00,401.9,12\n401.9,272.4,7\n",
-            first.clone(),
+            of_codes.clone(),
         ),
         (",who,whom\n2026-01-05,a,b\n2026-01-06,b,c\n", first.clone()),
         (
+            // Three columns that may be none have no option.
             ",icd_a,icd_b\nr,250.00,401.9\ns,401.9,272.4\n",
-            first.clone(),
+            Err(Vec::new()),
         ),
         // An index of two levels, and a blank cell over nodes after one over the names of the rows.
         (
             "Unnamed: 0,Unnamed: 1,who,whom\nA,0,a,b\nA,1,b,c\nB,0,a,c\n",
             two(Some([2, 3])),
         ),
-        (
-            ",,friend,amount\nr1,a,b,0.5\nr2,b,c,1.5\n",
-            two(Some([2, 3])),
-        ),
+        (",,friend,amount\nr1,a,b,0.5\nr2,b,c,1.5\n", Err(Vec::new())),
         (
             "Unnamed: 0,Unnamed: 1,patients,ward\n3,250.00,401.9,a\n",
-            two(Some([2, 3])),
+            Err(Vec::new()),
         ),
         (",Unnamed: 0,friend\n3,a,b\n7,b,c\n", two(None)),
         // The first names the rows, and is passed over. The one after it is not the first: it is
@@ -512,57 +525,65 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
         ),
         (
             ",Unnamed: 0,icd_b,patients\n0,250.00,401.9,12\n",
-            after_rows.clone(),
+            Err(Vec::new()),
         ),
         // After a name, no value says what it is: a count, a relation, a node, numbers that count,
         // numbers with a fraction, codes with a point, dates.
         ("who,,whom\nanna,3,bruno\nbruno,4,carla\n", second.clone()),
         ("who,,whom\nanna,knows,bruno\n", second.clone()),
         ("who,Unnamed: 1,whom\nanna,3,bruno\n", second.clone()),
-        ("Name,Unnamed: 1,Amount\nanna,bruno,3\n", second.clone()),
-        ("Name,,Amount\nanna,bruno,3\n", second.clone()),
-        ("Name,,Amount\nanna,bruno,3.5\n", second.clone()),
+        ("Name,Unnamed: 1,Amount\nanna,bruno,3\n", or_amount.clone()),
+        ("Name,,Amount\nanna,bruno,3\n", or_amount.clone()),
+        ("Name,,Amount\nanna,bruno,3.5\n", or_amount.clone()),
         ("who,,note\nanna,0,x\nbruno,1,y\n", second.clone()),
         ("who,,whom\na,0.5,b\nb,1.5,c\n", second.clone()),
         ("who,,whom\na,2026-01-05,b\n", second.clone()),
         (
             "Diagnoses,,patients\n250.00,401.9,12\n401.9,272.4,7\n",
-            second.clone(),
+            of_codes.clone(),
         ),
         (
             "Diagnoses,Unnamed: 1,patients\n250.00,401.9,12\n401.9,272.4,7\n",
-            second.clone(),
+            of_codes.clone(),
         ),
         (
             "Section,Unnamed: 1,Pages\n1.2,3.4,17\n1.3,3.4,18\n",
-            second.clone(),
+            of_codes.clone(),
         ),
-        // Two of them after a name: the second is an end where the first has no nodes.
+        // Two of them after a name: the second is an end where the first has no nodes. With a third
+        // column that may be none there is no option.
         (
-            "Name,Unnamed: 1,Unnamed: 2,Amount\nanna,3,bruno,0.5\n",
+            "Name,Unnamed: 1,Unnamed: 2,Friend\nanna,3,bruno,carla\n",
             Err(vec![
                 (ends(&[], &[1, 2]), [0, 3]),
                 (ends(&[1], &[]), [0, 1]),
                 (ends(&[2], &[1]), [0, 2]),
             ]),
         ),
+        (
+            "Name,Unnamed: 1,Unnamed: 2,Amount\nanna,3,bruno,0.5\n",
+            Err(Vec::new()),
+        ),
         // One that has no value is passed over, wherever it is.
         ("who,,whom\na,,b\n", Ok([0, 2])),
         (",who,whom\n,a,b\n", Ok([1, 2])),
-        // One that has a name is never passed over: codes with a point, and dates, are nodes as
-        // they are in a table whose columns all have a name.
+        // One that has a name is never passed over: codes with a point, and dates, may be nodes, as
+        // in a table whose columns all have a name.
         (
             ",icd_a,icd_b,patients,year\n0,250.00,401.9,12,2010\n1,401.9,272.4,7,2011\n",
-            Ok([1, 2]),
+            Err(vec![(ends(&[1, 2], &[]), [1, 2])]),
         ),
         (
             "icd_a,icd_b,patients,year,\n250.00,401.9,12,2010,\n401.9,272.4,7,2011,\n",
-            Ok([0, 1]),
+            Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
         ),
-        (",user,score,item\n0,5,0.5,a\n1,6,0.7,b\n", Ok([1, 2])),
+        (
+            ",user,score,item\n0,5,0.5,a\n1,6,0.7,b\n",
+            Err(vec![(ends(&[], &[2]), [1, 3]), (ends(&[2], &[]), [1, 2])]),
+        ),
         (
             ",date,store,customer\n0,2026-01-05,rome,anna\n1,2026-01-06,rome,bruno\n",
-            Ok([1, 2]),
+            Err(vec![(ends(&[], &[1]), [2, 3]), (ends(&[1], &[]), [1, 2])]),
         ),
         // Two columns are all that is left: they are the ends, whatever they hold. Where the first
         // names the rows, one column is left, and nothing says that the first is an end.
@@ -607,6 +628,298 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
         read_by_names(text, &asked(None, Some("2"))),
         Ok(Some([0, 2]))
     );
+}
+
+/// A column without a name in a table of two types of node: that the two ends are alike is no sign,
+/// integers beside text are no question, and each answer has the type that is named after an end at
+/// that end. The source of truth is the same section, and the names of the columns.
+#[test]
+fn the_types_of_node_go_with_the_ends_of_each_answer() {
+    type Typed = ([usize; 2], [&'static str; 2]);
+    type Case = (&'static str, [&'static str; 2], Result<Typed, Vec<Typed>>);
+    let film = |ends| (ends, ["film", "user"]);
+    let user = |ends| (ends, ["user", "film"]);
+    let reader = |ends| (ends, ["reader", "book"]);
+    let cases: [Case; 9] = [
+        // The rows are numbered, and the ends are of integers and of text.
+        (
+            ",user,film\n33,4598,a\n12,77,b\n",
+            ["user", "film"],
+            Ok(user([1, 2])),
+        ),
+        (
+            ",user,film\n33,4598,a\n12,77,b\n",
+            ["film", "user"],
+            Ok(film([2, 1])),
+        ),
+        (
+            ",who,what\n0,4598,a\n1,77,b\n",
+            ["reader", "book"],
+            Ok(reader([1, 2])),
+        ),
+        (
+            "\"who\" \"what\"\n\"1\" 4598 \"a\"\n\"2\" 77 \"b\"\n",
+            ["reader", "book"],
+            Ok(reader([1, 2])),
+        ),
+        // Whole numbers without order before two ends of text: these may be the first two.
+        (
+            ",who,what\n12,a,b\n7,b,c\n",
+            ["reader", "book"],
+            Err(vec![reader([1, 2]), reader([0, 1])]),
+        ),
+        (
+            "who what\n1 a b\n2 b c\n",
+            ["reader", "book"],
+            Err(vec![reader([1, 2]), reader([0, 1])]),
+        ),
+        // The type of the column `film` is at its end of each pair.
+        (
+            ",film,seats\n7,a,3\n9,b,4\n",
+            ["film", "user"],
+            Err(vec![film([1, 2]), user([0, 1])]),
+        ),
+        (
+            "user film\n1 5 a\n2 7 b\n",
+            ["film", "user"],
+            Err(vec![film([2, 1]), film([1, 0])]),
+        ),
+        // The direction of the names stays, and each type goes with its column.
+        (
+            "to from\nx a b\ny b c\n",
+            ["to", "from"],
+            Err(vec![([2, 1], ["from", "to"]), ([1, 0], ["from", "to"])]),
+        ),
+    ];
+    for (text, types, expected) in cases {
+        let options = TextOptions {
+            node_types: Some(types.map(str::to_owned)),
+            ..TextOptions::default()
+        };
+        let source = MemorySource::new(text.as_bytes());
+        let found = match TextReader::open_within(source, &options, &Memory::unlimited()) {
+            Ok(reader) => {
+                let layout = reader.layout();
+                let types = layout.node_types.clone().unwrap();
+                Ok(([layout.source, layout.target], types.names))
+            }
+            Err(TextError::Nameless { readings, .. }) => Err((readings.into_iter())
+                .map(|reading| {
+                    (
+                        [reading.source, reading.target],
+                        reading.node_types.unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()),
+            Err(error) => panic!("{text}: {error:?}"),
+        };
+        let owned = |(ends, types): Typed| (ends, types.map(str::to_owned));
+        let expected = (expected.map(owned))
+            .map_err(|answers| answers.into_iter().map(owned).collect::<Vec<_>>());
+        assert_eq!(found, expected, "{text} {types:?}");
+    }
+}
+
+/// An end that no name and no option says is refused where it has numbers with a fraction or dates, or
+/// the name of a column that seldom has nodes, with the table by each answer: also without a
+/// header. It is read where the table has no other column, and where a name or an option says it. The
+/// source of truth is the same section.
+#[test]
+fn an_end_that_only_its_place_says_may_be_none() {
+    use Nameless::Ends;
+    let ends = |with: &[usize], without: &[usize]| Ends {
+        with: with.to_vec(),
+        without: without.to_vec(),
+    };
+    let asked = |source: Option<&str>, weight: Option<&str>| TextOptions {
+        source: source.map(str::to_owned),
+        weight: weight.map(str::to_owned),
+        ..TextOptions::default()
+    };
+    let auto = asked(None, None);
+    let second = Err(vec![(ends(&[], &[1]), [0, 2]), (ends(&[1], &[]), [0, 1])]);
+    let first = Err(vec![(ends(&[], &[0]), [1, 2]), (ends(&[0], &[]), [0, 1])]);
+    for (text, options, expected) in [
+        ("user,score,item\n5,0.5,a\n6,0.7,b\n", &auto, second.clone()),
+        (
+            "user\tscore\titem\n5\t0.5\t7\n6\t1\t8\n",
+            &auto,
+            second.clone(),
+        ),
+        (
+            "date,who,whom\n2026-01-05,a,b\n2026-01-06,b,c\n",
+            &auto,
+            first.clone(),
+        ),
+        ("id,user_id,item_id\n1,5,7\n2,5,8\n", &auto, first.clone()),
+        ("Time,who,whom\n1700000000,5,7\n", &auto, first.clone()),
+        ("index,who,whom\n0,a,b\n", &auto, first.clone()),
+        ("user,rating,item\n5,4,7\n", &auto, second.clone()),
+        // One value of a column says it, as the readers of the weights and of the times take it; what
+        // stands for none says nothing.
+        (
+            "user,sim,item\n5,0.5,a\n6,1e-05,b\n7,0.25,c\n",
+            &auto,
+            second.clone(),
+        ),
+        ("user,stars,item\n5,0.5,a\n6,NA,b\n", &auto, second.clone()),
+        ("user,stars,item\n5,4,a\n6,inf,b\n", &auto, second.clone()),
+        ("user,stars,item\n5,low,a\n6,0.5,b\n", &auto, second.clone()),
+        (
+            "when,who,whom\n1/2/2020,a,b\n2/2/2020,b,c\n",
+            &auto,
+            first.clone(),
+        ),
+        (
+            "when,who,whom\n03 Jan 2020,a,b\n,b,c\n",
+            &auto,
+            first.clone(),
+        ),
+        ("pay,who,whom\nEUR 5,a,b\nEUR 7,b,c\n", &auto, first.clone()),
+        // Names with the form of an amount, whole numbers beside a missing one, and forms that no
+        // reader has.
+        (
+            "gene,other,x\nSOX2,TP53,a\nABC1,NANOG,b\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        ("user,item,x\n5,7,a\nNA,8,b\n", &auto, Ok(Some([0, 1]))),
+        (
+            "line,stop,x\nBUS 5,Roma,a\nNight,Pisa,b\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        (
+            "ip,host,x\n192.168.100.100,a,5\n10.0.0.1,b,6\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        ("user,share,item\n5,5%,a\n6,7%,b\n", &auto, Ok(Some([0, 1]))),
+        (
+            "user,at,item\n5,10:30,a\n6,11:05,b\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        // A column of types beside its nodes, on either side.
+        (
+            "customer_type,customer,shop_type,shop\ngold,anna,food,s1\n",
+            &auto,
+            Err(vec![
+                (ends(&[], &[0, 2]), [1, 3]),
+                (ends(&[0], &[]), [0, 1]),
+            ]),
+        ),
+        ("user,User_Type,item\n5,a,7\n", &auto, second.clone()),
+        ("user,item_type,price\n5,a,7\n", &auto, Ok(Some([0, 1]))),
+        // A column without a name is a question too: each option says what both are.
+        (
+            ",user,score,item\n7,5,0.5,a\n3,6,0.7,b\n1,7,0.9,c\n",
+            &auto,
+            Err(vec![
+                (ends(&[], &[0, 2]), [1, 3]),
+                (ends(&[0], &[]), [0, 1]),
+                (ends(&[2], &[0]), [1, 2]),
+            ]),
+        ),
+        (
+            ",rating,user,item\n7,5,1,a\n3,6,2,b\n1,7,3,c\n",
+            &auto,
+            Err(vec![
+                (ends(&[], &[0, 1]), [2, 3]),
+                (ends(&[0], &[1]), [0, 2]),
+                (ends(&[1], &[0]), [1, 2]),
+                (ends(&[0, 1], &[]), [0, 1]),
+            ]),
+        ),
+        (
+            "who,,amount,whom\na,3,5,b\nb,4,6,c\n",
+            &auto,
+            Err(vec![
+                (ends(&[], &[1, 2]), [0, 3]),
+                (ends(&[1], &[]), [0, 1]),
+                (ends(&[2], &[1]), [0, 2]),
+            ]),
+        ),
+        (
+            "amount,,who,whom\n5,3,a,b\n6,4,b,c\n",
+            &auto,
+            Err(vec![
+                (ends(&[], &[0, 1]), [2, 3]),
+                (ends(&[0], &[1]), [0, 2]),
+                (ends(&[1], &[0]), [1, 2]),
+                (ends(&[0, 1], &[]), [0, 1]),
+            ]),
+        ),
+        (
+            "Unnamed: 0,Unnamed: 1,score,who,whom\n5,3,4,a,b\n7,4,5,b,c\n",
+            &auto,
+            Err(Vec::new()),
+        ),
+        // Three columns that say no node, of which the pair that is left passes over all.
+        (
+            "id,when,who,score,whom\n1,2026-01-05,a,0.5,b\n2,2026-01-06,b,0.7,c\n",
+            &auto,
+            Err(vec![
+                (ends(&[0, 1], &[]), [0, 1]),
+                (ends(&[], &[0, 1, 3]), [2, 4]),
+            ]),
+        ),
+        // Fewer than two columns are left without them: the pair is not surely the edge.
+        (
+            "lat,lon,city\n1.5,2.5,rome\n",
+            &auto,
+            Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
+        ),
+        // A mark ends each row, and a cell between the names is blank: that column is no end of an
+        // option.
+        (
+            "user,score,,item\n5,0.5,x,a,\n6,0.7,y,b,\n",
+            &auto,
+            Err(vec![(ends(&[], &[1]), [0, 3]), (ends(&[1], &[]), [0, 1])]),
+        ),
+        // The first column or the last has no name, and an end of an answer may be none.
+        (
+            "who,score,whom\nanna,0.5,bruno,3\ncarla,0.7,dario,4\n",
+            &auto,
+            Err(Vec::new()),
+        ),
+        // The table has no other column, or a name or an option says the ends.
+        ("user,score\n5,0.5\n6,0.7\n", &auto, Ok(Some([0, 1]))),
+        ("from,to,x\n1.5,2.5,7\n", &auto, Ok(Some([0, 1]))),
+        ("id,from,to\n1,5,7\n2,5,8\n", &auto, Ok(Some([1, 2]))),
+        (
+            "user,score,item\n5,0.5,a\n",
+            &asked(None, Some("score")),
+            Ok(Some([0, 2])),
+        ),
+        (
+            "score,user\n0.5,5\n",
+            &asked(Some("user"), None),
+            Ok(Some([1, 0])),
+        ),
+        (
+            "score,user,item\n0.5,5,7\n",
+            &asked(Some("score"), None),
+            Ok(Some([0, 1])),
+        ),
+        (
+            "user,score,item\n5,0.5,a\n",
+            &asked(Some("user"), None),
+            second.clone(),
+        ),
+        // Identifiers that pandas wrote as decimals are integers.
+        (
+            "user,item,score\n5.0,7.0,0.5\n6.0,8.0,0.7\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        // Without a header only the values say it, those of the first row too.
+        ("5,0.5,7\n", &auto, second.clone()),
+        ("2026-01-05 a b\n2026-01-06 b c\n", &auto, first.clone()),
+        ("5,7,0.5\n6,8,0.7\n", &auto, Ok(None)),
+    ] {
+        assert_eq!(read_by_names(text, options), expected, "{text}");
+    }
 }
 
 /// `Unnamed: 0` in a first line makes it a header, also over names of rows that have a digit as

@@ -621,7 +621,15 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
     if cfg!(miri) {
         return;
     }
-    for (text_keys, directed, threads) in [(false, false, 1), (true, true, 4), (false, true, 2)] {
+    // The sets of identifiers: one, of the two ends, or of the 7 types that the rows give.
+    for (text_keys, types, directed, threads) in [
+        (false, 1, false, 1),
+        (true, 1, true, 4),
+        (false, 1, true, 2),
+        (false, 2, true, 2),
+        (false, 7, true, 2),
+        (true, 7, false, 4),
+    ] {
         let build_case = Build {
             text: text_keys,
             hubs: true,
@@ -637,13 +645,26 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
             ledger: None,
             repeats: 1,
         };
-        let text = edge_list(&build_case);
+        let mut text = edge_list(&build_case);
+        if types > 2 {
+            let mut typed = String::from("source_type source target_type target\n");
+            for (row, line) in text.lines().enumerate() {
+                let (source, target) = line.split_once(' ').unwrap();
+                let (of_source, of_target) = (row % types, splitmix(row as u64) % 7);
+                typed += &format!("type_{of_source} {source} type_{of_target} {target}\n");
+            }
+            text = typed;
+        }
         let pool = NonZeroUsize::new(threads).unwrap();
+        let read = TextOptions {
+            node_types: (types == 2).then(|| ["user", "film"].map(str::to_owned)),
+            ..TextOptions::default()
+        };
         let run = |ledger: Option<u64>| {
             counting::scope(pool, || {
                 let reader = TextReader::open_within(
                     MemorySource::new(text.as_bytes()),
-                    &TextOptions::default(),
+                    &read,
                     &Memory::unlimited(),
                 )
                 .unwrap();
@@ -690,19 +711,19 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
         };
         assert!(
             done.is_ok(),
-            "{text_keys} {directed} {threads}: not done at {ledger}, least {least}: {done:?}"
+            "{text_keys} {types} {directed} {threads}: not done at {ledger}, least {least}: {done:?}"
         );
         for (phase, beyond) in phases {
             assert!(
                 beyond <= UNRESERVED,
-                "{text_keys} {directed} {threads}: {beyond} B beyond the ledger in {phase}"
+                "{text_keys} {types} {directed} {threads}: {beyond} B beyond the ledger in {phase}"
             );
         }
         if ledger == least {
             let (refused, _, _) = run(Some(least - 1));
             assert!(
                 refused.is_err(),
-                "{text_keys} {directed} {threads}: done below the least {least}"
+                "{text_keys} {types} {directed} {threads}: done below the least {least}"
             );
         }
     }

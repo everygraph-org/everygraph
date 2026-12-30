@@ -393,6 +393,19 @@ fn refinement_follows_its_sequential_reference() {
     }
 }
 
+/// In a clique of 17 nodes at a resolution of 17/16 every node is well connected to the rest, and
+/// two of them gain exactly 0 together: `1 - 17/16 * 16 * 16 / 272`. A join of no gain is none.
+#[test]
+fn refinement_joins_nothing_for_a_gain_of_zero() {
+    let pairs = (0..17).flat_map(|u| (u + 1..17).map(move |v| (u, v, 1)));
+    let (offsets, targets, _) = weighted_lists(17, &pairs.collect::<Vec<_>>());
+    let lists = (offsets, targets);
+    for (resolution, joins) in [(17.0 / 16.0, false), (1.0, true)] {
+        let met = refinement_against_a_reference(&lists, &refined_by(1, resolution, false));
+        assert_eq!(met.joins > 0, joins, "{resolution}: {met:?}");
+    }
+}
+
 /// Eight hubs, each joined to one node of each of 33,000 triangles and to a leaf: with every
 /// node in one community, a hub finds more refined communities than a table holds. A leaf can
 /// only join its hub, and the leaves have the last ids. Kills a hub that never joins another,
@@ -416,8 +429,8 @@ fn refinement_of_rows_too_wide_for_a_table_follows_its_sequential_reference() {
     }
 }
 
-/// Deterministic local moving from singletons, against a sequential reference written
-/// from the module documentation: blocks of `2^b` entries cut from the prefix sums of
+/// Deterministic local moving, from singletons or from all nodes in one community when they are
+/// `together`, against a sequential reference written from the module documentation: blocks of `2^b` entries cut from the prefix sums of
 /// the degrees, a sub-round drawn per block, every active node of a sub-round deciding
 /// against the state at its start, its own label when nobody has it, the singleton rule, swap
 /// prevention (of two opposite directions between two communities, the one of larger total gain
@@ -425,7 +438,10 @@ fn refinement_of_rows_too_wide_for_a_table_follows_its_sequential_reference() {
 /// of the two still active, the neighbours of a deciding node woken, and sweeps until one
 /// gains at most the share `stop` of what the first one gained. Returns the moves made, those
 /// cancelled, those held back and those to a community of the node's own.
-fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f64) -> [u64; 4] {
+fn local_moving_against_a_reference(
+    (n, seed, resolution, together): (u32, u64, f64, bool),
+    stop: f64,
+) -> [u64; 4] {
     let (offsets, targets) = random_lists(n, seed);
     let csr = Raw::new(&offsets, &targets).unwrap();
     let memory = Memory::unlimited();
@@ -445,7 +461,9 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
             iteration: 0,
         };
         let ranks = Ranks::new(k.of.whole());
-        let st = Moving::new(&plan, &memory, &k, &ranks, None, &ctx).unwrap();
+        let mut comm: Vec<u32> = (0..n).map(|v| if together { 0 } else { v }).collect();
+        let bound = together.then_some(&comm[..]);
+        let st = Moving::new(&plan, &memory, &k, &ranks, bound, &ctx).unwrap();
         let g = LevelGraph::new(&plan, Weights::Unit, &k);
         let schedule = Schedule::moving(g, &ranks, &memory, &ctx).unwrap();
         let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
@@ -461,9 +479,12 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
         let round: Vec<Vec<u32>> = round.iter().map(|blocks| blocks.concat()).collect();
         let list =
             |u: u32| &targets[offsets[u as usize] as usize..offsets[u as usize + 1] as usize];
-        let mut comm: Vec<u32> = (0..n).collect();
-        let mut sigma: Vec<u64> = k.of.iter().copied().collect();
-        let mut size: Vec<u32> = (0..n).map(|_| 1).collect();
+        let mut sigma: Vec<u64> = (0..n).map(|_| 0).collect();
+        let mut size: Vec<u32> = (0..n).map(|_| 0).collect();
+        for (&c, k) in comm.iter().zip(k.of.iter()) {
+            sigma[c as usize] += k;
+            size[c as usize] += 1;
+        }
         let mut active: Vec<bool> = (0..n).map(|_| true).collect();
         let (mut made, mut cancelled, mut held, mut left, mut sweeps) = (0, 0, 0, 0, 0);
         let mut first = None;
@@ -547,7 +568,7 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
                 }
                 for (c, d, u, g) in moves {
                     made += 1;
-                    left += u64::from(d == u);
+                    left += u64::from(sigma[d as usize] == 0);
                     gain += g;
                     comm[u as usize] = d;
                     sigma[c as usize] -= k.of[u as usize];
@@ -565,7 +586,10 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
             moved.sweeps, sweeps,
             "{n} nodes, seed {seed}, resolution {resolution}"
         );
-        assert_eq!(got, comm, "{n} nodes, seed {seed}, resolution {resolution}");
+        assert_eq!(
+            got, comm,
+            "{n} nodes, seed {seed}, resolution {resolution}, {together}"
+        );
         assert_eq!(moved.moves, made);
         [made, cancelled, held, left]
     })
@@ -574,10 +598,19 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, stop: f6
 #[test]
 fn local_moving_follows_its_sequential_reference() {
     let mut met = [0; 4];
-    for (n, seed, resolution) in [(2000, 1, 1.0), (2000, 2, 4.0), (20_000, 3, 1.0)] {
+    for case in [
+        (2000, 1, 1.0, false),
+        (2000, 2, 4.0, false),
+        (2000, 2, 4.0, true),
+        (20_000, 3, 1.0, false),
+    ] {
         for stop in [1.0, 0.5, 0.2, 0.1, 0.03, 0.0] {
-            let of = local_moving_against_a_reference(n, seed, resolution, stop);
-            assert!(of[0] > 0 && of[1] > 0, "{n}, {seed}, {stop}: {of:?}");
+            let of = local_moving_against_a_reference(case, stop);
+            // From one community, the first sweep only takes nodes out.
+            assert!(
+                of[0] > 0 && (case.3 || of[1] > 0),
+                "{case:?}, {stop}: {of:?}"
+            );
             met.iter_mut().zip(of).for_each(|(sum, x)| *sum += x);
         }
     }

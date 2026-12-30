@@ -7,7 +7,7 @@
 use everygraph_core::{Budget, Memory, MemorySource};
 use everygraph_format::container::{Container, Provenance};
 use everygraph_ingest::build::{BuildOptions, GraphOptions, Report, Silent, build};
-use everygraph_ingest::ids::{Dictionary, Key, KeyKind, MemoryScratch, OwnedKey};
+use everygraph_ingest::ids::{Dictionary, Found, Key, KeyKind, MemoryScratch, OwnedKey};
 use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetTable};
 use everygraph_ingest::table::EdgeTable;
 use everygraph_ingest::text::{IdType, OnInvalid, TextOptions, TextReader};
@@ -84,7 +84,7 @@ fn as_parquet(rows: &[[String; 2]]) -> ParquetTable<Vec<MemorySource<Vec<u8>>>> 
         ids: Ids::Strings(column(0), column(1)),
         weight: None,
         time: None,
-        kind: None,
+        types: None,
         optional: false,
     };
     open(table.write(&Writing::default()), &ParquetOptions::default())
@@ -130,7 +130,10 @@ fn one_address_in_two_cases_is_one_node() {
             let budget = Budget::unlimited();
             let ids = Dictionary::open(&budget, |name| file.find(name)).unwrap();
             for given in &two_cases {
-                let of = |id: &str| ids.lookup(Key::from(id)).unwrap().unwrap();
+                let of = |id: &str| match ids.find(Key::from(id)).unwrap() {
+                    Found::Node(node) => node,
+                    found => panic!("{id}: {found:?}"),
+                };
                 let node = of(&given[0]);
                 assert_eq!(node, of(&given[0].to_lowercase()));
                 assert_eq!(
@@ -139,6 +142,41 @@ fn one_address_in_two_cases_is_one_node() {
                 );
             }
         }
+    }
+}
+
+/// So is one of a type that only the second end of each row has, beside names of another type.
+#[test]
+fn an_address_of_a_type_of_one_end_is_one_node_in_any_case() {
+    let rows: Vec<_> = (0..300_u32)
+        .map(|n| [format!("User {}", n % 7), address(n % 40)])
+        .collect();
+    let table = |rows: &[[String; 2]]| {
+        let rows = rows.iter().map(|[s, t]| format!("user,{s},account,{t}\n"));
+        let rows: String = rows.collect();
+        of_text(
+            &format!("source_type,source,target_type,target\n{rows}"),
+            &TextOptions::default(),
+        )
+    };
+    let mut two_cases = rows.clone();
+    for [_, id] in two_cases.iter_mut().step_by(2) {
+        *id = id.to_uppercase().replacen("0X", "0x", 1);
+    }
+    for (rows, is_lowered) in [(rows, false), (two_cases, true)] {
+        let (bytes, report) = table(&rows);
+        assert_eq!((report.nodes, report.rejected), (47, 0));
+        assert_eq!(report.remarks.lowered, is_lowered);
+        // Each address takes its 20 bytes, as in a table without types.
+        let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+        let budget = Budget::unlimited();
+        let ids = Dictionary::open(&budget, |name| file.find(name)).unwrap();
+        let kinds = ids.sets().iter().map(|of| of.set().kind());
+        let of_address = KeyKind::Hex {
+            prefixed: true,
+            digits: 40,
+        };
+        assert_eq!(kinds.collect::<Vec<_>>(), [of_address, KeyKind::Bytes]);
     }
 }
 
@@ -247,12 +285,13 @@ fn a_column_of_addresses_is_one_beside_names_and_hashes() {
             let budget = Budget::unlimited();
             let ids = Dictionary::open(&budget, |name| file.find(name)).unwrap();
             ids.verify().unwrap();
-            let of = |id: &str| ids.lookup(Key::from(id)).unwrap();
+            let of = |id: &str| ids.find(Key::from(id)).unwrap();
+            let is_node = |id: &str| matches!(of(id), Found::Node(_));
             for [s, t] in &two_cases {
-                assert!(of(s).is_some() && of(s) == of(&uuids(s)), "{at}: {s}");
-                assert!(of(t).is_some() && of(t) == of(&uuids(t)), "{at}: {t}");
+                assert!(is_node(s) && of(s) == of(&uuids(s)), "{at}: {s}");
+                assert!(is_node(t) && of(t) == of(&uuids(t)), "{at}: {t}");
             }
-            assert_eq!(of("BINANCE"), None);
+            assert_eq!(of("BINANCE"), Found::Unknown);
         }
     }
 }
@@ -273,7 +312,7 @@ fn a_column_of_uuids_is_the_same_as_their_text() {
         ),
         weight: None,
         time: None,
-        kind: None,
+        types: None,
         optional: true,
     };
     let text: Vec<_> = (rows.iter())
@@ -308,14 +347,15 @@ fn a_column_of_uuids_is_the_same_as_their_text() {
     }
     let kind = |bytes: &[u8]| {
         let file = Container::open(MemorySource::new(bytes)).unwrap();
-        let form = Dictionary::form_of(|name| file.find(name)).unwrap();
-        form.map(|form| form.kind)
+        Dictionary::types_of(&Budget::new(1 << 20), |name| file.find(name)).unwrap()[0]
+            .form
+            .kind
     };
     let (bytes, _) = graph(&open(uuids.write(&Writing::default()), &skip));
-    assert_eq!(kind(&bytes), Some(KeyKind::Uuid));
+    assert_eq!(kind(&bytes), KeyKind::Uuid);
     assert_eq!(
         kind(&of_text(&format!("a,b\n{UUID},x\n"), &TextOptions::default()).0),
-        Some(KeyKind::Bytes)
+        KeyKind::Bytes
     );
 }
 
@@ -337,7 +377,7 @@ fn uuids_are_not_read_beside_a_column_of_another_type() {
             ids,
             weight: None,
             time: None,
-            kind: None,
+            types: None,
             optional: false,
         };
         table.write(&Writing::default())

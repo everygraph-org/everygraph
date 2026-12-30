@@ -193,6 +193,14 @@ pub fn separated(number: &str) -> String {
     out
 }
 
+/// `words` in a sentence: `a`, `a and b`, `a, b and c`.
+pub(crate) fn listed(words: &[String]) -> String {
+    match words.split_last() {
+        Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        _ => words.concat(),
+    }
+}
+
 /// `n` and its noun, singular for one: `1 self-loop`, `4,201 self-loops`.
 pub fn counted(n: u64, one: &str, many: &str) -> String {
     if n == 1 {
@@ -754,7 +762,7 @@ pub fn wrap_parts(parts: &[String], dot: &str, width: usize) -> String {
 /// line, so that a line ends where a reader pauses; otherwise broken between words, as
 /// [`wrap`].
 #[must_use]
-pub(crate) fn wrap_clauses(first: &str, indent: usize, text: &str, width: usize) -> String {
+pub fn wrap_clauses(first: &str, indent: usize, text: &str, width: usize) -> String {
     let words = words(text);
     let clauses: Vec<String> = words
         .split_inclusive(|w| w.ends_with([',', ';']))

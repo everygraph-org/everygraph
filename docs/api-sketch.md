@@ -329,7 +329,8 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
 ### 2.2 Identifiers in and out
 
 - **In.** A node is named by its identifier as the input has it: a `str`, an `int`, or
-  `bytes`. The short form (`0x28c6…1d60`) is for display and is never accepted.
+  `bytes`. An `int` and the text of its digits name the same node, also where a graph has two
+  types of node. The short form (`0x28c6…1d60`) is for display and is never accepted.
 - **Out.** Every result has the original identifiers, in a column `node` (or `neighbor`,
   `parent`, `source`, `target`, where a row is about another node or an edge). Its Arrow
   type is the type of the input column: integers of the same type, text, or binary. A
@@ -346,11 +347,31 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   its column as they are written, unless the other column has their form alone, and so does
   `ids="string"` with all. A table of the user's with the same
   addresses in mixed case (EIP-55) must be put in lowercase before a join.
-- **Two types of node in one table** (planned #984, ADR 0038), such as users and films that
-  both count from 1. `node_types=("user", "film")`, `--node-types user,film`: each column
-  has its own identifiers. A node is then `("film", 1)`, or `film:1` on the command line,
-  and each column of identifiers `X` in a result comes after a column `X_type`. Today the
-  two columns are one set, and the `nodes` line of the summary says so.
+- **Two types of node in one table** (ADR 0038), such as users and films that both count
+  from 1. `node_types=("user", "film")`, `--node-types user,film`: each column has its own
+  identifiers. A name is any text of 1 to 255 bytes, such as `Film noir` or `Città`, without a
+  control character, `:`, `,` or a blank at its ends. Where both are names of columns, these are the
+  ends. Without the option the two columns are one
+  set, and the summary says so, with the option. A header of `neo4j-admin` with two groups of
+  identifiers, `:START_ID(User)` and `:END_ID(Film)`, needs no option.
+- **A column that gives the type of each row.** `source_type="k"` and `target_type="l"`,
+  `--source-type k --target-type l`, are the columns with the type of the source and that of the
+  target. The types are their values, up to 64, in the order of their names. A type in both
+  columns is one type, with one set of nodes. In the header that `export` writes, and in any where `X_type`
+  is right before the column `X` of each end, they are found without the options. A value that cannot
+  be the name of a type makes its row an invalid one.
+- **In a graph with types of node:**
+  - a node is `("film", 1)`, or `film:1` on the command line and in a file of nodes. The type
+    may be left out where only one type has the identifier. Where two have it, the call is
+    refused with both (exit status 2). `film:1` is split at the first `:`, and only where the
+    part before it is one of the types;
+  - each column of identifiers `X` of a table comes after a column `X_type`: `node_type`,
+    `parent_type`, `source_type`. `node` has the values of the user's own column. Where one
+    type has integers and the other text, it is text. A table with a column `node` that is
+    given as a set of nodes is read with its column `node_type`, where it has one: so what
+    `--out` or a pipe wrote names the same nodes;
+  - a weight or a time that would be stored under the name of a column of types is refused
+    before the read.
 - **Node sets** (`Nodes` in the signatures), wherever a set of nodes is expected:
   - one identifier, a Python sequence or set of identifiers, or a NumPy array;
   - an Arrow or Polars array (planned #840);
@@ -806,9 +827,9 @@ understood, and the plan and the progress when the read is long.
 
 | Parameter | Meaning |
 |---|---|
-| `data` | The path of a text: CSV, TSV or fields separated by spaces, plain, `.gz` or `.zst`. Or Parquet: a file, a folder of files, or a pattern of their names (§ 3.1.1). GraphML, GEXF, Matrix Market (planned #85); a table in memory (planned #1025). A `.eg` file is refused here: `eg.open` opens it. |
-| `nodes`, `node_id` | A table of nodes in Parquet, named in the same way, and the column of its identifiers, by name or position. Each identifier is a node, also with no edge. Left out, `node_id` is `id`, else `node`, else the first column. The other columns are ignored, and listed (their values: planned #839). |
-| `source`, `target` | The columns of the two ends, by the name in the header or the position from 1 (a header name that is a number comes first). Left out: a pair of names that says a direction (`from`/`to`, `payer`/`payee`; the list is in `docs/spec/graph-semantics.md` § 2.2), else the first two that have a name. |
+| `data` | The path of a text: CSV, TSV or fields separated by spaces, plain, `.gz` or `.zst`. Or Parquet: a file, a folder of files, or a pattern of their names (§ 3.1.1). GraphML, GEXF, GML, Pajek, Matrix Market (planned #85); JSON, Arrow and Excel (planned #1201); WebGraph (planned #720); a table in memory (planned #1025). A `.eg` file is refused here: `eg.open` opens it. |
+| `nodes`, `node_id` | A table of nodes in Parquet, named in the same way, and the column of its identifiers, by name or position. Each identifier is a node, also with no edge. Left out, `node_id` is `id`, else `node`, else `:ID`, else the first column. The other columns are ignored, and listed (their values: planned #839). |
+| `source`, `target` | The columns of the two ends, by the name in the header or the position from 1 (a header name that is a number comes first). Left out: a pair of names that says a direction (`from`/`to`, `payer`/`payee`, `:START_ID`/`:END_ID`; the list is in `docs/spec/graph-semantics.md` § 2.2), else the first two that have a name; a table where one of these seldom is a node, as `score` or a column of dates, is refused with an option for each answer (§ 2.3 there). |
 | `weight`, `time` | Optional columns, named in the same way. They become the weight and the time of the graph. The other columns are ignored, and listed (all of them: planned #839). |
 | `time_unit` | What the numbers of the time column count since 1970. Without it whole numbers stay as they are written, and a number with a fraction is refused. ISO 8601 dates take no unit. |
 | `time_format` | How dates that are not ISO 8601 are written: `"%d/%m/%Y"`, with `%d %m %b %B %Y %y %H %I %p %M %S %f %z` of `strptime`, the months in English. Without it such a column is refused, with each format that reads it. |
@@ -900,7 +921,7 @@ class Graph:
                 **run: Unpack[Run]) -> Table: ...
     def bfs(self, source: Node, *, direction: Direction = "out",
             max_hops: int | None = None, **run: Unpack[Run]) -> Table: ...
-    def top(self, by: Measure, n: int = 10,
+    def top(self, by: Measure, n: int = 10, *, node_type: str | None = None,
             **run: Unpack[Run]) -> Table: ...
     def communities(self, *, method: Literal["leiden"] = "leiden",
                     resolution: float = 1.0,
@@ -999,7 +1020,7 @@ transfers.eg · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges
   header    from, to, value, block_time, gas, nonce, input
   edges     directed (from the column names)
             to change: read it again with directed=False
-  format    0.2: a later version may not open this file; keep your data
+  format    0.3: a later version may not open this file; keep your data
 >>> eg.read("friends.csv")
 Graph in memory · 68,304 nodes · 999,962 edges
   header    user, friend
@@ -1020,7 +1041,7 @@ transfers.eg · 9.3 GB · created 2026-12-28 UTC from transfers.csv
   columns   value (weight), block_time (time)
   dropped   7 self-loops
   file      generation 2 · 38 sections · 850 MB reclaimable
-  format    0.2: a later version may not open this file; keep your data
+  format    0.3: a later version may not open this file; keep your data
   checked   each block of 4.1 kB, when a run first reads it
 
   computed so far, dates in UTC
@@ -1030,6 +1051,7 @@ transfers.eg · 9.3 GB · created 2026-12-28 UTC from transfers.csv
 - A kept result that is no longer served says why: `stale: of an earlier graph`,
   `stale: COLUMN changed since`, `stale: of another version`, or, where its record cannot be
   read, `damaged: everygraph verify says more`.
+- The nodes of a graph with types of node are counted by type: `5 | 3 user, 2 film`.
 - When at least a fifth of the file would be freed, `next: everygraph compact FILE`
   follows.
 - Of a file that lost its newest commit, a line says what `verify` says, `lost  it has lost its
@@ -1125,7 +1147,8 @@ class Table:
     meta: Mapping[str, object]
 
     def head(self, n: int = 5) -> Table: ...
-    def top(self, n: int = 10, *, by: str | None = None) -> Table: ...
+    def top(self, n: int = 10, *, by: str | None = None,
+            node_type: str | None = None) -> Table: ...
     def sizes(self) -> Table: ...
     def to_arrow(self) -> "pyarrow.Table": ...
     def to_pandas(self) -> "pandas.DataFrame": ...
@@ -1716,6 +1739,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `--events` | `progress=f` | the commands that show progress (planned #247): each event as one JSON line on standard error |
 | `--top N` | `.top(n)` | `run`, `explain` |
 | `--by COLUMN` | `by=` of `.top()` | `run`, `explain`: what ranks the rows printed |
+| `--node-type TYPE` | `node_type=` of `.top()` | `run`, `explain`: the type of node whose rows are printed |
 | `--weight NAME`, `--no-weight` | `weight=` | `run` and `explain` of `pagerank`, `communities`, `degrees`; on `ingest`, `--weight` names the weight column |
 | `--deterministic`, `--fast`, `--seed N` | `deterministic=`, `seed=` | `run communities`; `map` (planned #722) |
 | `--temp-dir DIR` | `temp_dir=` | `ingest`; `run`, `export` (planned #247); `map` (planned #722) |
@@ -1791,8 +1815,10 @@ shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.6.
 shows the first ten without it. `--by COLUMN` ranks by another column, the highest first; in a
 pipe without `--top` it gives every row that has a value, in that order. `components`
 and `communities` print a row for each group, the largest first, with and without `--top`:
-the group of each node leaves through `--out`. `--node-type film`, the first rows of one
-type, is planned #984.
+the group of each node leaves through `--out`. In a graph with types of node, `--node-type TYPE`
+shows the rows of one type, and `rank` counts these; without it the types are together. The
+calculation is of the whole graph, and `--out` writes every row. A result whose rows are groups
+has no type.
 
 **The result document** holds the summary and the first rows, never the whole table. Its
 schema is closed, under the rules of compatibility of `docs/ux-contract.md` § 3.6. The
@@ -2068,6 +2094,20 @@ when there is none. Times are ISO 8601 in UTC.
         "self_loops": {"enum": ["drop", "keep", null]},
         "duplicates": {"enum": ["events", "collapse", "sum", null]},
         "ids": {"type": "string"},
+        "node_types": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "nodes", "ids"],
+            "properties": {
+              "name": {"type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f:,]{1,255}$"},
+              "nodes": {"$ref": "#/$defs/count"},
+              "ids": {"type": "string"}
+            }
+          }
+        },
         "weight": {"type": ["string", "null"]},
         "time": {"type": ["string", "null"]}
       }
@@ -2171,7 +2211,7 @@ After `run pagerank`, with the sections of the dictionary left out:
   "lost_generation": null,
   "notes": [],
   "format": {
-    "number": "0.2",
+    "number": "0.3",
     "note": "a later version may not open this file; keep your data"
   },
   "graph": {
@@ -2325,7 +2365,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `time_format=`, `header=`, `skip_lines=`, `separator=`, `decimal=`; `--time-format`, `--header`, `--skip-lines`, `--separator`, `--decimal` | yes | — |
 | `self_loops=`, `duplicates=`, `ids=`; `--self-loops`, `--duplicates`, `--ids` | yes | — |
 | `weight=`, `--weight`, `--no-weight` | yes | 2 |
-| `node_types=`, `--node-types`; `node_type=` of `top()`, `--node-type` | planned #984 | — |
+| `node_types=`, `source_type=`, `target_type=`; `--node-types`, `--source-type`, `--target-type` | yes | — |
 | `sources=`, `--sources` of `reach` | planned #440 | — |
 | `damping=`, `tol=`, `max_iter=`, `precision=`; `--damping`, `--tol`, `--max-iter`, `--precision` | yes | — |
 | `personalize=`; `--personalize` | yes | — |
@@ -2335,6 +2375,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `deterministic=`, `seed=`; `--deterministic`, `--fast`, `--seed` | yes | — |
 | `use_direction=`, `--use-direction` | on `triangles`, yes; on `communities`, planned #1036 | — |
 | `by=` of `Table.top()`; `--by` | yes | — |
+| `node_type=` of `top()`; `--node-type` | yes | — |
 | `keep=`, `--no-keep`; `recompute=`, `--recompute`; `--drop-results`, `--drop-lost` | yes | — |
 | `k=`, `limit=`, `timeout=`; `--k`, `--limit`, `--timeout` | planned #840 | 3, 7 |
 | `avoid=`; `--avoid-hubs` | planned #1043; planned #91 | 3 |
@@ -2396,6 +2437,11 @@ stubs of § 3 and against `everygraph --json-usage`.
 | Histograms and quantiles of the degrees, counts of loops and repeated edges | Planned #183, as `g.profile()`. Until then the table of `degrees()`, in a table library. |
 | Comparing partitions; metrics of each community | Planned #64. |
 | Activity by time bucket | Planned #94. |
+| A path where each step comes after the one before | Planned #1198. `path` looks at the pairs, not at the order of the times. |
+| What changed between two dates, or between two files | Planned #1199. |
+| What the members of a group have in common | Planned #1197. |
+| A page that says what a graph is | Planned #1200. |
+| A row of numbers for each node, for a model made elsewhere | Planned #1202. |
 | A filter on a computed column (`nodes="component == 0"`) | `g.subgraph(t)` with a table that was filtered in Polars (planned #1037). |
 | A result attached to a graph as a property | None: a graph does not change. The join is made in the table library (story 6). |
 | Values bound to a filter (`"value > $v"`) | A program writes the value into the text. A `params=` can come later without a break. |
@@ -2408,8 +2454,8 @@ stubs of § 3 and against `everygraph --json-usage`.
 | What | Why |
 |---|---|
 | Changing a graph: adding or removing nodes and edges, editing a column | It is not a transactional database (`docs/DESIGN.md`, "What it is not"). A changed input is read again. Appending is planned #111, and the format has room for it (ADR 0028). |
-| A query language (GQL, Cypher) | Calls with limits come first (ADR 0021). A subset of GQL is planned #110. |
-| A NetworkX backend (`nx.pagerank(G)` that runs in Everygraph) | Planned #86. The hand-over goes the other way first (story 7). |
+| A query language (GQL, Cypher) | Calls with limits come first, and no engine of others goes inside (ADR 0021). A small read-only part of GQL comes if a trial says so: planned #110. |
+| A NetworkX backend (`nx.pagerank(G)` that runs in Everygraph) | Planned #86, for the operations that both have, with a table of what differs (ADR 0020). The hand-over both ways comes first (story 7, `eg.from_networkx`). |
 | Expression objects for filters (`eg.col("value") > 10`); functions for methods (`eg.pagerank(g)`); groups of methods (`g.centrality.…`); long names | One way to write each thing, and the shortest. |
 | Asking before a long job; translated messages; telemetry of any kind; a hidden cache directory | Nothing waits for an answer, and nothing happens that is not said. |
 | A server, remote graphs, more than one machine | One machine is the product (`docs/DESIGN.md`, "What it is not"). `everygraph open` listens on this computer only. |

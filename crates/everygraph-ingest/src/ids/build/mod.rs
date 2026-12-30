@@ -30,7 +30,6 @@ pub(crate) use needs::{
 pub use phases::Distinct;
 
 use super::dense::{DenseBits, PURPOSE as BITMAP};
-use super::dict::Dictionary;
 use super::hash::{FINE, index};
 use super::kind::{
     Detector, Forms, IdColumnType, Key, KeyKind, Keys, Lowercase, MAX_KEY_BYTES, check_stored,
@@ -38,6 +37,7 @@ use super::kind::{
 };
 pub(super) use super::lengths::SKETCH_BYTES;
 use super::scratch::{Reservation, Scratch, WRITE_BUFFER, filled};
+use super::set::Set;
 use super::{DictionaryError, IdOrder, too_many_nodes};
 
 /// One key in 2^`SAMPLE_BITS` (by hash) is kept in the sample that sizes the phases.
@@ -117,7 +117,7 @@ const MAX_EXAMPLES: usize = 16;
 /// Hash seeds whose build may fail before [`DictionaryError::NoHashFunction`].
 const MAX_SEEDS: u64 = 8;
 /// Seeds whose sketch of the distinct keys may disagree with their sample before the
-/// build is planned from every key read, with the next seed ([`build_dictionary`]).
+/// build is planned from every key read, with the next seed ([`build_set`]).
 const SKETCH_SEEDS: u64 = 3;
 
 /// Choices made when a dictionary is built.
@@ -130,12 +130,12 @@ pub struct BuildOptions {
     /// `Some(KeyKind::Bytes)`).
     pub kind: Option<KeyKind>,
     /// Whether integer keys in sorted order may be collected in a bitmap (then kept as
-    /// a rank bitmap when they are dense enough). [`build_dictionary`] turns it off
+    /// a rank bitmap when they are dense enough). [`build_set`] turns it off
     /// and starts again when a key is outside `0..2^32`.
     pub dense: bool,
     /// Seed of the key hash. A build that meets two keys with the same 128-bit hash, or
     /// a part no pilot can solve (never seen; possible only with crafted input), is
-    /// retried by [`build_dictionary`] with the next seed.
+    /// retried by [`build_set`] with the next seed.
     pub hash_seed: u64,
     /// An upper bound on the distinct keys of the input, when the caller knows one
     /// from the input alone (a text of `b` bytes holds at most `b / 2 + 1` keys: two per
@@ -237,10 +237,11 @@ pub trait KeySource: Sync {
     }
 
     /// Calls `f` with the identifiers of chunk `chunk`, batch after batch in input order: the
-    /// columns of consecutive rows, of one length, and the position of the first key. The keys
-    /// of a row have the next positions, then those of the next row. Of columns that are coded
-    /// ([`Keys::Coded`]), each has one dictionary in a chunk, and the source holds in its memory
-    /// a bit for each value of these, for what `f` keeps of them.
+    /// columns of consecutive rows, of one length but for one with no key in these rows, and the
+    /// position of the first key. The keys of a row have the next positions, then those of the
+    /// next row. Of columns that are coded ([`Keys::Coded`]), each has one dictionary in a chunk,
+    /// and the source holds in its memory a bit for each value of these, for what `f` keeps of
+    /// them.
     ///
     /// It must not use [`everygraph_core::par`] itself: the chunk is already one task
     /// of a parallel loop that holds a [`Worker`] while it runs, and a nested parallel
@@ -307,7 +308,7 @@ impl InvalidKeys {
         self.first.truncate(MAX_EXAMPLES);
     }
 
-    fn merge(&mut self, other: &Self) {
+    pub(crate) fn merge(&mut self, other: &Self) {
         self.count += other.count;
         self.too_long += other.too_long;
         self.first.extend(other.first.iter().cloned());
@@ -326,12 +327,12 @@ pub enum Added {
     Invalid,
 }
 
-/// A dictionary and what its build left out.
+/// A set of identifiers and what its build left out.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Built<'a, S> {
-    /// The dictionary.
-    pub dictionary: Dictionary<'a, S>,
+    /// The set.
+    pub set: Set<'a, S>,
     /// The keys that were invalid rows.
     pub invalid: InvalidKeys,
     /// Whether some key, hexadecimal or a UUID, had an uppercase letter, which the dictionary
@@ -339,7 +340,7 @@ pub struct Built<'a, S> {
     pub lowered: bool,
 }
 
-/// Builds the dictionary of `source`: chooses the key kind from the first
+/// Builds the set of the keys of `source`: chooses the key kind from the first
 /// [`SAMPLE_SIZE`](super::SAMPLE_SIZE) keys (unless the options give it), reads every
 /// chunk in parallel through a [`Collector`], and builds. A key of text that does not fit the
 /// kind of the first keys makes the kind [`KeyKind::Bytes`], and the chunks are read again: one
@@ -362,7 +363,7 @@ pub struct Built<'a, S> {
 /// [`DictionaryError::Unsupported`] before a key is read for a column type or a kind
 /// the dictionary cannot store (a width outside 1 to 64 bytes) or a kind that does not
 /// fit the column, and read, scratch and input errors.
-pub fn build_dictionary<'a, Sc: Scratch>(
+pub fn build_set<'a, Sc: Scratch>(
     source: &dyn KeySource,
     options: &BuildOptions,
     accountant: &'a dyn MemoryAccountant,
@@ -545,10 +546,10 @@ pub fn build_dictionary<'a, Sc: Scratch>(
         let invalid = distinct.invalid().clone();
         let lowered = distinct.lowered;
         match on(source, || distinct.build()) {
-            Ok(dictionary) => {
+            Ok(set) => {
                 scratch.set_aside(0)?;
                 return Ok(Built {
-                    dictionary,
+                    set,
                     invalid,
                     lowered,
                 });
@@ -608,8 +609,10 @@ fn detect_from(source: &dyn KeySource) -> Result<(KeyKind, bool, Lowercase), Dic
     let mut dense = true;
     for chunk in 0..source.chunks() {
         let r = source.read_chunk(chunk, &mut |_, columns| {
-            for row in 0..columns.first().map_or(0, |keys| keys.len()) {
-                for (at, keys) in columns.iter().enumerate() {
+            let rows = columns.iter().map(|keys| keys.len()).max().unwrap_or(0);
+            for row in 0..rows {
+                let with_key = |(_, keys): &(usize, &Keys<'_>)| row < keys.len();
+                for (at, keys) in columns.iter().enumerate().filter(with_key) {
                     if detector.is_full() {
                         return Err(DictionaryError::NotDense);
                     }

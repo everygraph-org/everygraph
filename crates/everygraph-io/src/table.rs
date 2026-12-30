@@ -74,11 +74,16 @@ impl Format {
     /// takes at most 26 characters down to 1e-7 (17 digits after the zeros), and a smaller
     /// one, written without an exponent, more.
     #[must_use]
-    pub fn file_bytes(self, columns: &[(&str, Type, u64)], rows: u64, batch: u64) -> u64 {
+    pub fn file_bytes(
+        self,
+        columns: &[(impl AsRef<str>, Type, u64)],
+        rows: u64,
+        batch: u64,
+    ) -> u64 {
         let batches = rows.div_ceil(batch.max(1));
-        let of = |&(name, ty, text): &(&str, Type, u64)| {
-            let name = widen(name.len());
-            let (width, characters) = match ty {
+        let of = |(name, ty, text): &(_, Type, u64)| {
+            let (name, text) = (widen(AsRef::<str>::as_ref(name).len()), *text);
+            let (width, characters) = match *ty {
                 Type::Text(_) => (4 + text, text),
                 Type::I64(_) | Type::U64(_) => (8, text),
                 Type::U32(_) => (4, text),
@@ -466,7 +471,7 @@ impl TableWriter {
     pub fn create(
         file: File,
         format: Format,
-        columns: &[(&str, Type)],
+        columns: &[(impl AsRef<str>, Type)],
         memory: &Memory,
     ) -> Result<Self, TableError> {
         let held = memory
@@ -478,8 +483,8 @@ impl TableWriter {
             .map_err(TableError::Memory)?;
         let fields: Vec<Field> = columns
             .iter()
-            .map(|&(name, ty)| {
-                let (data, nullable) = match ty {
+            .map(|(name, ty)| {
+                let (data, nullable) = match *ty {
                     Type::Text(nullable) => (DataType::Utf8, nullable),
                     Type::I64(nullable) => (DataType::Int64, nullable),
                     Type::U64(nullable) => (DataType::UInt64, nullable),
@@ -488,11 +493,13 @@ impl TableWriter {
                     Type::F32(nullable) => (DataType::Float32, nullable),
                     Type::Bool(nullable) => (DataType::Boolean, nullable),
                 };
-                Field::new(name, data, nullable)
+                Field::new(name.as_ref(), data, nullable)
             })
             .collect();
         let schema = Arc::new(Schema::new(fields));
-        let columns: Vec<_> = columns.iter().map(|&(n, ty)| (n.to_owned(), ty)).collect();
+        let columns: Vec<_> = (columns.iter())
+            .map(|(name, ty)| (name.as_ref().to_owned(), *ty))
+            .collect();
         let mut out = AppendSink::from_file(file)?;
         let sink = match format {
             Format::Parquet => Sink::Parquet(
