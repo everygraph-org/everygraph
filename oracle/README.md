@@ -165,14 +165,14 @@ The groups that SNAP knows are downloaded into `oracle/.cache`, with a fixed SHA
 
 | Name | What runs | Iterations | Threads |
 |---|---|--:|---|
-| `everygraph`, `everygraph:1`, `everygraph-fast` | `everygraph run communities`: the default of ADR 0015, one iteration, `--fast` | 3, 1, 3 | `--threads` |
+| `everygraph`, `everygraph-low`, `everygraph-high`, `everygraph-fast` | `everygraph run communities`: the default of ADR 0015, `--quality low` and `high`, `--fast` | 3, 1, 10, 3 at most | `--threads` |
 | `networkit-leiden`, `networkit-plm` | NetworKit 11.3 (MIT), `ParallelLeiden` and `PLM` (Louvain) | 3, none | `--threads` |
 | `igraph-leiden`, `igraph-multilevel` | python-igraph 1.0.0, `community_leiden` and `community_multilevel` (Louvain) | 2, none | 1 |
 | `leidenalg` | leidenalg 0.12.0, `RBConfigurationVertexPartition` | 2 | 1 |
 | `gve-leiden` | GVE-Leiden at `f741a40` (MIT), by `gve/leiden.cxx`: `f32` weights, no seed | none | `--threads` |
 | `igraph-optimal` | the exact optimum, by the integer program of igraph; graphs of at most 40 nodes | none | 1 |
 
-`NAME:N` asks a tool for N iterations. The settings differ, so the table compares results and
+`NAME:N` asks another tool for N iterations. The settings differ, so the table compares results and
 not times. The parallel references and `--fast` depend on the schedule: a seed does not repeat
 their partition. The exact optimum of Bayan (Aref et al. 2022) is not used: it needs a commercial
 solver.
