@@ -325,9 +325,10 @@ class Recount {
 interface Measured { readonly name: string; readonly kind: string; readonly column?: string; readonly scale?: bigint }
 const sum = (amounts: readonly bigint[]): bigint => amounts.reduce((sum, amount) => sum + amount, 0n);
 
-test("every number of the panel and of the caption is in the file, or is the sum of two that are", async ({ viewer, server }) => {
-  const seen = { regions: 0, nodes: 0, rows: 0, sums: 0, loops: 0 };
-  for (const name of ["folded", "grouped", "directed-pairs", "full", "directed"]) {
+/** With what each has besides: nodes with a loop, and a measure that is a sum. */
+for (const [name, others] of [["folded", []], ["grouped", ["loops"]], ["directed-pairs", ["loops"]], ["full", ["loops", "sums"]], ["directed", ["loops", "sums"]]] as const) {
+  test(`${name}: every number of the panel and of the caption is in the file, or is the sum of two that are`, async ({ viewer, server }) => {
+    const seen = { regions: 0, nodes: 0, rows: 0, sums: 0, loops: 0 };
     await drawn(viewer, server, name, open);
     const { info, arrays, metadata } = (await dumpOf(name)) as unknown as {
       info: { nodes: bigint; edges: bigint }; arrays: Record<string, (bigint | string)[]>; metadata: { measures: Measured[]; source: { directed: boolean } };
@@ -413,6 +414,7 @@ test("every number of the panel and of the caption is in the file, or is the sum
     await expect(read).toContainText(PANEL.wide(written(most)));
     if (least < most) await expect(read).toContainText(PANEL.thin(written(least)));
     expect(widths[0]![1]).toBeLessThanOrEqual(widths[1]![1]);
-  }
-  expect(Math.min(seen.regions / 30, seen.nodes / 15, seen.rows / 200, seen.sums / 10, seen.loops), JSON.stringify(seen)).toBeGreaterThanOrEqual(1);
-});
+    expect(Math.min(seen.regions / 6, seen.nodes / 4, seen.rows / 18), JSON.stringify(seen)).toBeGreaterThanOrEqual(1);
+    expect((["loops", "sums"] as const).filter((other) => seen[other] > 0)).toEqual(others);
+  });
+}

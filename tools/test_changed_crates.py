@@ -45,7 +45,7 @@ OTHERS = {
     "tools/test_status.py":
         ({"docs/checks.md", "docs/a.md"}, "a step of the job `docs`, which a change of documents runs; one made up"),
     "viewer/scripts/build.ts": ({"design/system"}, "a change of it runs the steps of the viewer"),
-    "viewer/tests/browser/colours.spec.ts": ({"design/system/tokens.css"}, "the same"),
+    "viewer/tests/browser/colours.spec.ts": ({"design/system/tokens.css", "design/system/tools/color.mjs"}, "the same"),
     "viewer/tests/unit/hues.test.ts":
         ({"design/system/tokens.css", "design/system/pages/assets/region-family.js"}, "the same"),
     "viewer/tests/fonts.conf": ({"design/system/fonts"}, "the same"),

@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The search by a name: which names have a text in them, in which order, and how many there are.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Values } from "../../src/format/arrays.ts";
+import { EgmapError } from "../../src/format/bytes.ts";
+import { findAll, findersOf, matchOf, NEARNESS, type Finder, type Hit } from "../../src/links/search.ts";
+import type { Source } from "../../src/source/source.ts";
+
+const { signal } = new AbortController();
+
+/** A source of the names and the sizes of the groups, from 1 on, with what was asked of it. */
+function named(names: readonly string[], sizes: readonly number[], spoil: (offsets: bigint[]) => void = () => {}): Source {
+  const parts = ["", ...names].map((name) => Buffer.from(name));
+  const offsets = [0n];
+  for (const { length } of parts) offsets.push(offsets.at(-1)! + BigInt(length));
+  spoil(offsets);
+  const arrays: { [name: string]: Values } = {
+    "regions.name.offsets": BigUint64Array.from(offsets), "regions.name.bytes": new Uint8Array(Buffer.concat(parts)), "regions.nodes": BigUint64Array.from([0, ...sizes], BigInt),
+  };
+  return {
+    about: { regions: parts.length, arrays: new Map(Object.entries(arrays).map(([name, { length: count }]) => [name, { count }])) },
+    values: (name: string, from: number, to: number) => Promise.resolve(arrays[name]!.slice(from, to)),
+  } as unknown as Source;
+}
+
+test("a text is found whatever its case and the way its accents are written, and where it is in the name", () => {
+  assert.deepEqual(matchOf("Harbour", "HARBOUR"), { nearness: NEARNESS.same, part: [0, 7] });
+  assert.deepEqual(matchOf("Harbour east", "harb"), { nearness: NEARNESS.begins, part: [0, 4] });
+  assert.deepEqual(matchOf("The harbour", "harb"), { nearness: NEARNESS.has, part: [4, 8] });
+  assert.equal(matchOf("Harbour", "harbor"), null);
+  assert.equal(matchOf("Re\u0301gion", "r\u00e9g")!.nearness, NEARNESS.begins);
+  // The letters of this name are not at the places of those that were compared: nothing is marked, rather than another part.
+  assert.deepEqual(matchOf("Re\u0301gion", "gion")!.part, [0, 0]);
+  // One letter is longer in lower case and another one shorter with its accent: the two names have one length, and other places.
+  assert.deepEqual([matchOf("\u0130e\u0301x", "\u00e9")!.part, matchOf("\u0130e\u0301x", "x")!.part], [[0, 0], [3, 4]]);
+  // It is a text and no pattern.
+  assert.equal(matchOf("abc", "a.c"), null);
+});
+
+test("of many names the nearest come first, of equals the largest, and the total counts all, over every block", async () => {
+  const count = 10_000;
+  const names = Array.from({ length: count }, (_, i) => (i % 3 === 0 ? `lend ${i}` : i % 3 === 1 ? "" : `x lend ${i}`));
+  const sizes = Array.from({ length: count }, (_, i) => (i * 7919) % 10_007);
+  names[9_000] = "Lend";
+  const [finder] = findersOf(named(names, sizes)) as [Finder];
+  assert.equal(finder.of, "groups");
+  const { hits, total } = await finder.find("lend", 8, signal);
+  const all = names.flatMap((name, i) => (name === "" ? [] : [{ name, id: i + 1, size: sizes[i]!, near: name === "Lend" ? 0 : name.startsWith("lend") ? 1 : 2 }]))
+    .sort((a, b) => a.near - b.near || b.size - a.size || a.id - b.id);
+  assert.equal(total, all.length);
+  assert.deepEqual(hits.map(({ name, text, size }) => [name.id, text, size]), all.slice(0, 8).map(({ id, name, size }) => [id, name, size]));
+  assert.deepEqual(await finder.find("nobody", 8, signal), { hits: [], total: 0 });
+});
+
+test("a map without names has nothing to search, and offsets that break the rule are said so", async () => {
+  assert.deepEqual(findersOf(named(["", ""], [1, 1])), []);
+  const [finder] = findersOf(named(["one", "two"], [1, 1], (offsets) => { offsets[2] = 99n; })) as [Finder];
+  await assert.rejects(finder.find("one", 8, signal), EgmapError);
+});
+
+test("two finders are joined by how near their names are, those of the groups first, with both totals", async () => {
+  const hit = (kind: "region" | "node", id: number, nearness: Hit["nearness"], type: string | null = null): Hit =>
+    ({ name: { kind, id }, text: "1", part: [0, 1], nearness, size: 1, type });
+  const of = (of: Finder["of"], total: number, ...hits: Hit[]): Finder => ({ of, find: () => Promise.resolve({ hits, total }) });
+  // Two nodes of two types have one number: both are there, each with its type.
+  const { hits, total } = await findAll([
+    of("groups", 40, hit("region", 1, NEARNESS.same), hit("region", 2, NEARNESS.has)), of("nodes", 2, hit("node", 7, NEARNESS.same, "user"), hit("node", 9, NEARNESS.same, "film")),
+  ], "1", 3, signal);
+  assert.equal(total, 42);
+  assert.deepEqual(hits.map(({ name, type }) => [name.kind, name.id, type]), [["region", 1, null], ["node", 7, "user"], ["node", 9, "film"]]);
+  assert.deepEqual(await findAll([], "1", 3, signal), { hits: [], total: 0 });
+});

@@ -3,11 +3,13 @@
 
 import { expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { touch } from "../../src/links/hues.ts";
 import { scaleOf, toScreen, type Camera, type Size } from "../../src/view/view.ts";
 import { withMadeTiles, type MadeNode, type MadeRegion, type MadeTile } from "../made.ts";
 import { answerRange, mapBytes, type Server } from "../server.ts";
 import { colours, drawn, moved, seenColours, strips } from "./map.ts";
 import { test } from "./page.ts";
+import { serves } from "./tree.ts";
 
 type Rgb = readonly number[];
 const TOKENS = readFileSync(new URL("../../../design/system/tokens.css", import.meta.url), "utf8");
@@ -231,3 +233,43 @@ test("a name goes from the box over its disc while it comes below it, at the qua
   await viewer.clock.runFor(1000);
   expect(await places()).toEqual([[expect.closeTo(14, 1), 1]]);
 });
+
+/** What design/system/ measures its own palette with. */
+const { contrast: contrastOf, deltaE } = await import("../../../design/system/tools/color.mjs" as string) as {
+  contrast: (a: string, b: string) => number; deltaE: (a: string, b: string, vision?: string | null) => number;
+};
+const hexOf = (colour: Rgb): string => `#${Buffer.from(colour).toString("hex")}`;
+const { maps: REAL } = JSON.parse(readFileSync(new URL("../shared/hues.json", import.meta.url), "utf8")) as { maps: { name: string; tops: [x: number, y: number, r: number, nodes: number, isNeutral: boolean][]; hues: number[] }[] };
+
+for (const theme of ["dark", "light"] as const) for (const name of ["com-livejournal", "com-orkut"]) {
+  test(`${theme}: the groups at the top of the map of ${name} that touch are told apart as they are drawn, by every reader`, async ({ viewer, server }) => {
+    const { tops, hues } = REAL.find((map) => map.name === name)!;
+    await serves(server, { nodes: 2 * tops.length, maxZoom: 8, links: [], regions: tops.map(([x, y, r, , isNeutral], i) => ({ parent: 0, x, y, r, from: 2 * i, to: 2 * i + 2, colour: hues[i]!, ...(isNeutral ? { kind: 2, merged: 2 } : {}) })) });
+    await drawn(viewer, server, "meeting", { theme });
+    const palette = HUES.map((hue) => token(hue, theme));
+    const drawnIn: string[] = [];
+    const { home, size: { width, height } } = await viewer.evaluate(() => ({ home: window.map.home, size: window.map.size }));
+    for (const [i, [x, y, r]] of tops.entries()) {
+      // Its outline goes through the middle of a pixel, at a zoom that the map can have.
+      const wide = Math.max(Math.ceil(r * scaleOf(home.zoom)), 20) + 0.5;
+      await moved(viewer, { x, y, zoom: Math.log2(wide / r / 256) });
+      const seen = (await colours(viewer, [[width / 2 - wide, height / 2]]))[0]!;
+      // Firefox rounds a colour by a level or two, and the palette has no more to spare than that.
+      const hue = palette.find((hue) => away(hue, seen) < 3);
+      expect(hue, `group ${i + 1} has a hue of the palette, not ${hexOf(seen)}`).toBeDefined();
+      drawnIn.push(hexOf(hue!));
+    }
+    let touching = 0;
+    for (const [i, a] of tops.entries()) {
+      expect(contrastOf(drawnIn[i]!, hexOf(token("--map-bg", theme))), `the outline of group ${i + 1}, ${drawnIn[i]}`).toBeGreaterThanOrEqual(3);
+      for (const [j, b] of tops.slice(0, i).entries()) {
+        if (!touch({ x: a[0], y: a[1], r: a[2] }, { x: b[0], y: b[1], r: b[2] }) || (a[4] && b[4])) continue;
+        touching++;
+        for (const [vision, least] of [[null, 15], ["protan", 8], ["deutan", 8], ["tritan", 8]] as const) {
+          expect(deltaE(drawnIn[i]!, drawnIn[j]!, vision), `${vision ?? "normal"}: groups ${i + 1} and ${j + 1}, ${drawnIn[i]} and ${drawnIn[j]}`).toBeGreaterThanOrEqual(least);
+        }
+      }
+    }
+    expect(touching).toBeGreaterThan(50);
+  });
+}

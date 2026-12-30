@@ -141,7 +141,7 @@ test("a community keeps its outline; a subdivision has one while it is closed, o
   expect(under).toBeLessThan(0.8);
 
   // So small that the nodes are not there.
-  const small = { width: 270, height: 290 };
+  const small = { width: 270, height: 322 };
   await drawn(viewer, server, "grid", small);
   expect(await viewer.evaluate(() => window.map.shown.nodes.length)).toBe(0);
   expect(await around(community, small)).toBeGreaterThan(0.95);

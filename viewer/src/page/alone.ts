@@ -7,7 +7,7 @@ import { readAddress } from "../view/address.ts";
 import type { ViewState } from "../view/view.ts";
 import { FOLDER, NO_MAP } from "../words.ts";
 import { sayInstead, show, type Showing } from "./show.ts";
-import { addressOf, follow, idOf, isHome } from "./state.ts";
+import { addressOf, coloured, follow, idOf, isHome, writtenColour } from "./state.ts";
 
 const place = document.body;
 const from = new URLSearchParams(location.search).get("map");
@@ -16,8 +16,8 @@ const isFolder = location.protocol === "file:";
 /** A browser refuses an address that changes with each picture of a moving view. */
 const WRITE_MS = 250;
 
-/** What an entry of the history has: all of it, while the address waits for the key of what is selected. */
-interface Entry extends Pick<ViewState, "selection" | "links"> {
+/** What an entry of the history has: all of it, while the address waits for the key of what is selected. The file can have other layers when it comes back. */
+interface Entry extends Pick<ViewState, "selection" | "links" | "colour"> {
   readonly of: string;
   /** Null for the whole map, which another window has at another zoom. */
   readonly goal: ViewState["goal"] | null;
@@ -27,12 +27,12 @@ interface Entry extends Pick<ViewState, "selection" | "links"> {
 function keep({ map }: Showing): void {
   if (map === null) return;
   const of = idOf(map.source.about);
-  const entryOf = ({ selection, links, goal }: ViewState): Entry => ({ of, selection, links, goal: isHome(map, goal) ? null : goal });
+  const entryOf = ({ selection, links, colour, goal }: ViewState): Entry => ({ of, selection, links, colour: writtenColour(map, colour), goal: isHome(map, goal) ? null : goal });
   const back = (how: "camera" | "goal"): Promise<void> => {
     const entry = history.state as Entry | null;
     if (entry?.of !== of) return follow(map, readAddress(location.hash.slice(1)), how);
-    return whenRead(map, "step", Promise.resolve(entry), ({ selection, links, goal }) =>
-      map.set({ selection, links, notice: null, [how]: goal ?? map.home }, "move"));
+    return whenRead(map, "step", Promise.resolve(entry), ({ selection, links, colour, goal }) =>
+      map.set({ selection, links, ...coloured(map, colour), [how]: goal ?? map.home }, "move"));
   };
   /** Undefined is the address that is there. */
   const urlOf = (state: ViewState): string | undefined => {

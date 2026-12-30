@@ -10,17 +10,18 @@ that owns it.
 - **When a thing is built, it leaves this folder.** Its words are then in
   `docs/ux-contract.md`, its names in `docs/api-sketch.md`, its look in
   [`../system/`](../system/README.md).
-- **All the data is invented,** to show the shape: names, counts, sizes and times.
+- **The data is invented,** to show the shape: names, counts, sizes and times. A page that has
+  figures of runs says which.
 - The HTML pages open from the disk, in light and in dark. They read their colours and type
   from [`../system/tokens.css`](../system/tokens.css).
 
 | Page | What it sketches | Issues |
 |---|---|---|
-| [`viewer.html`](viewer.html) | the whole viewer: search, colour by a result, legend, time, share, compact density, phone | #1129, #78, #79, #74, #75 |
+| [`viewer.html`](viewer.html) | the whole viewer: time, share, compact density, phone; an older drawing of the search and the colour, which are built in another form | #78, #79, #74, #75 |
 | [`map-states.html`](map-states.html) | the list of the groups beside the focus, and what a screen reader hears | #197 |
 | [`overview.html`](overview.html) | the matrix: how a region's parts are connected, beside the map | #504 |
-| [`map.md`](map.md) | `map` and `open` on the command line and in Python: names, layers, summaries | #722, #1033, #75, #196 |
-| [`operations.md`](operations.md) | `distances`, `reach`, `eigenvector`; which rows come first; what `degrees` counts | #440, #1027, #837, #1178 |
-| [`own-data.md`](own-data.md) | a table in memory; a dataset in Parquet and a table of nodes | #1025, #33 |
+| [`map.md`](map.md) | `map` and `open` on the command line and in Python: plan, progress and end, a map that does not fit, no node, names, layers, summaries | #722, #1033, #75, #196 |
+| [`operations.md`](operations.md) | `distances`, `reach`, `eigenvector`; which rows come first; what `degrees` counts; what a plan says of the memory: pages beside the budget, a count, why the edges stay on disk, reading again, the steps, a worst case | #440, #1027, #837, #1178 |
+| [`own-data.md`](own-data.md) | a table in memory and what is refused; a dataset in Parquet, a table of nodes, more than one file; the type of an edge; rows left out; DECIMAL | #1025, #839, #33 |
 | [`release.md`](release.md) | the page of a release: the names of the programs to download, how to check one, what macOS and Windows show | #1125 |
-| [`refusals.md`](refusals.md) | two drives; a graph that the budget does not open; an ingest with no memory figure, or with its scratch in memory; memory that the system does not give | #1027, #874, #298, #1022 |
+| [`refusals.md`](refusals.md) | two drives; a graph that the budget does not open; an ingest with no memory figure, or with its scratch in memory; memory that the system does not give; a container; `EVERYGRAPH_MEMORY`; a file in use | #1027, #874, #298, #1022 |

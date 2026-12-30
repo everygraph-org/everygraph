@@ -4,7 +4,7 @@
 import type { MapHandle } from "../core/map.ts";
 import { only } from "../view/selection.ts";
 import { fit, type Camera, type Disc, type Entity } from "../view/view.ts";
-import { NOTICE, type ClauseSaid } from "../words.ts";
+import { NOTICE, titleOf, type ClauseSaid } from "../words.ts";
 
 export function make<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text = "", ...inside: Node[]): HTMLElementTagNameMap[K] {
   const element = document.createElement(tag);
@@ -68,6 +68,34 @@ export async function whenRead<T>(map: MapHandle, how: "step" | "move", reading:
   }
   if (isWanted()) then(read);
 }
+
+/** What is asked for, once it is known; refused when it will not come. */
+export function whenKnown<T>(map: MapHandle, ask: () => T | undefined): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let end = (): void => {};
+    const look = (): void => {
+      const value = ask();
+      const { failure, isSettled, isDrawn } = map.shown;
+      if (value === undefined && (failure === undefined || !isSettled || !isDrawn)) return;
+      end();
+      if (value === undefined) reject(failure);
+      else resolve(value);
+    };
+    end = map.on(look);
+    look();
+  });
+}
+
+/** Where a thing is: the short names of the regions around it, from the outermost in. */
+export const titlesOf = (map: MapHandle, path: readonly number[]): string[] =>
+  path.map((id) => map.called({ kind: "region", id })).map((called) => (called === undefined ? "…" : titleOf(called, true)));
+
+/** The keyboard goes to the field that finds by a name, if the map has one. */
+export const focusSearch = (from: HTMLElement): boolean => {
+  const field = (from.getRootNode() as ShadowRoot).querySelector<HTMLElement>(".find input");
+  field?.focus();
+  return field !== null;
+};
 
 /** The keyboard goes back to the map, from a button that goes away under it. */
 export const focusMap = (from: HTMLElement): void =>
