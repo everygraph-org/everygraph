@@ -258,8 +258,8 @@ fn read(name: &str, text: &str, options: &[&str], valid: bool) -> String {
 /// asked for, and for a table without names. `src` and `dst` are a known pair.
 #[test]
 fn the_plan_teaches_how_to_choose_the_columns() {
-    let choose = "ignored: friend_id\n            to choose: --source NAME --target NAME\n";
-    let users = "id,user_id,friend_id\n1,2,3\n";
+    let choose = "ignored: place_id\n            to choose: --source NAME --target NAME\n";
+    let users = "user_id,friend_id,place_id\n1,2,3\n";
     assert!(read("choose", users, &[], true).contains(choose));
     for (n, (text, options)) in [
         (users, &["--source", "user_id"][..]),

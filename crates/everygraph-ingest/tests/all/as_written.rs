@@ -770,7 +770,7 @@ fn a_type_of_integers_that_is_asked_for_is_kept() {
 #[test]
 fn identifiers_that_are_not_utf_8_are_counted() {
     let default = TextOptions::default();
-    let kinds = with(|o| o.kind = Some("3".into()));
+    let extra = with(|o| o.extra = vec!["3".into()]);
     for (text, options, count, line) in [
         ("from,to\nJosé,x\n".as_bytes(), &default, 0, None),
         (
@@ -781,7 +781,7 @@ fn identifiers_that_are_not_utf_8_are_counted() {
         ),
         // Of an invalid row nothing is read, nor of a column that is no identifier.
         (b"from,to\n\xE9,\na,b\n", &default, 0, None),
-        (b"a,b,\xE9\n", &kinds, 0, None),
+        (b"a,b,\xE9\n", &extra, 0, None),
     ] {
         let (_, _, summary) = edges(text, options);
         let remarks = summary.remarks;

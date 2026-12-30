@@ -250,6 +250,9 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
                     .value_parser(args::rows),
             );
             cmd = cmd.arg(Arg::new("by").long("by").value_name("COLUMN"));
+            if verb != Verb::Query {
+                cmd = cmd.arg(Arg::new("node-type").long("node-type").value_name("TYPE"));
+            }
             if verb == Verb::Run {
                 cmd = cmd.arg(
                     Arg::new("dry-run")
@@ -646,12 +649,16 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
             (
                 "--top N",
                 "the first N rows, ranked: the highest scores, the nearest nodes, or the \
-                 largest communities or components (default: 10 rows on a terminal); \
-                 in a graph with types of node, of every type together",
+                 largest communities or components (default: 10 rows on a terminal)",
             ),
             (
                 "--by COLUMN",
                 "rank the rows by this column of the result, the highest first",
+            ),
+            (
+                "--node-type TYPE",
+                "of the nodes of this type alone, in a graph with types of node; the \
+                 calculation is of the whole graph",
             ),
             ("--dry-run", "print the plan, and run and write nothing"),
             (
@@ -664,6 +671,7 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         Verb::Explain => common.extend([
             ("--top N", "the plan of run with --top N"),
             ("--by COLUMN", "the plan of run with --by COLUMN"),
+            ("--node-type TYPE", "the plan of run with --node-type TYPE"),
             (
                 "--out FILE",
                 "the plan of run with --out FILE; nothing is written",

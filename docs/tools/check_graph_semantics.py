@@ -12,7 +12,9 @@ usage: python3 docs/tools/check_graph_semantics.py   (from the repository root)
     the enumerations of the plan schema of docs/ux-contract.md section 3.6;
   * every exception the spec names with an exit status, in the kernel table
     and in the refusals table, has that exit status in the sketch's table of
-    section 2.7.
+    section 2.7;
+  * the names of the columns that seldom have nodes, which section 2.3 lists,
+    are those of `OF_NO_NODES`, in the same order.
 
 Exit status 0 when all hold. No third-party imports.
 """
@@ -22,6 +24,7 @@ import sys
 SPEC = "docs/spec/graph-semantics.md"
 SKETCH = "docs/api-sketch.md"
 CONTRACT = "docs/ux-contract.md"
+NAMELESS = "crates/everygraph-ingest/src/text/nameless.rs"
 
 # Members of `Graph` in section 6 that do not read edges, so have no row.
 NO_ROW = {
@@ -111,11 +114,20 @@ def main():
         elif status[exc] != int(code):
             errors.append(f"{exc}: exit status {code} in the spec, {status[exc]} in {SKETCH}")
 
+    # 4. The names of the columns that seldom have nodes.
+    written = re.search(r"in any case, is one of\s(.*?)\. ", spec.replace("\n", " "))
+    code = re.search(r"const OF_NO_NODES: .*? = \[(.*?)\];", open(NAMELESS, encoding="utf-8").read(), re.S)
+    if not written or not code:
+        sys.exit(f"{SPEC} § 2.3 or {NAMELESS}: no list of the names that seldom have nodes")
+    listed, known = re.findall(r"`(\w+)`", written.group(1)), re.findall(r'"(\w+)"', code.group(1))
+    if listed != known:
+        errors.append(f"§ 2.3 lists {listed}, OF_NO_NODES {known}")
+
     for e in errors:
         print(f"error: {e}")
     if errors:
         return 1
-    print(f"ok: {len(named)} names of § 6, {len(pairs)} refusals checked")
+    print(f"ok: {len(named)} names of § 6, {len(pairs)} refusals and {len(known)} names of columns checked")
     return 0
 
 

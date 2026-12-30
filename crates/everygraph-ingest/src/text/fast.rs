@@ -11,6 +11,7 @@
 
 use std::ops::Range;
 
+use super::output::type_of_node;
 use super::parse::{float, hex, is_blank, rounds, signed_of};
 use super::{Batch, Decimal, Delimiter, IdType, Ids, Layout, Strings, Times, time};
 
@@ -133,7 +134,8 @@ fn signed(text: &[u8], at: usize) -> Option<(i64, usize)> {
 enum Role {
     Weight,
     Time,
-    Kind,
+    /// The type of node of this end.
+    Type(usize),
     /// This one of [`Batch::extra`].
     Extra(usize),
     /// None: it has no value ([`Layout::empty`]).
@@ -144,7 +146,7 @@ enum Role {
 struct Values<'b> {
     weight: &'b mut Option<Vec<f64>>,
     time: &'b mut Option<Vec<i64>>,
-    kind: &'b mut Option<Strings>,
+    types: &'b mut Option<[Strings; 2]>,
     extra: &'b mut [Strings],
 }
 
@@ -192,10 +194,11 @@ impl FastRow {
         let (source, target) = (layout.source, layout.target);
         let mut roles = vec![None; layout.columns];
         let extra = layout.extra.iter().enumerate();
+        let types = layout.types.into_iter().flatten().enumerate();
         let empty = layout.empty.iter().map(|&c| (c, Role::Empty));
         let read = (layout.weight.map(|c| (c, Role::Weight)).into_iter())
             .chain(layout.time.map(|c| (c, Role::Time)))
-            .chain(layout.kind.map(|c| (c, Role::Kind)))
+            .chain(types.map(|(end, c)| (c, Role::Type(end))))
             .chain(extra.map(|(k, &c)| (c, Role::Extra(k))))
             .chain(empty);
         for (column, role) in read {
@@ -229,13 +232,13 @@ impl FastRow {
             target,
             weight,
             time,
-            kind,
+            types,
             extra,
         } = batch;
         let mut values = Values {
             weight,
             time,
-            kind,
+            types,
             extra,
         };
         let ids = if self.target_first {
@@ -364,7 +367,10 @@ impl FastRow {
                 }
                 values.time.as_mut()?.push(time);
             }
-            Role::Kind => push(values.kind.as_mut()?, written)?,
+            Role::Type(end) => {
+                type_of_node(written).ok()?;
+                push(&mut values.types.as_mut()?[end], written)?;
+            }
             Role::Extra(k) => push(&mut values.extra[k], written)?,
             Role::Empty if written.is_empty() => {}
             Role::Empty => return None,

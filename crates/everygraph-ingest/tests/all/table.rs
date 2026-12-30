@@ -81,7 +81,7 @@ fn arrays(
             TableIds::Strings(s, d) => d.clone_from(s),
             TableIds::Uuids(s, d) => d.clone_from(s),
         }
-        (table.weight, table.time) = (None, None);
+        (table.weight, table.time, table.types) = (None, None, None);
         expected(&table).0
     };
     let node_rows = (nodes > 0).then(|| of_nodes(table.of(0..nodes)));
@@ -106,6 +106,14 @@ fn arrays(
         }
         ids
     };
+    let names = |end: usize| {
+        let (mut bytes, mut ends) = (Vec::new(), Vec::new());
+        for row in &rows {
+            bytes.extend(&row.types.as_ref().unwrap()[end]);
+            ends.push(bytes.len());
+        }
+        Ids::Bytes(bytes, ends)
+    };
     let weight = |_| rows.iter().map(|row| f64::from_bits(row.weight.unwrap()));
     Arrays {
         columns: parquet.columns(),
@@ -114,6 +122,7 @@ fn arrays(
         target: ids(&rows, |row| &row.target),
         weight: table.weight.as_ref().map(|w| weight(w).collect()),
         time: (table.time.as_ref()).map(|_| rows.iter().map(|row| row.time.unwrap()).collect()),
+        types: table.types.as_ref().map(|_| [0, 1].map(names)),
         block,
         batch,
     }
@@ -174,6 +183,9 @@ proptest! {
     ) {
         let rows = table.rows();
         let nodes = if node_files == 0 { 0 } else { nodes.min(rows) };
+        // A table of nodes does not say the type of each.
+        let types = table.types.filter(|_| node_files == 0);
+        let table = Table { types, ..table };
         let cut = |rows: std::ops::Range<usize>, files: usize| {
             let of_file = rows.len().div_ceil(files).max(1);
             (0..files).map(move |file| {
@@ -233,7 +245,7 @@ fn blocks_that_start_inside_a_page_give_the_rows_from_there_on() {
                 ids,
                 weight: Some((0..rows).map(|row| Some((row % 89) as f64)).collect()),
                 time: Some((TimeType::Date, all(&|row| Some(row / 100)))),
-                kind: None,
+                types: None,
                 optional: nulls,
             };
             let file = table.write(&Writing {
@@ -270,7 +282,7 @@ fn a_block_has_four_times_the_rows_that_the_next_goes_past() {
         ids: TableIds::UInt32(ids(0), ids(1)),
         weight: None,
         time: None,
-        kind: None,
+        types: None,
         optional: false,
     };
     for delta in [false, true] {
@@ -309,7 +321,7 @@ fn a_plan_without_a_sample_counts_the_identifiers_of_both_columns() {
         ids: TableIds::Int64(ids(300), ids(700)),
         weight: None,
         time: None,
-        kind: None,
+        types: None,
         optional: false,
     };
     for (dictionary, named) in [(true, 300 + 700), (false, 2 * 1_000)] {
@@ -470,7 +482,7 @@ fn ring(rows: i64, source: i64, target: i64, written: &Writing) -> Vec<u8> {
         ids: TableIds::Int64(ids(source), ids(target)),
         weight: None,
         time: None,
-        kind: None,
+        types: None,
         optional: false,
     };
     table.write(written)
@@ -553,7 +565,7 @@ fn a_parquet_table_says_the_most_that_a_block_holds() {
         ids: TableIds::Int64(ids(0), ids(1)),
         weight: None,
         time: None,
-        kind: None,
+        types: None,
         optional: true,
     };
     let options = ParquetOptions {
@@ -654,7 +666,7 @@ fn invalid_rows_of_a_parquet_file_are_refused_or_left_out() {
         ),
         weight: Some([1.0, 2.0, 3.0, 4.0, 5.0].map(Some).to_vec()),
         time: None,
-        kind: None,
+        types: None,
         optional: true,
     };
     let bytes = table.write(&Writing::default());

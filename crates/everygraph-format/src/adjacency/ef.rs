@@ -496,7 +496,7 @@ mod tests {
             let places = sequence.places().unwrap();
             assert_eq!(8 * places.0.len() as u64, InPlace::places_bytes(len));
             for first in [0, 1, 63, 64, 4095, 4096, 4097, 8192, len - 1] {
-                let Some(expected) = values.get(index(first)..) else {
+                let Some(expected @ [_, ..]) = values.get(index(first)..) else {
                     continue;
                 };
                 let mut read = vec![0; expected.len()];

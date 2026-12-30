@@ -22,6 +22,7 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Range;
 
 use everygraph_core::{
     InsufficientBudget, Memory, MemoryError, MemoryKind, MemoryReport, NodeArray, ReadMode,
@@ -1074,8 +1075,8 @@ impl Table {
         self
     }
 
-    /// The first `n` rows by `first`, that of its schema or of another of its columns, as
-    /// [`top`] ranks them; of a result of groups, the rows of [`groups`](Self::groups) are
+    /// The first `n` of the rows `among` by `first`, that of its schema or of another of its
+    /// columns, as [`top`] ranks them; of a result of groups, the rows of [`groups`](Self::groups) are
     /// those to show, not these. A column of node ids has no order: its rows are left out.
     ///
     /// # Errors
@@ -1088,6 +1089,7 @@ impl Table {
     pub fn top(
         &self,
         first: First,
+        among: &Range<usize>,
         n: usize,
         memory: &Memory,
     ) -> Result<Ranked, InsufficientBudget> {
@@ -1098,7 +1100,10 @@ impl Table {
         } else {
             1.0
         };
-        let value = |i| column.number(i, valid).map(|x| sign * x);
+        let value = |i| {
+            let number = || column.number(i, valid);
+            among.contains(&i).then(number).flatten().map(|x| sign * x)
+        };
         top(column.len(), n, value, memory)
     }
 

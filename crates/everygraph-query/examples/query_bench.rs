@@ -38,7 +38,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Instant;
 
-use everygraph_core::Memory;
+use everygraph_core::{Memory, MemorySource};
 use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_kernels::edge_map::{Compressed, Raw, Source};
 use everygraph_kernels::operation::{Asked, PairValues};
@@ -52,7 +52,10 @@ fn read_words<const W: usize, T>(path: &Path, from: fn([u8; W]) -> T) -> Vec<T> 
     loop {
         let mut had = 0;
         while had < bytes.len() {
-            match file.read(&mut bytes[had..]).expect("a file that can be read") {
+            match file
+                .read(&mut bytes[had..])
+                .expect("a file that can be read")
+            {
                 0 => break,
                 more => had += more,
             }
@@ -158,7 +161,8 @@ fn main() {
     let offsets: Vec<u64> = read_words(&dir.join("offsets.u64"), u64::from_le_bytes);
     let targets: Vec<u32> = read_words(&dir.join("targets.u32"), u32::from_le_bytes);
     let encoded = encode(&offsets, &targets).expect("a CSR directory");
-    let lists = Adjacency::of(&encoded.index, (&encoded.data).into()).expect("lists");
+    let data = MemorySource::new(encoded.data);
+    let lists = Adjacency::of(&encoded.index, (&data).into()).expect("lists");
     let compressed = Compressed::new(lists);
     let raw = Raw::new(&offsets, &targets).expect("a CSR directory");
     // The lists stand for those of an undirected graph: the exports have one side.

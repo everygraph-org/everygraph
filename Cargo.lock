@@ -725,7 +725,6 @@ dependencies = [
  "everygraph-core",
  "everygraph-fixtures",
  "everygraph-format",
- "everygraph-ingest",
  "everygraph-io",
  "everygraph-kernels",
  "everygraph-oracle",

@@ -525,8 +525,8 @@ fn every_entry_declares_what_the_engine_reads() {
                     workers: 2,
                 };
                 let work = call.work(&counts);
-                // Its stages: each does something and holds something, and has a name that
-                // no other stage of its run has.
+                // Its stages: each does something and holds something, but for a query of one
+                // value, and has a name that no other stage of its run has.
                 assert!(!work.stages.is_empty(), "{}", e.name);
                 let engine = DERIVED.iter().filter_map(Derived::kept).map(|k| k.phase);
                 let needs = call.needs(directed).unwrap_or(Needs::OUT);
@@ -534,7 +534,8 @@ fn every_entry_declares_what_the_engine_reads() {
                 let taken = engine.chain(own).chain(["opening", "result"]);
                 let mut names: Vec<&str> = taken.collect();
                 for s in &work.stages {
-                    assert!(!s.holders.is_empty() && !s.step.is_empty(), "{}", e.name);
+                    assert!(!s.holders.is_empty() || e.is_query(), "{}", e.name);
+                    assert!(!s.step.is_empty(), "{}", e.name);
                     let name = s.name.unwrap_or(e.name);
                     if !e.is_query() {
                         assert!((1..=11).contains(&name.len()), "{} {name}", e.name);

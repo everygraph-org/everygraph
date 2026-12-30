@@ -5,10 +5,10 @@
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
 use super::header::{
-    COLUMNS, ends_of_types, first_line, is_of_names, is_short, names_ends, say_direction,
-    source_and_target, types_in_order, types_of_ends, under_title,
+    COLUMNS, ends_of_types, first_line, is_of_names, is_short, names_ends, of_nodes, say_direction,
+    source_and_target, types_before, types_by_role, types_in_order, types_of_ends, under_title,
 };
-use super::nameless::{self, Nameless, Reading, RowNames};
+use super::nameless::{self, Doubt, Nameless, NoEnd, Reading, RowNames, is_of_no_nodes};
 use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, has_no_name, position};
 use super::output::leading_zero;
@@ -22,7 +22,7 @@ use super::time_format::TimeFormat;
 use super::tuning::Tuning;
 use super::{
     Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout, NodeTypes, TextError,
-    TextOptions, TimeUnit, Times, find, widen,
+    TextOptions, TimeUnit, Times, TypesFrom, find, widen,
 };
 use crate::ids::{Detector, IdColumnType, Key, KeyKind};
 
@@ -188,7 +188,7 @@ pub(super) fn detect(
         line,
         rows: first_rows,
         delimiter,
-        two_types: declares_types || options.node_types.is_some(),
+        two_types: declares_types || options.node_types.is_some() || options.types.is_some(),
     };
     let mut header = has_header
         .then(|| names(line, delimiter, usize::from(is_short), hold))
@@ -220,13 +220,7 @@ pub(super) fn detect(
             .chain(blank(Nameless::Last));
         Places::of(options, names.is_some().then_some(given), columns, passed)
     };
-    let Answer {
-        places,
-        others,
-        nameless,
-        empty,
-        row_names,
-    } = if is_short {
+    let mut answer = if is_short {
         let is_header =
             options.header == Header::Present || is_of_names(line, delimiter, false, &named);
         let names = header.as_deref().unwrap_or_default();
@@ -239,6 +233,27 @@ pub(super) fn detect(
             &places,
         )?
     };
+    let of_every_row = nameless::Head {
+        rows: if has_header { first_rows } else { &lines },
+        ..first
+    };
+    let names = header.as_deref().unwrap_or_default();
+    let doubt = doubt(
+        of_every_row,
+        names,
+        columns,
+        direction,
+        &mut answer,
+        &places,
+    );
+    let Answer {
+        places,
+        others,
+        nameless,
+        empty,
+        row_names,
+        ..
+    } = answer;
     if is_short {
         let names = header.get_or_insert_default();
         let at = if nameless == Some(Nameless::Last) {
@@ -252,7 +267,7 @@ pub(super) fn detect(
         ends: ids_at,
         weight,
         time,
-        kind,
+        types,
         extra,
         ..
     } = places;
@@ -262,24 +277,35 @@ pub(super) fn detect(
             ids_at[0],
         )));
     }
+    let names = header.as_deref().unwrap_or_default();
+    let ends = ids_at.map(|at| names.get(at).map_or("", String::as_str));
+    let is_asked = options.source.is_some() || options.target.is_some();
+    if let Some(column) = of_nodes(names.iter().map(String::as_str)).filter(|_| !is_asked) {
+        return Err(TextError::OfNodes(column.to_owned()));
+    }
     let node_types = match &options.node_types {
-        Some(names) => {
-            let header = header.as_deref().unwrap_or_default();
-            let ends = ids_at.map(|at| header.get(at).map_or("", String::as_str));
-            let asked = options.source.is_some() || options.target.is_some();
-            let names = match others.as_ref().and_then(|readings| readings.first()) {
+        _ if types.is_some() => None,
+        Some(given) => {
+            let (columns, given_names) =
+                ((ids_at, [weight, time]), names.iter().map(String::as_str));
+            let names = match others.is_some() || doubt.is_some() {
                 // The refusal has the types in the order of each pair of ends.
-                Some(_) => types_in_order(names, ends, asked),
-                None => types_of_ends(names, ends, asked).map_err(TextError::CrossedType)?,
+                true => types_in_order(given, columns, given_names, is_asked),
+                false => types_of_ends(given, columns, given_names, is_asked)
+                    .map_err(TextError::CrossedType)?,
             };
             Some(NodeTypes {
                 names,
-                declared: false,
+                from: TypesFrom::Caller,
             })
         }
-        None => declares_types.then(|| NodeTypes {
+        None if declares_types => Some(NodeTypes {
             names: ["left", "right"].map(str::to_owned),
-            declared: true,
+            from: TypesFrom::Comment,
+        }),
+        None => types_by_role(ends).map(|names| NodeTypes {
+            names,
+            from: TypesFrom::Header,
         }),
     };
     let read = |at: &[usize]| -> Result<IdsRead, TextError> {
@@ -331,7 +357,7 @@ pub(super) fn detect(
         numbers: None,
         time,
         times: None,
-        kind,
+        types,
         extra,
         empty,
         row_names,
@@ -343,6 +369,7 @@ pub(super) fn detect(
         nodes: None,
     };
     layout.one_set = layout.node_types.is_none()
+        && layout.types.is_none()
         && !layout.names_direction()
         && rows.may_share_ids(ids_at, layout.ids[0].read);
     if let Some(readings) = others {
@@ -350,6 +377,13 @@ pub(super) fn detect(
             names: is_short.then(|| columns - 1),
             line: head_lines + widen(lines[0].index) + 1,
             readings,
+            layout: Box::new(layout),
+        });
+    }
+    if let Some(doubt) = doubt {
+        return Err(TextError::Doubtful {
+            doubt: Box::new(doubt),
+            short: is_short.then(|| head_lines + widen(lines[0].index) + 1),
             layout: Box::new(layout),
         });
     }
@@ -1037,9 +1071,11 @@ fn last_asked_for(options: &TextOptions) -> usize {
         &options.target,
         &options.weight,
         &options.time,
-        &options.kind,
     ];
-    let asked = one.into_iter().flatten().chain(&options.extra);
+    let types = options.types.iter().flatten();
+    let asked = (one.into_iter().flatten())
+        .chain(types)
+        .chain(&options.extra);
     asked
         .filter_map(|name| position(name))
         .max()
@@ -1050,20 +1086,25 @@ fn last_asked_for(options: &TextOptions) -> usize {
 /// for by name, and the source and the target where there is no header. A position that the line
 /// does not have is a name.
 fn asked_for(options: &TextOptions, columns: usize) -> (Vec<&str>, [usize; 2]) {
-    let place = |asked: &Option<String>| position(asked.as_ref()?).filter(|&p| p <= columns);
-    let place = |asked: &Option<String>| place(asked).map(|p| p - 1);
-    let others = [&options.weight, &options.time, &options.kind];
+    let at = |name: &String| position(name).filter(|&p| p <= columns).map(|p| p - 1);
+    let place = |asked: &Option<String>| asked.as_ref().and_then(at);
+    let others = [&options.weight, &options.time];
+    let types = options.types.iter().flatten();
     let named = [&options.source, &options.target]
         .into_iter()
         .chain(others)
-        .filter(|asked| place(asked).is_none())
         .flatten()
-        .chain((options.extra.iter()).filter(|name| position(name).is_none_or(|p| p > columns)))
+        .chain(types.clone())
+        .chain(&options.extra)
+        .filter(|&name| at(name).is_none())
         .map(String::as_str)
         .collect();
     let ends = source_and_target(
         [place(&options.source), place(&options.target)],
-        |at| others.iter().any(|asked| place(asked) == Some(at)),
+        |column| {
+            let mut others = others.into_iter().flatten().chain(types.clone());
+            others.any(|name| at(name) == Some(column))
+        },
         &[],
         std::iter::empty(),
     );
@@ -1096,6 +1137,8 @@ struct Answer {
     nameless: Option<Nameless>,
     /// [`Layout::empty`].
     empty: Vec<usize>,
+    /// The columns without a name that are no end of an edge.
+    passed: Vec<usize>,
     /// [`Layout::row_names`].
     row_names: Option<RowNames>,
 }
@@ -1107,8 +1150,9 @@ type FindPlaces<'a> = dyn Fn(Option<Nameless>, &[usize]) -> Result<Places, TextE
 /// The answer of a first line with these `names`, one fewer than the `columns` of each row. Where
 /// one of them is blank too, and its column is an end by an answer that nobody asked for it, the
 /// table is refused with no answer: two columns are then without a name, and no form of the list of
-/// [`nameless::of_whole`] is looked for. Two names that say a direction, and a blank after both
-/// ends, leave the answers as they are.
+/// [`nameless::of_whole`] is looked for. So it is where the line has more than one answer, and an
+/// end of one only by its place [seldom has nodes](seldom_has_nodes). Two names that say a
+/// direction, and a blank after both ends, leave the answers as they are.
 fn short_header(
     head: nameless::Head<'_>,
     is_header: bool,
@@ -1129,15 +1173,29 @@ fn short_header(
     let is_open = has_blank_end(&rows, 1) || has_blank_end(&last, 0);
     let is_read = is_read && !is_open;
     let of = |at: &Nameless| {
-        let places = if *at == Nameless::Rows { &rows } else { &last };
-        Some(places.as_ref().ok()?.reading(at.clone(), direction))
+        let (places, first) = match at {
+            Nameless::Rows => (&rows, 1),
+            _ => (&last, 0),
+        };
+        Some((places.as_ref().ok()?, first))
     };
-    let answers = left.iter().filter(|_| !is_open).filter_map(of);
+    // An end of an answer that only its place says, and that may be none, is a second question.
+    let is_doubted = |(places, first): (&Places, usize)| {
+        let is_none = |at: usize| places.finds(at) && seldom_has_nodes((names, first), head, at);
+        !places.name_direction && places.ends.into_iter().any(is_none)
+    };
+    let is_open = is_open || left.iter().filter_map(of).any(is_doubted);
+    let answers = (left.iter().filter(|_| !is_open))
+        .filter_map(|at| Some(of(at)?.0.reading(at.clone(), direction)));
     let others = (!is_read).then(|| answers.collect());
     let is_last = match left.first() {
         Some(first) => *first != Nameless::Rows,
         None => rows.is_err() && last.is_ok(),
     };
+    let (left_out, first) = if is_last { (columns - 1, 0) } else { (0, 1) };
+    let places = if is_last { last? } else { rows? };
+    let blank = (0..names.len()).filter(|&at| has_no_name(&names[at]));
+    let blank = (blank.map(|at| at + first)).filter(|&at| !places.asks_for(at));
     Ok(Answer {
         others,
         row_names: (is_read && !is_last).then(|| head.column(0).row_names()),
@@ -1151,7 +1209,8 @@ fn short_header(
             .then_some(columns - 1)
             .into_iter()
             .collect(),
-        places: if is_last { last? } else { rows? },
+        passed: blank.chain([left_out]).collect(),
+        places,
     })
 }
 
@@ -1174,6 +1233,7 @@ fn whole_header(
             others: None,
             nameless: None,
             empty: Vec::new(),
+            passed: Vec::new(),
             row_names: None,
         });
     }
@@ -1189,7 +1249,28 @@ fn whole_header(
         nameless::of_whole(&nameless, [&empty, rows], passing, |places| places.ends)?;
     let reading =
         |(nameless, places): &(Nameless, Places)| places.reading(nameless.clone(), direction);
-    let others = (!is_read).then(|| tables.iter().map(reading).collect());
+    let mut others = (!is_read).then(|| tables.iter().map(reading).collect());
+    // A column with a name may be no end either: each answer then says what it is too.
+    let is_open = |places: &Places, at: usize| {
+        places.finds(at) && !places.name_direction && seldom_has_nodes((names, 0), head, at)
+    };
+    let has_two = |(_, places): &(Nameless, Places)| {
+        (places.ends.into_iter()).any(|at| !nameless.contains(&at) && is_open(places, at))
+    };
+    if !is_read && tables.iter().any(has_two) {
+        let is_question = |&at: &usize| {
+            nameless.contains(&at) && !empty.contains(&at)
+                || !all.asks_for(at)
+                    && !nameless.contains(&at)
+                    && seldom_has_nodes((names, 0), head, at)
+        };
+        let questions: Vec<usize> = (0..looked_at).filter(is_question).collect();
+        let found = nameless::of_questions(&questions, &empty, passing, |places| places.ends);
+        others = Some(found.iter().map(reading).collect());
+        if !found.is_empty() {
+            tables = found;
+        }
+    }
     let (_, places) = tables.swap_remove(0);
     // One name alone, before or among blank cells, is a title of more columns.
     let is_blank = |at: usize| names.get(at).is_some_and(|name| name.trim().is_empty());
@@ -1206,10 +1287,82 @@ fn whole_header(
     let is_passed = names_rows && is_read && !places.is_used(0);
     Ok(Answer {
         row_names: is_passed.then(|| columns[0].row_names()),
-        places,
         others,
         nameless: None,
         empty,
+        passed: (nameless.into_iter())
+            .filter(|at| !places.ends.contains(at))
+            .collect(),
+        places,
+    })
+}
+
+/// Whether the column `at` seldom has nodes, by the names or by its values. The first of the `names`
+/// is of the column `first`.
+fn seldom_has_nodes(
+    (names, first): (&[String], usize),
+    head: nameless::Head<'_>,
+    at: usize,
+) -> bool {
+    let name = |at: usize| Some(names.get(at.checked_sub(first)?)?.as_str());
+    is_of_no_nodes(name, at) || head.measure(at).is_some()
+}
+
+/// The columns by `answer`, where an end that only its place says may be none: the two tables that
+/// the text may be are then the answer ([`nameless::of_doubtful`]). `head` has every row, and `names`
+/// are those of a header.
+fn doubt(
+    head: nameless::Head<'_>,
+    names: &[String],
+    columns: usize,
+    direction: Option<Direction>,
+    answer: &mut Answer,
+    places: &FindPlaces<'_>,
+) -> Option<Doubt> {
+    // The position of a name in a line that lacks the first one.
+    let shift = usize::from(answer.nameless == Some(Nameless::Rows));
+    let name = |at: usize| at.checked_sub(shift).and_then(|at| names.get(at));
+    let found = &answer.places;
+    if answer.others.is_some() || found.name_direction {
+        return None;
+    }
+    let is_doubted = |at: usize| found.finds(at) && seldom_has_nodes((names, shift), head, at);
+    let first = found.ends.into_iter().find(|&at| is_doubted(at))?;
+    let mut doubtful: Vec<usize> = (0..columns.min(COLUMNS)).collect();
+    doubtful.retain(|&at| {
+        !found.asks_for(at)
+            && !answer.passed.contains(&at)
+            && seldom_has_nodes((names, shift), head, at)
+    });
+    let is_left = |at: &usize| {
+        !answer.passed.contains(at) && (found.ends.contains(at) || !found.asks_for(*at))
+    };
+    let is_only = (0..columns).filter(is_left).count() == 2;
+    let passing = |passed: &[usize]| places(answer.nameless.clone(), passed);
+    let read = passing(&answer.passed).ok()?;
+    let tables = nameless::of_doubtful(
+        read,
+        [&doubtful, &answer.passed],
+        is_only,
+        passing,
+        |places| places.ends,
+    )
+    .err()?;
+    let readings = (tables.iter())
+        .map(|(nameless, places)| places.reading(nameless.clone(), direction))
+        .collect();
+    let (_, places) = tables.into_iter().next()?;
+    answer.places = places;
+    Some(Doubt {
+        column: name(first)
+            .filter(|name| !name.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("column {}", first + 1)),
+        sign: head.measure(first).map_or(NoEnd::Name, |value| {
+            NoEnd::Value(String::from_utf8_lossy(value).into_owned())
+        }),
+        readings,
+        names: names.to_vec(),
     })
 }
 
@@ -1220,12 +1373,12 @@ struct Places {
     asked: [Option<usize>; 2],
     weight: Option<usize>,
     time: Option<usize>,
-    kind: Option<usize>,
+    types: Option<[usize; 2]>,
     extra: Vec<usize>,
     /// Whether the names of the ends say a direction.
     name_direction: bool,
     /// [`Reading::node_types`].
-    types: Option<[String; 2]>,
+    node_types: Option<[String; 2]>,
 }
 
 impl Places {
@@ -1241,10 +1394,14 @@ impl Places {
         let optional = |asked: &Option<String>| asked.as_ref().map(resolve).transpose();
         let mut asked = [optional(&options.source)?, optional(&options.target)?];
         let (weight, time) = (optional(&options.weight)?, optional(&options.time)?);
-        let kind = optional(&options.kind)?;
+        let types = options.types.as_ref();
+        let types =
+            types.map(|[source, target]| Ok::<_, TextError>([resolve(source)?, resolve(target)?]));
+        let types = types.transpose()?;
         let extra = (options.extra.iter().map(resolve)).collect::<Result<Vec<_>, _>>()?;
         let given = names.into_iter().flatten();
-        let has_other_role = |at| [weight, time, kind].contains(&Some(at)) || extra.contains(&at);
+        let is_other = |at| [weight, time].contains(&Some(at)) || extra.contains(&at);
+        let has_other_role = |at| is_other(at) || types.is_some_and(|types| types.contains(&at));
         if let Some(types) = options.node_types.as_ref().filter(|_| asked == [None; 2])
             && let Some(ends) = ends_of_types(types, has_other_role, given.clone())
         {
@@ -1260,22 +1417,31 @@ impl Places {
                 _ => TextError::NoColumnLeft(columns),
             });
         }
+        let types = types.or_else(|| {
+            let found = types_before(ends, given.clone()).filter(|_| options.node_types.is_none());
+            found.filter(|types| !types.iter().any(|&at| is_other(at)))
+        });
         let of_ends = ends.map(|at| given.clone().nth(at));
         let is_asked = options.source.is_some() || options.target.is_some();
-        let types = options
-            .node_types
-            .as_ref()
-            .map(|types| types_in_order(types, of_ends.map(Option::unwrap_or_default), is_asked));
+        let node_types = match &options.node_types {
+            Some(names) => Some(types_in_order(
+                names,
+                (ends, [weight, time]),
+                given.clone(),
+                is_asked,
+            )),
+            None => types_by_role(of_ends.map(Option::unwrap_or_default)),
+        };
         let names = of_ends[0].zip(of_ends[1]);
         Ok(Self {
             ends,
             asked,
             weight,
             time,
-            kind,
+            types,
             extra,
             name_direction: names.is_some_and(|(source, target)| say_direction(source, target)),
-            types,
+            node_types,
         })
     }
 
@@ -1294,20 +1460,16 @@ impl Places {
             weight: self.weight,
             time: self.time,
             directed: directed.or(self.name_direction.then_some(true)),
-            node_types: self.types.clone(),
+            node_types: self.node_types.clone(),
+            types: self.types,
         }
     }
 
     /// Whether the caller asked for the column `at`, as an end or as what else it holds.
     fn asks_for(&self, at: usize) -> bool {
-        let asked = [
-            self.asked[0],
-            self.asked[1],
-            self.weight,
-            self.time,
-            self.kind,
-        ];
-        asked.contains(&Some(at)) || self.extra.contains(&at)
+        let asked = [self.asked[0], self.asked[1], self.weight, self.time];
+        let is_of_types = self.types.is_some_and(|types| types.contains(&at));
+        asked.contains(&Some(at)) || is_of_types || self.extra.contains(&at)
     }
 
     fn is_used(&self, at: usize) -> bool {

@@ -285,8 +285,11 @@ fn commands_of(dir: &Path) -> Vec<(Vec<String>, bool)> {
     let help = stdout(&run(dir, &["--help"]));
     let listed = help.split("Commands\n").nth(1).unwrap();
     let listed = listed.split("\n\n").next().unwrap();
+    // The words of a long command go on below it.
+    let commands = |line: &&str| line.starts_with("  ") && !line.starts_with("   ");
     let names = listed
         .lines()
+        .filter(commands)
         .map(|line| line.split_whitespace().next().unwrap());
     let mut commands = Vec::new();
     for name in names {

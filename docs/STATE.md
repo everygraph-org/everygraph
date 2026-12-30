@@ -28,50 +28,47 @@ at the end (#100).
 
 - **A stacked pull request** runs its whole gate only after the lower one is merged.
 - **A form of table that was wrong in `dev` before #1190** stops no merge: it is a box of #1207.
-- **The order until the trial version:** #1191 and #1207 (#984); then, together, the ingest lane (the memory of
+- **The order until the trial version:** #1207 (#984); beside it the ingest lane (the memory of
   a Parquet file with very many row groups and #1205, the disk of #1022, #839 with #837), #840 and after it
   #722, and #434 (it holds #60, #472, #448, #53, #54); #1025; the rest of #298 and #1027; the default of #455;
   #450; #1045. Then #1126, when #1031, #722 and #1208 are in.
 - **One night with a free host** is for the times of #1134 (#60 waits for them): no lane then.
-- The lines of `design/DECISIONS.md`, `docs/api-sketch.md`, ADR 0038 and ADR 0046 (igraph) come after
-  #1191: the branch `names-of-the-new-questions`.
 
 ## In flight
 
 - **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
   takes one mechanism from every issue that has some. At least two of the four themes are of these.
   - *A budget that is named always works* (#298, #874, #1022, #1027). What a plan counts is in (#1182),
-    and one refusal for an opening (#1187, #874 closed). Next, when `everygraph-ingest` is free: the
-    memory of a Parquet file with very many row groups that no reservation counts (a bug box of #1022, a
-    broken guarantee: first and alone, as soon as #1190 is in; `scratch/lane298/rowgroups-on1190.patch`).
-    Then the disk (#1022), when #1191 is in too: the local branch `1022-disk` in `scratch/wt-1022-try` has
-    all but the checks of an ingest (design: `scratch/lane298/disk-design2.txt`; the page for a person:
-    `design/preview/disk.md` there). Then the open boxes of #298.
+    and one refusal for an opening (#1187, #874 closed). In work, on #1207: first #1205 and the memory of a
+    Parquet file with very many row groups that no reservation counts (a bug box of #1022, a broken
+    guarantee), then the disk (#1022) from the branch `1022-disk` (design: `scratch/lane298/disk-design2.txt`;
+    the page for a person: `design/preview/disk.md` there). Then the open boxes of #298.
   - *Text and identifiers* (`everygraph-ingest`): #984. The rule for a column without a name is closed and in
-    `dev` (#1190): a rare form that is still wrong is a box. #1191 (the types of node, the sets of the
-    dictionary, format 0.3) is approved, and waits for its tests to be right on Windows, where a printed
-    option with a comma has quotes. #1207 (a column gives the type of each row, `--top N --node-type T`, ends
-    that are a guess) is in review. #1210 (lines such as `0 -> 1`) is closed until #1207 is in, on its
-    branch `984-the-lines-that-a-person-prints`. The files of `data/` are built again once, after #839.
+    `dev` (#1190): a rare form that is still wrong is a box. The types of node and format 0.3 are in (#1191).
+    #1207 (a column gives the type of each row, `--top N --node-type T`, ends that are a guess) has two
+    must-fixes in work: one value that the program's own readers take for a number or a date is enough to ask,
+    and an option says all that it counts on, or is not offered. #1210 (lines such as `0 -> 1`) is closed
+    until #1207 is in, on its branch `984-the-lines-that-a-person-prints`.
   - *Results and options* is done (#1024, #1178).
   - *The trial on three systems*: the default budget is in (#852). #450 is last.
-  - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both wait for
-    `everygraph-ingest`, which #984 holds.
+  - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both come after
+    #1022 on `everygraph-ingest`.
 - **Communities with weights** are kept in the file and checked (#1192, #302 closed). So #722, the map
   from the command line, waits for `everygraph-cli` and `-host` only, and comes after #840.
-- **The format is 0.2** (#1170), and the files of `data/` are all in it. The next time that the format
-  changes: `scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`. The times
-  of the check of the blocks on a quiet host are a box of #100: the branch `measure-blocks` and
-  `scratch/blocks-data` stay for it.
-- **The map:** #1031 (colours and names from a column or a result) is in work on `everygraph-map`, with four
-  gaps in the tests of #1204 (boxes of #621). #1209 (paths, rings and grids that cross themselves) comes after #455.
-- **#840** is in work: first its preview, then what does not meet #1191 and #1207.
-- **The viewer:** #72 with #1032, the longest chain to 0.1 (#72, #1039, #76, #462); worktree
-  `wt-72-a-person-selects-a-region-or`. It holds no crate.
-- **#455:** #1208 (three iterations, no limit on the levels) is a draft until its
-  last check is whole; com-friendster is a `time` job of the queue. Its tests in the other crates wait on the
-  local branch `455-held-crates` (`scratch/lane455/held-crates.patch`). The second pull request has the
-  repair of a bug that is in `dev` (at a high resolution a result can be worse than no communities), then
+- **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
+  after #839 (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until then a
+  trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
+  box of #100: the branch `measure-blocks` and `scratch/blocks-data` stay for it.
+- **The map:** #1031 (colours and names from a column or a result; #1212, a draft) is in work on
+  `everygraph-map`, with four gaps in the tests of #1204 (boxes of #621); then #70 (the index of the names).
+  #1209 (paths, rings and grids that cross themselves) comes after #455.
+- **#840** (#1214, a draft): `everygraph query` with five questions, and the same from Python.
+- **#434** starts when #1207 or #1208 is in: five lanes that compile are the most.
+- **The viewer,** the longest chain to 0.1 (#72, #1039, #76, #462): #1211 (#72 with #1032) has its four
+  must-fixes done, and their check runs. On top of it #1129 (search, colours, a figure) is in work.
+- **#455:** #1208 (three iterations, no limit on the levels) is in review, with a green gate and a green hosted
+  run; com-friendster is a `time` job of the queue. The second pull request is in work: the repair of a bug
+  that is in `dev` (at a high resolution a result can be worse than no communities), then
   `--quality low|normal|high` in place of `--iterations`, and joint moves.
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
@@ -115,6 +112,9 @@ at the end (#100).
 - **A release and a freeze are two acts** (`docs/ROADMAP.md`, "A release and a freeze"): no release
   freezes a format or a name. Until the owner says so, a file of another version is refused with
   "build it again", and no reader of an earlier form stays in the code.
+- **The shared compile cache can lose its job tokens** when a command is stopped: it then compiles one crate
+  at a time while all wait. `python3 -I scratch/window/sccache-tokens.py` says the free ones, and with a
+  number gives them back (a box of #866). A gate has time limits: it never runs at idle weight.
 - **What dies with a session and is made again by the next:** the scheduled tick (every hour while
   code lanes run, every two hours when nothing waits for a merge) and the waits on the queue.
 - **Scratch that stays:** the directory of the reference runs, for the official measurements

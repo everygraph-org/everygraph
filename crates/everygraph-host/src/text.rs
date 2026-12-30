@@ -747,7 +747,7 @@ pub fn wrap_parts(parts: &[String], dot: &str, width: usize) -> String {
 /// line, so that a line ends where a reader pauses; otherwise broken between words, as
 /// [`wrap`].
 #[must_use]
-pub(crate) fn wrap_clauses(first: &str, indent: usize, text: &str, width: usize) -> String {
+pub fn wrap_clauses(first: &str, indent: usize, text: &str, width: usize) -> String {
     let words = words(text);
     let clauses: Vec<String> = words
         .split_inclusive(|w| w.ends_with([',', ';']))

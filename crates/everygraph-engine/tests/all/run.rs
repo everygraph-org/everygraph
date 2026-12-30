@@ -45,7 +45,7 @@ fn computed(call: &Call, csr: &Raw<'_>, n: u32) -> Result<Table, RunError> {
 
 /// Every operation declares what a person sees first of its result: by a column that the
 /// result has, of values that have an order or of group numbers, whatever its parameters and
-/// its graph.
+/// its graph. Rows that stay in their order may be by a node.
 #[test]
 fn every_operation_declares_its_first_rows() {
     let lists = [(false, false), (true, false), (true, true)];
@@ -69,6 +69,7 @@ fn every_operation_declares_its_first_rows() {
                 let spec = spec.unwrap_or_else(|| panic!("{what}: no column {column}"));
                 match schema.first {
                     First::Groups(_) => assert_eq!(spec.ty, ResultColumnType::U32, "{what}"),
+                    First::Order(_) => {}
                     _ => assert_ne!(spec.ty, ResultColumnType::Node, "{what}"),
                 }
             }

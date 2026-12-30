@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
@@ -33,7 +34,9 @@ use everygraph_host::render::Surface;
 use everygraph_host::text::python_string;
 use everygraph_host::{FileError, GraphFile, MapError, Opens};
 use everygraph_ingest::graph::Graph as Opened;
-use everygraph_ingest::ids::{Dictionary, DictionaryError, Found, IdColumnType, Key, OwnedKey};
+use everygraph_ingest::ids::{
+    Dictionary, DictionaryError, Found, IdColumnType, Key, Named, OwnedKey,
+};
 use everygraph_kernels::operation::{NodeList, NodeSetBuilder, Representation, Type, Value};
 use everygraph_kernels::result::Fact;
 use pyo3::exceptions::PyValueError;
@@ -239,6 +242,17 @@ impl Shared {
     /// Whether it has types of node.
     pub(crate) fn has_types(&self) -> bool {
         self.has_types
+    }
+
+    /// The nodes of the type `asked` for, of a table whose rows are nodes where `by_node`.
+    pub(crate) fn of_type(&self, asked: &str, by_node: bool) -> Result<Range<u32>, Fail> {
+        let dictionary = self.file().dictionary(&self.memory);
+        let dictionary = dictionary.map_err(|e| Fail::from(self.unread(e)))?;
+        let named = dictionary.of_type(asked).filter(|_| by_node);
+        named.map(Named::nodes).ok_or_else(|| {
+            let types: Vec<_> = dictionary.types().collect();
+            error::document(&message::no_node_type(asked, by_node.then_some(&types)))
+        })
     }
 
     /// The names of the types of `ids`, as [`keys`](Self::keys) gives their identifiers.

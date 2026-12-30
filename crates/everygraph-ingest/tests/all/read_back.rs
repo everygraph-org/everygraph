@@ -11,7 +11,7 @@ use everygraph_ingest::text::{Delimiter, Ids, Strings, TextError, TextOptions, T
 #[test]
 fn a_batch_gives_its_columns_back() {
     let options = TextOptions {
-        kind: Some("3".into()),
+        extra: vec!["3".into()],
         ..TextOptions::default()
     };
     let reader = TextReader::open_within(
@@ -29,8 +29,10 @@ fn a_batch_gives_its_columns_back() {
     };
     assert!(!batch.source.is_empty() && !sources.is_empty());
     assert_eq!(sources.iter().collect::<Vec<_>>(), [b"a", b"c"]);
-    let kinds = batch.kind.as_ref().unwrap();
-    assert_eq!(kinds.iter().collect::<Vec<&[u8]>>(), [&b"x"[..], b"y\"z"]);
+    assert_eq!(
+        batch.extra[0].iter().collect::<Vec<&[u8]>>(),
+        [&b"x"[..], b"y\"z"]
+    );
     assert!(Ids::Integer(Vec::new()).is_empty() && Strings::default().is_empty());
 }
 
