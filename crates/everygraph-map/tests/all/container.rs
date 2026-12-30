@@ -4,8 +4,9 @@
 //! declares, and damaged files, are checked before anything is allocated for them.
 
 use std::io::Read;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
+use everygraph_core::{Budget, Memory};
 use everygraph_map::egmap::{EgmapError, MAX_DECODED_BYTES, MapReader, RegionKind, tile_of_id};
 use everygraph_oracle::rng::SplitMix64;
 use proptest::prelude::*;
@@ -247,6 +248,17 @@ fn sizes_the_file_cannot_hold_are_refused_before_they_are_allocated() {
     assert!(open(file[..200].to_vec()).is_err());
     // More nodes than 32 bits number.
     refused(open_with(&put(table + 16, 1 << 32)), "32 bits");
+    // One tile more than the bytes of the file have room for: refused before it holds anything.
+    let data = u64::from_le_bytes(file[64..72].try_into().unwrap());
+    let more = open_with(&|f| {
+        for at in [72, 80, 88] {
+            f[at..at + 8].copy_from_slice(&(data / 20 + 1).to_le_bytes());
+        }
+    });
+    let ledger = Arc::new(Budget::unlimited());
+    let found = more.unwrap().verify(&Memory::from(ledger.clone()));
+    refused(found, "account for every tile");
+    assert_eq!(ledger.peak(), 0);
 }
 
 #[test]

@@ -545,7 +545,10 @@ mod tests {
         assert!(forms.iter().all(|&n| n > 2), "{forms:?}");
         // The list of one pair of 200 nodes: it has the pair twice, and not a third time.
         let list: [AtomicU64; 3] = Default::default();
-        assert_eq!(words(200, 1), 3);
+        assert_eq!(
+            [(200, 1), (200, 0), (1, 0)].map(|(n, m)| words(n, m)),
+            [3, 0, 0]
+        );
         let found = [(4, 9), (9, 4), (4, 9)].map(|(a, b)| add_pair(&list, 200, a, b));
         assert_eq!(found, [true, true, false]);
         assert!(!add_pair(&[], 200, 0, 1), "a leaf that says it has no pair");
@@ -643,6 +646,34 @@ mod tests {
                     let along = (x * a + y * b) / (x * x + y * y).sqrt();
                     assert!(along > most, "{what}: {along}");
                 }
+            }
+        }
+    }
+
+    /// Nodes whose links go where slots are have these slots, the first and the last of the ring
+    /// among them.
+    #[test]
+    fn a_node_has_the_slot_that_its_links_go_to() {
+        for nodes in [12_u32, 40, 90] {
+            let slots = Slots::around(0.0, nodes);
+            let mut ring: Vec<_> = (slots.outermost(nodes)..nodes)
+                .map(|i| slots.place(i))
+                .collect();
+            ring.sort_unstable_by(|&a, &b| angle(a).total_cmp(&angle(b)));
+            let to = [0, 1, ring.len() / 2, ring.len() - 1].map(|i| ring[i]);
+            let out: Vec<_> = to
+                .iter()
+                .map(|&[x, y]| {
+                    let len = (x * x + y * y).sqrt();
+                    [x / len, y / len]
+                })
+                .enumerate()
+                .collect();
+            let (at, _) = placed(nodes as usize, &[], &out, 0);
+            for (v, [a, b]) in out {
+                let [x, y] = at[v].map(f64::from);
+                let along = (x * a + y * b) / (x * x + y * y).sqrt();
+                assert!(along > 1.0 - 1e-6, "{v} of {nodes}: {along}");
             }
         }
     }
