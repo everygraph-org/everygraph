@@ -139,8 +139,8 @@ test("a mouse that moves leaves the focus of the keyboard where it is, and one t
   await expect(tag(viewer)).toHaveText("Group of 30 · 20 nodes · 2 of 3");
   await viewer.mouse.click(...await pointOf(viewer, 0.3, 0.66));
   await atRest(viewer);
-  expect(await selection(viewer)).toEqual({ kind: "region", id: 1 });
-  await over(2, 0.8, 0.6);
+  expect([await selection(viewer), await viewer.evaluate(() => window.map.state.isFocus)]).toEqual([{ kind: "region", id: 1 }, false]);
+  await over(1, 0.3, 0.67);
 });
 
 test("a view with nothing in it says so and offers the group around it, or the whole map, and goes nowhere by itself", async ({ viewer, server }) => {

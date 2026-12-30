@@ -10,6 +10,7 @@ import { NOTICE, PANEL } from "../../src/words.ts";
 import type { EverygraphMap } from "../../src/page/viewer.ts";
 import { answerRange, mapBytes, rangeOf, type Server } from "../server.ts";
 import { test } from "./page.ts";
+import type { Graph } from "../unit/graph.ts";
 import { serves, TREE } from "./tree.ts";
 
 const heading = (page: Page) => page.locator(".panel h2");
@@ -132,13 +133,20 @@ test("a link stays in the address while the map does not know yet where it leads
   await expect(page).toHaveURL(new RegExp(`#${link}&of=`));
 });
 
+/** Two groups with so many nodes that what the file has of the last one is read for that one alone. */
+const LONG: Graph = {
+  nodes: 800, maxZoom: 6, links: [[0, 1], [500, 501], [0, 500], [500, 799]],
+  regions: [{ parent: 0, x: 0.3, y: 0.5, r: 0.25, from: 0, to: 500 }, { parent: 0, x: 0.8, y: 0.5, r: 0.15, from: 500, to: 800 }],
+  place: (node) => (node < 500 ? [0.1 + 0.0008 * node, 0.5] : [0.7 + 0.0006 * (node - 500), 0.5]),
+};
+
 test("what is read for a link, a step or an attribute changes nothing after the next one of these", async ({ page, server }) => {
-  await serves(server, TREE);
+  await serves(server, LONG);
   // A click before the link is read.
   await opened(page, server);
   let go = holds(server);
   await page.goto("about:blank");
-  await asks(server, () => page.goto(`${server.url}/viewer.html?map=maps/meeting.egmap#select=n31`));
+  await asks(server, () => page.goto(`${server.url}/viewer.html?map=maps/meeting.egmap#select=n799`));
   await expect(heading(page)).toHaveText("2 groups");
   await row(page, PANEL.largest, "0").click();
   go();
@@ -147,26 +155,26 @@ test("what is read for a link, a step or an attribute changes nothing after the 
   await expect(heading(page)).toHaveText("Group of 0");
   // The link is the entry before it, and by now all that it needs is there.
   await page.goBack();
-  await expect(heading(page)).toHaveText("31");
+  await expect(heading(page)).toHaveText("799");
 
   // Back before a changed address is read.
   await opened(page, server, "#select=2");
-  await expect(heading(page)).toHaveText("Group of 30");
+  await expect(heading(page)).toHaveText("Group of 500");
   await expect(page).toHaveURL(new RegExp(`#select=2&${FIGURES}$`));
   const there = hashOf(page);
   go = holds(server);
-  await asks(server, () => page.evaluate(() => { location.hash = "select=n3"; }));
+  await asks(server, () => page.evaluate(() => { location.hash = "select=n799"; }));
   await page.goBack();
   await expect(page).toHaveURL(new RegExp(`#${there}$`));
   go();
   expect(await writtenBy(page, () => page.getByRole("button", { name: "Zoom in" }).click())).toMatch(/^select=2&/);
-  await expect(heading(page)).toHaveText("Group of 30");
+  await expect(heading(page)).toHaveText("Group of 500");
   await page.goForward();
-  await expect(heading(page)).toHaveText("3");
+  await expect(heading(page)).toHaveText("799");
   await page.goBack();
-  await expect(heading(page)).toHaveText("Group of 30");
+  await expect(heading(page)).toHaveText("Group of 500");
 
-  // One attribute after another, and what the panel offers after either.
+  // One attribute after another.
   await page.goto(`${server.url}/`);
   await page.evaluate(async () => {
     await import("/viewer.js" as string);
@@ -174,7 +182,7 @@ test("what is read for a link, a step or an attribute changes nothing after the 
   });
   await expect(heading(page)).toHaveText("2 groups");
   go = holds(server);
-  await asks(server, () => element(page).evaluate((one) => one.setAttribute("select", "n31")));
+  await asks(server, () => element(page).evaluate((one) => one.setAttribute("select", "n799")));
   await element(page).evaluate((one) => one.setAttribute("select", "1"));
   await expect.poll(() => stateOf(page)).toMatchObject({ selection: [{ value: { kind: "region", id: 1 } }] });
   const { goal } = (await stateOf(page))!;
@@ -182,7 +190,7 @@ test("what is read for a link, a step or an attribute changes nothing after the 
   await element(page).evaluate(async (one) => {
     const { map } = one as EverygraphMap;
     // The same as the first answer, asked for after it.
-    await map!.next((await map!.find("n31"))!.name, "out");
+    await map!.next((await map!.find("n799"))!.name, "out");
     await new Promise(requestAnimationFrame);
   });
   expect(await stateOf(page)).toMatchObject({ selection: [{ value: { kind: "region", id: 1 } }], goal });
