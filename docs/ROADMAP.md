@@ -310,8 +310,7 @@ The blocks before the trial of the package (#450), beside the queues below:
 
 **The longest chains to 0.1:**
 
-- the map: #1047 ─► #722 ─► #1033, with #75 and
-  #196 ─► #462;
+- the map: #1047 ─► #722 ─► #1033, with #75 and #196 ─► #462;
 - a person's own data: #1025 ─► #450 ─► #1131;
 - the pre-release: #1047 ─► #722, with #840, #455 and #450 ─► #1045;
 - groups larger than the memory: #434, with #1134 ─► #60 ─► #457;

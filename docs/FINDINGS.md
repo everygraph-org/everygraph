@@ -571,6 +571,18 @@ wiki-clickstream the title of its page. Counts (`map_bench` of `everygraph-map`)
 
 ### The work of a map
 
+- **The labels and the links are the long stages.** The seconds of each stage, the median of three
+  runs in turn (exploratory: a build was up to 28 % from the median on one thread, 9 % on eight).
+  The map has one measure, the pairs, and no other layer. The check of the whole file uses one
+  thread, for 11.4 s and 17.9 s.
+
+  | Graph | Threads | Order | Links | Measures | Labels | Tiles and directory | Whole build |
+  |---|--:|--:|--:|--:|--:|--:|--:|
+  | com-livejournal | 1 | 1.1 | 23.5 | 0.7 | 47.5 | 26.8 | 99.8 |
+  | com-livejournal | 8 | 0.6 | 8.7 | 0.3 | 16.1 | 9.8 | 35.5 |
+  | com-orkut | 1 | 0.9 | 47.7 | 0.4 | 22.9 | 20.4 | 91.8 |
+  | com-orkut | 8 | 0.6 | 27.2 | 0.2 | 10.3 | 6.4 | 41.7 |
+
 - **Two shorter ways for the labels gave nothing.** A node that has its name, or never gets one,
   can leave the list that each quarter of a zoom goes through; and a search can stop where a node
   has no quarter left. On com-livejournal the first looks at 186 M nodes in place of 244 M. The
