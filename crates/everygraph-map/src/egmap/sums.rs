@@ -13,14 +13,14 @@ const LEAST: i64 = -1074;
 const KEPT: i64 = 53;
 
 /// The integer `m` below 2^53 and the exponent `e` with `|x| = m · 2^(e − 1074)`, for a finite
-/// `x`, and whether it is below 0.
+/// `x`, and whether it has a minus.
 pub(crate) fn split(x: f64) -> (u64, u32, bool) {
     let bits = x.to_bits();
     let exponent = u32::try_from(bits >> 52 & 0x7FF).unwrap_or(0);
     let fraction = bits & ((1 << 52) - 1);
     match exponent {
-        0 => (fraction, 0, x < 0.0),
-        e => (fraction | 1 << 52, e - 1, x < 0.0),
+        0 => (fraction, 0, x.is_sign_negative()),
+        e => (fraction + (1 << 52), e - 1, x.is_sign_negative()),
     }
 }
 
