@@ -5,7 +5,7 @@ import type { MapHandle } from "../core/map.ts";
 import { oneOf } from "../view/selection.ts";
 import { scaleOf } from "../view/view.ts";
 import { BAR, FIGURE, isolated, linkCount, NODES, NOTICE } from "../words.ts";
-import { captionOf, JOIN } from "./caption.ts";
+import { captionOf, JOIN, weakIn } from "./caption.ts";
 import { keySection } from "./key.ts";
 import { button, make, whenKnown, whenRead } from "./parts.ts";
 
@@ -56,7 +56,7 @@ function saidOf(map: MapHandle): Said | undefined {
   const { shown: { isSettled, labels }, state: { camera, goal, selection, colour }, source: { about } } = map;
   const { nodes, edges, metadata: { name, attribution } } = about;
   const isStill = camera.x === goal.x && camera.y === goal.y && camera.zoom === goal.zoom;
-  if (!isSettled || !isStill || labels.some(({ part }) => part < 1) || (oneOf(selection) !== null && map.called(oneOf(selection)!) === undefined)) return undefined;
+  if (!isSettled || !isStill || weakIn(map) === undefined || labels.some(({ part }) => part < 1) || (oneOf(selection) !== null && map.called(oneOf(selection)!) === undefined)) return undefined;
   const scale = scaleItems(map);
   const isKeyed = typeof colour === "string";
   if (scale === undefined || (isKeyed && (map.key() === undefined || (selection.length > 0 && map.key("selection") === undefined)))) return undefined;

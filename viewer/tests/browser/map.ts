@@ -82,7 +82,8 @@ export async function atRest(viewer: Page): Promise<void> {
     // settled before the picture that has it.
     let isDrawn = false;
     const end = map.on(() => { isDrawn = map.shown.isSettled; });
-    for (;;) {
+    // So the picture after the first settled one counts.
+    for (let settled = 0; settled < 2;) {
       // Another pointer is another picture of the same view.
       const { pointer, isFocus } = map.state;
       map.set({ pointer: pointer === null ? { kind: "node", id: -1 } : null }, "move");
@@ -92,7 +93,7 @@ export async function atRest(viewer: Page): Promise<void> {
       // A map learns that a line above or below it made it smaller only after this frame.
       const { clientWidth, clientHeight } = document.querySelector("div")!.shadowRoot!.querySelector(".stage")!;
       if (map.size.width !== Math.max(clientWidth, 1) || map.size.height !== Math.max(clientHeight, 1)) continue;
-      if (isDrawn && map.shown.isSettled && JSON.stringify(map.state.camera) === JSON.stringify(map.state.goal)) break;
+      settled = isDrawn && map.shown.isSettled && JSON.stringify(map.state.camera) === JSON.stringify(map.state.goal) ? settled + 1 : 0;
     }
     end();
   });

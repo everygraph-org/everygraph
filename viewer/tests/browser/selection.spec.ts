@@ -652,6 +652,23 @@ test("lines, markers and bars that say something have a contrast of 3 to 1, and 
   }
 });
 
+test("the caption counts the weak splits when it knows all of them, and no part of them before", async ({ viewer, server }) => {
+  await drawn(viewer, server, "full", { hasOwnLines: true, hasPanel: true, width: 1440 });
+  await viewer.evaluate(() => {
+    const caption = document.querySelector("div")!.shadowRoot!.querySelector(".caption")!;
+    const said = [caption.textContent!];
+    new MutationObserver(() => void said.push(caption.textContent!)).observe(caption, { childList: true });
+    Object.assign(window, { said });
+  });
+  // The panel knows that of what is selected before the caption asks for the others.
+  for (const id of [1, 2, 3]) {
+    await select(viewer, { kind: "region", id });
+    await atRest(viewer);
+  }
+  const counts = (await viewer.evaluate(() => (window as unknown as { said: string[] }).said)).flatMap((text) => /\d+ groups? on the screen ha(?:s|ve) a weak split/.exec(text) ?? []);
+  expect([...new Set(counts)]).toEqual([CAPTION.weak(5)]);
+});
+
 test("what is no longer asked for is not waited for: the caption says that it loads no more, though no answer ever comes", async ({ viewer, server }) => {
   const map = await graphFile(WHEEL);
   // Without lines the name is asked for alone; with them, what the region is joined to as well.

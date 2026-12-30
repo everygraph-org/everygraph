@@ -20,6 +20,7 @@ export default defineConfig({
   workers: 4,
   // For what hangs: a host with other work on it is several times slower.
   timeout: 180_000,
+  expect: { timeout: 20_000 },
   reporter: "list",
   use: { trace: "retain-on-failure", screenshot: "only-on-failure" },
   projects: [

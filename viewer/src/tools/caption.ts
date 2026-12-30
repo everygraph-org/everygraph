@@ -50,13 +50,19 @@ function saidOfSeveral(map: MapHandle): string[] {
   return clauses === undefined || together === undefined ? [] : [CAPTION.several(severalOf(clauses), together.nodes)];
 }
 
+/** How many groups on the screen have a weak split; undefined while that of one of them is not known: a part of them is no count. */
+export function weakIn(map: MapHandle): number | undefined {
+  const splits = map.shown.regions.map(({ id }) => map.split(id));
+  return splits.includes(undefined) ? undefined : splits.filter((split) => split?.isWeak).length;
+}
+
 /** The caption by its parts, in their order; in a figure it says also what one sees by itself in the viewer. */
 export function captionOf(map: MapHandle, isFigure = false): string[] {
   const { nodes, edges, summary, arrays, metadata: { undrawn_nodes } } = map.source.about;
   const isGiven = (arrays.get("regions.name.bytes")?.count ?? 0) > 0;
-  const { isSettled, failure, degree, sums, selected, regions, labels } = map.shown;
+  const { isSettled, failure, degree, sums, selected, labels } = map.shown;
   const { links, selection, colour } = map.state;
-  const weak = regions.filter(({ id }) => map.split(id)?.isWeak).length;
+  const weak = weakIn(map) ?? 0;
   return [
     CAPTION.first,
     // A narrow map has room for the first parts alone, and the selection is what one looks at.
@@ -84,7 +90,7 @@ export const caption: Tool = (map, place) => {
   let [waiting, isLate] = [0, false];
   const say = (): void => {
     const { isSettled, failure } = map.shown;
-    if (isSettled || failure !== undefined || place.textContent === "") {
+    if ((weakIn(map) !== undefined && isSettled) || failure !== undefined || place.textContent === "") {
       clearTimeout(waiting);
       [waiting, isLate] = [0, false];
     } else if (!isLate) {
