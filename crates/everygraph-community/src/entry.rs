@@ -17,7 +17,7 @@ use everygraph_kernels::operation::{
 use crate::leiden::{
     Communities as Found, Ledger, MAX_RESOLUTION, Mode, Objective, Options, Quality, leiden_with,
 };
-use crate::level::{MAX_SWEEPS, Weights};
+use crate::level::{MAX_SWEEPS, Weights, moves_bytes, rounds_bytes};
 use crate::room::Room;
 use crate::weights::{EdgeWeights, power_of_two};
 use crate::{aggregate, hierarchy, table};
@@ -183,52 +183,51 @@ fn pieces(entries: u64) -> u64 {
 const ENDS: u64 = 128;
 
 /// What a level of `c` nodes and entries holds at its peak, besides its strengths, the
-/// tables and the quotient graphs: at most the most of its steps, by the bytes a node of
-/// their arrays (`leiden::level`), each a value per node or per community, of which there
-/// are no more:
+/// tables and the quotient graphs: the most of its steps, each of arrays of a value per node or
+/// per community, of which there are no more (`leiden::level`), by their bytes a node:
 ///
 /// - local moving: the schedule (4), a community, a tie draw, a volume and an active flag
-///   (17); in the deterministic mode a size (4), the frontier of a round (4) and its moves
-///   (20), in the fast mode the frontier as it is cut (8). A round is at most every node;
+///   (17). In the deterministic mode a size (4), and for the nodes of a sub-round what
+///   [`moves_bytes`] says; in the fast mode the frontier as it is cut (8) and the heavy nodes;
 /// - refinement: of local moving a community, a tie draw and a volume (16), a refined
-///   community, its mass and its cut (20). In the deterministic mode the blocks of the
-///   schedule, no more than the nodes (8), and what each node decided, with the change of the
-///   cut (12); and for the nodes of a sub-round their list (4) and the communities that gained
-///   (20). In the fast mode the schedule (4) and a frontier as it is cut (8). A sub-round with
-///   nearly every node has them in few blocks, so of the 80 bytes in all a run takes at most
-///   about 72, but on a graph of a few nodes;
+///   community, its mass and its cut (20). In the deterministic mode where each node decided to
+///   go (4), and for the blocks and the nodes of a sub-round what [`rounds_bytes`] says. In the
+///   fast mode the schedule (4) beside a frontier as it is cut (8), and then a frontier (4);
 /// - the quotient graph's build: the communities of local moving and of refinement (8),
 ///   the members (4), and for each refined community where its members start, the entries
-///   before it and its number of keys (20);
+///   before it and its number of keys (20); and the [`buckets`];
 /// - the last level: the communities of local moving, the connected parts of them and of the
 ///   graph, and what each part is worth (`level::split`, 44); then the communities and their
 ///   table (`quality::tally`, 40).
 ///
-/// Where a row can be too wide for a table, also the shared sums (8), and in the quotient
-/// graph's build their places (8), with the [`pieces`] of the row.
+/// Where a row can be too wide for a table, each step but the last also has the shared sums (8)
+/// and the [`pieces`] of the row, and the quotient graph's build has their places (8).
 ///
-/// Besides, the [`buckets`], the [`lists`] of a frontier, the heavy nodes of the fast mode,
-/// and the [`ENDS`]. With `before`, the communities of the iteration before (4).
-fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
-    let (nodes, wide) = (
-        u64::from(c.nodes),
-        table::wide(c.nodes.into(), c.entries) > 0,
-    );
-    let shared = if wide { 8 } else { 0 };
-    let (moving, refining) = if deterministic { (49, 80) } else { (29, 48) };
-    let merging = 32 + 2 * shared;
-    let per_node = (moving + shared)
-        .max(refining + shared)
-        .max(merging)
-        .max(44);
-    let pieces = if wide { pieces(c.entries) } else { 0 };
-    let heavy = if deterministic {
-        0
+/// Besides, the [`lists`] of a frontier and the [`ENDS`]. With `before`, the communities of the
+/// iteration before (4).
+pub(crate) fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
+    let nodes = u64::from(c.nodes);
+    let (shared, pieces) = if table::wide(nodes, c.entries) > 0 {
+        (8 * nodes, pieces(c.entries))
     } else {
-        4 * nodes.min(1000)
+        (0, 0)
     };
-    Bytes::nodes(per_node + if before { 4 } else { 0 })
-        .and(buckets(nodes) + lists(nodes) + heavy + pieces + ENDS)
+    let (moving, refining) = if deterministic {
+        (
+            25 * nodes + moves_bytes(nodes) + shared,
+            40 * nodes + rounds_bytes(nodes, c.entries) + shared,
+        )
+    } else {
+        let heavy = 4 * nodes.min(1000);
+        (
+            29 * nodes + heavy + shared,
+            (48 * nodes).max(40 * nodes + shared),
+        )
+    };
+    let merging = 32 * nodes + 2 * shared + buckets(nodes);
+    let most = moving.max(refining).max(merging) + pieces;
+    let before = if before { 4 * nodes } else { 0 };
+    Bytes::fixed(most.max(44 * nodes) + before + lists(nodes) + ENDS)
 }
 
 /// Whether the quotient graphs of a run take their weights in 4 bytes an entry.

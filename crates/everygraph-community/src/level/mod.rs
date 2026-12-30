@@ -36,7 +36,8 @@
 //! lists, and a sweep reads each list once, whatever the source. In a sub-round every
 //! node decides against the state frozen at its start; the moves are then committed with
 //! commutative integer updates. A sub-round of fewer than 1,024 nodes runs on the calling
-//! thread.
+//! thread. One that drew far more nodes than an average one is cut in two or more
+//! ([`most_nodes`]), so that the memory of a sub-round is bounded on every graph.
 //!
 //! Refinement draws a sub-round for each of the same blocks, once more, and so reads a list
 //! at most once, or twice where it is tried in a table and finds more refined communities
@@ -94,6 +95,7 @@
 //! sweep can stop while such a node still has a move.
 //!
 //! [`block_shift`]: schedule::block_shift
+//! [`most_nodes`]: schedule::most_nodes
 //! [`Gain`]: moving::Gain
 //! [`heavy`]: moving::heavy
 
@@ -113,8 +115,8 @@ use crate::hierarchy::StoredWeights;
 use crate::leiden::{Mode, Options};
 use crate::weights::quantize;
 
-pub(crate) use moving::{Moving, local_move};
-pub(crate) use refine::{Refining, refine};
+pub(crate) use moving::{Moving, local_move, moves_bytes};
+pub(crate) use refine::{Refining, refine, rounds_bytes};
 pub(crate) use schedule::Schedule;
 pub(crate) use split::split;
 pub(crate) use strengths::{Strengths, strengths};
@@ -131,6 +133,10 @@ const HEAVY: u64 = 1000;
 const GAIN_SCALE: f64 = 1_125_899_906_842_624.0;
 /// Ids per block of the fast mode's visiting order (ADR 0015).
 const ORDER_BLOCK: u32 = 64;
+/// A level has a sub-round for each of so many nodes, or for twice as many
+/// ([`sub_rounds`](schedule::sub_rounds)): at most [`MAX_ROUNDS`].
+const ROUND_NODES: u64 = 1 << 16;
+const MAX_ROUNDS: u32 = 1024;
 /// A block of local moving's schedule holds at most `2^MAX_BLOCK_SHIFT` entries
 /// ([`block_shift`]).
 ///

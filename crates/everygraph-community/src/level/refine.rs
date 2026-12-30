@@ -3,14 +3,14 @@
 //! Refinement.
 
 use std::num::NonZeroUsize;
-use std::ops::{ControlFlow, Range};
+use std::ops::ControlFlow;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicI64, AtomicU64};
 
-use everygraph_core::{Memory, MemoryKind, NodeArray, par, widen};
+use everygraph_core::{Memory, NodeArray, index, par, widen};
 use everygraph_kernels::edge_map::{Error, Node, NodeCells, Source, all};
 
-use super::schedule::{Together, drive, take};
+use super::schedule::{Block, Together, blocks_bytes, drive, most_nodes, take};
 use super::{Best, Ctx, LevelGraph, Moving, SERIAL, Schedule, real, signed};
 use crate::aggregate::Failed;
 use crate::array::{Whole, array};
@@ -93,70 +93,100 @@ impl<'g> Refining<'g> {
 }
 
 /// What the joins of one block added to the refined communities in its sub-round, which no
-/// other block sees before the end of it.
-struct Gained {
-    /// How many communities gained, and which: increasing.
+/// other block sees before the end of it: a map in as many slots as the block has nodes, for
+/// each joins one community at most.
+struct Gained<'a> {
+    slots: &'a mut [Slot],
     len: usize,
-    to: Vec<u32>,
-    mass: Vec<u64>,
-    /// Empty where the run has no skews.
-    skew: Vec<i64>,
-    cut: Vec<i64>,
 }
 
-impl Gained {
-    /// What it takes for each node.
-    fn bytes(skews: bool) -> u64 {
-        widen(size_of::<u32>()) + widen(size_of::<u64>()) * (2 + u64::from(skews))
+/// What a refined community gained, and the head of one of the chains of the map: those of
+/// the communities whose hash is this slot.
+#[derive(Clone, Copy, Debug)]
+#[repr(C, packed(4))]
+struct Slot {
+    head: u32,
+    /// The next of the chain that this one is in.
+    next: u32,
+    /// The refined community; [`NONE`](Self::NONE) where none is left.
+    to: u32,
+    mass: u64,
+    skew: i64,
+    cut: i64,
+}
+
+impl Slot {
+    const NONE: u32 = u32::MAX;
+    const EMPTY: Self = Self {
+        head: Self::NONE,
+        next: Self::NONE,
+        to: Self::NONE,
+        mass: 0,
+        skew: 0,
+        cut: 0,
+    };
+
+    fn sums(&self) -> (u64, i64, i64) {
+        (self.mass, self.skew, self.cut)
+    }
+}
+
+impl<'a> Gained<'a> {
+    /// Nothing yet, in `slots`.
+    fn new(slots: &'a mut [Slot]) -> Self {
+        slots.fill(Slot::EMPTY);
+        Self { slots, len: 0 }
     }
 
-    /// For the joins of `nodes` nodes, in memory that the caller has reserved.
-    fn new(nodes: usize, skews: bool) -> Self {
-        Self {
-            len: 0,
-            to: (0..nodes).map(|_| 0).collect(),
-            mass: (0..nodes).map(|_| 0).collect(),
-            skew: (0..if skews { nodes } else { 0 }).map(|_| 0).collect(),
-            cut: (0..nodes).map(|_| 0).collect(),
-        }
+    /// The chain of `d`.
+    fn chain(&self, d: u32) -> usize {
+        let hash = u64::from(d.wrapping_mul(0x9E37_79B1));
+        index(hash * widen(self.slots.len()) >> 32)
     }
 
+    /// The slot of `d`, or its chain where it has none.
     fn find(&self, d: u32) -> Result<usize, usize> {
-        self.to[..self.len].binary_search(&d)
+        let chain = self.chain(d);
+        let mut at = self.slots[chain].head;
+        while let Some(slot) = self.slots.get(at as usize) {
+            if slot.to == d {
+                return Ok(at as usize);
+            }
+            at = slot.next;
+        }
+        Err(chain)
     }
 
     /// The mass, the skew and the cut that `d` gained.
     #[inline]
     fn of(&self, d: u32) -> (u64, i64, i64) {
-        self.find(d).map_or((0, 0, 0), |at| {
-            let skew = self.skew.get(at).copied().unwrap_or(0);
-            (self.mass[at], skew, self.cut[at])
-        })
+        self.find(d).map_or((0, 0, 0), |at| self.slots[at].sums())
     }
 
     /// A join into `d`.
     fn add(&mut self, d: u32, (mass, skew, cut): (u64, i64, i64)) {
-        /// Puts `x` at `at`, before what is there.
-        fn insert<T: Copy>(of: &mut [T], len: usize, at: usize, x: T) {
-            if let Some(of) = of.get_mut(at..=len) {
-                of.copy_within(..len - at, 1);
-                of[0] = x;
-            }
-        }
-        let at = self.find(d).unwrap_or_else(|at| {
-            insert(&mut self.to, self.len, at, d);
-            insert(&mut self.mass, self.len, at, 0);
-            insert(&mut self.skew, self.len, at, 0);
-            insert(&mut self.cut, self.len, at, 0);
+        let at = self.find(d).unwrap_or_else(|chain| {
+            let at = self.len;
+            self.slots[at].next = self.slots[chain].head;
+            self.slots[chain].head = u32::try_from(at).expect("below the nodes of a block");
+            self.slots[at].to = d;
             self.len += 1;
             at
         });
-        self.mass[at] += mass;
-        self.cut[at] += cut;
-        if let Some(sum) = self.skew.get_mut(at) {
-            *sum += skew;
-        }
+        let slot = &mut self.slots[at];
+        slot.mass += mass;
+        slot.skew += skew;
+        slot.cut += cut;
     }
+}
+
+/// The most bytes that the blocks and the sub-rounds of refinement take on a level of at most
+/// `nodes` nodes and `entries` entries, in the deterministic mode: the schedule
+/// ([`blocks_bytes`]), and for each node of the largest sub-round its place in the list of its
+/// block and the community that it joins.
+pub(crate) fn rounds_bytes(nodes: u64, entries: u64) -> u64 {
+    let of_a_node = size_of::<Slot>() + size_of::<Node<'_>>();
+    blocks_bytes(nodes, entries) + most_nodes(nodes) * widen(of_a_node)
 }
 
 /// The refinement of `st`'s partition: every node starts alone and may join, once, a
@@ -173,7 +203,7 @@ pub(crate) fn refine<'g, S: Source>(
     memory: &Memory,
     st: &Moving<'g>,
     r: Refining<'g>,
-    schedule: &Schedule,
+    schedule: Schedule,
     tables: &Tables,
     ctx: &Ctx<'_>,
 ) -> Result<NodeCells<'g>, Error> {
@@ -186,12 +216,8 @@ pub(crate) fn refine<'g, S: Source>(
         ctx,
     };
     match schedule {
-        Schedule::Blocks {
-            firsts,
-            blocks,
-            starts,
-        } => by.blocks(firsts, blocks.whole(), starts)?,
-        Schedule::Order { ids } => by.order(ids.whole())?,
+        Schedule::Blocks { blocks, starts } => by.blocks(blocks.whole(), &starts)?,
+        Schedule::Order { ids } => by.order(ids)?,
         Schedule::Rounds { .. } => unreachable!("a schedule of local moving"),
     }
     Ok(r.rcomm)
@@ -213,71 +239,94 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
         self.g.k[u.index()] > 0 && self.r.alone(self.g, u)
     }
 
-    /// `u`, which is alone, joins `d` and changes its cut by `change`.
-    fn join(&self, u: Node<'g>, d: Node<'g>, change: i64) {
-        let (rsigma, mu) = (self.r.rsigma.whole(), self.g.mass[u.index()]);
+    /// `u`, which is alone, joins `d`, changes its cut by `change` and brings it `mass`.
+    fn join(&self, u: Node<'g>, d: Node<'g>, mass: u64, change: i64) {
+        self.leave(u, d, mass);
+        self.gain(d, (mass, self.skew(u), change));
+    }
+
+    fn skew(&self, u: Node<'g>) -> i64 {
+        self.g.skew.map_or(0, |s| s[u.index()])
+    }
+
+    /// `u`, which is alone, is of `d` from here on, and takes `mass` from its own community.
+    fn leave(&self, u: Node<'g>, d: Node<'g>, mass: u64) {
         self.r.rcomm.store(u, d, Relaxed);
-        rsigma[d.index()].fetch_add(mu, Relaxed);
-        rsigma[u.index()].fetch_sub(mu, Relaxed);
-        self.follow(u, d, change);
-    }
-
-    /// The skew of `u`, which joined `d`, and the change of the cut.
-    fn follow(&self, u: Node<'g>, d: Node<'g>, change: i64) {
-        if let Some(skew) = self.g.skew {
-            let (rdelta, su) = (self.r.rdelta.whole(), skew[u.index()]);
-            rdelta[d.index()].fetch_add(su, Relaxed);
-            rdelta[u.index()].fetch_sub(su, Relaxed);
+        self.r.rsigma[u.index()].fetch_sub(mass, Relaxed);
+        if self.g.skew.is_some() {
+            self.r.rdelta[u.index()].fetch_sub(self.skew(u), Relaxed);
         }
-        self.r.cut[d.index()].fetch_add(change, Relaxed);
     }
 
-    /// The deterministic mode (`level`, "Deterministic mode"): the sub-rounds of `blocks`,
-    /// block `b` the nodes with an entry from `firsts[b]` to `firsts[b + 1]`.
-    fn blocks(&self, firsts: &[u32], blocks: &[u32], starts: &[usize]) -> Result<(), Error> {
-        let (g, st, r) = (self.g, self.st, self.r);
-        // What each block decides in its sub-round: a node that joins another has left itself.
-        // After it, a node whose join was not made is itself again.
-        let next = g.plan.node_cells(self.memory)?;
-        let changes = array(self.memory, "cut changes", g.k.len(), |_| AtomicI64::new(0))?;
-        let changes = changes.whole();
-        let nodes = |b: u32| firsts[b as usize]..firsts[b as usize + 1];
-        let mut together = Together::new(self.tables, self.memory);
-        let sizes = starts.windows(2).map(|round| {
-            let blocks = blocks[round[0]..round[1]].iter();
-            blocks.map(|&b| nodes(b).len()).sum::<usize>()
-        });
-        // For the blocks that run at once: as if they were all of a sub-round, so that a run
-        // needs the same memory on any number of threads.
-        let per = widen(size_of::<Node<'g>>()) + Gained::bytes(g.skew.is_some());
-        let room = widen(sizes.clone().max().unwrap_or(0)) * per;
-        let _room = self
-            .memory
-            .reserve("refined blocks", MemoryKind::Anonymous, room)?;
-        for (round, size) in starts.windows(2).zip(sizes) {
+    /// The mass, the skew and the cut that joins bring to `d`.
+    fn gain(&self, d: Node<'g>, (mass, skew, cut): (u64, i64, i64)) {
+        self.r.rsigma[d.index()].fetch_add(mass, Relaxed);
+        if self.g.skew.is_some() {
+            self.r.rdelta[d.index()].fetch_add(skew, Relaxed);
+        }
+        self.r.cut[d.index()].fetch_add(cut, Relaxed);
+    }
+
+    /// The deterministic mode (`level`, "Deterministic mode"): the sub-rounds of `blocks`.
+    fn blocks(&self, blocks: &[Block], starts: &[usize]) -> Result<(), Error> {
+        let (g, st, r, memory) = (self.g, self.st, self.r, self.memory);
+        // Where each node decided to go in its sub-round: one that joins another has left
+        // itself. After it, a node whose join was not made is itself again.
+        let next = g.plan.node_cells(memory)?;
+        let mut together = Together::new(self.tables, memory);
+        let nodes = |of: &[usize]| {
+            let blocks = blocks[of[0]..of[1]].iter();
+            blocks.map(|b| index(b.count.into())).sum::<usize>()
+        };
+        // For the nodes of each block of a sub-round, from its place in it: its joins are there
+        // until the sub-round ends.
+        let rounds = || starts.windows(2);
+        let most = rounds().map(nodes).max().unwrap_or(0);
+        let mut slots = array(memory, "refined joins", most, |_| Slot::EMPTY)?;
+        let mut lists = array(memory, "refined nodes", most, |_| g.node(0))?;
+        let most = rounds().map(|r| r[1] - r[0]).max().unwrap_or(0);
+        let mut places = array(memory, "refined blocks", most + 1, |_| 0_usize)?;
+        for round in rounds() {
             let blocks = &blocks[round[0]..round[1]];
-            let grain = if size < SERIAL { blocks.len() } else { 1 };
-            let grain = NonZeroUsize::new(grain).unwrap_or(NonZeroUsize::MIN);
+            let places = &mut places.whole_mut()[..=blocks.len()];
+            for (i, b) in blocks.iter().enumerate() {
+                places[i + 1] = places[i] + index(b.count.into());
+            }
+            let places = &*places;
+            let serial = places[blocks.len()] < SERIAL;
+            let grain = if serial { blocks.len() } else { 1 };
+            let grain = NonZeroUsize::new(grain).expect("no sub-round is empty");
             let failed = Failed::default();
-            par::for_each_range(blocks.len(), grain, |of| {
-                for &b in &blocks[of] {
-                    failed.keep(self.block(nodes(b), &next, changes));
-                }
+            let room = (slots.whole_mut(), lists.whole_mut());
+            par::for_each_range_mut(room, places, grain, |i, room| {
+                failed.keep(self.block(blocks[i], &next, room));
             });
             failed.end()?;
-            let each = |f: &(dyn Fn(Node<'g>) + Sync)| {
-                par::for_each_range(blocks.len(), grain, |of| {
-                    let nodes = blocks[of].iter().flat_map(|&b| nodes(b));
-                    nodes.for_each(|v| f(g.node(v)));
-                });
+            let slots = slots.whole();
+            let each = |f: &(dyn Fn(usize) + Sync)| {
+                par::for_each_range(blocks.len(), grain, |of| of.for_each(f));
             };
-            each(&|u| {
-                let d = next.load(u, Relaxed);
-                if d != r.rcomm.load(u, Relaxed) && next.load(d, Relaxed) == d {
-                    self.join(u, d, changes[u.index()].load(Relaxed));
+            // Of the joins into a community all are made or none, so they are added at once.
+            let stays = |d: Node<'g>| next.load(d, Relaxed) == d;
+            each(&|i| {
+                let gained = slots[places[i]..places[i + 1]].iter();
+                for slot in gained.take_while(|s| s.to != Slot::NONE) {
+                    let d = g.node(slot.to);
+                    if stays(d) {
+                        self.gain(d, slot.sums());
+                    }
+                }
+                for u in blocks[i].nodes().map(|v| g.node(v)) {
+                    let d = next.load(u, Relaxed);
+                    if d != r.rcomm.load(u, Relaxed) && stays(d) {
+                        self.leave(u, d, g.mass[u.index()]);
+                    }
                 }
             });
-            each(&|u| next.store(u, r.rcomm.load(u, Relaxed), Relaxed));
+            each(&|i| {
+                let nodes = blocks[i].nodes().map(|v| g.node(v));
+                nodes.for_each(|u| next.store(u, r.rcomm.load(u, Relaxed), Relaxed));
+            });
             together.each(
                 g,
                 |u| r.key(st, u),
@@ -286,7 +335,7 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
                     let picked = self.pick(u, sums, |_| (0, 0, 0))?;
                     // Another node may have joined it since it was set aside.
                     if let Some((d, change)) = picked.filter(|_| r.alone(g, u)) {
-                        self.join(u, d, change);
+                        self.join(u, d, g.mass[u.index()], change);
                     }
                     Ok(())
                 },
@@ -295,28 +344,29 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
         Ok(())
     }
 
-    /// The decisions of the nodes of a block, in order, into `next`: each on the state at the
-    /// start of the sub-round and on the joins of the block before it.
+    /// The decisions of the nodes of a block, in order, into `next`, and their joins into
+    /// `slots`: each on the state at the start of the sub-round and on the joins of the block
+    /// before it. `slots` and `list` have a place for each node of the block with an entry.
     fn block(
         &self,
-        nodes: Range<u32>,
+        block: Block,
         next: &NodeCells<'g>,
-        changes: &[AtomicI64],
+        (slots, list): (&mut [Slot], &mut [Node<'g>]),
     ) -> Result<(), Error> {
         let (g, st, r) = (self.g, self.st, self.r);
-        let first = nodes.start;
-        let mut alone = nodes.map(|v| g.node(v)).filter(|&u| self.can_join(u));
-        let count = alone.clone().count();
-        if count == 0 {
+        let mut gained = Gained::new(slots);
+        let mut alone = 0;
+        let nodes = block.nodes().map(|v| g.node(v));
+        for u in nodes.filter(|&u| self.can_join(u)) {
+            list[alone] = u;
+            alone += 1;
+        }
+        if alone == 0 {
             return Ok(());
         }
-        // Both in the room of `blocks`.
-        let list = (0..count).map(|_| alone.next().expect("as many as counted"));
-        let list: Vec<Node<'g>> = list.collect();
-        let mut gained = Gained::new(count, g.skew.is_some());
         let mut lent = self.tables.lend();
         let table = lent.table()?;
-        visit(g.plan, &list, |row, _| {
+        visit(g.plan, &list[..alone], |row, _| {
             let u = row.node;
             if gained.find(u.get()).is_ok() {
                 return Ok(());
@@ -326,7 +376,7 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
                 let inside = v != u && st.comm.load(v, Relaxed) == b;
                 inside.then(|| {
                     // The nodes of the block that decided before `u` lie between.
-                    let decided = (first..u.get()).contains(&v.get());
+                    let decided = (block.first..u.get()).contains(&v.get());
                     let of = if decided { next } else { &r.rcomm };
                     of.load(v, Relaxed).get()
                 })
@@ -335,16 +385,14 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
                 self.tables.set_aside(u.get());
             } else if let Some((d, change)) = self.pick(u, table, |d| gained.of(d))? {
                 next.store(u, d, Relaxed);
-                changes[u.index()].store(change, Relaxed);
-                let skew = g.skew.map_or(0, |s| s[u.index()]);
-                gained.add(d.get(), (g.mass[u.index()], skew, change));
+                gained.add(d.get(), (g.mass[u.index()], self.skew(u), change));
             }
             Ok(())
         })
     }
 
     /// The fast mode: every node in the order of `ids`, each join applied at once.
-    fn order(&self, ids: &[u32]) -> Result<(), Error> {
+    fn order(&self, ids: NodeArray<u32>) -> Result<(), Error> {
         let (g, st, r, tables) = (self.g, self.st, self.r, self.tables);
         let rsigma = r.rsigma.whole();
         // `rsigma[x] == 0` exactly while `x` is claimed (nodes of strength 0 never
@@ -360,13 +408,14 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
             let joined =
                 rsigma[d.index()].try_update(Relaxed, Relaxed, |s| (s != 0).then(|| s + mu));
             if joined.is_ok() {
-                r.rcomm.store(u, d, Relaxed);
-                self.follow(u, d, change);
+                // Its mass is there already.
+                self.join(u, d, 0, change);
             } else {
                 rsigma[u.index()].store(mu, Relaxed);
             }
         };
-        let frontier = take(g.plan, self.memory, ids, |v| g.k[v.index()] > 0)?;
+        let frontier = take(g.plan, self.memory, ids.whole(), |v| g.k[v.index()] > 0)?;
+        drop(ids);
         let (): () = drive(g.plan, &frontier, tables, |(), row, worker| {
             let u = row.node;
             if !r.alone(g, u) {
@@ -471,89 +520,5 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
                 - 2 * i64::try_from(kud).expect("below 2^62");
             (g.node(d), change)
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use everygraph_core::{Budget, widen};
-    use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
-
-    use super::*;
-    use crate::leiden::Options;
-    use crate::level::{Ranks, Weights, strengths};
-    use crate::recorded::cliques;
-
-    /// The room of the blocks holds the buffers of every block of a sub-round at once, each
-    /// for all its nodes: the most that they take, when every worker holds one. A run on one
-    /// thread holds one block's, so the heap of a run does not show a room that is too small.
-    #[test]
-    fn the_room_of_the_blocks_holds_the_buffers_of_a_whole_sub_round() {
-        let (offsets, targets) = cliques(&[25; 200], 2, 9);
-        let csr = Raw::new(&offsets, &targets).unwrap();
-        let arcs: Vec<f64> = targets.iter().map(|_| 1.0).collect();
-        let directed = Weights::Directed {
-            out: &arcs,
-            inn: &arcs,
-            unit: 1.0,
-        };
-        for w in [Weights::Unit, directed] {
-            let budget = Arc::new(Budget::unlimited());
-            let memory = Memory::from(Arc::clone(&budget));
-            let options = Options {
-                use_direction: matches!(w, Weights::Directed { .. }),
-                ..Options::default()
-            };
-            let need = EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
-                let k = strengths(&plan, &memory, w, &options)?;
-                let g = LevelGraph::new(&plan, w, &k);
-                let ctx = Ctx {
-                    options: &options,
-                    total: k.total,
-                    coefficient: 1.0 / real(k.total),
-                    weight_scale: None,
-                    level: 0,
-                    iteration: 0,
-                };
-                let ranks = Ranks::new(k.of.whole());
-                let one: Vec<u32> = k.of.iter().map(|_| 0).collect();
-                let st = Moving::new(&plan, &memory, &k, &ranks, Some(&one), &ctx)?;
-                let r = Refining::new(g, &memory, &st)?;
-                let tables = Tables::new(&memory, plan.nodes(), csr.entries())?;
-                let by = By {
-                    g,
-                    memory: &memory,
-                    st: &st,
-                    r: &r,
-                    tables: &tables,
-                    ctx: &ctx,
-                };
-                let schedule = Schedule::refining(g, &ranks, &memory, &ctx)?;
-                let Schedule::Blocks {
-                    firsts,
-                    blocks,
-                    starts,
-                } = &schedule
-                else {
-                    unreachable!("the schedule of refinement")
-                };
-                by.blocks(firsts, blocks.whole(), starts)?;
-                let buffers = |&b: &u32| {
-                    let nodes = (firsts[b as usize + 1] - firsts[b as usize]) as usize;
-                    let of = Gained::new(nodes, g.skew.is_some());
-                    let words = of.mass.capacity() + of.skew.capacity() + of.cut.capacity();
-                    nodes * size_of::<Node<'_>>() + of.to.capacity() * 4 + words * 8
-                };
-                let rounds = starts.windows(2);
-                let rounds = rounds.map(|of| blocks.whole()[of[0]..of[1]].iter().map(buffers));
-                Ok::<_, Error>(rounds.map(Iterator::sum).max().unwrap_or(0))
-            })
-            .unwrap();
-            let purposes = budget.report().purposes;
-            let room = purposes.iter().find(|p| p.purpose == "refined blocks");
-            assert_eq!(room.unwrap().peak, widen(need), "{w:?}");
-        }
     }
 }
