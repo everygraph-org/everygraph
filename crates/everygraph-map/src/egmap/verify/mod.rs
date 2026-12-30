@@ -10,6 +10,7 @@ mod links;
 mod measures;
 mod nodes;
 mod regions;
+mod search;
 mod tiles;
 
 use measures::{Joined, MAX_RANKS};
@@ -175,7 +176,7 @@ struct Dense {
     room: NodeArray<[u64; 2]>,
     /// The map position of each node.
     position: NodeArray<u32>,
-    /// A hash of the record of each node.
+    /// A hash of the record of each node, and then whether the search has it.
     prints: NodeArray<u64>,
     bits: Bits,
     joined: NodeArray<Joined>,
@@ -269,7 +270,7 @@ impl<S: ByteSource> MapReader<S> {
         if ordered {
             self.check_order(&mut dense)?;
         }
-        let drawn = self.check_tiles(&mut dense)?;
+        let (drawn, named) = self.check_tiles(&mut dense)?;
         for s in self.sections() {
             if s.count == 0 {
                 self.check_empty(s)?;
@@ -282,7 +283,9 @@ impl<S: ByteSource> MapReader<S> {
         if ordered {
             self.check_links()?;
             self.check_nodes(regions, &dense.bits, drawn, &mut dense.room)?;
+            self.check_search(&mut dense, named)?;
         }
+        let regions = &dense.regions;
         self.check_rows(regions)?;
         self.check_measures(regions, &mut dense.joined, &mut dense.room)?;
         self.check_layers(regions, &mut dense.bits)?;

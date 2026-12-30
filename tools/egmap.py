@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""Independent reader of the `.egmap` map file, format 0.3.
+"""Independent reader of the `.egmap` map file, format 0.4.
 
 This reader is written from `docs/spec/egmap.md` (and the public PMTiles v3
 specification) alone, without the Rust code. It shows that a third party can implement
@@ -28,7 +28,7 @@ import zlib
 from bisect import bisect_right
 from fractions import Fraction
 
-VERSION = 0, 3
+VERSION = 0, 4
 CAP = 1 << 20
 LEAST_CHUNK = 1024
 MAX_RANK = 65535
