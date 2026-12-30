@@ -1979,6 +1979,15 @@ fn a_dictionary_whose_long_keys_come_first_builds_in_its_least() {
     }
 }
 
+/// The buffers of the buckets that the keys are sent to are given back before those of the next
+/// pass are taken: with many keys either are more than what one bucket or one unit takes beside
+/// them. It fails when the buffers of the next pass are made first.
+#[test]
+fn a_dictionary_of_many_keys_builds_in_its_least() {
+    let keys = (0..800_000).map(|i| text(format!("{i:0>40}"))).collect();
+    assert_eq!(builds_in_its_least(keys), Ok(()));
+}
+
 /// The lists of the hash function, which grow with its parts (one for about 2^15
 /// keys), are inside its reservation at their capacity: the parts, the start of each
 /// part's slots, and each part's pilots and remap. Lists grown by doubling would have

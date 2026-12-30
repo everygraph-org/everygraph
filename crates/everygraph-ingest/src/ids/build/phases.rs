@@ -277,6 +277,13 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         unit_base.push(u32::try_from(total).map_err(|_| super::too_many_nodes(total))?);
         let n = total;
 
+        // The buffers of the buckets are given back before those of phase C are taken.
+        let mut bucket_sources = Vec::with_capacity(bucket_count);
+        for spill in bucket_spills {
+            bucket_sources.push(spill.seal(self.scratch)?);
+        }
+        bucket_buffers.shrink_to(buckets * widen(per_bucket - WRITE_BUFFER));
+
         // Phase C: per bucket, sort by order value and assign ids; write the arrays that
         // are in id order, and send each (slot, …) to phase D's scatter.
         let mut scatter = Scatter::new(
@@ -288,11 +295,6 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
             task_bytes / 3,
         )?;
         let mut out = SectionWriters::new(self.scratch, self.accountant, width)?;
-        let mut bucket_sources = Vec::with_capacity(bucket_count);
-        for spill in bucket_spills {
-            bucket_sources.push(spill.seal(self.scratch)?);
-        }
-        bucket_buffers.shrink_to(buckets * widen(per_bucket - WRITE_BUFFER));
         let mut bucket_base = Vec::with_capacity(bucket_count);
         let mut acc = 0_u64;
         for c in &bucket_counts {
