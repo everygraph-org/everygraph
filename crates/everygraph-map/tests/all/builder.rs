@@ -709,6 +709,17 @@ fn a_build_stays_within_its_plan_and_its_budget() {
                     assert_eq!(ledger.used(), 0, "{what}");
                     let tight = budget < u64::MAX;
                     assert_eq!([plan.ranges > 1, scratch.len() > 0], [tight; 2], "{what}");
+                    if tight {
+                        let none = build(
+                            request,
+                            &memory,
+                            &plan,
+                            &mut Mem::new(vec![]),
+                            None::<&mut Mem>,
+                        );
+                        let said = none.unwrap_err().to_string();
+                        assert!(said.contains("none is given"), "{said}: {what}");
+                    }
                     assert!(scratch.len() <= plan.scratch, "{}: {what}", scratch.len());
                     // And no plan asks for much more than the build takes. The bounds are the
                     // largest of these ratios, rounded up: a plan that counts twice the links, the

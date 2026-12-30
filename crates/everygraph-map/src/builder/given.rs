@@ -90,7 +90,7 @@ impl<'f> Given<'f> {
             let has_name = regions.kind[g] != RegionKind::Root && !regions.kind[g].is_left_over();
             let without = regions.nodes[g].saturating_sub(valued[g]);
             let (node, most) = (category[g * k], count[g * k]);
-            let kind = (has_name && most > 0 && most >= without).then(|| values.kind(node.into()));
+            let kind = (has_name && most >= without).then(|| values.kind(node.into()));
             let text = kind.flatten().map(|kind| values.text(kind));
             // The empty text is no name.
             text.filter(|text| !text.as_ref().is_ok_and(|text| text.is_empty()))
