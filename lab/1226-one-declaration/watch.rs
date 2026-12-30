@@ -111,14 +111,21 @@ impl Built {
         let memory = Memory::from(Arc::clone(&ledger));
         let reader =
             open_with_chunk(MemorySource::new(text), &text_options(text), self.block).unwrap();
-        let built = par::with_threads(threads(1), || {
-            let sink = MemorySource::new(Vec::new());
-            let options = plan.options();
-            let built = build(&reader, options, &memory, &MemoryScratch, sink, &told);
-            built
-                .and_then(|unfinished| unfinished.commit(Provenance::default()))
-                .map(drop)
+        let run = std::panic::AssertUnwindSafe(|| {
+            par::with_threads(threads(1), || {
+                let sink = MemorySource::new(Vec::new());
+                let options = plan.options();
+                let built = build(&reader, options, &memory, &MemoryScratch, sink, &told);
+                built
+                    .and_then(|unfinished| unfinished.commit(Provenance::default()))
+                    .map(drop)
+            })
         });
+        let Ok(built) = std::panic::catch_unwind(run) else {
+            // An assertion of the engine or of the build saw it.
+            let (ended, seen) = (Ended::Failed("asserted".into()), ledger.seen());
+            return Run { ended, seen };
+        };
         let ended = match (built.unwrap(), checkpoint.refusal()) {
             (Ok(()), _) => Ended::Done,
             (Err(_), Some(refusal)) => {
@@ -230,19 +237,36 @@ fn lab_1226_what_no_term_holds() {
                 Ended::Done => {}
                 Ended::Named(needs) => {
                     let seen = run.seen.last().unwrap();
-                    println!("{name}: {:?} named {needs} in {budget}, passes {:?}, peaks {:?} of {:?} table {:?}",
-                        built.host, run.seen.iter().map(|s| s.pass).collect::<Vec<_>>(), seen.peaks,
-                        seen.of, seen.table.rows.iter().filter(|r| r.lives(seen.pass))
-                            .map(|r| (seen.table.terms[r.term], r.bytes.least)).collect::<Vec<_>>());
+                    println!(
+                        "{name}: {:?} named {needs} in {budget}, passes {:?}, peaks {:?} of {:?} table {:?}",
+                        built.host,
+                        run.seen.iter().map(|s| s.pass).collect::<Vec<_>>(),
+                        seen.peaks,
+                        seen.of,
+                        seen.table
+                            .rows
+                            .iter()
+                            .filter(|r| r.lives(seen.pass))
+                            .map(|r| (seen.table.terms[r.term], r.bytes.least))
+                            .collect::<Vec<_>>()
+                    );
                     *found.entry(format!("{name}: named")).or_default() += 1;
                 }
                 Ended::Failed(e) => {
                     if let Some(seen) = run.seen.last() {
-                        println!("{name}: {e}: in {}, whole {}, passes {:?}: peaks {:?} of {:?}",
-                            seen.table.passes[seen.pass], seen.whole,
+                        println!(
+                            "{name}: {e}: in {}, whole {}, passes {:?}: peaks {:?} of {:?}",
+                            seen.table.passes[seen.pass],
+                            seen.whole,
                             run.seen.iter().map(|s| s.pass).collect::<Vec<_>>(),
-                            seen.peaks, seen.table.rows.iter().filter(|r| r.lives(seen.pass))
-                            .map(|r| (seen.table.terms[r.term], r.bytes.least, r.bytes.most)).collect::<Vec<_>>());
+                            seen.peaks,
+                            seen.table
+                                .rows
+                                .iter()
+                                .filter(|r| r.lives(seen.pass))
+                                .map(|r| (seen.table.terms[r.term], r.bytes.least, r.bytes.most))
+                                .collect::<Vec<_>>()
+                        );
                     }
                     let e = e.split(';').next().unwrap();
                     let e: String = e.chars().filter(|c| !c.is_ascii_digit()).collect();
@@ -277,11 +301,13 @@ fn lab_1226_what_no_term_holds() {
         }
     }
     println!("builds: {builds:?}");
+    let compared = everygraph_core::stage::COMPARED.each_ref();
+    println!("plans compared: {:?}", compared.map(|n| n.load(Relaxed)));
     for (what, times) in found {
         println!("{times:5} {what}");
     }
     let table = last.unwrap();
-    println!("rows never met: {:?}", never(&table, &met));
+    println!("never held: {:#?}", never(&table, &met));
     println!("| row | passes | held of the most: least | median | most |");
     for (k, mut of) in slack {
         of.sort_by(f64::total_cmp);
@@ -332,6 +358,7 @@ fn lab_1226_who_sees_a_fault_in_a_row() {
         let much = built.as_it_is(1 << 30, false);
         let (as_it_is, as_much) = (faults(&run, &|_| ()), faults(&much, &|_| ()));
         let table = (*run.seen.last().unwrap().table).clone();
+        let told = rooms(&run.seen);
         builds += 1;
         for k in 0..table.rows.len() {
             for how in [
@@ -353,7 +380,13 @@ fn lab_1226_who_sees_a_fault_in_a_row() {
                     .or_insert_with(|| (row_name(&table, k), [0; 5]));
                 let seen = faults(&run, &wrong_in) != as_it_is;
                 let seen_much = faults(&much, &wrong_in) != as_much;
-                let exact = built.run(least, true, &wrong_in);
+                let mut of_wrong = told.clone();
+                for (_, table) in &mut of_wrong {
+                    let mut table_of = (**table).clone();
+                    wrong_in(&mut table_of);
+                    *table = Arc::new(table_of);
+                }
+                let exact = built.run_in(least, Some(of_wrong), &wrong_in);
                 let refused = matches!(exact.ended, Ended::Failed(_));
                 let found = [
                     true,
@@ -369,6 +402,21 @@ fn lab_1226_who_sees_a_fault_in_a_row() {
         }
     }
     println!("{builds} inputs");
+    let mut all = BTreeMap::<_, [u32; 5]>::new();
+    for ((how, _), (name, counts)) in &rows {
+        let kind = if name.ends_with("(unreserved)") {
+            "unreserved"
+        } else {
+            "reserved"
+        };
+        let sums = all.entry((*how, kind)).or_default();
+        for (sum, count) in sums.iter_mut().zip(counts) {
+            *sum += count;
+        }
+    }
+    for (what, sums) in all {
+        println!("sum: {what:?} {sums:?}");
+    }
     println!(
         "| fault | row | builds | the budget changes | the ledger sees it | refused in the room of \
          its pass | one of the two |"
@@ -382,9 +430,17 @@ fn lab_1226_who_sees_a_fault_in_a_row() {
 #[test]
 fn lab_1226_who_sees_a_fault_in_the_run() {
     let faults_of_the_run = [
-        (32, "the pages left out of the plan, on a host that has them"),
+        (
+            32,
+            "the pages left out of the plan, on a host that has them",
+        ),
+        (33, "the pages of the filled arrays left out of the plan"),
+        (34, "the pages of the item counts left out of the plan"),
         (30, "the bitmap of a set already built counted as in `dev`"),
-        (31, "the window and the buffer of a bitmap left out as in `dev`"),
+        (
+            31,
+            "the window and the buffer of a bitmap left out as in `dev`",
+        ),
         (20, "64 KiB more in the memory of the list buffers"),
         (21, "the tallies never given back"),
         (22, "half of the bucket directory reserved"),
@@ -410,6 +466,9 @@ fn lab_1226_who_sees_a_fault_in_the_run() {
     let least: Vec<_> = built.iter().map(|b| *b.named().last().unwrap()).collect();
     let clean = |b: &Built, budget| faults(&b.as_it_is(budget, false), &|_| ());
     for (k, name) in faults_of_the_run {
+        if ![0, u32::from(k)].contains(&env("LAB_FAULT", 0)) {
+            continue;
+        }
         let mut row = [0_u32; 4];
         for (built, &least) in built.iter().zip(&least) {
             let before = [least, 1 << 30].map(|budget| clean(built, budget));
@@ -481,6 +540,48 @@ fn lab_1226_one_refusal_for_all_types() {
                 FAULT.store(then, Relaxed);
             }
             FAULT.store(0, Relaxed);
+        }
+    }
+}
+
+/// A graph of the corpus, the text file that `LAB_GRAPH` names: what each pass holds at the most
+/// beside what the last plan says, and the rows that say more than 1 MB above what is held.
+#[test]
+fn lab_1226_a_graph() {
+    use everygraph_ingest::build::{BuildOptions, GraphOptions};
+    let Ok(path) = std::env::var("LAB_GRAPH") else {
+        return;
+    };
+    let text = std::fs::read(path).unwrap();
+    let block = 1 << 20;
+    let options = BuildOptions::new(GraphOptions::default(), threads(1));
+    let input = input_of(&text, block, options);
+    let built = Built {
+        text,
+        block,
+        input,
+        host: Host {
+            cores: 1,
+            paged: true,
+        },
+    };
+    let budget = u64::from(env("LAB_MB", 4_000)) * 1_000_000;
+    let run = built.as_it_is(budget, false);
+    println!("in {budget}: done {}", matches!(run.ended, Ended::Done));
+    println!("faults: {:?}", faults(&run, &|_| ()));
+    println!("| pass | held | the plan, at the least |");
+    for seen in &run.seen {
+        let held: u64 = seen.peaks.iter().sum();
+        let said = seen.table.held(seen.pass);
+        println!("| {} | {held} | {said} |", seen.table.passes[seen.pass]);
+        for (term, name) in seen.table.terms.iter().enumerate() {
+            let rows = seen.table.rows.iter();
+            let rows = rows.filter(|row| row.term == term && row.lives(seen.pass));
+            let said: u64 = rows.map(|row| row.bytes.least).sum();
+            let held = seen.peaks[term];
+            if said.abs_diff(held) > 1_000_000 {
+                println!("|   {name} | {held} | {said} |");
+            }
         }
     }
 }

@@ -36,5 +36,9 @@ pub fn probe_reserve(memory: &Memory) -> bool {
 fn main() {
     let stage = stage::Stage::open(Memory::unlimited());
     probe_enter(&stage);
-    println!("{} {}", Held::table(1).least(), probe_reserve(probe_at(&stage)));
+    println!(
+        "{} {}",
+        Held::table(1).least(),
+        probe_reserve(probe_at(&stage))
+    );
 }

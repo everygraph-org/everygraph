@@ -1377,7 +1377,7 @@ fn staged_in(
         read: blocks_read,
         building: building_files.unwrap_or(0),
         mapped: [mapped; 2],
-        items: elastic(rounding.most(FILLING_ARRAYS)).up_to(working_bytes),
+        items: elastic(0).up_to(working_bytes),
     };
     let table = cut::Held::table(&cut, &at);
     let old = [own_identifiers, counting, filling, writing];
@@ -1392,7 +1392,7 @@ fn staged_in(
         } else {
             1
         }),
-        table: Some(table.of_bounds()),
+        table: Some(if known { table } else { table.of_bounds() }),
     }
 }
 
@@ -1669,7 +1669,7 @@ impl Cut<'_> {
             read: read.min(works_in),
             building: held.scratch.unwrap_or(0),
             mapped: [counted, mapped],
-            items: at_most(cut.items + shape.rounding.most(FILLING_ARRAYS)),
+            items: at_most(cut.items),
         };
         let table = cut::Held::table(self, &at);
         cut::compare(&table, &stages, shape.rounding);

@@ -132,11 +132,10 @@ impl Seen {
         faults
     }
 
-    /// The rows whose terms held something.
-    pub(crate) fn met(&self) -> impl Iterator<Item = usize> {
-        let rows = self.table.rows.iter().enumerate();
-        let met = rows.filter(|(_, row)| row.lives(self.pass) && self.peaks[row.term] > 0);
-        met.map(|(k, _)| k)
+    /// The term that held something in the pass, each with it.
+    pub(crate) fn met(&self) -> impl Iterator<Item = (usize, usize)> {
+        let held = self.peaks.iter().enumerate().filter(|&(_, &peak)| peak > 0);
+        held.map(|(term, _)| (term, self.pass))
     }
 }
 
@@ -341,16 +340,14 @@ impl MemoryAccountant for Ledger {
 }
 // end
 
-/// The rows of `table` that no pass in `met` met.
-pub(crate) fn never(table: &Table, met: &BTreeSet<usize>) -> Vec<String> {
-    let rows = table
-        .rows
-        .iter()
-        .enumerate()
-        .filter(|(k, row)| row.bytes.how != How::Unreserved && !met.contains(k));
-    rows.map(|(_, row)| {
-        let pass = table.passes[row.first];
-        format!("{} from {pass}", table.terms[row.term])
+/// The passes of each row of `table` in which nothing in `met` was held.
+pub(crate) fn never(table: &Table, met: &BTreeSet<(usize, usize)>) -> Vec<String> {
+    let rows = table.rows.iter();
+    let rows = rows.filter(|row| row.bytes.how != How::Unreserved);
+    rows.flat_map(|row| {
+        let passes = (0..table.passes.len()).filter(move |&pass| row.lives(pass));
+        let never = passes.filter(move |&pass| !met.contains(&(row.term, pass)));
+        never.map(move |pass| format!("{} in {}", table.terms[row.term], table.passes[pass]))
     })
     .collect()
 }

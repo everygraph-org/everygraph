@@ -40,8 +40,10 @@ impl Host {
 
     fn pages(self) -> Pages {
         fn rounding() -> Rounding {
+            // PROTOTYPE of #1226: a host whose small arrays have pages too.
+            let from = std::env::var("LAB_FROM").map_or(128 << 10, |n| n.parse().unwrap());
             Rounding {
-                from: 128 << 10,
+                from,
                 page: 4 << 10,
             }
         }

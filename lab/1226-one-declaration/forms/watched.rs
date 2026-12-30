@@ -169,7 +169,7 @@ fn lab_1226_the_passes_hold_their_table() {
         }
         table = Some(planned(input.0, input.1, None).0);
     }
-    println!("never met: {:?}", never(&table.unwrap(), &met));
+    println!("never held: {:#?}", never(&table.unwrap(), &met));
     for (row, mut of) in slack {
         of.sort_by(f64::total_cmp);
         println!(

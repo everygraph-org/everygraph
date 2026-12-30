@@ -294,3 +294,8 @@ pub static FAULT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new
 pub fn fault(of: u8) -> bool {
     FAULT.load(std::sync::atomic::Ordering::Relaxed) == of
 }
+
+/// PROTOTYPE: how many plans of a build were compared with those of `dev`, and in how many a stage
+/// holds less than there, by the pages of its arrays.
+pub static COMPARED: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
