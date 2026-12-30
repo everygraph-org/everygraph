@@ -167,6 +167,9 @@ export function readLeaf(bytes: Uint8Array, above: Place, i: number, header: Hea
     need(run === 1 || (run === 0 && place.level === 1), `${what}: a run, or a third level of leaves`);
     if (run === 1) {
       need(offset + length <= header.tiles.length, `${what}: entry outside the tile data`);
+      // A leaf entry between two tiles stands for others.
+      const isAfterTile = j > 0 && directory.runs[j - 1] === 1;
+      need(!isAfterTile || offset === directory.offsets[j - 1]! + directory.lengths[j - 1]!, `${what}: tiles share or skip bytes`);
     } else {
       need(offset === end, `${what}: leaf directories share or skip bytes`);
       end += length;

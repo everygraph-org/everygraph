@@ -5,7 +5,7 @@
 import type { MapHandle } from "../core/map.ts";
 import type { Entity } from "../view/view.ts";
 import { FIND, isolated, NODES, type NamedBy } from "../words.ts";
-import { focusMap, goTo, make, titlesOf, whenKnown } from "./parts.ts";
+import { focusMap, goTo, make, titlesOf, whenKnown, whenRead } from "./parts.ts";
 
 type Hits = Awaited<ReturnType<MapHandle["search"]>>;
 type Hit = Hits["hits"][number];
@@ -119,21 +119,23 @@ export function searchField(map: MapHandle): { readonly field: HTMLElement; read
     focusMap(field);
   };
   /** Selects a hit and goes there, or adds it to what is selected. */
-  const choose = async (at: number, isMore: boolean): Promise<void> => {
+  const choose = (at: number, isMore: boolean): Promise<void> => {
     // Who types faster than the file is read means the hits of what they typed.
     const text = input.value;
-    await turn;
-    const hit = found?.hits[at];
-    if (hit === undefined || input.value !== text) return;
-    const name: Entity = hit.name;
-    if (isMore) {
-      map.set({ selection: [...map.state.selection, { kind: "point", value: name, join: "or" }] }, "step");
-      return input.select();
-    }
-    const place = await whenKnown(map, () => map.disc(name));
-    if (place === null || input.value !== text) return;
-    leave();
-    goTo(map, name, place);
+    const reading = turn.then(async () => {
+      const name: Entity | undefined = found?.hits[at]?.name;
+      return name === undefined || input.value !== text ? null : { name, place: await whenKnown(map, () => map.disc(name)) };
+    });
+    return whenRead(map, "step", reading, (to) => {
+      if (to === null || input.value !== text) return;
+      if (isMore) {
+        map.set({ selection: [...map.state.selection, { kind: "point", value: to.name, join: "or" }] }, "step");
+        input.select();
+      } else {
+        leave();
+        goTo(map, to.name, to.place);
+      }
+    });
   };
 
   input.addEventListener("input", look);

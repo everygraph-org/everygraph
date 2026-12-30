@@ -4,11 +4,13 @@
 
 import { expect, type Page } from "@playwright/test";
 import type { Selection } from "../../src/view/selection.ts";
+import { MOST_CLAUSES } from "../../src/view/address.ts";
 import type { Camera } from "../../src/view/view.ts";
 import { NOTICE, PANEL } from "../../src/words.ts";
 import type { EverygraphMap } from "../../src/page/viewer.ts";
 import { answerRange, mapBytes, rangeOf, type Server } from "../server.ts";
 import { test } from "./page.ts";
+import type { Graph } from "../unit/graph.ts";
 import { serves, TREE } from "./tree.ts";
 
 const heading = (page: Page) => page.locator(".panel h2");
@@ -96,16 +98,27 @@ test("a link opens on what it says, with each thing once; one with several has t
   await expect(page.locator(".notices .said")).toHaveCount(0);
 });
 
+/** The server keeps back what is not in its log, until the function that this gives is called. */
+function holds(server: Server): () => void {
+  const known = new Set(server.asked.map(({ from }) => from));
+  const { promise: free, resolve } = Promise.withResolvers<void>();
+  const { answer } = server;
+  server.answer = (request, response, map) => void (known.has(rangeOf(request)[0]) ? Promise.resolve() : free).then(() => answer(request, response, map));
+  return resolve;
+}
+/** Makes a change that has to read something, and comes back when that is asked for. */
+async function asks(server: Server, change: () => Promise<unknown>): Promise<void> {
+  const before = server.asked.length;
+  await change();
+  await expect.poll(() => server.asked.length).toBeGreaterThan(before);
+}
+
 test("a link stays in the address while the map does not know yet where it leads", async ({ page, server }) => {
   await serves(server, TREE);
   await opened(page, server);
-  const known = new Set(server.asked.map(({ from }) => from));
   const link = "select=n31&view=0.72,0.5,4";
-  let go = (): void => {};
-  const held = new Promise<void>((resolve) => { go = resolve; });
-  const { answer } = server;
   // What the map without a selection does not ask for comes later.
-  server.answer = (request, response, map) => void (known.has(rangeOf(request)[0]) ? Promise.resolve() : held).then(() => answer(request, response, map));
+  const go = holds(server);
   await page.goto("about:blank");
   await page.clock.install();
   await page.goto(`${server.url}/viewer.html?map=maps/meeting.egmap#${link}`);
@@ -118,6 +131,98 @@ test("a link stays in the address while the map does not know yet where it leads
   await page.clock.resume();
   await expect(heading(page)).toHaveText("31");
   await expect(page).toHaveURL(new RegExp(`#${link}&of=`));
+});
+
+/** Two groups with so many nodes that what the file has of the last one is read for that one alone. */
+const LONG: Graph = {
+  nodes: 800, maxZoom: 6, links: [[0, 1], [500, 501], [0, 500], [500, 799]],
+  regions: [{ parent: 0, x: 0.3, y: 0.5, r: 0.25, from: 0, to: 500 }, { parent: 0, x: 0.8, y: 0.5, r: 0.15, from: 500, to: 800 }],
+  place: (node) => (node < 500 ? [0.1 + 0.0008 * node, 0.5] : [0.7 + 0.0006 * (node - 500), 0.5]),
+};
+
+test("what is read for a link, a step or an attribute changes nothing after the next one of these", async ({ page, server }) => {
+  await serves(server, LONG);
+  // A click before the link is read.
+  await opened(page, server);
+  let go = holds(server);
+  await page.goto("about:blank");
+  await asks(server, () => page.goto(`${server.url}/viewer.html?map=maps/meeting.egmap#select=n799`));
+  await expect(heading(page)).toHaveText("2 groups");
+  await row(page, PANEL.largest, "0").click();
+  go();
+  await expect(heading(page)).toHaveText("Group of 0");
+  expect(await writtenBy(page, () => page.getByRole("button", { name: "Zoom in" }).click())).toMatch(/^select=1&/);
+  await expect(heading(page)).toHaveText("Group of 0");
+  // The link is the entry before it, and by now all that it needs is there.
+  await page.goBack();
+  await expect(heading(page)).toHaveText("799");
+
+  // Back before a changed address is read.
+  server.asked.length = 0;
+  await opened(page, server, "#select=2");
+  await expect(heading(page)).toHaveText("Group of 500");
+  await expect(page).toHaveURL(new RegExp(`#select=2&${FIGURES}$`));
+  const there = hashOf(page);
+  go = holds(server);
+  await asks(server, () => page.evaluate(() => { location.hash = "select=n799"; }));
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`#${there}$`));
+  go();
+  expect(await writtenBy(page, () => page.getByRole("button", { name: "Zoom in" }).click())).toMatch(/^select=2&/);
+  await expect(heading(page)).toHaveText("Group of 500");
+  await page.goForward();
+  await expect(heading(page)).toHaveText("799");
+  await page.goBack();
+  await expect(heading(page)).toHaveText("Group of 500");
+
+  // One attribute after another.
+  server.asked.length = 0;
+  await page.goto(`${server.url}/`);
+  await page.evaluate(async () => {
+    await import("/viewer.js" as string);
+    document.body.innerHTML = `<everygraph-map src="maps/meeting.egmap" style="width: 1200px"></everygraph-map>`;
+  });
+  await expect(heading(page)).toHaveText("2 groups");
+  go = holds(server);
+  await asks(server, () => element(page).evaluate((one) => one.setAttribute("select", "n799")));
+  await element(page).evaluate((one) => one.setAttribute("select", "1"));
+  await expect.poll(() => stateOf(page)).toMatchObject({ selection: [{ value: { kind: "region", id: 1 } }] });
+  const { goal } = (await stateOf(page))!;
+  go();
+  await element(page).evaluate(async (one) => {
+    const { map } = one as EverygraphMap;
+    // The same as the first answer, asked for after it.
+    await map!.next((await map!.find("n799"))!.name, "out");
+    await new Promise(requestAnimationFrame);
+  });
+  expect(await stateOf(page)).toMatchObject({ selection: [{ value: { kind: "region", id: 1 } }], goal });
+});
+
+test("a link has as many things as one can wait for, and it is said when there are more", async ({ page, server }) => {
+  const nodes = 300;
+  await serves(server, {
+    nodes, maxZoom: 4, regions: [{ parent: 0, x: 0.5, y: 0.5, r: 0.45, from: 0, to: nodes }], links: [[0, 1]],
+    place: (node) => [0.2 + 0.03 * (node % 20), 0.2 + 0.04 * Math.floor(node / 20)],
+  });
+  const linkOf = (count: number): string => `#select=n0&also=${Array.from({ length: count - 1 }, (_, i) => `n${i + 1}`).join()}`;
+  await opened(page, server, linkOf(MOST_CLAUSES + 1));
+  await expect(page.locator(".notices .said")).toHaveText(NOTICE.tooMany(MOST_CLAUSES) + NOTICE.dismiss);
+  await expect(heading(page)).toHaveText("1 group");
+  await opened(page, server, linkOf(MOST_CLAUSES));
+  await expect(heading(page)).toHaveText(`${MOST_CLAUSES} nodes`);
+  await expect(page).toHaveURL(/#select=n0&also=n1,.*,n255&view=/);
+  const said = page.locator(".panel .shown", { hasText: PANEL.tooMany(MOST_CLAUSES) });
+  await expect(said).toHaveCount(0);
+  // One more: the page keeps it, and its address does not have what no page would open.
+  await page.getByRole("application").focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".tag")).toContainText("1 of 1");
+  await page.keyboard.press("Shift+Enter");
+  await expect(heading(page)).toHaveText(`1 group and ${MOST_CLAUSES} nodes`);
+  await expect(said).toHaveCount(1);
+  await expect.poll(() => hashOf(page)).toBe("");
+  await writtenBy(page, () => page.reload());
+  await expect(heading(page)).toHaveText(`1 group and ${MOST_CLAUSES} nodes`);
 });
 
 test("a link of another map, or to what this one does not have, shows the whole map and says why until one takes that away", async ({ page, server }) => {

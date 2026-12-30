@@ -6,11 +6,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Amounts } from "../../src/links/amounts.ts";
 import type { Name } from "../../src/links/line.ts";
+import { calledNode } from "../../src/links/names.ts";
 import { besideOf, findThing, nextTo, thingOf, type Thing } from "../../src/links/things.ts";
 import { togetherOf } from "../../src/links/together.ts";
 import { Tree } from "../../src/links/tree.ts";
-import { resolved, type Join } from "../../src/view/selection.ts";
-import { graphSource, type Graph, type GraphLink, type GraphRegion } from "./graph.ts";
+import { openMap } from "../../src/source/static.ts";
+import { idle, resolved, type Join } from "../../src/view/selection.ts";
+import { CACHE } from "./agrees.ts";
+import { dumpOf, mapFile } from "./expected.ts";
+import { broken, graphSource, type Graph, type GraphLink, type GraphRegion } from "./graph.ts";
 
 const { signal } = new AbortController();
 /** Numbers from 0 to 1, the same in every run. */
@@ -113,6 +117,58 @@ test("an address that leads to nothing on this map finds nothing, whatever is wr
   }
 });
 
+test("a node has the number of the graph in a link and in words, also in a map of a view, which counts its own", async () => {
+  for (const name of ["directed", "later"]) {
+    const { arrays } = (await dumpOf(name)) as unknown as { arrays: Record<string, bigint[]> };
+    const inGraph = arrays["nodes.graph"]!.map(Number);
+    assert.notEqual(inGraph[1], 1);
+    const map = await openMap(await mapFile(`${name}.egmap`), CACHE);
+    const tree = new Tree(map, signal);
+    const found: (number | undefined)[] = [];
+    for (let called = 0; called < Number(map.about.metadata.source.nodes) + 2; called++) found.push((await findThing(map, tree, `n${called}`, signal))?.name.id);
+    // Each number of the graph leads to its node, and one that the view left out to none.
+    assert.deepEqual(found, found.map((_, called) => (inGraph.includes(called) ? inGraph.indexOf(called) : undefined)), name);
+    for (const [id, called] of inGraph.entries()) {
+      assert.equal((await thingOf(map, tree, { kind: "node", id }, signal)).key, `n${called}`, name);
+      assert.equal((await calledNode(map, id, signal)).id, called, name);
+    }
+  }
+  // Any numbers that increase, of one node too.
+  for (let seed = 1; seed <= 60; seed++) {
+    const random = numbers(seed);
+    const inGraph: number[] = [];
+    for (let last = -1; inGraph.length < 1 + (seed % 7) * 5;) inGraph.push(last += 1 + Math.floor(random() ** 3 * 9));
+    const { source } = graphSource({ nodes: inGraph.length, regions: [], links: [], inGraph });
+    const tree = new Tree(source, signal);
+    for (let called = 0; called <= inGraph.at(-1)! + 1; called++) {
+      const id = (await findThing(source, tree, `n${called}`, signal))?.name.id;
+      assert.equal(id, inGraph.includes(called) ? inGraph.indexOf(called) : undefined, `${called} in ${inGraph.join()}`);
+    }
+  }
+});
+
+test("a node that the file has at two places is refused, not taken for another one", async () => {
+  const { source } = graphSource(madeOf(3));
+  for (const [array, value] of [["order.map", 5], ["order.inverse", 5], ["order.inverse", 4_000_000_000]] as const) {
+    const map = broken(source, array, 4, value);
+    await assert.rejects(findThing(map, new Tree(map, signal), "n4", signal), { name: "EgmapError" }, `${array} ${value}`);
+  }
+  const map = broken(graphSource({ nodes: 3, regions: [], links: [], inGraph: [1, 4, 6] }).source, "nodes.graph", 1, 7);
+  await assert.rejects(calledNode(map, 1, signal), { name: "EgmapError" });
+});
+
+test("the links of a thing are read once, however many are selected with it", async () => {
+  const [nodes, region] = [64, 4];
+  const regions = Array.from({ length: nodes / region }, (_, i): GraphRegion => ({ parent: 0, x: 0.5, y: 0.5, r: 0.1, from: region * i, to: region * (i + 1) }));
+  const { source, asked } = graphSource({ nodes, regions, links: Array.from({ length: nodes - 1 }, (_, i) => [i, i + 1] as const) });
+  const [tree, amounts] = [new Tree(source, signal), Amounts.of(source)!];
+  const things = await Promise.all(Array.from({ length: nodes }, (_, id) => thingOf(source, tree, { kind: "node", id }, signal)));
+  asked.length = 0;
+  const { measures } = await togetherOf(source, tree, amounts, things, [[0, nodes]], signal);
+  assert.deepEqual([measures[0]!.inside, measures[0]!.outside], [BigInt(nodes - 1), [0n]]);
+  assert.equal(asked.filter(({ array }) => array === "adjacency.targets").length, nodes);
+});
+
 test("several things have together what the links of their nodes have, each node once, or nothing is said of it", async () => {
   let [known, all] = [0, 0];
   for (let seed = 1; seed <= 150; seed++) {
@@ -134,6 +190,9 @@ test("several things have together what the links of their nodes have, each node
       const spans = resolved(joins, things.map(({ from, to }) => [from, to]));
       const what = `${seed}: ${things.map(({ key }, i) => `${joins[i]} ${key}`).join(", ")}`;
       assert.deepEqual(spans.flatMap(([from, to]) => Array.from({ length: to - from }, (_, i) => from + i)), [...picked].sort((a, b) => a - b), what);
+      // One is idle where the nodes are the same with it and without it.
+      const upTo = (n: number): string => String(resolved(joins.slice(0, n), things.slice(0, n).map(({ from, to }) => [from, to])));
+      assert.deepEqual(idle(joins, things.map(({ from, to }) => [from, to])), joins.map((_, i) => upTo(i + 1) === upTo(i)), what);
       const { nodes, measures } = await togetherOf(source, tree, amounts, things, spans, signal);
       assert.equal(nodes, picked.size, what);
       for (const { measure, inside, outside } of measures) {

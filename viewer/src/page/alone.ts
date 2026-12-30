@@ -2,6 +2,7 @@
 // viewer.html: the map that its address names (`?map=`), or one that the user chooses. What one
 // looks at is after the `#` (view/address.ts), and each step is an entry of the browser's history.
 
+import { whenRead } from "../tools/parts.ts";
 import { readAddress } from "../view/address.ts";
 import type { ViewState } from "../view/view.ts";
 import { FOLDER, NO_MAP } from "../words.ts";
@@ -27,10 +28,11 @@ function keep({ map }: Showing): void {
   if (map === null) return;
   const of = idOf(map.source.about);
   const entryOf = ({ selection, links, colour, goal }: ViewState): Entry => ({ of, selection, links, colour, goal: isHome(map, goal) ? null : goal });
-  const back = async (how: "camera" | "goal"): Promise<void> => {
+  const back = (how: "camera" | "goal"): Promise<void> => {
     const entry = history.state as Entry | null;
     if (entry?.of !== of) return follow(map, readAddress(location.hash.slice(1)), how);
-    map.set({ selection: entry.selection, links: entry.links, colour: entry.colour, notice: null, [how]: entry.goal ?? map.home }, "move");
+    return whenRead(map, "step", Promise.resolve(entry), ({ selection, links, colour, goal }) =>
+      map.set({ selection, links, colour, notice: null, [how]: goal ?? map.home }, "move"));
   };
   /** Undefined is the address that is there. */
   const urlOf = (state: ViewState): string | undefined => {
@@ -66,6 +68,8 @@ function keep({ map }: Showing): void {
   window.addEventListener("popstate", () => go("goal"));
   map.onStep((before) => {
     if (going === null) write(before);
+    // A step takes the map elsewhere.
+    going = null;
     history.pushState(entryOf(map.state), "", urlOf(map.state));
   });
   map.on(writeLater);

@@ -924,11 +924,14 @@ class MapFile:
             ids_end = above[i + 1][0]
         leaves_end = next((e[1] for e in above[i + 1:] if e[3] == 0), leaves_end)
         at = off + ln
-        for e in leaf:
+        for i, e in enumerate(leaf):
             need(e[0] < ids_end, f"{what} holds a foreign id, past the next entry above it")
             need(e[3] == 1 or (e[3] == 0 and level == 1), f"{what}: a run, or a third level of leaves")
             if e[3]:
                 need(e[1] + e[2] <= self.header["data"][1], f"{what}: entry outside the tile data")
+                # A leaf entry between two tiles stands for others.
+                need(not (i and leaf[i - 1][3]) or e[1] == leaf[i - 1][1] + leaf[i - 1][2],
+                     f"{what}: tiles share or skip bytes")
             else:
                 need(e[1] == at, f"{what}: leaf directories share or skip bytes")
                 at += e[2]

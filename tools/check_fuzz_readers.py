@@ -13,11 +13,12 @@ reader must both refuse it, or both read the same thing:
 - `.egmap`: `tools/egmap.py dump` against `everygraph-map`'s example `egmap_sample dump`,
   as `tools/check_egmap_readers.py` compares them.
 
-Then the reader of the viewer is held to the Python one on each `.egmap`, by
-`viewer/tests/corpus.ts`: the whole content of a map that both of the others read, and of
-one that they refuse each tile and array alone, as a viewer asks for them. An error of
-another type than its own, or memory reserved past the limits of `docs/spec/egmap.md` § 9,
-is a difference.
+These two check the whole file, which a viewer never does. So the three readers are held to
+each other also as a viewer reads, on each `.egmap`: the open, and if it is no refusal each
+tile that a directory names and each array, asked for alone. The Rust reader does it in
+`everygraph-map`'s example `egmap_items`, the one of the viewer in `viewer/tests/corpus.ts`,
+where an error of another type than its own, or memory reserved past the limits of
+`docs/spec/egmap.md` § 9, is a difference too.
 
 Usage: python3 tools/check_fuzz_readers.py
        (from anywhere; needs cargo, python3 and Node 24.12 or later, nothing else)
@@ -30,6 +31,8 @@ import pathlib
 import shutil
 import subprocess
 import sys
+
+import egmap as python_egmap
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORK = ROOT / "target" / "fuzz-readers"
@@ -86,13 +89,45 @@ def egmap(rust_reader, path):
     return rust, python, rust, python
 
 
-def viewer(maps):
+def tried(item):
+    """What `tools/egmap.py` reads, or None when it refuses."""
+    try:
+        return item()
+    except python_egmap.EgmapError:
+        return None
+
+
+def by_item(rust_reader, maps, said):
+    """How many files the Rust reader reads in another way than `tools/egmap.py`, item by item."""
+    opened = refused = differ = 0
+    places = {line["map"]: [place for place, _ in line.get("tiles", ())] for line in map(json.loads, said.open())}
+    for rust in map(json.loads, run([rust_reader, maps, said]).stdout.splitlines()):
+        name = rust["map"]
+        # `MapReader::open` takes a header that counts no tile, against § 2.1 (#459).
+        is_refused = "error" in rust or rust["count"] == 0
+        m = tried(lambda: python_egmap.open_map(maps / name))
+        wrong = [] if is_refused == (m is None) else ["the open"]
+        if m and not is_refused:
+            opened += 1
+            for place, payload in zip(places[name], rust["tiles"], strict=True):
+                tile = payload and python_egmap.decode_tile(bytes.fromhex(payload))
+                wrong += [] if tile == tried(lambda: m.tile(*place)) else [f"tile {place}"]
+            chunks = {n: tried(lambda: b"".join(m._chunks(a)).hex()) for n, a in m.arrays.items()}
+            wrong += [n for n in chunks.keys() | rust["arrays"].keys() if chunks.get(n, "") != rust["arrays"].get(n, "")]
+        else:
+            refused += 1
+        if m:
+            m.close()
+        if wrong:
+            differ += 1
+            print(f"DIFFER {name}, item by item: {', '.join(wrong)[:1000]}; rust: {rust.get('error')}")
+    print(f"egmap, item by item: {opened} files opened by both, {refused} refused, {differ} read differently")
+    return differ
+
+
+def viewer(maps, said):
     """Whether the viewer reads each file of the directory `maps` as `tools/egmap.py` does."""
-    said, tests = WORK / "egmap.jsonl", ROOT / "viewer" / "tests"
-    with said.open("w") as out:
-        subprocess.run([sys.executable, "-I", tests / "unit" / "expected.py", ROOT / "tools" / "egmap.py", maps, "each"],
-                       cwd=ROOT, stdout=out, check=True)
-    return subprocess.run(["node", tests / "corpus.ts", maps, said], cwd=ROOT).returncode == 0
+    return subprocess.run(["node", ROOT / "viewer" / "tests" / "corpus.ts", maps, said], cwd=ROOT).returncode == 0
 
 
 def main():
@@ -118,7 +153,12 @@ def main():
         print(f"{target}: {len(paths)} files: {refused} refused by both, "
               f"{len(paths) - refused - differ} read alike, {differ} read differently")
         failed += differ
-    alike = viewer(WORK / "egmap")
+    maps, said = WORK / "egmap", WORK / "egmap.jsonl"
+    with said.open("w") as out:
+        subprocess.run([sys.executable, "-I", ROOT / "viewer" / "tests" / "unit" / "expected.py", ROOT / "tools" / "egmap.py", maps, "each"],
+                       cwd=ROOT, stdout=out, check=True)
+    failed += by_item(example("everygraph-map", "egmap_items"), maps, said)
+    alike = viewer(maps, said)
     if failed or not alike:
         print("FAILED: the readers differ")
         return 1

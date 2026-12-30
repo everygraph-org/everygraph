@@ -284,6 +284,10 @@ test("a map whose graphics the browser took says so, moves still, and is drawn a
   for (let i = 0; i < 2; i++) {
     await lose(viewer);
     await expect(viewer.locator(".notices .empty")).toHaveText(words.NOTICE.lost);
+    // What is under a click is not known then, so it says nothing of the selection.
+    const { x, y } = (await viewer.locator(".gestures").boundingBox())!;
+    await viewer.mouse.click(x + 20, y + height - 20);
+    expect(await viewer.evaluate(() => window.map.state.selection.length)).toBe(1);
     await moved(viewer, { x: 0.52, y: 0.5, zoom: 2.5 });
     await moved(viewer, { x: 0.5, y: 0.5, zoom: 2.5 });
     await back(viewer);

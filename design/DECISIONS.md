@@ -252,6 +252,8 @@ The full description and the table of the siblings are not built (#197).
   between siblings, the largest first, and after the regions the nodes. Home and End go to
   the first and the last sibling, as in every tree of the WAI-ARIA practices. Esc goes up, to the
   root. The view follows only when the focus would be outside it, or too small to see.
+- **A mouse that moves leaves the focus where the keyboard brought it:** a hand on the desk took it
+  away. A click takes over.
 - **Enter selects what has the focus, and goes nearer when that is selected already.** Shift+Enter
   adds it or takes it away.
 - **Shift+arrows pan; `+`, `-` and `0` zoom; `/` searches.** The single keys act only while the

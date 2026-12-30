@@ -106,14 +106,41 @@ test("the arrows go through the groups and their nodes, the tag says where one i
   expect(await goal(viewer)).toEqual(near);
   await press(viewer, "Escape", "Escape");
   expect(await focused(viewer)).toBeNull();
-  const passed = viewer.evaluate(() => new Promise<boolean>((resolve) => document.addEventListener("keydown", (event) => resolve(!event.defaultPrevented), { once: true })));
+  const passed = await viewer.evaluateHandle(() => ({
+    key: new Promise<boolean>((resolve) => document.addEventListener("keydown", (event) => resolve(!event.defaultPrevented), { once: true })),
+  }));
   await viewer.keyboard.press("Escape");
-  expect(await passed).toBe(true);
+  expect(await passed.evaluate(({ key }) => key)).toBe(true);
   // The Tab key leaves the map, and nothing on it seems to have the focus then.
   await press(viewer, "ArrowDown");
   await viewer.keyboard.press("Tab");
   await expect(viewer.getByRole("application")).not.toBeFocused();
   expect(await focused(viewer)).toBeNull();
+});
+
+test("a mouse that moves leaves the focus of the keyboard where it is, and one that clicks takes over", async ({ viewer, server }) => {
+  await serves(server, TREE);
+  await drawn(viewer, server, "meeting", { hasOwnLines: true });
+  const over = async (id: number, x: number, y: number): Promise<void> => {
+    await viewer.mouse.move(...await pointOf(viewer, x, y));
+    await expect.poll(() => focused(viewer)).toEqual({ kind: "region", id });
+  };
+  await over(1, 0.3, 0.66);
+  await viewer.getByRole("application").focus();
+  await press(viewer, "ArrowRight");
+  const reached = { kind: "region", id: 2 };
+  expect(await focused(viewer)).toEqual(reached);
+  // Over a group and over nothing, and out of the map.
+  for (const [x, y] of [await pointOf(viewer, 0.3, 0.66), await pointOf(viewer, 0.55, 0.05), [5, 2]] as const) {
+    await viewer.mouse.move(x, y);
+    await atRest(viewer);
+    expect([await focused(viewer), await viewer.evaluate(() => window.map.state.isFocus)]).toEqual([reached, true]);
+  }
+  await expect(tag(viewer)).toHaveText("Group of 30 · 20 nodes · 2 of 3");
+  await viewer.mouse.click(...await pointOf(viewer, 0.3, 0.66));
+  await atRest(viewer);
+  expect([await selection(viewer), await viewer.evaluate(() => window.map.state.isFocus)]).toEqual([{ kind: "region", id: 1 }, false]);
+  await over(1, 0.3, 0.67);
 });
 
 test("a view with nothing in it says so and offers the group around it, or the whole map, and goes nowhere by itself", async ({ viewer, server }) => {

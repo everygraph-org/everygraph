@@ -8,6 +8,7 @@ import type { Called } from "../words.ts";
 import type { Amounts } from "./amounts.ts";
 import { Colours, type Key, type Painted } from "./colour.ts";
 import type { Span } from "./contents.ts";
+import { positionOf } from "./ids.ts";
 import { Known, type AnyKnown } from "./known.ts";
 import type { Area, Drawn, LineLayer, Lit, Name, Overview, Placed, Tiles } from "./line.ts";
 import { calledNode, calledRegion, mainsOf, splitOf, type Main, type Split } from "./names.ts";
@@ -50,7 +51,7 @@ export class Places implements LineLayer {
       region: new Known((id, stop) => calledRegion(source, tree, id, stop), changed),
       node: new Known((id, stop) => calledNode(source, id, stop), changed),
     };
-    this.#homes = new Known(async (id, stop) => tree.homeOf(Number((await source.values("order.inverse", id, id + 1, stop))[0])), changed);
+    this.#homes = new Known(async (id, stop) => tree.homeOf(await positionOf(source, id, stop)), changed);
     this.#mains = new Known((id, stop) => mainsOf(source, tree, id, stop), changed);
     this.#splits = new Known((id) => splitOf(source, tree, id), changed);
     const thing = (kind: Name["kind"]): Known<Thing> => new Known((id, stop) => thingOf(source, tree, { kind, id }, stop), changed);
