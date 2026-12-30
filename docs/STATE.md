@@ -28,13 +28,13 @@ at the end (#100).
 
 - **A stacked pull request** runs its whole gate only after the lower one is merged.
 - **A form of table that was wrong in `dev` before #1190** stops no merge: it is a box of #1207.
-- **The order until the trial version:** #1190, #1191 and #1207 (#984); then, together, the ingest lane (the
-  memory of a Parquet file with very many row groups and #1205, the disk of #1022, #839 with #837), #840 and
-  after it #722, and #434 (it holds #60, #472, #448, #53, #54); #1025; the rest of #298 and #1027; the
-  default of #455; #450; #1045. When #1204 is in: #1031 with #1126 on `everygraph-map`.
+- **The order until the trial version:** #1191 and #1207 (#984); then, together, the ingest lane (the memory of
+  a Parquet file with very many row groups and #1205, the disk of #1022, #839 with #837), #840 and after it
+  #722, and #434 (it holds #60, #472, #448, #53, #54); #1025; the rest of #298 and #1027; the default of #455;
+  #450; #1045. Then #1126, when #1031, #722 and #1208 are in.
 - **One night with a free host** is for the times of #1134 (#60 waits for them): no lane then.
 - The lines of `design/DECISIONS.md`, `docs/api-sketch.md`, ADR 0038 and ADR 0046 (igraph) come after
-  #1190 and #1191: `scratch/plan-apply/after-1190-1191.patch` and its `.NOTE`.
+  #1191: the branch `names-of-the-new-questions`.
 
 ## In flight
 
@@ -47,33 +47,32 @@ at the end (#100).
     Then the disk (#1022), when #1191 is in too: the local branch `1022-disk` in `scratch/wt-1022-try` has
     all but the checks of an ingest (design: `scratch/lane298/disk-design2.txt`; the page for a person:
     `design/preview/disk.md` there). Then the open boxes of #298.
-  - *Text and identifiers* (`everygraph-ingest`): #984 in three pull requests. #1190, how tables are
-    read, closes the rule of a column without a name as a list, after four checks that each found a usual
-    table with a wrong graph and nothing said. Such a column is passed over only when it is the first and
-    counts from 0 or 1, when it is the quoted first column of R, or when it has no value; two names of a
-    direction decide before that; with exactly two columns left, those are the ends; every other table is
-    refused with the pairs, and a first line that is one name short, with a blank name that is an end, is
-    refused with `give each column a name`. The rule is not opened again: one check of the difference, then the merge. Fable
-    writes it, because Opus missed the same finding twice. #1191 is approved at 364cf55a6 (the types of
-    node, the sets of the dictionary, format 0.3); it takes the final #1190 and enters after it. The third is #1207 (a draft): a column that gives the type of each row, the headers of
-    `neo4j-admin`, `--top N --node-type T` (approved from `design/preview/node-types.md`), lines
-    such as `0 -> 1`, and the ends that are a guess (`user,score,item`), with the boxes of the verdicts. The files of `data/` are built again once, after #839.
+  - *Text and identifiers* (`everygraph-ingest`): #984. The rule for a column without a name is closed and in
+    `dev` (#1190): a rare form that is still wrong is a box. #1191 (the types of node, the sets of the
+    dictionary, format 0.3) is approved, and waits for its tests to be right on Windows, where a printed
+    option with a comma has quotes. #1207 (a column gives the type of each row, `--top N --node-type T`, ends
+    that are a guess) is in review. #1210 (lines such as `0 -> 1`) is closed until #1207 is in, on its
+    branch `984-the-lines-that-a-person-prints`. The files of `data/` are built again once, after #839.
   - *Results and options* is done (#1024, #1178).
   - *The trial on three systems*: the default budget is in (#852). #450 is last.
   - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both wait for
     `everygraph-ingest`, which #984 holds.
 - **Communities with weights** are kept in the file and checked (#1192, #302 closed). So #722, the map
-  from the command line, waits for #1047 only, and for `everygraph-cli` and `-host`, which #984 holds.
+  from the command line, waits for `everygraph-cli` and `-host` only, and comes after #840.
 - **The format is 0.2** (#1170), and the files of `data/` are all in it. The next time that the format
   changes: `scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`. The times
   of the check of the blocks on a quiet host are a box of #100: the branch `measure-blocks` and
   `scratch/blocks-data` stay for it.
-- **#1047,** its last box (the mutants of the layout), with those of `everygraph-map` that say nothing to
-  a person (#621): #1204.
+- **The map:** #1031 (colours and names from a column or a result) is in work on `everygraph-map`, with four
+  gaps in the tests of #1204 (boxes of #621). #1209 (paths, rings and grids that cross themselves) comes after #455.
+- **#840** is in work: first its preview, then what does not meet #1191 and #1207.
 - **The viewer:** #72 with #1032, the longest chain to 0.1 (#72, #1039, #76, #462); worktree
   `wt-72-a-person-selects-a-region-or`. It holds no crate.
-- **#455:** the variants, the cause on europe-osm and the new default, then the quality mode in a second
-  pull request: in work, `wt-455-the-default-and-the-quality-mode`.
+- **#455:** #1208 (three iterations, no limit on the levels) is a draft until its
+  last check is whole; com-friendster is a `time` job of the queue. Its tests in the other crates wait on the
+  local branch `455-held-crates` (`scratch/lane455/held-crates.patch`). The second pull request has the
+  repair of a bug that is in `dev` (at a high resolution a result can be worse than no communities), then
+  `--quality low|normal|high` in place of `--iterations`, and joint moves.
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.
@@ -91,7 +90,7 @@ at the end (#100).
 - **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for the two `time`
   jobs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): `sizes` and three `time` jobs. On 28 December `matrix validation` (875
+  `results.txt`): `sizes` (due) and four `time` jobs. On 28 December `matrix validation` (875
   cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the
   map are done: 433 missed of 5,806, in a comment of #1047.
 - **Red:** #1205, a property test of the planner of builds: on a random input the budget named for all the
