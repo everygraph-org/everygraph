@@ -215,48 +215,9 @@ impl Names {
         let beside = memory.reserve("map names", MemoryKind::Anonymous, self.beside());
         let _beside = beside.map_err(MemoryError::from)?;
         let mut scratch = scratch.map(Scratch::new);
-        let runs = {
-            let scratch = scratch.as_mut().map(Mutex::new);
-            let grain = NonZeroUsize::new(self.nodes.div_ceil(self.tasks));
-            let parts = par::map_ranges(self.nodes, grain.unwrap_or(NonZeroUsize::MIN), |range| {
-                go_on(stop)?;
-                let mut gathered = Gathered::new(memory, range.len(), self.texts)?;
-                let (mut runs, mut name) = (Vec::new(), String::new());
-                for node in range {
-                    name.clear();
-                    names(id(node), &mut name)?;
-                    let text = cut(&name).as_bytes();
-                    if gathered.texts.len() + LENGTH + text.len() > self.texts {
-                        runs.push(gathered.run(scratch.as_ref())?);
-                    }
-                    gathered.push(text, id(node))?;
-                }
-                runs.push(gathered.run(scratch.as_ref())?);
-                Ok::<_, BuildError>(runs)
-            });
-            let mut runs = Vec::new();
-            for part in parts {
-                runs.append(&mut part?);
-            }
-            runs
-        };
-        let mut merge = Merge::new(runs, memory, scratch.as_ref())?;
-        let mut pages = Pages::new(0, memory, writer)?;
-        while let Some((text, node)) = merge.first() {
-            if !pages.page.name(text, node) {
-                go_on(stop)?;
-                let last = pages.page.last();
-                let of = Of::Names { more: last == text };
-                let bound = Vec::from(bound(last, text));
-                pages.turn(&bound, of, false)?;
-                pages.page.name(text, node);
-            }
-            pages.names += 1;
-            merge.next()?;
-        }
-        let bound = Vec::from(pages.page.last());
-        pages.turn(&bound, Of::Names { more: false }, true)?;
-        let mut below = pages.end()?;
+        let runs = self.runs(names, stop, memory, scratch.as_mut())?;
+        let merge = Merge::new(runs, memory, scratch.as_ref())?;
+        let mut below = names_of(merge, stop, memory, writer)?;
         for k in 1.. {
             if below.1.len() <= 2 {
                 break;
@@ -265,16 +226,76 @@ impl Names {
         }
         Ok(())
     }
+
+    /// The names in runs, each in the order of the search, which `scratch` has if there is one.
+    fn runs<T: ByteSink + Send>(
+        &self,
+        names: &Name<'_>,
+        stop: &Stop<'_>,
+        memory: &Memory,
+        scratch: Option<&mut Scratch<&mut T>>,
+    ) -> Result<Vec<Run>, BuildError> {
+        let scratch = scratch.map(Mutex::new);
+        let grain = NonZeroUsize::new(self.nodes.div_ceil(self.tasks));
+        let parts = par::map_ranges(self.nodes, grain.unwrap_or(NonZeroUsize::MIN), |range| {
+            go_on(stop)?;
+            let mut gathered = Gathered::new(memory, range.len(), self.texts)?;
+            let (mut runs, mut name) = (Vec::new(), String::new());
+            for node in range {
+                name.clear();
+                names(id(node), &mut name)?;
+                let text = cut(&name).as_bytes();
+                if gathered.texts.len() + LENGTH + text.len() > self.texts {
+                    runs.push(gathered.run(scratch.as_ref())?);
+                }
+                gathered.push(text, id(node))?;
+            }
+            runs.push(gathered.run(scratch.as_ref())?);
+            Ok::<_, BuildError>(runs)
+        });
+        let mut runs = Vec::new();
+        for part in parts {
+            runs.append(&mut part?);
+        }
+        Ok(runs)
+    }
 }
 
-/// Writes level `k`, of the bounds of the level below it and where its pages start and end; gives
-/// the same of its own.
-fn index_of<K: ByteSink>(
-    k: usize,
-    (bounds, ends): (Bounds, SegVec<u64>),
+/// The bounds of the pages of a level, and where each starts and ends.
+type Level = (Bounds, SegVec<u64>);
+
+/// Writes level 0, of the names that `merge` gives in their order.
+fn names_of<K: ByteSink, T: ByteSink>(
+    mut merge: Merge<'_, T>,
+    stop: &Stop<'_>,
     memory: &Memory,
     writer: &mut MapWriter<K>,
-) -> Result<(Bounds, SegVec<u64>), BuildError> {
+) -> Result<Level, BuildError> {
+    let mut pages = Pages::new(0, memory, writer)?;
+    while let Some((text, node)) = merge.first() {
+        if !pages.page.name(text, node) {
+            go_on(stop)?;
+            let last = pages.page.last();
+            let of = Of::Names { more: last == text };
+            let bound = Vec::from(bound(last, text));
+            pages.turn(&bound, of, false)?;
+            pages.page.name(text, node);
+        }
+        pages.names += 1;
+        merge.next()?;
+    }
+    let bound = Vec::from(pages.page.last());
+    pages.turn(&bound, Of::Names { more: false }, true)?;
+    pages.end()
+}
+
+/// Writes level `k`, of the level below it.
+fn index_of<K: ByteSink>(
+    k: usize,
+    (bounds, ends): Level,
+    memory: &Memory,
+    writer: &mut MapWriter<K>,
+) -> Result<Level, BuildError> {
     let mut pages = Pages::new(k, memory, writer)?;
     let mut starts = ends.iter().copied();
     let (mut child, mut start) = (0, starts.next().unwrap_or(0));

@@ -27,7 +27,7 @@ use super::{
 use crate::egmap::TABLE_ENTRIES;
 use crate::egmap::write::{Spooled, array_bytes, directory_bytes};
 use crate::egmap::{
-    Element, Ends, KnownLayer, Level, MAX_DECODED_BYTES, RegionKind, Wide, check_types,
+    Element, Ends, KnownLayer, Level, MAX_DECODED_BYTES, Measure, RegionKind, Wide, check_types,
 };
 
 /// Bytes a region that every stage holds: its parent, its first child, its nodes, the first of
@@ -201,23 +201,13 @@ impl Plan {
         let of_layers = layers.iter();
         let of_layers = of_layers.map(|layer| layer.bytes(request, (sizes.nodes, regions)));
         let of_layers = of_layers.collect::<Result<Vec<_>, _>>()?;
-        let mut found_by = None;
-        if request.search && sizes.nodes > 0 {
-            let nodes = index(sizes.nodes);
-            found_by = Some(Names::count(
-                request.names,
-                request.stop,
-                nodes,
-                sizes.workers,
-            )?);
-        }
-        let rounding = memory.pages().rounding();
-        let [of_runs, held, spilled] =
-            found_by.map_or([0; 3], |names| names.bytes(sizes.workers, rounding));
-        // The names that a column gives to the regions are found before.
-        let names = |state: u64| sizes.stage("names", 0, 0, state.max(found), 0);
+        let names = searched(request, &sizes)?;
+        let of_names = names.map_or([0; 3], |names| {
+            names.bytes(sizes.workers, memory.pages().rounding())
+        });
+        let of_names = RunsOfNames::of(of_names, found);
         let mut stages = [
-            names(spilled.min(held + of_runs)),
+            of_names.stage(&sizes, of_names.least()),
             sizes.stage("order", REGION_ORDER, NODE_ORDER, 0, 0),
             sizes.stage(
                 "layers",
@@ -227,35 +217,9 @@ impl Plan {
                 0,
             ),
             links.stage,
-            sizes.stage(
-                "measures",
-                REGION_MEASURES,
-                NODE_MEASURES,
-                (siblings + widen(size_of::<[Wide; 2]>()) * u64::from(shape.widest()))
-                    .max((REGION_TABLE - REGION_MEASURES) * regions),
-                reader + 2 * widen(8 * VALUES),
-            ),
-            sizes.stage(
-                "labels",
-                REGION_LABELS,
-                NODE_LABELS,
-                // The table is gone before the first of the others comes.
-                table(
-                    sizes.nodes,
-                    labels::BLOCK,
-                    labels::CLASSES * shape.levels.len(),
-                )
-                .max(labels::room(index(sizes.nodes), index(regions))),
-                0,
-            ),
-            sizes.stage(
-                "tiles",
-                REGION_TILES,
-                NODE_TILES,
-                table(sizes.nodes.max(regions), tiles::BLOCK, tiles::BUCKETS)
-                    + directory_bytes(shape.tiles),
-                tiles::WINDOW + sizes.workers * widen(MAX_DECODED_BYTES),
-            ),
+            sizes.measures(&shape, siblings, reader),
+            sizes.labels(&shape),
+            sizes.tiles(&shape),
             sizes.stage(
                 "metadata",
                 0,
@@ -264,38 +228,23 @@ impl Plan {
                 0,
             ),
         ];
-        let least = stages.iter().map(Stage::bytes);
-        let least = least.max().unwrap_or(0);
-        let least = least
+        let of_stages = stages.iter().map(Stage::bytes).max();
+        let least = (of_stages.unwrap_or(0))
             .max(stages[TILES].bytes().saturating_add(least_tiles))
-            .max(links.held.min(links.spilled + links.least));
+            .max(links.least());
         let available = memory.available();
         if available < least {
             let refused = InsufficientBudget::new("map", least, available);
             return Err(MemoryError::from(refused).into());
         }
         stages[TILES].part = (available - stages[TILES].bytes()).min(most_tiles);
-        let (mut scratch, mut ranges) = (0, 1);
-        stages[NAMES] = names(held);
-        if stages[NAMES].bytes() + of_runs <= available {
-            stages[NAMES].part = of_runs;
-        } else {
-            stages[NAMES] = names(spilled);
-            scratch = found_by.map_or(0, |names| names.runs);
-        }
-        let stage = &mut stages[LINKS];
-        if links.held <= available {
-            stage.part = links.held - stage.bytes();
-        } else {
-            stage.workers += links.spilled - stage.bytes();
-            stage.part = (available - stage.bytes()).min(links.all);
-            scratch = links.scratch.max(scratch);
-            // Two ranges that follow one another are more than one part.
-            ranges = u32::try_from(2 * links.all / stage.part.max(1) + 1).unwrap_or(u32::MAX);
-        }
+        stages[NAMES] = of_names.within(&sizes, available);
+        let spilled = names.filter(|names| stages[NAMES].part < names.runs);
+        let ranges = links.within(&mut stages[LINKS], available);
+        let of_links = if ranges > 1 { links.scratch } else { 0 };
         Ok(Self {
             stages,
-            scratch,
+            scratch: spilled.map_or(0, |names| names.runs).max(of_links),
             ranges,
             passes: 1 + u32::from(stored.directed),
             tiles: shape.tiles,
@@ -303,8 +252,8 @@ impl Plan {
             layers,
             described,
             left_out,
-            search: found_by.map_or(0, |names| names.file_bytes()),
-            names: found_by,
+            search: names.map_or(0, |names| names.file_bytes()),
+            names,
             types,
             edges,
             shape,
@@ -316,6 +265,57 @@ impl Plan {
     #[must_use]
     pub fn peak(&self) -> u64 {
         self.stages.iter().map(Stage::bytes).max().unwrap_or(0)
+    }
+}
+
+/// The names of the nodes for their search, counted; `None` for a map without it.
+fn searched<S: ByteSource>(
+    request: &Request<'_, S>,
+    sizes: &Sizes,
+) -> Result<Option<Names>, BuildError> {
+    if !request.search || sizes.nodes == 0 {
+        return Ok(None);
+    }
+    let nodes = index(sizes.nodes);
+    Names::count(request.names, request.stop, nodes, sizes.workers).map(Some)
+}
+
+/// The stage of the names, by where its runs are.
+struct RunsOfNames {
+    /// The bytes of the runs in memory, and those beside them, and with them in the scratch space.
+    runs: u64,
+    held: u64,
+    spilled: u64,
+    /// What the names that a column gives to the regions take, which are found before.
+    given: u64,
+}
+
+impl RunsOfNames {
+    fn of([runs, held, spilled]: [u64; 3], given: u64) -> Self {
+        Self {
+            runs,
+            held,
+            spilled,
+            given,
+        }
+    }
+
+    fn stage(&self, sizes: &Sizes, state: u64) -> Stage {
+        sizes.stage("names", 0, 0, state.max(self.given), 0)
+    }
+
+    fn least(&self) -> u64 {
+        self.spilled.min(self.held + self.runs)
+    }
+
+    /// The stage within `available` bytes: the runs are its part where they fit.
+    fn within(&self, sizes: &Sizes, available: u64) -> Stage {
+        let mut stage = self.stage(sizes, self.held);
+        if stage.bytes() + self.runs <= available {
+            stage.part = self.runs;
+            return stage;
+        }
+        self.stage(sizes, self.spilled)
     }
 }
 
@@ -352,6 +352,25 @@ struct Links {
     scratch: u64,
 }
 
+impl Links {
+    fn least(&self) -> u64 {
+        self.held.min(self.spilled + self.least)
+    }
+
+    /// Gives `stage`, which is theirs, its part of `available` bytes, and says how many ranges of
+    /// rows that makes at most.
+    fn within(&self, stage: &mut Stage, available: u64) -> u32 {
+        if self.held <= available {
+            stage.part = self.held - stage.bytes();
+            return 1;
+        }
+        stage.workers += self.spilled - stage.bytes();
+        stage.part = (available - stage.bytes()).min(self.all);
+        // Two ranges that follow one another are more than one part.
+        u32::try_from(2 * self.all / stage.part.max(1) + 1).unwrap_or(u32::MAX)
+    }
+}
+
 impl Sizes {
     /// The stage `name`, with `region` bytes a region and `node` eighths of a byte a node beside
     /// what every stage has, `state` more bytes and `workers` more of the threads.
@@ -366,6 +385,39 @@ impl Sizes {
             workers: self.workers * THREAD + WAITING + array + workers,
             part: 0,
         }
+    }
+
+    /// The stage of the measures: `siblings` are the bytes of a table of the matrix, and `reader`
+    /// those that read it.
+    fn measures(&self, shape: &Shape, siblings: u64, reader: u64) -> Stage {
+        let table = siblings + widen(size_of::<[Wide; 2]>()) * u64::from(shape.widest());
+        self.stage(
+            "measures",
+            REGION_MEASURES,
+            NODE_MEASURES,
+            table.max((REGION_TABLE - REGION_MEASURES) * self.regions),
+            reader + 2 * widen(8 * VALUES),
+        )
+    }
+
+    /// The stage of the labels. The table is gone before the first of the others comes.
+    fn labels(&self, shape: &Shape) -> Stage {
+        let classes = labels::CLASSES * shape.levels.len();
+        let table = table(self.nodes, labels::BLOCK, classes);
+        let room = labels::room(index(self.nodes), index(self.regions));
+        self.stage("labels", REGION_LABELS, NODE_LABELS, table.max(room), 0)
+    }
+
+    /// The stage of the tiles.
+    fn tiles(&self, shape: &Shape) -> Stage {
+        let things = self.nodes.max(self.regions);
+        self.stage(
+            "tiles",
+            REGION_TILES,
+            NODE_TILES,
+            table(things, tiles::BLOCK, tiles::BUCKETS) + directory_bytes(shape.tiles),
+            tiles::WINDOW + self.workers * widen(MAX_DECODED_BYTES),
+        )
     }
 
     /// The stage of the links of the graph of `request`.
@@ -504,48 +556,19 @@ fn described<S: ByteSource>(
     shape: &Shape,
 ) -> Result<Described, BuildError> {
     let amounts = Amounts::open(request.file, request.lists, known)?;
-    // The longest texts of a number, and of an amount: that of −2^255, and of a float.
-    let longest = f64::MIN_POSITIVE;
-    let level = Level {
-        modularity: Some(-longest),
-        baseline: None,
-        weak: None,
-    };
-    let levels: Vec<_> = shape.levels.iter().skip(1).map(|_| level).collect();
-    let ends = amounts.kinds.iter().map(|kind| {
-        let mut ends = Ends::default();
-        ends.take(if kind.float() {
-            Wide::of_float(-longest)
-        } else {
-            Wide::signed(&[&[0; 31][..], &[0x80]].concat())
-        });
-        (Some(ends), Some(ends))
-    });
-    let measures = measures(&amounts.kinds, ends);
-    let text_of = |layers: Vec<KnownLayer>, types: bool| {
-        let of = (request, stored);
-        let made = metadata(
-            of,
-            edges,
-            (levels.clone(), u64::MAX),
-            measures.clone(),
-            layers,
-            types,
-        )?;
-        Ok::<_, BuildError>(made.to_text().len())
-    };
-    let bare = text_of(Vec::new(), false)?;
+    let longest = Longest::of((request, stored), edges, &amounts, shape);
+    let bare = longest.len(Vec::new(), false)?;
     if bare > MAX_DECODED_BYTES {
         return Err(invalid(
             "the name, the description and the columns of the map are longer than 1 MiB",
         ));
     }
-    let (mut all, mut left_out, mut len) = (Vec::new(), Vec::new(), bare);
+    let (mut len, mut left_out) = (bare, Vec::new());
     let mut types = !request.types.is_empty();
     if types {
         let right = check_types(request.types, stored.tree.nodes().into());
         right.map_err(|what| invalid(format!("the types of the nodes are not {what}")))?;
-        let with = text_of(Vec::new(), true)?;
+        let with = longest.len(Vec::new(), true)?;
         types = with <= MAX_DECODED_BYTES;
         if types {
             len = with;
@@ -554,16 +577,17 @@ fn described<S: ByteSource>(
             left_out.push(LeftOut { what, why });
         }
     }
+    let mut layers = Vec::new();
     for place in 0..request.layers.len() {
         let why = match layers::Known::of(request, place)? {
             Err(why) => why,
             Ok(layer) => {
                 // Its name is at most as long as that of the last, and a comma is before it.
-                let own = text_of(Vec::from([layer.describe(request)?]), false)? - bare;
+                let own = longest.len(Vec::from([layer.describe(request)?]), false)? - bare;
                 let own = own + layers::name(LAYERS).len();
-                if all.len() < LAYERS && len + own <= MAX_DECODED_BYTES {
+                if layers.len() < LAYERS && len + own <= MAX_DECODED_BYTES {
                     len += own;
-                    all.push(layer);
+                    layers.push(layer);
                     continue;
                 }
                 layers::NO_ROOM
@@ -572,8 +596,56 @@ fn described<S: ByteSource>(
         let what = Asked::Layer(place);
         left_out.push(LeftOut { what, why });
     }
-    all.shrink_to_fit();
-    Ok((all, types, left_out, DESCRIBED * widen(len - bare)))
+    layers.shrink_to_fit();
+    Ok((layers, types, left_out, DESCRIBED * widen(len - bare)))
+}
+
+/// The metadata of a map with the longest text of each number that only the build knows.
+struct Longest<'a, S> {
+    of: (&'a Request<'a, S>, &'a Stored<'a, S>),
+    edges: u64,
+    levels: Vec<Level>,
+    measures: Vec<Measure>,
+}
+
+impl<'a, S: ByteSource> Longest<'a, S> {
+    fn of(
+        of: (&'a Request<'a, S>, &'a Stored<'a, S>),
+        edges: u64,
+        amounts: &Amounts<'_>,
+        shape: &Shape,
+    ) -> Self {
+        // The longest texts of a number, and of an amount: that of −2^255, and of a float.
+        let longest = f64::MIN_POSITIVE;
+        let level = Level {
+            modularity: Some(-longest),
+            baseline: None,
+            weak: None,
+        };
+        let ends = amounts.kinds.iter().map(|kind| {
+            let mut ends = Ends::default();
+            ends.take(if kind.float() {
+                Wide::of_float(-longest)
+            } else {
+                Wide::signed(&[&[0; 31][..], &[0x80]].concat())
+            });
+            (Some(ends), Some(ends))
+        });
+        Self {
+            of,
+            edges,
+            levels: shape.levels.iter().skip(1).map(|_| level).collect(),
+            measures: measures(&amounts.kinds, ends),
+        }
+    }
+
+    /// The bytes of the text with `layers`, and with the types of the nodes if there are any.
+    fn len(&self, layers: Vec<KnownLayer>, types: bool) -> Result<usize, BuildError> {
+        let levels = (self.levels.clone(), u64::MAX);
+        let measures = self.measures.clone();
+        let made = metadata(self.of, self.edges, levels, measures, layers, types)?;
+        Ok(made.to_text().len())
+    }
 }
 
 #[cfg(test)]

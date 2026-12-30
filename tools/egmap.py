@@ -1816,21 +1816,17 @@ def in_tile(name):
     return name[:end].decode() + "…"
 
 
-def check_search(m, tiles):
-    """The names of the nodes in the order of the search, and what its pages say of one another
-    (§ 5.7)."""
-    levels = [m.arrays[f"search.{k}"] for k in range(16) if f"search.{k}" in m.arrays]
-    if not levels:
-        return None
-    pages = [m._chunks(a) for a in levels]
+def names_of(pages, nodes):
+    """The names of the pages of `search.0` with their nodes, and how many are at the end of each
+    page."""
     names, ends, more = [], [], []
-    for raw in pages[0]:
+    for raw in pages:
         (before, _, goes_on), texts, steps = page_of(raw, True)
         need(before == len(names), "a page of search.*: other names than there are before it")
         node = 0
         for text, [step] in zip(texts, steps):
             node += step >> 1 if step % 2 == 0 else -(step >> 1) - 1
-            need(0 <= node < m.table["nodes"], "a page of search.*: a node that the map does not have")
+            need(0 <= node < nodes, "a page of search.*: a node that the map does not have")
             try:
                 own = text.decode("utf-8")
             except UnicodeDecodeError:
@@ -1840,27 +1836,44 @@ def check_search(m, tiles):
             names.append((text, node))
         ends.append(len(names))
         more.append(goes_on == 1)
-    need(sorted(node for _, node in names) == list(range(m.table["nodes"])), "a node is twice in search.0, or not in it")
+    need(sorted(node for _, node in names) == list(range(nodes)), "a node is twice in search.0, or not in it")
     need(more == [e < len(names) and names[e - 1][0] == names[e][0] for e in ends],
          "a page of search.*: whether its last text goes on is wrong")
-    for a, raws in zip(levels, pages[1:]):
-        places, child, above = m.chunk_index(a), 0, []
-        for raw in raws:
-            (before, count, first, start), bounds, beside = page_of(raw, False)
-            need((before, first, start) == (ends[child - 1] if child else 0, child, places[child]),
-                 "a page of search.*: it is not about the pages below it that follow")
-            for bound, [size, held] in zip(bounds, beside):
-                need(child < len(ends), "a page of search.*: more pages than there are below it")
-                end = ends[child]
-                need(size == places[child + 1] - places[child] and held == end - (ends[child - 1] if child else 0),
-                     "a page of search.*: a page below it has another length, or other names")
-                last, after = names[end - 1][0], names[end][0] if end < len(names) else None
-                need(bound == last if after in (None, last) else last <= bound < after,
-                     "a page of search.*: a bound is not between two pages")
-                child += 1
-            above.append(ends[child - 1])
-        need(child == len(ends), "a page of search.*: fewer pages than there are below it")
-        ends = above
+    return names, ends
+
+
+def check_index(pages, places, names, ends):
+    """The pages of a level over those that start and end at `places`, with `ends` names up to the
+    end of each; gives how many are at the end of each of its own."""
+    child, above = 0, []
+    for raw in pages:
+        (before, _, first, start), bounds, beside = page_of(raw, False)
+        need((before, first, start) == (ends[child - 1] if child else 0, child, places[child]),
+             "a page of search.*: it is not about the pages below it that follow")
+        for bound, [size, held] in zip(bounds, beside):
+            need(child < len(ends), "a page of search.*: more pages than there are below it")
+            end = ends[child]
+            need(size == places[child + 1] - places[child] and held == end - (ends[child - 1] if child else 0),
+                 "a page of search.*: a page below it has another length, or other names")
+            last, after = names[end - 1][0], names[end][0] if end < len(names) else None
+            need(bound == last if after in (None, last) else last <= bound < after,
+                 "a page of search.*: a bound is not between two pages")
+            child += 1
+        above.append(ends[child - 1])
+    need(child == len(ends), "a page of search.*: fewer pages than there are below it")
+    return above
+
+
+def check_search(m, tiles):
+    """The names of the nodes in the order of the search, and what its pages say of one another
+    (§ 5.7)."""
+    levels = [m.arrays[f"search.{k}"] for k in range(16) if f"search.{k}" in m.arrays]
+    if not levels:
+        return None
+    pages = [m._chunks(a) for a in levels]
+    names, ends = names_of(pages[0], m.table["nodes"])
+    for below, raws in zip(levels, pages[1:]):
+        ends = check_index(raws, m.chunk_index(below), names, ends)
     of = dict(map(reversed, names))
     need(all(t["strings"][v[5]] == in_tile(of[v[0]]) for t in tiles for v in t["nodes"]),
          "a tile gives a node another name than search.*")
