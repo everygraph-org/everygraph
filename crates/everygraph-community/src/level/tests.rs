@@ -691,7 +691,7 @@ fn commit_holds_back_the_moves_that_lose_together() {
         // A move elsewhere is not theirs to pay for.
         let moves: Vec<_> = moves.chain([(7, 6, 7, units(0.001))]).collect();
         let (comm, active, (gain, made)) = commit_case(&alone, &moves);
-        let mut kept: Vec<_> = moves[..gains.len()].to_vec();
+        let mut kept: Vec<_> = moves[..gains.len()].iter().collect();
         kept.sort_by_key(|m| std::cmp::Reverse(m.3));
         kept.truncate(joined);
         let mut want = alone.clone();
@@ -705,7 +705,7 @@ fn commit_holds_back_the_moves_that_lose_together() {
         for m in &moves {
             assert_eq!(
                 active[m.2 as usize],
-                !(kept.contains(m) || m.2 == 7),
+                !(kept.contains(&m) || m.2 == 7),
                 "{gains:?}"
             );
         }

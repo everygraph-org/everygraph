@@ -211,9 +211,12 @@ fn hold_back<S: Source>(
     from: impl Fn(&Move) -> u32,
     ctx: &Ctx<'_>,
 ) {
-    let to = |m: &Move| match { m.pair } {
-        pair if pair == Move::NONE.pair => u32::MAX,
-        _ => m.to(from(m)),
+    let to = |m: &Move| {
+        if m.pair == Move::NONE.pair {
+            u32::MAX
+        } else {
+            m.to(from(m))
+        }
     };
     // In the units of a gain, for each two that join: `2γ·c·(m·m − d·d) / 2W`.
     let unit = ctx.options.resolution * ctx.coefficient * ctx.inv_total() * GAIN_SCALE;

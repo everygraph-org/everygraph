@@ -185,7 +185,7 @@ fn a_run_holds_what_its_entry_declares() {
     ];
     let calls = entry.variants(0).into_iter().flat_map(|call| {
         let quality = |(name, n)| (n, call.with("quality", Value::Choice(name)).unwrap());
-        [("low", 1), ("normal", 3)].map(quality)
+        [("low", 1_usize), ("normal", 3)].map(quality)
     });
     let calls: Vec<_> = calls.collect();
     let (mut late, mut early, mut third) = (0, 0, 0);
@@ -287,7 +287,7 @@ fn a_run_holds_what_its_entry_declares() {
                 assert!(ran.is_ok(), "{what}: {room} is not enough: {said:?}");
             }
             third += u32::from(matches!(&said[..], [_, b, c, ..] if c.0.least > b.0.least));
-            assert!(said.len() <= 2 * *iterations as usize, "{what}: {said:?}");
+            assert!(said.len() <= 2 * *iterations, "{what}: {said:?}");
             if needs > 0 {
                 let (ran, _, below) = run(exact + needs + BUFFERS, needs - 1);
                 assert!(
