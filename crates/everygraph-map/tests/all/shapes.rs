@@ -178,6 +178,16 @@ fn caterpillar(spine: u32, legs: u32) -> (u32, Pairs) {
     (spine * (1 + legs), along.chain(beside).collect())
 }
 
+fn path(n: u32) -> (u32, Pairs) {
+    (n, (1..n).map(|v| (v - 1, v)).collect())
+}
+
+fn cycle(n: u32) -> (u32, Pairs) {
+    let (n, mut pairs) = path(n);
+    pairs.push((n - 1, 0));
+    (n, pairs)
+}
+
 fn grid(side: u32) -> (u32, Pairs) {
     let right = (0..side * side).filter(|v| v % side < side - 1);
     let down = 0..side * (side - 1);
@@ -217,11 +227,9 @@ fn a_clique_and_hubs_with_the_same_neighbours_are_one_region() {
 
 #[test]
 fn a_graph_that_can_be_drawn_without_crossings_has_none() {
-    let path = |n: u32| (1..n).map(|v| (v - 1, v));
-    let cycle = path(100).chain([(99, 0)]).collect();
     for (name, graph, most) in [
-        ("path", (100, path(100).collect()), 0.05),
-        ("cycle", (100, cycle), 0.05),
+        ("path", path(100), 0.05),
+        ("cycle", cycle(100), 0.05),
         ("caterpillar", caterpillar(25, 3), 0.06),
     ] {
         let map = Map::new(name, graph);
@@ -249,6 +257,21 @@ fn few_grids_have_a_crossing() {
         sides += 1;
     }
     assert!(4 * crossed.len() <= sides, "{crossed:?} of {sides}");
+}
+
+/// Prints how many of the paths and cycles of 3 to 700 nodes cross themselves, and the smallest.
+#[test]
+#[ignore = "a count, no check: cargo test -p everygraph-map --test all cross_themselves -- --ignored --nocapture"]
+fn paths_and_cycles_that_cross_themselves() {
+    for (name, graph) in [("path", path as fn(u32) -> _), ("cycle", cycle)] {
+        let crossed = |n| Some((n, Map::new(name, graph(n)).crossings())).filter(|c| c.1 > 0);
+        let sizes: Vec<_> = (3..=700).filter_map(crossed).collect();
+        eprintln!(
+            "{name}: {} of 698 sizes, the smallest (nodes, crossings): {:?}",
+            sizes.len(),
+            sizes.first()
+        );
+    }
 }
 
 #[test]
