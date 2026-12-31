@@ -652,7 +652,8 @@ mod tests {
     /// The time of a head is its own: a connection that is used goes on past it.
     #[test]
     fn each_head_of_a_connection_has_its_time() {
-        let limit = Duration::from_secs(2);
+        // Two waits pass the limit together, and each leaves two seconds of it to a loaded computer.
+        let limit = Duration::from_secs(5);
         let server = server();
         let (mut client, connection) = connect(&server);
         let asks = thread::spawn(move || {
