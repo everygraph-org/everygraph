@@ -458,9 +458,10 @@ Nothing was written.
 
 ## R21. Names that a table cannot hold
 
-A name that is not UTF-8 is a node of its own. `export` and the tables of Python refuse such a graph,
-and a pipe and a terminal write `al\xff`. `run` and `query` still write `al�` for it with `--out` and
-with `--json`: two nodes, `al\xff` and `al\xfe`, come out as one, and nothing says it. Issue #837:
+A name that is not UTF-8 is a node of its own. `export` and the tables of Python refuse such a graph.
+A pipe and a terminal write `al\xff`, and `\\` for a backslash. `run` and `query` write `al\xff` with
+`--out` and with `--json` too, but a backslash is itself there: the file has the name of another node, or
+of none, and nothing says it. Issue #837:
 
 ```text
 $ everygraph run degrees names.eg --out degrees.csv

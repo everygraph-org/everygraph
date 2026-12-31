@@ -427,9 +427,10 @@ the opposite. The page is D11 of `preview/own-data.md`.
 - **A name that may mean two columns is refused, with the position of each.** To read the first of them
   gives a graph of the wrong column, and nothing says it. In a folder of files a column is the one of
   that name in each, also where its position was given: two programs write the same columns in two orders.
-- **A name that is not UTF-8 is written `\xff` where a person or a pipe reads it, and no table takes it.**
-  A table has text alone, so two such names could become one. The refusal says what converts the input,
-  and says `if they are in CP1252`: the bytes do not say which encoding they have.
+- **A name that is not UTF-8 is written `\xff` where a person or a pipe reads it, and is refused in a
+  table.** A table has text alone, so two such names could become one. The refusal says what converts the
+  input, and says `if they are in CP1252`: the bytes do not say which encoding they have. `run` and
+  `query` do not refuse it yet with `--out` and with `--json` (#837).
 - **Numbered rows without a sign of their program are read with a warning.** `write.table(quote=FALSE)`
   of R is common, and a last name that is missing (`source,target` over `1,2,1217567877`) is seldom: a
   refusal would take the first from many, and silence would give the second a wrong graph. So the read

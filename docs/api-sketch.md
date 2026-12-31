@@ -1845,8 +1845,9 @@ One result has three forms, chosen as `docs/ux-contract.md` § 2.2 says:
   and no footer. A tab, a newline, a carriage return or a backslash inside a value is written
   `\t`, `\n`, `\r` or `\\`, as PostgreSQL's `COPY` does, so that each row is one line. A byte
   that is not UTF-8 is written `\xff`, so that two names are never one, and a terminal and the
-  table that Python shows write it so too. A known limit: `run` and `query` write `�` for it
-  with `--out` and with `--json` (#837). A value that starts or ends with a blank, or starts
+  table that Python shows write it so too. A known limit: `run` and `query` write it so with
+  `--out` and with `--json` too, where a backslash is itself: it cannot be told from a name
+  that has those four characters (#837). A value that starts or ends with a blank, or starts
   with a `"`, is in quotes, with `""` for each quote in it, so that the file gives the same
   nodes back (§ 2.2).
 - **`--json`**: exactly one JSON document in every outcome (S-2). `run` and `query` give
