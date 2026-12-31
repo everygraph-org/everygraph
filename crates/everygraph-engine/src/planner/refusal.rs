@@ -149,8 +149,6 @@ pub enum StillNeeds {
     PerNode,
     /// A build counts its in-adjacency once its out-adjacency is written.
     InAdjacency,
-    /// A build knows the size of its largest lists only after its identifiers.
-    LargestLists,
 }
 
 /// A plan that cannot run, or a budget that cannot be asked for, as data: the error
@@ -426,7 +424,8 @@ pub(crate) enum NamedBudget {
     /// transposition makes a cut of its own once the out-adjacency is written.
     OutAdjacency,
     /// The least that goes on once the input's identifiers are collected: the build then
-    /// completes, or is refused at the cut, which alone knows its largest lists.
+    /// completes, or is refused at the cut, which alone knows its largest lists; and what is enough
+    /// whatever these are, once all its types of node are read.
     Identifiers,
     /// The least that goes on once an operation has counted first, and what is enough whatever
     /// it counts next.

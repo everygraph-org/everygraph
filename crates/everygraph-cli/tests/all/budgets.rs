@@ -783,17 +783,13 @@ fn every_ingest(name: &str, in_memory: Option<&Path>, rows: &[(&str, &[&str], &[
 
 #[test]
 fn an_ingest_from_text_completes_at_the_budgets_that_are_named() {
-    use Checkpoint::{Cut, Identifiers};
+    use Checkpoint::Cut;
     let rows: [(&str, &[&str], &[_]); 5] = [
         ("wide.txt", &["--threads", "8"], &[]),
         ("wide.txt", &["--ids", "string", "--threads", "1"], &[]),
         ("hub.txt", &["--threads", "8"], &[Cut]),
-        ("late.txt", &["--threads", "4"], &[Identifiers, Cut]),
-        (
-            "names.csv",
-            &["--directed", "--weight", "weight"],
-            &[Identifiers],
-        ),
+        ("late.txt", &["--threads", "4"], &[Cut]),
+        ("names.csv", &["--directed", "--weight", "weight"], &[]),
     ];
     every_ingest("text", None, &rows);
 }

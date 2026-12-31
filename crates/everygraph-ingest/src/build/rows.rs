@@ -228,6 +228,7 @@ impl<E: EdgeTable> KeySource for SetKeys<'_, '_, E> {
         let memory = &keys.in_flight.memory;
         let read = Identifiers {
             sets: &sets,
+            count: self.sets.count(),
             blocks: widen(keys.blocks),
             rows: keys.rows.load(Ordering::Relaxed),
             loops: keys.loops(),

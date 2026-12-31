@@ -415,6 +415,10 @@ fn later(d: &Value) -> Option<String> {
     let checkpoint = &cause["checkpoint"];
     Some(match cause["named"].as_str() {
         Some("out_adjacency") => "The in-adjacency is counted once that is written.".to_owned(),
+        // Nothing is enough while a type of node is still to be read.
+        Some("identifiers") if cause["at_most_bytes"].is_null() => {
+            "Those of the next type of node are read after them.".to_owned()
+        }
         Some("identifiers") => "The size of the largest lists is known only after them.".to_owned(),
         Some("first_count") => format!(
             "The size of {} is known only late in the run.",
@@ -847,9 +851,6 @@ fn then(t: &Value) -> Option<String> {
         "per_node" => "the per-node state needs more, by the input".to_owned(),
         "in_adjacency" => {
             "the in-adjacency is counted once the out-adjacency is written".to_owned()
-        }
-        "largest_lists" => {
-            "the size of the largest lists is known only after the identifiers".to_owned()
         }
         _ => return None,
     })
