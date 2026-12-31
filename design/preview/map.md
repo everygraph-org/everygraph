@@ -1,11 +1,12 @@
 # Idea: the map from the command line and Python
 
-`everygraph map` and `everygraph open` are not built (#722), nor `g.map()` (#1033). The plan
-block, the phase lines and the result block are in `docs/ux-contract.md` § 4, the names of the
-methods in `docs/api-sketch.md` § 3.8. This page sketches the words and the options that they
-leave open. A direction, not an obligation; the figures of M1 to M6 are invented. Those of M8 to M11
-are of com-youtube, from the program that measures the phases (`map_bench`, 16 threads, a loaded
-host), or are marked. There is no M7.
+`everygraph map` and `everygraph open` are built (M5, M8 to M11; of M9, a phase that says what it
+needs before it works: #1034). `g.map()` is not (#1033). The plan block, the phase lines and the
+result block are in `docs/ux-contract.md` § 4, the names of the methods in `docs/api-sketch.md`
+§ 3.8. This page has the words and the options that they leave open. A direction, not an
+obligation; the figures of M1 to M6 are invented. Those of M8 to M11 are of com-youtube, from the
+program that measures the phases (`map_bench`, 16 threads, a loaded host), or are marked. There is
+no M7.
 
 ## M1. Names from a column
 
@@ -133,7 +134,8 @@ Nothing was changed.
 the viewer. It is still a true map of the graph that it was built from.
 
 ```text
-Serving on http://127.0.0.1:7461 (this computer only) — opening your browser.
+Serving on http://127.0.0.1:7461/9f86d081884c7d659a2feaa0c55ad015/
+For this computer only, and who has this address. Opening your browser.
 The map was built before the last change to transfers.eg; to build it again:
   everygraph map transfers.eg
 Ctrl-C to stop.
@@ -170,16 +172,17 @@ Issue #722.
 $ everygraph map com-youtube.eg
 com-youtube.eg · 43.1 MB · 1,134,890 nodes · 2,987,624 edges
 
-  groups    by the links: each pair counts its edges (no weight column)
+  groups    by the links: each pair counts 1 (no weight column)
 
   machine   16 cores · 67 GB RAM (48 GB free) · 410 GB free on disk
   budget    47.2 GB memory (default)
   plan      in memory — the graph fits the memory budget
   needs     peak 350 MB for communities · no scratch
-            each later phase is checked when it starts
+            com-youtube.eg grows by up to about 300 MB
+            each later phase is checked when it starts, and may need scratch
 
   communities  ████████████████  5,440 · modularity 0.732                  4 s
-  hierarchy    ████████████████  6 levels · 95,489 groups                  6 s
+  hierarchy    ████████████████  6 levels · 95,488 groups                  6 s
   layout       ████████████████                                            3 s
   tiles        ████████████████  21,787 tiles                             19 s
 
@@ -189,10 +192,15 @@ com-youtube.eg · 43.1 MB · 1,134,890 nodes · 2,987,624 edges
 
 - **The plan is printed for every map,** however small the graph: a map is four phases of work.
 - **`groups`** says what the nodes were grouped by, for the map says it too: `by value: each pair
-  counts the sum of value`, or as above. With `--no-weight`, `each pair counts 1`.
+  counts the sum of value`. Without a weight column it is `by the links`, and each pair counts its
+  edges where some pair has more than one, else 1. With `--no-weight` each pair counts 1.
 - **`needs` names the phase that it speaks of.** One figure for the four would be a false one until
   each phase declares its memory (#1034). Then the line is `needs     peak 350 MB · no scratch`, and
   the second line goes.
+- **The file of the graph grows by what the phases keep,** and the plan says by how much at the most:
+  what a graph without any structure takes, whose groups have links to all others. This one grows by
+  55 MB. How many links the groups have is known once they are found, so there is no closer figure
+  before the work. A disk with less room is a warning, before the work and again before the scratch.
 - `6 levels`, not `6 zoom levels`: they are the levels of the groups. This map has zooms 0 to 10.
 - The line `share it:` comes with the option that it names (#75).
 - **After an ingest the hint is** `next: everygraph map com-youtube.eg`, in place of `info`: the map
@@ -202,7 +210,7 @@ A dry run ends with what would be made:
 
 ```text
   phases    communities → hierarchy → layout → tiles
-  result    com-youtube.egmap, and the first three phases in com-youtube.eg
+  result    com-youtube.egmap; communities, hierarchy, layout kept in com-youtube.eg
 
 Dry run: nothing was written.
   to run it: the same command without --dry-run
@@ -212,7 +220,7 @@ Dry run: nothing was written.
 
 ```text
   communities  ████████████████  5,440 · modularity 0.732                 kept
-  hierarchy    ████████████████  6 levels · 95,489 groups                 kept
+  hierarchy    ████████████████  6 levels · 95,488 groups                 kept
   layout       ████████████████                                            3 s
   tiles        ████████████████  21,787 tiles                             19 s
 ```
@@ -224,20 +232,36 @@ com-youtube.egmap is up to date with com-youtube.eg: nothing was built.
   open it:   everygraph open com-youtube.eg
 ```
 
-- Not a refusal with `--overwrite`: the map is made from the graph, so an older one is replaced. A
-  file of that name that is no map of this graph is refused as any other output is.
-- `--recompute` runs the four phases again.
+- Not a refusal with `--overwrite`: a map is made from its graph, so an older one is replaced. A file
+  of that name that is no map is refused as any other output is.
+- **A map of another graph is replaced too,** and the end says so in a line: `q.eg` and `q.graph` both
+  have `q.egmap`. A map of this graph before it changed looks the same, so the line says what is sure:
 
-**`--json`** gives the file document (`docs/ux-contract.md` § 4.7), here without `job`:
+```text
+✓ q.egmap · 83.6 MB · 33 s
+  it took the place of the map "q.graph", which was of other data
+  open it:   everygraph open q.eg
+```
+
+- `--recompute` runs the four phases again, and the file grows as much again: what is replaced stays in
+  it until `everygraph compact`. After a stop or a refusal the way on leaves the option out, for what
+  ended is made: `run the same command without --recompute`.
+- **Who reads the graph reads its map:** the map has the mode of the graph's file, and what is
+  unfinished is for the user alone.
+- **A second map of the graph while the first is made** is refused before its work, `Another program is
+  writing com-youtube.egmap.`, with the way `run the same command again once it has finished`.
+
+**`--json`** gives the file document (`docs/ux-contract.md` § 4.7):
 
 ```json
 {
   "schema": 1,
+  "job": "7c1e04b9a2f35d68",
   "operation": "map",
   "made": {"path": "com-youtube.egmap", "kind": "map", "bytes": 83586520},
   "counts": {
     "nodes": 1134890, "edges": 2987624, "communities": 5440,
-    "levels": 6, "groups": 95489, "tiles": 21787
+    "levels": 6, "groups": 95488, "tiles": 21787
   },
   "dropped": {},
   "kept": ["communities", "hierarchy"],
@@ -254,7 +278,7 @@ com-youtube.egmap is up to date with com-youtube.eg: nothing was built.
 ```text
 >>> m = g.map(memory="8GB")
 >>> m
-Map of com-youtube.eg · 6 levels · 95,489 groups
+Map of com-youtube.eg · 6 levels · 95,488 groups
   see it     m.show(), or: everygraph open com-youtube.eg
 ```
 
@@ -263,7 +287,7 @@ program (`map (deterministic, fan_out 64, …`), 190 columns wide:
 
 ```text
   computed so far, dates in UTC
-    map       23.9 MB · 6 levels · 95,489 groups · 13 s · 2026-12-30 · just now
+    map       23.9 MB · 6 levels · 95,488 groups · 13 s · 2026-12-30 · just now
 ```
 
 ## M9. `map` when it does not fit
@@ -298,14 +322,14 @@ figures are those of the layout of com-youtube on 1 thread; the budget is an exa
 
   Ways forward:
     --memory 120MB          the smallest budget that works for layout;
-                            tiles may need more
+                            a later phase may need more
 
 Kept communities, hierarchy in com-youtube.eg: run the same command again with
 more memory.
 ```
 
-A phase that declares nothing yet (`hierarchy`, `tiles`: #1034) was stopped by its budget, and says
-what it held. The figures are examples:
+`hierarchy` declares nothing yet (#1034): it is stopped by its budget, on 1 thread, and says what it
+held. The figures are examples:
 
 ```text
 ✗ Not enough memory to go on.
@@ -323,19 +347,21 @@ Kept communities in com-youtube.eg: run the same command again with more memory.
   with its `phases` and `path`, the graph's file; `smallest_budget_bytes` is null where the words
   are `at least`. In Python the ways are `g.map(memory="310MB")`.
 - Not a map with fewer levels, or without its links, as a way: it would be another map, and nobody
-  asked for it. Not `--threads 1`: the planner lowers the threads by itself.
+  asked for it. Not `--threads 1`: each phase lowers the threads by itself. `hierarchy` finds out as it
+  works that they are too many, and starts again on half of them.
+- Where no phase is kept the headline is `Not enough memory for this step.`: there is nothing to go on
+  from.
 
-**The disk** is checked before the phase `tiles`, with the words that every file has. The figures
-are examples:
+**The disk** refuses a phase when it is full, with the words that every file has. What `tiles`
+writes is not counted before, so a disk that may be too small for its scratch is a warning:
 
 ```text
 ✗ Not enough disk space to go on.
 
-  com-youtube.egmap takes at least 41.0 MB, and 20.0 MB are free on its disk.
+  tiles could not write com-youtube.egmap: its disk is full.
 
   Ways forward:
-    free at least 21.0 MB there
-                            to go on from here
+    free some room          on that disk
 
 Kept communities, hierarchy, layout in com-youtube.eg: once there is room, run
 the same command again.
@@ -361,8 +387,8 @@ $ everygraph map com-youtube.eg --name "Friends on YouTube" \
 | Option | Where it shows | Left out |
 |---|---|---|
 | `--name TEXT` | the bar at the top, the title of the page | the name of the graph's file, `com-youtube.eg` |
-| `--description TEXT` | under the name, in "About this map" | none: nothing is made up |
-| `--credit TEXT` | the end of the caption, and of a figure | the name of the file that was read, `com-youtube.ungraph.txt.gz` |
+| `--description TEXT` | under the name, in "About this map" (#78) | none: nothing is made up |
+| `--credit TEXT` | the end of the caption of a figure; "About this map" (#78) | the name of the file that was read, `com-youtube.ungraph.txt.gz` |
 
 - A name of a file, never its path: a path has the name of a person or of a customer in it.
 - Another name for a map that is there keeps the three phases, and writes the map file again.
@@ -399,30 +425,36 @@ Nothing was changed. Exit status 2.
 - Not a refusal: a script that makes a map for each day must not stop at a day with nothing in it.
 - A graph whose nodes have no edge, or that has one node, needs no word of its own.
 
-**`open`** prints two lines and stays until Ctrl-C:
+**`open`** prints the address and stays until Ctrl-C:
 
 ```console
 $ everygraph open com-youtube.eg
-Serving on http://127.0.0.1:7461 (this computer only) — opening your browser.
+Serving on http://127.0.0.1:7461/9f86d081884c7d659a2feaa0c55ad015/
+For this computer only, and who has this address. Opening your browser.
 Ctrl-C to stop.
 ^C
 Stopped serving.
 ```
 
+- **The address has a secret, another one at each start.** On a computer that several people use, each
+  of them reaches 127.0.0.1, and a map has every identifier of its graph. Without the whole address
+  the server answers 404 to everything, and does not say that it has a map.
 - **Ctrl-C is its end, not a failure:** the status is 0. Every other command has 130.
 - `everygraph open com-youtube.egmap` does the same with the file itself.
-- In Python `m.show()` prints the first line, returns, and serves until Python ends.
+- In Python `m.show()` prints the first two lines, returns, and serves until Python ends.
 
 **Where no browser can be opened,** as over SSH, the address is what is left to use:
 
 ```text
-Serving on http://127.0.0.1:7461 (this computer only).
-No browser opened here: open that address in one. From another computer, first:
+Serving on http://127.0.0.1:7461/9f86d081884c7d659a2feaa0c55ad015/
+For this computer only, and who has this address.
+No browser opened here: open the address in one. From another computer, first:
   ssh -L 7461:127.0.0.1:7461 THIS_COMPUTER
 Ctrl-C to stop.
 ```
 
-- Not an option that listens on every address: whoever reaches the port would read each identifier.
+- Not an option that listens on every address: the address and the map would go over the network as
+  they are, and who reads them there would have each identifier.
 
 **A file that `open` cannot show:**
 
@@ -453,11 +485,15 @@ server and opens the page itself. No browser is opened then:
 {
   "schema": 1,
   "operation": "open",
-  "serving": "http://127.0.0.1:7461/",
+  "serving": "http://127.0.0.1:7461/9f86d081884c7d659a2feaa0c55ad015/",
   "map": "com-youtube.egmap",
   "current": true
 }
 ```
 
-- `current` is `false` for a map older than its graph.
+- `current` is `false` for a map older than its graph, and `null` where a map file was given: its
+  graph is not known then.
 - Not `--no-browser`: who wants no browser is a program, and a program takes `--json`.
+- The browser is started with another address, which leads to the page once, and only a program of the
+  user who started the server: the other users of the computer can list the arguments of a program.
+  Where the system does not say whose program asks, no browser is started, as over SSH.

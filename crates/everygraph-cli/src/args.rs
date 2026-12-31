@@ -19,7 +19,7 @@ use everygraph_host::message::MEMORY_VARIABLE;
 use crate::failure::{Failure, usage};
 use crate::operations::Verb;
 use crate::render::parse_size;
-use crate::{compact, export, info, ingest, operations, output, run, verify};
+use crate::{compact, export, info, ingest, map, open, operations, output, run, verify};
 
 /// The command line.
 #[derive(Debug, Parser)]
@@ -49,6 +49,8 @@ pub(crate) enum Command {
     Run(run::RunArgs),
     Explain(run::ExplainArgs),
     Query(run::QueryArgs),
+    Map(map::Args),
+    Open(open::Args),
     Info(info::Args),
     Export(export::Args),
     Verify(verify::Args),
@@ -56,15 +58,16 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    /// The options it shares with the other commands that compute, if it has them.
-    fn common_mut(&mut self) -> Option<&mut Common> {
+    /// The memory budget that it was given, of a command that takes one.
+    fn memory_mut(&mut self) -> Option<&mut Option<Given>> {
         match self {
-            Self::Ingest(a) => Some(&mut a.common),
-            Self::Run(a) => Some(a.0.common_mut()),
-            Self::Explain(a) => Some(a.0.common_mut()),
-            Self::Query(a) => Some(a.0.common_mut()),
-            Self::Export(a) => Some(&mut a.common),
-            Self::Info(_) | Self::Verify(_) | Self::Compact(_) => None,
+            Self::Ingest(a) => Some(&mut a.common.memory),
+            Self::Run(a) => Some(&mut a.0.common_mut().memory),
+            Self::Explain(a) => Some(&mut a.0.common_mut().memory),
+            Self::Query(a) => Some(&mut a.0.common_mut().memory),
+            Self::Export(a) => Some(&mut a.common.memory),
+            Self::Map(a) => Some(&mut a.memory),
+            Self::Open(_) | Self::Info(_) | Self::Verify(_) | Self::Compact(_) => None,
         }
     }
 }
@@ -200,7 +203,7 @@ impl Common {
     }
 }
 
-fn memory(text: &str) -> Result<Given, String> {
+pub(crate) fn memory(text: &str) -> Result<Given, String> {
     parse_size(text)
         .map(|bytes| Given {
             bytes,
@@ -260,8 +263,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Result<Command, u8>, Failure> {
             let mut command = cli
                 .command
                 .ok_or_else(|| usage("everygraph needs a COMMAND.".into(), ""))?;
-            if let Some(common) = command.common_mut().filter(|c| c.memory.is_none()) {
-                common.memory = environment()?;
+            if let Some(memory) = command.memory_mut().filter(|memory| memory.is_none()) {
+                *memory = environment()?;
             }
             if let Command::Ingest(asked) = &command {
                 asked.complete()?;
@@ -339,7 +342,10 @@ fn from_clap(e: &clap::Error, args: &[OsString]) -> Failure {
     let command = match (verb, words.first().map(String::as_str)) {
         (Some(verb), _) => (words.get(1).filter(|&w| names.contains(w)))
             .map_or_else(|| verb.to_owned(), |name| format!("{verb} {name}")),
-        (None, Some(c @ ("ingest" | "info" | "export" | "verify" | "compact"))) => c.to_owned(),
+        (
+            None,
+            Some(c @ ("ingest" | "map" | "open" | "info" | "export" | "verify" | "compact")),
+        ) => c.to_owned(),
         _ => String::new(),
     };
     let context = |kind| e.get(kind).map(ToString::to_string).unwrap_or_default();

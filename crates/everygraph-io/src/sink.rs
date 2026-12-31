@@ -564,7 +564,8 @@ pub fn partial(path: &Path) -> PathBuf {
 ///
 /// # Errors
 ///
-/// `path` is a directory, which no file replaces, or the file cannot be created or written.
+/// `path` is a directory, which no file replaces, or the file cannot be created or written
+/// ([`io::ErrorKind::ResourceBusy`] where the system says that another program writes it).
 pub fn can_create(path: &Path) -> io::Result<()> {
     if path.is_dir() {
         return Err(io::Error::new(
@@ -580,7 +581,11 @@ pub fn can_create(path: &Path) -> io::Result<()> {
             std::fs::remove_file(partial)
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            options.create_new(false).open(partial).map(drop)
+            let opened = options.create_new(false).open(partial).map(drop);
+            opened.map_err(|e| match sys::is_sharing_violation(&e) {
+                true => io::Error::new(io::ErrorKind::ResourceBusy, "another program writes it"),
+                false => e,
+            })
         }
         Err(e) => Err(e),
     }

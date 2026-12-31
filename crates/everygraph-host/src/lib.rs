@@ -15,6 +15,7 @@
 //! - [`machine`]: what the machine has (P-2), probed when a call is planned.
 //! - [`keep`]: a result committed to its file, under the identity of the graph it was
 //!   computed on.
+//! - [`phases`]: the map of a graph, made in four phases that its file keeps.
 //! - [`build`]: the build of a text edge list, in the steps both surfaces call in their
 //!   own order; [`disks`]: whether its files have room; [`budget`]: the budget where the user
 //!   gave none.
@@ -36,9 +37,11 @@ pub mod document;
 pub mod explain;
 pub mod message;
 mod opening;
+pub mod phases;
 pub mod progress;
 pub mod reading;
 pub mod render;
+pub mod serve;
 pub mod table;
 pub mod text;
 
@@ -720,7 +723,7 @@ pub fn keep<S: ByteSource + Sync>(
         ));
     }
     let about = Provenance {
-        engine: format!("everygraph {}", env!("CARGO_PKG_VERSION")),
+        engine: phases::engine(),
         started,
         finished: everygraph_io::now_ns(),
         ..Provenance::default()

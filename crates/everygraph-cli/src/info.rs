@@ -13,6 +13,7 @@ use everygraph_core::{ByteSource, Memory};
 use everygraph_format::container::{BLOCK, FACTS, FORMAT, Form, Kind, ListedResult, Provenance};
 use everygraph_host::Opens;
 use everygraph_host::explain::shown_parameter;
+use everygraph_host::phases;
 use everygraph_host::reading::Reading;
 use everygraph_host::render::Surface;
 use everygraph_host::render::dropped;
@@ -117,8 +118,20 @@ fn stale(result: &ListedResult) -> Option<&'static str> {
         &result.provenance.operation,
         parameters.map(|(k, v)| (k.as_str(), v.as_str())),
     )
-    .map(|e| e.version.to_string());
+    .map(|e| e.version)
+    .or_else(|| phases::version(&result.provenance.operation))
+    .map(|version| version.to_string());
     (version != current.as_ref()).then_some("version")
+}
+
+/// What is said of a result that [`stale`] gives a reason for.
+fn is_stale(why: &str) -> String {
+    let why = match why {
+        "damaged" => return "damaged: everygraph verify says more".into(),
+        "graph" => "of an earlier graph",
+        _ => "of another version",
+    };
+    format!("stale: {why}")
 }
 
 /// The operation of `result`, which its name has too where its record is damaged.
@@ -368,34 +381,11 @@ impl Info<'_> {
         } else {
             ", dates in UTC\n"
         });
-        let labels: Vec<String> = self.results.iter().map(|r| self.label(r)).collect();
-        let width = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0) + 2;
-        for (r, label) in self.results.iter().zip(&labels) {
-            let p = &r.provenance;
-            let mut facts = vec![size(r.bytes)];
-            // The first fact the entry phrases: a line holds 80 columns (W-4).
-            let declared = self::facts(r).0;
-            let tol = p.parameters.get("tol").and_then(|tol| tol.parse().ok());
-            let said = phrases(declared.iter().map(|(spec, fact)| (spec, *fact)), tol);
-            facts.extend(said.into_iter().next());
-            facts.extend(seconds(p.started, p.finished).map(duration));
-            if let Some(finished) = p.finished {
-                facts.push(date(finished));
-                if let Some(now) = self.now {
-                    let ago = u64::try_from(now.saturating_sub(finished) / 1_000_000_000);
-                    facts.extend(ago.ok().map(age));
-                }
-            }
-            match stale(r) {
-                Some("damaged") => facts.push("damaged: everygraph verify says more".into()),
-                Some("graph") => facts.push("stale: of an earlier graph".into()),
-                Some("input") => {
-                    facts.push(format!("stale: {} changed since", r.changed.join(", ")));
-                }
-                Some(_) => facts.push("stale: of another version".into()),
-                None => {}
-            }
-            let _ = writeln!(t, "    {label:<width$}{}", facts.join(dot));
+        let results = self.computed(dot);
+        let widths = results.iter().map(|(label, _)| label.chars().count());
+        let width = widths.max().unwrap_or(0) + 2;
+        for (label, facts) in results {
+            let _ = writeln!(t, "    {label:<width$}{facts}");
         }
         let next = match &self.newest {
             Newest::Lost(_) => Some("verify"),
@@ -410,6 +400,76 @@ impl Info<'_> {
             let _ = write!(t, "\n  next: {}\n", style.bold(&next));
         }
         t
+    }
+
+    /// The results of the file: the call of each, and what is said of it. The parts of a map are one,
+    /// and it comes first.
+    fn computed(&self, dot: &str) -> Vec<(String, String)> {
+        let of_a_map = |r: &&ListedResult| phases::version(operation(r)).is_some();
+        let when = |finished: Option<i64>| {
+            let ago = |finished: i64| {
+                let ns = self.now?.saturating_sub(finished);
+                u64::try_from(ns / 1_000_000_000).ok().map(age)
+            };
+            let day = finished.map(date);
+            day.into_iter().chain(finished.and_then(ago))
+        };
+        let mut lines = Vec::new();
+        for why in [None, Some("graph"), Some("version"), Some("damaged")] {
+            let parts = self.results.iter().filter(of_a_map);
+            let maps = phases::kept_maps(parts.filter(|r| stale(r) == why));
+            let edges = maps
+                .iter()
+                .any(|map| map.weight.as_deref() == Some("edges"));
+            for map in &maps {
+                let mut facts = vec![size(map.bytes)];
+                match (map.shape, why) {
+                    (Some([levels, groups]), _) => {
+                        facts.push(counted(levels, "level", "levels"));
+                        facts.push(counted(groups, "group", "groups"));
+                    }
+                    (None, None) => facts.push("not finished".into()),
+                    (None, Some(_)) => {}
+                }
+                facts.extend(map.seconds.map(duration));
+                facts.extend(when(map.finished));
+                facts.extend(why.map(is_stale));
+                let label = self.map_label(map.weight.as_deref(), edges);
+                lines.push((label, facts.join(dot)));
+            }
+        }
+        for r in self.results.iter().filter(|r| !of_a_map(r)) {
+            let p = &r.provenance;
+            let mut facts = vec![size(r.bytes)];
+            // The first fact the entry phrases: a line holds 80 columns (W-4).
+            let declared = self::facts(r).0;
+            let tol = p.parameters.get("tol").and_then(|tol| tol.parse().ok());
+            let said = phrases(declared.iter().map(|(spec, fact)| (spec, *fact)), tol);
+            facts.extend(said.into_iter().next());
+            facts.extend(seconds(p.started, p.finished).map(duration));
+            facts.extend(when(p.finished));
+            facts.extend(match stale(r) {
+                Some("input") => Some(format!("stale: {} changed since", r.changed.join(", "))),
+                why => why.map(is_stale),
+            });
+            lines.push((self.label(r), facts.join(dot)));
+        }
+        lines
+    }
+
+    /// `map`, with what a pair counts in its groups where that is not what it is for a map that is
+    /// asked for with no option. `edges` says that some map counts the edges of each pair.
+    fn map_label(&self, weight: Option<&str>, edges: bool) -> String {
+        let column = self
+            .edge_column("weight")
+            .map(|name| format!("column {name}"));
+        let bare = column.as_deref().or(edges.then_some("edges"));
+        if weight == bare {
+            return "map".to_owned();
+        }
+        let weight = weight.unwrap_or("pairs");
+        let weight = weight.strip_prefix("column ").unwrap_or(weight);
+        format!("map (weight {})", printable(weight))
     }
 
     /// The operation of `r`, whose bare name is the call that gives no parameter on this

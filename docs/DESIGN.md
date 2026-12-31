@@ -174,8 +174,7 @@ What the design does not reach yet. Each has the issue that changes it.
 
 - **An algorithm of one's own** is written inside the repository only: the Rust interface that a
   program can use, and extend, is not public yet (#723).
-- **The map is not in the command line or in Python** (#722, #1033). The places, the tiles and the
-  viewer exist and are tested.
+- **The map is not in Python** (#1033). The command line builds and shows it.
 - **Communities need the graph in memory.** From the disk, the first of the smaller graphs that
   they build reads the file tens to hundreds of times (#60).
 - **BFS, shortest paths and k-core from the disk** read more than the part that they need (#448).

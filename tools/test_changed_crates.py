@@ -34,6 +34,7 @@ OTHERS = {
     "crates/everygraph-py/tests/test_quick_start.py": ({"README.md"}, "no document of `is_document`"),
     "crates/everygraph-cli/tests/all/queries.rs":
         ({"query-piped.md", "query-terminal.md"}, "its golden files, in the crate"),
+    "crates/everygraph-cli/tests/all/map.rs": ({"map.md"}, "its golden file, in the crate"),
     "crates/everygraph-cli/tests/all/parquet.rs": ({"README.md"}, "a file beside the data, which the test makes"),
     "crates/everygraph-bench/src/datasets/markdown.rs": ({"README.md"}, "datasets/README.md, which is none either"),
     "tools/changed_crates.py": (None, "the lists themselves"),

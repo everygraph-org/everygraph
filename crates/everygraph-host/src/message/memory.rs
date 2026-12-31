@@ -55,7 +55,7 @@ const OPENING: u64 = 1 << 20;
 /// The least budget for a step that needs `bytes`, and the least where the machine does not
 /// have that one: the reserve of the process and one thread (P-21), which every budget that
 /// works holds.
-fn for_a_step(bytes: u64) -> [u64; 2] {
+pub(super) fn for_a_step(bytes: u64) -> [u64; 2] {
     [LEAST_OFFERED, reserve(1, FileBytes::NONE, 0)].map(|floor| bytes.max(floor))
 }
 
@@ -113,7 +113,8 @@ pub fn budget(s: &Shortfall<'_>, call: &Call) -> Message {
         "{} of the budget was left when it was asked for.",
         size(s.available)
     );
-    refused_step(s, at_least_way(bytes, for_a_step(bytes), s.machine, call)).why(vec![left])
+    let way = budget_way(bytes, for_a_step(bytes), s.machine, (call, AT_LEAST));
+    refused_step(s, way).why(vec![left])
 }
 
 /// The least budget that holds the step refused in `s`: what was spent before it, its
@@ -148,12 +149,17 @@ fn refused_step(s: &Shortfall<'_>, way: Way) -> Message {
 }
 
 /// The way of a budget of at least `bytes`, one of `budgets` on a machine of `machine`
-/// bytes, which `call` takes in Python.
-fn at_least_way(bytes: u64, budgets: [u64; 2], machine: Option<u64>, call: &Call) -> Way {
+/// bytes, which `call` takes in Python, with its note.
+pub(super) fn budget_way(
+    bytes: u64,
+    budgets: [u64; 2],
+    machine: Option<u64>,
+    (call, note): (&Call, &str),
+) -> Way {
     match offered(budgets, machine) {
         Ok(budget) => {
             let python = call.with(&format!("memory=\"{budget}\""));
-            Way::new(&format!("--memory {budget}"), &python, AT_LEAST).needs(bytes)
+            Way::new(&format!("--memory {budget}"), &python, note).needs(bytes)
         }
         Err(machine) => Way::phrase(&machine, ""),
     }
@@ -209,7 +215,7 @@ pub fn overrun(
         on_disk(&call.with("temp_dir=\"DIR\""))
     } else {
         let bytes = at_least(s);
-        at_least_way(bytes, for_a_step(bytes), s.machine, call)
+        budget_way(bytes, for_a_step(bytes), s.machine, (call, AT_LEAST))
     }];
     if let Some(counted) = counted {
         needs.push_str(&format!(
@@ -353,7 +359,7 @@ pub fn process(s: &Shortfall<'_>) -> Message {
         subject: "Everygraph",
         ..*s
     };
-    let way = at_least_way(smallest, budgets, s.machine, &Call::default());
+    let way = budget_way(smallest, budgets, s.machine, (&Call::default(), AT_LEAST));
     let mut message = refused_step(&everygraph, way);
     for way in &mut message.ways {
         if let Some(typed) = way.command.strip_prefix("--memory ") {
