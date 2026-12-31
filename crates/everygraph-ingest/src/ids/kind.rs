@@ -696,7 +696,10 @@ impl KeyKind {
     /// Whether this kind of keys may be stored in `column`.
     pub(crate) fn fits_column(self, column: IdColumnType) -> bool {
         match (self, column) {
-            (Self::Integers, _) => true,
+            (Self::Integers, column) => !matches!(
+                column,
+                IdColumnType::Binary | IdColumnType::FixedBinary { .. }
+            ),
             (Self::Fixed { width }, IdColumnType::FixedBinary { width: w }) => width == w,
             (Self::Bytes, IdColumnType::Utf8 | IdColumnType::Binary) => true,
             (Self::Hex { .. } | Self::Uuid | Self::Base58 { .. }, IdColumnType::Utf8) => true,

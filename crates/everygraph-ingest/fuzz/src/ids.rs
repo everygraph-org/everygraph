@@ -19,7 +19,7 @@ use everygraph_fuzz_harness::{Linear, Outcome, Target};
 use everygraph_ingest::hooks::dictionary_of;
 use everygraph_ingest::ids::{
     Batches, BuildOptions, Dictionary, DictionaryError, Found, IdColumnType, KeySource, Keys,
-    MemoryScratch, Named, build_set,
+    MemoryScratch, Named, OwnedKey, build_set,
 };
 
 /// What builds and holds a dictionary of four sets of at most 64 identifiers.
@@ -59,7 +59,7 @@ impl Numbers {
         for i in numbers {
             let key = match shape & 3 {
                 1 => i.to_string(),
-                2 => format!("0x{i:040x}"),
+                2 => format!("0xf{i:039x}"),
                 _ => format!("{i:08x}-0000-4000-8000-000000000000"),
             };
             set.text.extend_from_slice(key.as_bytes());
@@ -161,7 +161,7 @@ fn read(sections: &Sections, seen: &mut Outcome) -> Result<(), DictionaryError> 
         let found = dict.find_text(text.as_bytes());
         seen.see(&found);
         // A name that the damage made one of no UTF-8 is not found by the text that stands for it.
-        if verified.is_ok() && !text.contains(char::REPLACEMENT_CHARACTER) {
+        if verified.is_ok() && !matches!(key, OwnedKey::NotUtf8(_)) {
             assert!(
                 matches!(found, Ok(Found::Node(node)) if node == id),
                 "{text}: {found:?}"

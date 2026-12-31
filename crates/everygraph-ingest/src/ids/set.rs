@@ -158,6 +158,14 @@ impl Header {
             parts: u32_at(h, 44),
             lowercase: Lowercase::decode(&h[48..]).ok_or(bad("unknown form in lowercase"))?,
         };
+        if !header.kind.fits_column(header.column) {
+            return Err(bad("a kind of keys that the column cannot have"));
+        }
+        if header.repr == Repr::Dense
+            && (header.kind, header.order) != (KeyKind::Integers, IdOrder::SortedKey)
+        {
+            return Err(bad("a dense form of keys that are no integers in order"));
+        }
         if !header.lowercase.is_empty()
             && (header.kind, header.column) != (KeyKind::Bytes, IdColumnType::Utf8)
         {
@@ -1139,7 +1147,14 @@ impl<'a, S: ByteSource> Set<'a, S> {
                     // `n` is below 2^32 (checked when the header was decoded).
                     let id = NodeId::new(u32::try_from(id).unwrap_or(u32::MAX));
                     self.normalized_key(id, &mut key)?;
-                    if self.id_of_normalized(&key, true)? == Some(id) {
+                    let found = match self.header.kind {
+                        // As the look-up of a text, which may put it in lowercase.
+                        KeyKind::Bytes => self.id_of(Key::Bytes(&key), true)?,
+                        // The half byte before an odd number of digits is in no text.
+                        KeyKind::Hex { digits, .. } if digits % 2 == 1 && key[0] >> 4 != 0 => None,
+                        _ => self.id_of_normalized(&key, true)?,
+                    };
+                    if found == Some(id) {
                         Ok(())
                     } else {
                         Err(DictionaryError::Corrupt(
