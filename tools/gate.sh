@@ -107,7 +107,7 @@
 #   step in `tools/gate.sh`, and the pull request gives the time:
 #
 #       NEXTEST_PROFILE=miri-local cargo "+$(cat tools/nightly-toolchain)" miri nextest run \
-#           -p CRATE --test BINARY -E 'test(=NAME)'
+#           -p CRATE --test BINARY NAME -- --exact
 #
 #   More than a minute here asks for a smaller size under Miri, unless only that size
 #   reaches its `unsafe` code. A runner takes 2 to 3 times as long, and has 65 minutes for
