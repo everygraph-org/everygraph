@@ -382,9 +382,18 @@ for f in crates/c/lib.rs tools/x.sh docs/tools/x.py bench/references/x.py .githu
   case $f in tools/* | docs/tools/* | bench/references/* | .config/* | .github/*) wanted=$every ;; *) wanted=0 ;; esac
   expect "with $f, $wanted tests of the tools" "$wanted" "$(tools_of w6)"
 done
+# The readers on the fuzz corpora: when the change reaches one of them, the corpora or the check.
+for f in crates/everygraph-map/src/x.rs crates/everygraph-format/{src/x.rs,fuzz/corpus/egmap/x} crates/everygraph-io/examples/x.rs \
+  viewer/src/{format,source}/x.ts viewer/tests/corpus.ts viewer/tests/unit/{agrees.ts,expected.ts,expected.py} \
+  tools/{egmap,eg_container,check_fuzz_readers}.py tools/fuzz-harness/src/x.rs docs/spec/egmap.md crates/everygraph-engine/src/x.rs; do
+  git -C "$repo" switch -q -C one words; mkdir -p "$(dirname "$repo/$f")"; echo new >>"$repo/$f"; commit_all one
+  case $f in crates/everygraph-engine/*) wanted=0 ;; *) wanted=1 ;; esac
+  expect "with $f, $wanted run of the readers on the fuzz corpora" "$wanted" \
+    "$(merged w6 >/dev/null; steps_of w6 | tr , '\n' | grep -cx fuzz-readers || true)"
+done
 git -C "$repo" update-ref refs/remotes/origin/dev HEAD
 expect "nothing differs from dev: every step runs, the viewer's, the canary and the tests of the tools too" \
-  "$all $(steps_of s3),viewer-chromium,viewer-firefox,canary $every" "$(merged w7) $(steps_of w7) $(tools_of w7)"
+  "$all $(steps_of s3 | sed s/,egmap-readers,/,egmap-readers,fuzz-readers,/),viewer-chromium,viewer-firefox,canary $every" "$(merged w7) $(steps_of w7) $(tools_of w7)"
 echo new >"$repo/tools/new.sh"
 expect "a new file that is in no commit counts" "$every" "$(merged w7 >/dev/null; tools_of w7)"
 rm "$repo/tools/new.sh"
@@ -464,7 +473,7 @@ repeat() {  # repeat [NAME=VALUE...] [--OPTION...]: the verdict of `merge`, and 
   local v; v=$( (while [[ ${1:-} == *=* ]]; do export "${1?}"; shift; done; again_gate "$@") | tail -n 1 | sed 's/ log=.*//; s/ [0-9a-f]\{7,\}//')
   echo "$v $(grep -c ^start "$tmp/ran" || true)"
 }
-steps=$(PATH=$tmp/stub:$PATH "$src/tools/gate.sh" list | awk '($1 == "fast" || $1 == "merge") && $2 != "viewer" && $2 != "canary"' | wc -l)
+steps=$(PATH=$tmp/stub:$PATH "$src/tools/gate.sh" list | awk '($1 == "fast" || $1 == "merge") && $2 != "viewer" && $2 != "canary" && $3 != "fuzz-readers"' | wc -l)
 echo check_container >"$tmp/fails"
 expect "a red gate runs every step" "gate: red merge failed=container $steps" "$(repeat)"
 in_again commit -q --amend -m "the same merge, made again"

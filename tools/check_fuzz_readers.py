@@ -109,8 +109,7 @@ def by_item(rust_reader, maps, said):
     lines = {line["map"]: line for line in map(json.loads, said.open())}
     for rust in map(json.loads, run([rust_reader, maps, said]).stdout.splitlines()):
         name = rust["map"]
-        # `MapReader::open` takes a header that counts no tile, against § 2.1 (#459).
-        is_refused = "error" in rust or rust["count"] == 0
+        is_refused = "error" in rust
         m = tried(lambda: python_egmap.open_map(maps / name))
         wrong = [] if is_refused == (m is None) else ["the open"]
         if m and not is_refused:

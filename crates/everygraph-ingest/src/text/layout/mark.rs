@@ -169,8 +169,9 @@ impl Signs {
     /// 3. strong: it is blanks, beside the comma only, and each record has integer ends: `1 2 a,b`.
     ///    Weak where one has no more than digits before its first comma, which may be a phone
     ///    number;
-    /// 4. strong: every comma is in a number by it, and in no end of an edge: `anna;bruno;1,50`. It
-    ///    is no comma. Weak for blanks: `anna bruno 1,50`, but `Via Roma 12,45` is the same;
+    /// 4. strong: every comma is in a number or an amount by it, and in no end of an edge, but for
+    ///    those between quotes: `anna;bruno;1,50`. It is no comma. Weak for blanks: `anna bruno
+    ///    1,50`, but `Via Roma 12,45` is the same;
     /// 5. weak: it is the only mark of the first record, and makes a table. Where the first record
     ///    has two columns, or another number than the second, no other mark may give the records
     ///    under it one number of columns: it is then a title, `Payments, December 2026`.
@@ -218,9 +219,10 @@ fn has_only_commas(all: &[Signs]) -> bool {
 /// The mark of a text whose records are `all` of these by each of [`MARKS`].
 ///
 /// Blanks are in values too, and a tab is one of them. So they count beside a mark only where
-/// they make a table and no tab does: with a sign, or when no mark makes one. Of the marks that no
-/// sign tells apart, one that gives fewer columns than the last that is `asked` for by its position
-/// is not it.
+/// they make a table and no tab does: with a sign, or when no mark makes one. With a sign the first
+/// line may lack a name: a data frame that is printed has none over the numbers of its rows. Of the
+/// marks that no sign tells apart, one that gives fewer columns than the last that is `asked` for by
+/// its position is not it.
 ///
 /// # Errors
 ///
@@ -231,7 +233,10 @@ pub(super) fn settle(mut all: Vec<Signs>, asked: Asked) -> Result<Option<u8>, No
         read.is_choice() && read.mark == Some(b'\t') && (read.is_table || read.is_whole)
     });
     let can_be = |read: &&Signs| match read.mark {
-        None => read.can && read.is_table && !has_tabs,
+        None => {
+            let is_printed = || read.is_whole && read.strength(&all).is_some();
+            read.can && !has_tabs && (read.is_table || is_printed())
+        }
         Some(_) => read.can,
     };
     let choices: Vec<(&Signs, Option<Strength>)> = (all.iter())
@@ -380,8 +385,8 @@ fn has_groups_of_digits(line: &[u8]) -> bool {
     before.is_some_and(|text| text.iter().all(|&b| b.is_ascii_digit() || is_blank(b)))
 }
 
-/// Whether every comma of `row` is in a number, and none in one of the `ends` but that of an
-/// integer with a fraction of zeros: `10,0`.
+/// Whether every comma of `row` that is not between quotes is in a number, and none in one of the
+/// `ends` but that of an integer with a fraction of zeros: `10,0`.
 fn has_commas_in_numbers(row: &Row<'_, '_>, ends: [usize; 2]) -> bool {
     if !row.record.text.contains(&b',') {
         return true;
@@ -389,7 +394,8 @@ fn has_commas_in_numbers(row: &Row<'_, '_>, ends: [usize; 2]) -> bool {
     let is_number = |at: usize, cell: Cell<'_>| {
         let value = cell.value;
         let may_be_node = ends.contains(&at) && decimal_id(value).is_none();
-        !value.contains(&b',') || Numbers::is_one(value) && !may_be_node
+        let is_number = || Numbers::is_one(value) || Numbers::is_amount(value);
+        cell.is_quoted || !value.contains(&b',') || is_number() && !may_be_node
     };
     row.fields.is_some() && row.every(is_number)
 }

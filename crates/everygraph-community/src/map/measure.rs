@@ -26,7 +26,7 @@ use super::store::{MEMBERSHIP, PARENT, SIBLINGS, invalid, store_parts};
 use crate::array::{Whole, array};
 use crate::hierarchy::HierarchyError;
 use crate::hierarchy::graph::{EDGES, Lists, PAIR, is_directed};
-use crate::hierarchy::read::column;
+use crate::hierarchy::read::{column, typed};
 
 /// The operation of the result (`results/measure/<key>`).
 pub const OPERATION: &str = "measure";
@@ -98,8 +98,17 @@ pub fn key(
     tree: &ResultKey,
     counted: &Counted,
 ) -> Result<ResultKey, ContainerError> {
+    key_of(graph, &tree.section_name()?, counted)
+}
+
+/// The key of the measure of `counted` on the map tree of the section `tree`.
+fn key_of(
+    graph: GraphIdentity,
+    tree: &str,
+    counted: &Counted,
+) -> Result<ResultKey, ContainerError> {
     let key = ResultKey::new(graph, OPERATION, VERSION, true)?
-        .with("tree", &tree.section_name()?)?
+        .with("tree", tree)?
         .with("counted", counted.name())?;
     match counted {
         Counted::Sum(column) => key.with("column", column),
@@ -413,6 +422,71 @@ pub fn measure<S: ByteSource + Sync>(
     })
 }
 
+/// How many pairs of the graph have both their nodes in a region of `tree`, a pair both ways
+/// being two, from the stored measure of the pairs ([`Counted::Pairs`]): a function that is
+/// asked for each region, in order, and reads through a small buffer.
+///
+/// # Errors
+///
+/// [`HierarchyError::Invalid`] when the file has no such measure of `tree`, it is stale, or its
+/// parts cannot be; the file's errors.
+pub fn pairs_inside<'t, S: ByteSource>(
+    tree: &'t StoredMap<'_, S>,
+) -> Result<impl FnMut(u32) -> Result<u64, HierarchyError> + 't, HierarchyError> {
+    const PIECE: usize = 1024;
+    let (file, regions) = (tree.file(), tree.regions());
+    let graph = file.graph_identity()?;
+    let found = file.find_result(&key_of(graph, tree.name(), &Counted::Pairs)?)?;
+    let root = found.ok_or_else(|| invalid("a map tree whose pairs are not counted yet"))?;
+    let head = Head::read(&root)?;
+    let part = typed::<u64, S>(file, &root, PARTS[0].0[0])?;
+    let one = head.amount == AmountType::Uint64;
+    if !one || head.regions != u64::from(regions) || part.len() != head.regions {
+        return Err(broken());
+    }
+    let mut buffer = [0_u64; PIECE];
+    Ok(move |x: u32| {
+        let at = x as usize % PIECE;
+        if at == 0 {
+            let len = PIECE.min(regions.saturating_sub(x) as usize);
+            part.read(x.into(), &mut buffer[..len])?;
+        }
+        Ok(buffer[at])
+    })
+}
+
+fn broken() -> HierarchyError {
+    HierarchyError::Invalid("measure: a root that cannot be".into())
+}
+
+/// What the root of a stored measure says of its parts.
+struct Head {
+    regions: u64,
+    siblings: u64,
+    directed: bool,
+    amount: AmountType,
+}
+
+impl Head {
+    fn read<S: ByteSource>(root: &StoredResult<'_, S>) -> Result<Self, HierarchyError> {
+        if root.len() != 5 {
+            return Err(broken());
+        }
+        let mut head = [0_u64; 5];
+        root.read(0, &mut head)?;
+        let [regions, siblings, directed, code, scale] = head;
+        if directed > 1 {
+            return Err(broken());
+        }
+        Ok(Self {
+            regions,
+            siblings,
+            directed: directed == 1,
+            amount: AmountType::decode([code, scale]).ok_or_else(broken)?,
+        })
+    }
+}
+
 impl Measure {
     /// The measure stored under `key` ([`key`]); `None` when there is none for this graph,
     /// or it is stale.
@@ -436,18 +510,13 @@ impl Measure {
         root: &StoredResult<'_, S>,
         memory: &Memory,
     ) -> Result<Self, HierarchyError> {
-        let broken = || HierarchyError::Invalid("measure: a root that cannot be".into());
-        if root.len() != 5 {
-            return Err(broken());
-        }
-        let mut head = [0_u64; 5];
-        root.read(0, &mut head)?;
-        let [regions, siblings, directed, code, scale] = head;
-        let amount = AmountType::decode([code, scale]).ok_or_else(broken)?;
-        if directed > 1 {
-            return Err(broken());
-        }
-        let (of_regions, of_pairs) = PARTS[index(directed)];
+        let Head {
+            regions,
+            siblings,
+            directed,
+            amount,
+        } = Head::read(root)?;
+        let (of_regions, of_pairs) = PARTS[usize::from(directed)];
         let lengths = of_regions.iter().map(|name| (name, regions));
         let mut parts = Vec::new();
         for (name, len) in lengths.chain(of_pairs.iter().map(|name| (name, siblings))) {
@@ -461,7 +530,7 @@ impl Measure {
         }
         Ok(Self {
             amount,
-            directed: directed == 1,
+            directed,
             parts,
             inputs: Vec::new(),
         })

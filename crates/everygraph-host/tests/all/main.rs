@@ -13,3 +13,4 @@ mod headers;
 mod progress;
 mod render;
 mod text;
+mod ways;

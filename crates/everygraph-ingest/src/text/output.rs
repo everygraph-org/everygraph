@@ -378,6 +378,10 @@ impl std::ops::AddAssign for LeadingZeros {
 pub struct Remarks {
     /// Lines at the head of the text passed over as comments.
     pub comments: u64,
+    /// Lines that [draw a rule](Layout::rules), passed over.
+    pub rules: u64,
+    /// The first of those, from 1.
+    pub first_rule: Option<u64>,
     /// Identifiers read as the integers without the zeros that they start with, each time
     /// one is in a row: the caller asked for a type of integers.
     pub leading_zeros: u64,
@@ -407,6 +411,8 @@ impl Remarks {
     /// Adds those of the valid rows of a part, whose first line is line `line`.
     pub(super) fn add(&mut self, part: Self, line: u64) {
         self.comments += part.comments;
+        self.rules += part.rules;
+        self.first_rule = self.first_rule.or(part.first_rule.map(|at| at + line));
         self.leading_zeros += part.leading_zeros;
         self.not_utf8 += part.not_utf8;
         let first = part.not_utf8_line.map(|at| at + line);

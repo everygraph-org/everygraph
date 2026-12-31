@@ -95,7 +95,7 @@ pub(super) fn words(nodes: u32, pairs: u64) -> u64 {
 }
 
 /// Adds the pair of the nodes `a` and `b` of a leaf of `nodes` nodes, found in the list of `a`,
-/// to its [`words`]; false when it has more pairs than its tree says.
+/// to its [`words`]; false when it has more than their count says.
 pub(super) fn add_pair(words: &[AtomicU64], nodes: usize, a: u32, b: u32) -> bool {
     if words.len() as u64 == bits(nodes) {
         let at = a as usize * row(nodes) + b as usize / 64;

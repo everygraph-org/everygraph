@@ -580,7 +580,7 @@ REFUSED = {
     "a row with two faults": ("a,b,w,t\n1,2,5,6\n2,3,x,y\n", {"weight": "w", "time": "t"}, (1, 2),
                               ["--skip-invalid"]),
     "two rows with a fault": ("a,b,w,t\n1,2,x,6\n2,3,5,y\n3,4,5,6\n", {"weight": "w", "time": "t"}, (1, 2),
-                              ["leave out --weight w", "leave out --time t", "--skip-invalid"]),
+                              ["--skip-invalid"]),
     "a name that starts with a dash": ("a,b,-w\n1,2,5\n2,3,x\n", {"weight": "-w"}, (1, 2),
                                        ["leave out --weight=-w", "--skip-invalid"]),
     "a word among integers": ("1,2\n2,x\n", {"ids": "uint64"}, (1, 2), ["--ids string", "--skip-invalid"]),
@@ -621,7 +621,7 @@ REFUSED = {
 def test_every_way_forward_reads_the_same_edges(tmp_path, monkeypatch, name):
     """Each way of a refusal is followed on both surfaces. It keeps all that was asked, how the
     call runs included; its read has the source and the target of the one refused, and its graph
-    the rows of the file, without those that a way leaves out; a line it says is then valid is."""
+    the rows of the file, without those that a way leaves out."""
     monkeypatch.chdir(tmp_path)
     content, asked, ends, expected = REFUSED[name]
     path = "its table"
@@ -637,20 +637,13 @@ def test_every_way_forward_reads_the_same_edges(tmp_path, monkeypatch, name):
     stated = [way.command.removeprefix("or ").split(": ")[0] for way, read in ways if read]
     # The quotes are those of the shell of the system.
     assert [shlex.split(way) for way in stated] == [shlex.split(way) for way in expected]
-    invalid = {p["line"]: p["column"] for p in document.get("problems", [])}
+    invalid = {p["line"] for p in document.get("problems", [])}
     for way, (file, then) in ((way, read) for way, read in ways if read):
         words = ["ingest", file, *options(then).values()]
         plan = json.loads(command(tmp_path, *words, "--dry-run", "--json").stdout)
         if ends:
             assert plan["parameters"]["positions"].split(",")[:2] == [str(end) for end in ends], way
         done = command(tmp_path, *words, "--json")
-        if done.returncode == 3:
-            still = {p["line"] for p in json.loads(done.stdout)["problems"]}
-            gone = {line for line, column in invalid.items() if column not in then.values()}
-            assert len(expected) > 1 and " then " in way.command and gone and not gone & still, way
-            with pytest.raises(eg.InvalidInput):
-                eg.read(file, **then, progress=False)
-            continue
         assert done.returncode == 0, (way, done.stderr)
         by_command = pa.table(eg.open("g.eg").degrees())
         pathlib.Path("g.eg").unlink()
@@ -689,6 +682,24 @@ def test_a_way_forward_of_a_call_with_its_arguments_replaces_the_one_it_changes(
             path, then = follow(way, file, asked)
             assert eg.read(path, **then, progress=False).num_nodes == 2
             pathlib.Path(then["out"]).unlink(missing_ok=then["out"] == "FILE")
+
+
+def test_missing_values_that_no_graph_can_keep_are_refused_before_the_read(tmp_path):
+    """The most values that are taken, each as short as it can be, are kept by the graph; with one
+    more the call is refused, also of a file that is not there."""
+    words = [chr(n) for n in range(1, 128)] + [chr(n) for n in range(128, 128 + 448)]
+    assert len("".join(words).encode()) == 1023
+    (tmp_path / "t.csv").write_text("from,to\nanna,bruno\ncarla,dario\n", encoding="utf-8")
+    most = [f"--missing={word}" for word in words]
+    done = command(tmp_path, "ingest", "t.csv", *most)
+    assert done.returncode == 0, done.stderr[-500:]
+    counts = eg.read(tmp_path / "t.csv", missing=words, out=tmp_path / "p.eg", progress=False)._info["counts"]
+    assert len([key for key in counts if key.startswith("missing_cells.")]) == len(words)
+    done = command(tmp_path, "ingest", "no.csv", *most, "--missing=NA")
+    assert done.returncode == 2 and b"--missing takes words of 1,024 bytes in all at the most." in done.stderr
+    for many in ([*words, "NA"], "x" * 1025):
+        with pytest.raises(ValueError, match="missing= takes words of 1,024 bytes in all at the most"):
+            eg.read(tmp_path / "no.csv", missing=many)
 
 
 def test_two_columns_of_one_name_make_two_graphs(tmp_path, monkeypatch):

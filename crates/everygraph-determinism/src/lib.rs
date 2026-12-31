@@ -681,7 +681,8 @@ impl Directed {
 pub fn communities_hash(c: &Communities) -> String {
     let mut h = Hash::default();
     h.u32s(c.membership.iter().copied());
-    for level in &c.levels {
+    for level in 0..c.levels.len() {
+        let level = c.levels.map(level, &Memory::unlimited()).unwrap();
         h.u64s([level.len() as u64]).u32s(level.iter().copied());
     }
     h.u32s([c.count]).f64s([c.modularity, c.quality]);

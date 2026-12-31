@@ -248,7 +248,7 @@ pub const TABLES: &[Table] = &[
             -------------------------\r\n|100012|100013|1,234.50|\r\n|100013|100014|   20.00|\r\n\
             -------------------------\r\n",
         asked: &["--weight", "Amount"],
-        ways: &[&["--skip-lines", "3"], &["--skip-invalid"]],
+        ways: &[&["--skip-lines", "3"]],
         directed: true,
         edges: &[
             ("100012", "100013", "1234.5", ""),

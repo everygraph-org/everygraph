@@ -453,9 +453,10 @@ the opposite. The page is D11 of `preview/own-data.md`.
   weights and of the times say what is a number or a date: a second list of forms would not be
   theirs. But a reader is asked for a column that somebody called a weight, and here nobody did: so a
   number with a letter (`12e4567`, a hash of git) counts only beside numbers alone, and the letters of a
-  whole amount are looked up in ISO 4217. Without that list either `EUR 5` or `CSE 101` would be wrong. Codes with a point are nodes in some tables, so the column is not passed over either: the
-  refusal has both options. Integers under any other name are read, for nothing tells them from nodes,
-  and the summary says how to choose.
+  whole amount are looked up in ISO 4217. Without that list either `EUR 5` or `CSE 101` would be wrong.
+  Codes with a point are nodes in some tables, so the column is not passed over either: the refusal has
+  both options. Integers under any other name are read, for nothing tells them from nodes, and the
+  summary says how to choose.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and
   the decision of one column alone made two nodes of one.
 - **A title is refused, and not passed over.** Whether the lines above a table matter is for its
@@ -525,9 +526,18 @@ the opposite. The page is D11 of `preview/own-data.md`.
 - **It takes several values,** `--missing NA --missing=-`, `missing=["NA", "-"]`: a table joined from two
   sources has the word of each. They are kept in one order, whatever the one that they are given in, so
   the same set finds the graph that it made. The end says how many cells had each, also when none had: a
-  wrong letter in one of two would else pass in silence, and the file would look right. Not an option for the opposite: `--ids string` is that already, "each one as it is
-  written".
+  wrong letter in one of two would else pass in silence, and the file would look right. Not an option
+  for the opposite: `--ids string` is that already, "each one as it is written".
 - **`--skip-invalid` never makes a graph of no row:** the file is refused with what is wrong in its rows.
+- **An option that is printed was tried, and says what it leaves out.** A refusal with fewer options is
+  better than one with an option that fails, or that loses rows with nothing said: a person who runs the
+  second does not come back to compare. So `--skip-invalid` is in the option itself, with the number of the
+  rows, and is never offered where no row is left.
+- **A line that only draws a rule is passed over, and said.** It is the one form of line that is no row in
+  any table that we know, and what it made was an edge between two names of dashes. A rule in quotes is a
+  value.
+- **`EGFR,MYC` over `TP53,BRCA1` is a header by a guess.** The digits below it are a sign, and no proof: the
+  note has the other reading.
 
 ---
 
@@ -567,6 +577,11 @@ The words are in `docs/ux-contract.md` § 3, P-3 and P-5.
   copy and the identifiers are written with any budget. When an ingest stops at a later check, the
   way is the room that is missing, and not another directory, which has none of the work that is
   kept.
+- **An ingest that has read its identifiers is refused only for what it has counted.** What its sample
+  shows of the lists refuses nothing there, for it stopped work that fits. It names two budgets, as a
+  run with a count ahead does: first the one that is enough whatever the lists are, then the least to
+  go on with. While a type of node is still to be read, the least stands alone. The words are in
+  [`preview/refusals.md`](preview/refusals.md) R20.
 - **`reading` and `checking` count bytes, `identifiers` its identifiers.** Blocks are a size of the
   program, and one section of a file may be nine tenths of it: a count of sections stands still at
   4 % for most of the time.

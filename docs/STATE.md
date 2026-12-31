@@ -22,10 +22,8 @@ The owner's word of 30 December in the evening, by the monitor session: the deve
 pauses. There is no date any more. Each theme below is finished in its final form, with its review and its
 merge; a lane that ends takes no next theme, and no new agent takes its place.
 
-- **To finish:** #1242 (the disk), #1216 (the layout of a text, #1248), #722 (the map from the command line, in two pull
-  requests), and of #1226 the decision (ADR 0047, #1234) and one bug: a budget that is named and then fails. Both halves of
-  its repair come in one small pull request after #1242; they need no table of the stages.
-- **Then one theme more: no wrong result with nothing said.** One lane, one pull request, after #1242 and #1216, on the same
+- **To finish:** #1216 (the layout of a text, #1248), and #722 (the map from the command line, #1250).
+- **Then one theme more: no wrong result with nothing said.** One lane, one pull request, after #1216 and #722, on the same
   files: of #839 two columns of one name, a position read by name in the other files of a Parquet folder, and the
   weight 9007199254740993; of #837 `run --out` that writes U+FFFD, and the weights that round to 0 in communities when
   a small graph shows it. What needs the design of the columns of #839 is left out, and the monitor session is told.
@@ -37,9 +35,10 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   tests, the tools, the documents, the plan and the method. It is not begun, and the plan is not written again
   for it, before their word. Tell the monitor session when only the last pull request is left.
 - **The baseline comes first in the pause:** on one commit where `dev` and `main` are the same and green, on a quiet host.
-  The list of its runs is drafted (`scratch/window/base/RUNS.md`) and goes to the monitor session before the first one.
-  The scripts are beside it: `ops.py` for every operation, `builds.py` for the builds; the five jobs that were in the queue
-  are in `scratch/longrun/after-the-pause`. While times are measured nobody compiles, tests or reads.
+  The monitor session has read the list of its runs (`scratch/window/base/RUNS.md`) and agrees; it wants only the numbers
+  that change, before the first one. The scripts are beside it; the jobs that were in the queue are in
+  `scratch/longrun/after-the-pause`. While times are measured nobody compiles, tests or reads, and a fault that is found
+  is a bug box, not a repair: the commit stays.
 - **The reading of the pause** has its guide: `scratch/monitor-newuser/pausa/READING.md`.
 - **Nothing provisional** (the owner's word, `CLAUDE.md` § 4): what a pull request adds or changes has its final
   form and no known defect or weakness when it enters.
@@ -51,18 +50,19 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 
 ## In flight
 
-- **The disk of an ingest** (#1242, #1022 with the last bug of #298): a refusal rests only on bytes that are surely
-  written, and each other figure warns. The check of its fixes is on.
-- **The memory of a build, declared once** (#1226, ADR 0047 in #1234): a stage is a table of terms, the plan sums them
-  and the run can reserve only through one. Its review follows that of the disk.
-- **The layout of a text in one form** (#1216, the draft #1248): the code is written in new files (`text/layout/`), and is
-  compared with `dev` on 180,000 tables. It is joined to the disk on its branch, and its review comes after #1242 is in.
-- **#450:** its first part is in (#1232). The licences in the wheels of ARM and of macOS on Intel are checked by a run of
-  `wheels.yml` on `dev`; then that box is ticked by hand.
+- **`dev` is green** on every system at 50c7f6e22 (its two red checks are repaired), and `main` is there.
+- **The named budget** (#1226) is in (#1256): an ingest completes in the budget that a refusal names.
+- **#1248** (the layout of a text in one form, `text/layout/`) is in its fix round: an option is printed only when it was
+  tried on the lines read and loses no valid row. Its commits are in its worktree; #1256 goes under it.
+- **The last theme** (no wrong result with nothing said) is on the branch `839-every-column-of-the-table-reaches`, on top of
+  #1248, in local commits: what does not need the files of #1250 is done. The words for a weight that is rounded still say
+  "above 2^53", so the branch does not go out before they change.
+- **#450:** its first part is in (#1232), and the licences are in the wheels of every system.
 - **The previews** of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
-- **#722**, the map from the command line, comes in two pull requests: the engine side (a run of communities kept with its
-  levels, the room of a leaf), which opens now; then the commands `map` and `open`, the server on 127.0.0.1 with a
-  secret in its address and the page inside the program, whose shared files wait for #1242.
+- **#722**, the map from the command line: the engine side is in (#1249: a run of communities keeps its levels, a map of a
+  graph with weights has a layout). The commands `map` and `open`, the server on 127.0.0.1 and the page inside the program
+  (the draft #1250) are in their fix round; its must-fix is that another user could open the map first, by the address in
+  the arguments of the browser.
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
   as the first run of the baseline (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until
   then a trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
@@ -75,8 +75,7 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   (#1217, #1230). Now only bugs and what #722 needs.
 - **#455 is closed** (#1246): the memory of a level is planned by its largest sub-round (51 bytes a node for 89 on
   com-livejournal). #1209 can start after the pause.
-- **`main`** is at d1ed2086d, green on every system. The slow test of the planner is repaired (#1245). The mutants of the
-  last diff run in the queue (#621).
+- **The mutants** of the last diff run in the queue (#621).
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.
@@ -93,9 +92,9 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 - **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for these two
   runs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): the mutants of the last diff. On 28 December `matrix validation` (875
-  cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the
-  map are done: 433 missed of 5,806, in a comment of #1047.
+  `results.txt`): the mutants of the last diff, 11,501, which would take about six days (#621); the run is stopped before
+  the baseline. On 28 December `matrix validation` (875 cells), `sizes` and the planner's builds were green, and `sizes`
+  again on the 30th. The mutants of the map are done: 433 missed of 5,806, in a comment of #1047.
 
 ## What a session must know
 

@@ -223,7 +223,7 @@ first of these cases that holds decides what the first line is, by the first 100
 | 3 | is the only line, or has a quote out of its place, or a figure at an end, the source or the target | a row | a guess |
 | 4 | has in a column the one mark, or an arrow, that every line has there, as `anna -> bruno` | a row | its words |
 | | has at an end what an end of another line is, or a part of a list there | a row | a guess |
-| 5 | has a word over a column of figures; or, where it has no figure, no digit where every other line has one at an end, or no mark where every other line has an arrow | a header | its words; a guess when it has a figure too, as the year in `who;whom;amount;2025` |
+| 5 | has a word over a column of figures; or, where it has no figure, no mark where every other line has an arrow, or no digit where every other line has one at an end | a header | its words; a guess when it has a figure too, as the year in `who;whom;amount;2025`, and by the digits alone, since `EGFR,MYC` over `TP53,BRCA1` may be a row |
 | 6 | has a digit at an end where that end of another line has one (`user1`), and no empty end | a row | a guess |
 | 7 | has a figure | a row | a guess |
 | 8 | is words over words | a header where a mark separates the fields, which is what a program writes, or where it has no value at an end or in a column where every other line has one, or no digit in a column where two other lines or more, and each of them, have one; a row where blanks separate them, which is what a person writes | a guess |
@@ -235,7 +235,18 @@ value that is missing (`NA`, `null`, `-`, `n.d.`) is no word. The
 summary always says what the first line was taken for, and after a guess the option for the
 opposite. The only line of a file has a rule of its own, among the files refused below. The line is a
 header too where it has both names of `node_types=`, and these are no numbers. Under a first line `% bip`
-it is one only by its words, since KONECT writes none.
+it is one only by its words, since KONECT writes none. A guess that it is a row gives way, to a guess,
+where an end has no value in any line below it, or where a rule is drawn under it: a header then. The
+note after a guess is there only where the opposite gives a graph too, with the same two ends: `--header
+yes` leaves no row of a table of one row. Of a line with more than 128 fields only the first 128 are looked
+at for a figure or a name; a field after them is a word where it has no digit.
+
+**A rule.** Programs that print a table draw a line under the names: `---------- ----------`,
+`-----+-----`, `|---|:---:|`. A line that has two marks that draw a line side by side (`-`, `=`, `_`,
+`~`, `*`, `+` or a character of the box drawing of Unicode), and nothing but such marks, the separator,
+`|`, `:` and blanks, is no row, where one of the first 100 lines is so. Every such line of the file is then
+passed over and counted, and the end of the ingest says how many. A line with one in quotes is a row, and
+so is `-,-`.
 
 **Before the table.** `skip_lines=` / `--skip-lines N` passes over the first N lines, whatever they
 hold. A title is no header and no row, and the file is refused where the first line may be one:
@@ -248,7 +259,9 @@ hold. A title is no header and no row, and the file is refused where the first l
   over figures at both ends.
 
 The options are the N that reads what is below it, and the line as the names of the columns or as an
-edge, where the first lines are a table so.
+edge, where the first lines are a table so. With `skip_invalid=True` no row that is not valid would refuse
+the file, and the title would be the one edge of it: so a file whose first line alone has its form, above
+more than two rows of another, is refused then too.
 
 A line `sep=;`, which Excel writes for itself, says the separator and is no row.
 A first line of tabs alone is an empty line. It may be an empty row that a spreadsheet has above its
@@ -267,9 +280,15 @@ by the common one, with a warning that has the command of the other (`row-number
 § 6.2): the numbered rows below. In every other the table is refused, with an option for each answer that
 is left. The option says each column by its name, or by its position where the name is of two columns, is a
 number or is longer than 512 bytes; and all by their positions where one of them has no name. It keeps
-what the names say of the weight, the time and the direction. **An option is tried on the first lines
-before it is offered: the file read with it is that table, and leaves nothing open.** A pair of names of § 2.2, or the columns that the caller asks for, decide
-before all of this: `,source,target,amount` has its two ends whatever its first column holds.
+what the names say of the weight, the time and the direction. A pair of names of § 2.2, or the columns
+that the caller asks for, decide before all of this: `,source,target,amount` has its two ends whatever its
+first column holds.
+
+**An option is tried on the first lines before it is offered,** in this refusal and in every other: the
+file read with it is that table, gives a graph, and leaves nothing open. Where rows of it are not valid the
+option has `--skip-invalid`, and its words say how many it leaves out: `1 of the first 9 rows is not valid,
+and left out`. Where no row is valid, or the call has that option already, it is not offered. An option
+that passes over lines above the table names the line where the table starts.
 
 Where the first line has a name or a blank for each column, a column without a name is passed over only
 in the three forms of a closed list, which are the first three rows of the table. Nothing else that a
@@ -292,16 +311,17 @@ and digits alone may be a name, as the hash `12e4567` is: it counts only where e
 is a number or a date. One with a point, a comma, a sign or a blank counts whatever is beside it, as
 `1.2e-15` beside `low` does, and so does `Inf`. Three capitals before or after a whole number are an
 amount where they are a code of ISO 4217: `EUR 5` is one, and `CSE 101` is a name. No sign tells a part
-number of the form of a date (`01-02-0345`) from a date, nor a name `Inf` from a number. The table is then refused, with an option for each answer: the first two columns that
-have no such sign, and the first two of all (`user,score,item` over `5,0.5,a`: `--source user --target
-item`, or `--source user --target score`). Where both of the first two have such a sign, as codes with a
-point do, that pair is the first option. A table whose only columns are these two is read, and its
-summary has them; a column that has values and no name is another one, also after the two (`user,score,`
-over `5,0.5,a`). In Parquet the names are the same signs, and a type that no identifier has is one: that
-column is in no option. A column with another name and with integers or text is an end by its place, and
-the line `columns` of the summary says which are the ends and how to choose others. A known limit: a
-word between the two nodes has no sign. The relation of `a pp b` (SIF of Cytoscape) and of `<a> <knows>
-<b> .` (N-Triples) is read as the target; `--source 1 --target 3` reads the nodes.
+number of the form of a date (`01-02-0345`) from a date, nor a name `Inf` from a number. The table is
+then refused, with an option for each answer: the first two columns that have no such sign, and the first
+two of all (`user,score,item` over `5,0.5,a`: `--source user --target item`, or `--source user --target
+score`). Where both of the first two have such a sign, as codes with a point do, that pair is the first
+option. A table whose only columns are these two is read, and its summary has them; a column that has
+values and no name is another one, also after the two (`user,score,` over `5,0.5,a`). In Parquet the
+names are the same signs, and a type that no identifier has is one: that column is in no option. A column
+with another name and with integers or text is an end by its place, and the line `columns` of the summary
+says which are the ends and how to choose others. A known limit: a word between the two nodes has no
+sign. The relation of `a pp b` (SIF of Cytoscape) and of `<a> <knows> <b> .` (N-Triples) is read as the
+target; `--source 1 --target 3` reads the nodes.
 
 **A mark between the two nodes**, as people print an edge. An arrow has a head, `->`, `=>`, `→`, `>`,
 `<-` or `<->`, or is a line of two dashes or a long one, `--`, `–`. Where no name and no option says the
@@ -346,13 +366,13 @@ There is an answer for none of these, for each one and for each two of them as a
 nodes, and the ends are the first two columns that are left. The first answer is the one with the fewest
 of these, or the first two columns that have a name where both have a sign of the rule above, since two
 ends that are alike are a sign for one another; the second is that of the first two columns. A refusal
-shows four options and says how many more tables there are. Where more than eight columns are in question there is no
-option. The condition of each names every column in question that it counts on, the ones that are ends and
-the ones before its last end that are none, also a first column that the list passes over: `if column 3 has
-nodes and column 2 has none`, and `if column 1 numbers or names the rows` where the first column alone is
-passed over. So an option whose condition is true gives the graph: `,user,score,item` over `7,5,0.5,a`
-has `if columns 1 and 3 have no nodes`, `if column 1 has nodes`, and `if column 3 has nodes and column 1
-has none`.
+shows four options and says how many more tables there are. Where more than eight columns are in question
+there is no option. The condition of each names every column in question that it counts on, the ones that
+are ends and the ones before its last end that are none, also a first column that the list passes over:
+`if column 3 has nodes and column 2 has none`, and `if column 1 numbers or names the rows` where the
+first column alone is passed over. So an option whose condition is true gives the graph:
+`,user,score,item` over `7,5,0.5,a` has `if columns 1 and 3 have no nodes`, `if column 1 has nodes`, and
+`if column 3 has nodes and column 1 has none`.
 
 The pair may be in no option: the last way is always to name the two columns of an edge with `--source`
 and `--target`. Of the values of a column after the 128th nothing is known: it has nodes there unless its
@@ -427,8 +447,9 @@ looked at first:
    field follows: `1 2 a,b`. Where a line has only digits before its first comma, this is a weak
    sign: `333 123 4567,347 765 4321` may be two phone numbers. Against `;` and `|` it is a reason
    to refuse.
-4. It is no comma, every comma is in a number by it, and none is in one of the two ends, but that
-   of an integer with a fraction of zeros (`10,0`): `anna;bruno;1,50`. `1,5;2,5` shows nothing.
+4. It is no comma, every comma is in a number or an amount by it (`$2,603.50`), or between quotes, and
+   none is in one of the two ends, but that of an integer with a fraction of zeros (`10,0`):
+   `anna;bruno;1,50`. `1,5;2,5` shows nothing.
 
 The weak ones decide only where no mark has a strong one:
 
@@ -437,7 +458,8 @@ The weak ones decide only where no mark has a strong one:
    may be a title, `Payments, December 2026`: it has two fields, or another number than the second
    line, and another mark gives more than half of the lines after it one number of fields.
 6. It is blanks, and sign 4 holds for them: `anna bruno 1,50`. `Via Roma 12,45` has the same form,
-   so a file with this sign for blanks and sign 5 for the comma is refused.
+   so a file with this sign for blanks and sign 5 for the comma is refused. The first line may then have
+   one name fewer than the others have fields, as a data frame that R or pandas prints.
 
 The name of one end is no sign, nor `weight` or `time`: `Date, Time` may be the name of one
 column. Nor is it one that a mark gives every line as many fields: one malformed row of the other
@@ -534,7 +556,7 @@ types of node, the weight, the time and the identifiers of a table of nodes. Its
 The cells of each value are counted, and the end of the ingest says how many, also where there is none: a
 value may have a wrong letter. The values are one of the parameters of the graph, each once and in one
 order: the same call, also with its values in another order, opens the file that it made, and one with
-other values does not.
+other values does not. They have 1,024 bytes in all at the most: a call with more is refused before the read.
 
 The columns of the two ends, and that of a table of nodes, have one type: else 1 and `1`
 would be two nodes, or one. The caller cannot ask for another. A UUID column, of 16 bytes, is
@@ -549,13 +571,14 @@ tables and JSON cannot show them as they are.
 **A file that is not a table of edges** is refused before the read, with `InvalidInput`, also
 with `skip_invalid=True`:
 
-- one of another format, told by its first bytes, after decompression by gzip or zstd: a zip,
-  7z or tar archive, bzip2, xz, an Excel workbook, an SQLite database, an Arrow file, UTF-16,
-  GML, GraphML, GEXF, JSON (a `{` before `"` or `}`, or a `[` before a value: `[deleted]` is a
-  name), Matrix Market (`%%MatrixMarket`, in any case; #85) and DIMACS (a first line
-  `p WORD N M` with two whole numbers, after lines whose first word is `c`; WORD is the name
-  of a problem: `max`, `min`, `asn`, `edge`, `col`, `sp`, `cnf`), whose line of sizes would be
-  an edge, and any other with a zero byte in what is looked at;
+- one of another format, told by its first bytes, after decompression by gzip or zstd: a graph file
+  (`.eg`), whose refusal gives the command that opens it, a map (`.egmap`, PMTiles), a zip, 7z or tar
+  archive, bzip2, xz, an Excel workbook, an SQLite database, an Arrow file, UTF-16, GML, GraphML, GEXF,
+  JSON (a `{` before `"` or `}`, or a `[` before a value: `[deleted]` is a name), Matrix Market
+  (`%%MatrixMarket`, in any case; #85) and DIMACS (a first line `p WORD N M` with two whole numbers,
+  after lines whose first word is `c`; WORD is the name of a problem: `max`, `min`, `asn`, `edge`, `col`,
+  `sp`, `cnf`), whose line of sizes would be an edge, and any other with a zero byte in what is looked
+  at;
 - one whose lines end with `\r` alone;
 - one whose header, or first row, is longer than what is looked at for the columns (2 MiB). A
   comment may have any length; any other line above 1 MiB is a row that cannot be read;
@@ -715,12 +738,13 @@ document (`docs/ux-contract.md` § 4.4, rules G-11 and G-12, and § 4.7):
 | `not_utf8` | identifiers that are not UTF-8, one for each time it is in a row | `counts.not_utf8` |
 | `rounded_weights` | weights with more digits than a `float64` keeps, stored as the nearest one (§ 2.6) | `counts.rounded_weights` |
 | `truncated_times` | times with a digit beyond a microsecond, or beyond a nanosecond where these are kept, stored without it (§ 2.6) | `counts.truncated_times` |
+| `rules` | lines of a text that draw a rule, passed over (§ 2.3) | `counts.rules`, left out when 0 |
 | `missing_as_nodes` | words for no value, `NA`, read as nodes among codes of that form (§ 2.3); one for each time it is in a row | `counts.missing_as_nodes`, left out when 0 |
 | `missing_cells` | of each value that the caller gave for none (§ 2.3), the cells that have it, in the columns that are read, of every row that has all its cells | `counts.missing_cells.NA` for the value `NA`, also when 0; left out where no value was given |
 
-`comments` counts lines, `missing_cells` cells of all the rows, and the five between them are of the
+`comments` and `rules` count lines, `missing_cells` cells of all the rows, and the five between them are of the
 rows that were read: not of a rejected row, also of one dropped as a loop or as a duplicate, or
-merged. None of the seven is in the sum below.
+merged. None of the eight is in the sum below.
 
 **The report adds up exactly:**
 

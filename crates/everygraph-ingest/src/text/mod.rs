@@ -724,6 +724,11 @@ impl<S: ByteSource + Sync> TextReader<S> {
     fn collector<T>(&self) -> Collector<T> {
         let mut out = Collector::new(self.lines_before, self.max_problems);
         out.summary.remarks.comments = self.layout.comments.lines;
+        // Those above the header are of no part.
+        if let Some((line, above @ 1..)) = self.layout.rules {
+            out.summary.remarks.rules = above;
+            out.summary.remarks.first_rule = Some(line);
+        }
         out.summary.remarks.missing_cells = self.plan.missing.uncounted();
         out
     }

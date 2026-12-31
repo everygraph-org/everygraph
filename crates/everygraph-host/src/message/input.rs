@@ -306,6 +306,15 @@ struct Read<'a> {
     invalid: Option<u64>,
 }
 
+/// A call that a way forward asks for.
+struct Changed {
+    /// As Python takes it.
+    python: String,
+    /// Of the first rows, those that are valid and those that are not, where it leaves these out and
+    /// the call before did not.
+    left_out: Option<[u64; 2]>,
+}
+
 impl<'a> Read<'a> {
     fn of(asked: &'a Asked, budget: u64, e: &BuildError) -> Self {
         let settled = match e {
@@ -328,37 +337,78 @@ impl<'a> Read<'a> {
         }
     }
 
-    /// The call that was made, `change`d: what a way forward asks for. `None` where that is no
-    /// way: the file is then refused from its first lines, or for what an end may be; or other
-    /// columns are its source and its target, or its header is a row or a row its header, so that
-    /// the graph is another.
-    fn changed_to(&self, change: impl FnOnce(&mut Asked)) -> Option<(String, Settled)> {
+    /// The call that was made, `change`d: what a way forward asks for. It leaves out the rows that are
+    /// not valid then, where these are fewer than before. `None` where it is no way: it is the same
+    /// call; the file is then refused from its first lines, or for what an end may be, or has no row
+    /// that is valid, or no more of them; or other columns are its source and its target, or its header
+    /// is a row or a row its header, so that the graph is another.
+    fn changed_to(&self, change: impl FnOnce(&mut Asked)) -> Option<Changed> {
         let mut asked = self.asked.clone();
         change(&mut asked);
-        let then = settled(&asked, self.budget)?;
+        let is_same = asked.text == self.asked.text && asked.duplicates == self.asked.duplicates;
+        let then = settled(&asked, self.budget).filter(|then| !is_same && then.has_edge())?;
         let table = |l: &Layout| (l.source, l.target, l.header.is_some());
         let same = (self.layout.as_ref()).is_none_or(|layout| table(layout) == table(&then.layout));
-        same.then(|| (asked.again(), then))
+        let is_fewer = || self.invalid.is_none_or(|before| then.invalid() < before);
+        if !same || then.invalid() > 0 && !is_fewer() {
+            return None;
+        }
+        let skips = then.invalid() > 0 && asked.text.on_invalid == OnInvalid::Refuse;
+        if skips {
+            asked.text.on_invalid = OnInvalid::Skip;
+        }
+        Some(Changed {
+            python: asked.again(),
+            left_out: then.first_rows.filter(|_| skips),
+        })
     }
 
     /// The way that adds the option `command` to a command, whose call is `change`d.
     fn adding(&self, command: &str, note: &str, change: impl FnOnce(&mut Asked)) -> Option<Way> {
-        let (python, _) = self.changed_to(change)?;
-        Some(Way::new(command, &python, note))
+        let Changed { python, left_out } = self.changed_to(change)?;
+        Some(match left_out {
+            None => Way::new(command, &python, note),
+            Some(rows) => {
+                let note = format!("{note}; {}", tables::left_out(rows));
+                Way::new(&format!("{command} --skip-invalid"), &python, &note)
+            }
+        })
     }
 
     /// The way that reads the values of a column in another form, by the option `name` with
-    /// `value`: every one of the first rows is then valid, or more of them than before.
+    /// `value`.
     fn in_form(
         &self,
         (name, value): (&str, &str),
         note: &str,
         change: impl FnOnce(&mut Asked),
     ) -> Option<Way> {
-        let (python, then) = self.changed_to(change)?;
-        let more = self.invalid.is_none_or(|before| then.invalid() < before);
         let (_, command) = text_option(name, value);
-        (more || then.invalid() == 0).then(|| Way::new(&command, &python, note))
+        self.adding(&command, note, change)
+    }
+
+    /// The way of the `call`, where the `note` holds.
+    fn calling(&self, call: &file::Call, note: &str) -> Option<Way> {
+        self.changed_to(|asked| asked.text = call.on(&asked.text))
+            .filter(|then| then.left_out.is_none())?;
+        Some(tables::way(self.asked, call, note))
+    }
+
+    /// The readings of a file in Parquet, whose names and types give them, that have an edge in its first
+    /// rows; each leaves out the rows that are not valid there, and says it, as those of a text do.
+    fn with_rows(&self, readings: &[file::Reading]) -> Vec<file::Reading> {
+        let with = |reading: &file::Reading| {
+            let mut asked = self.asked.clone();
+            asked.text = reading.call.on(&asked.text);
+            let then = settled(&asked, self.budget).filter(Settled::has_edge)?;
+            let mut reading = reading.clone();
+            if let Some([valid, invalid]) = then.first_rows.filter(|rows| rows[1] > 0) {
+                reading.call.skip_invalid = asked.text.on_invalid == OnInvalid::Refuse;
+                reading.leaves_out = Some([valid, invalid]);
+            }
+            Some(reading)
+        };
+        readings.iter().filter_map(with).collect()
     }
 
     /// The ways of the other tables that a text may be, where it `failed` as it was asked for.
@@ -372,7 +422,11 @@ impl<'a> Read<'a> {
 
     /// The tables that a file may be, by the question that it leaves `open`.
     fn open(&self, e: &dyn Display, open: &Open, is_text: bool) -> Message {
-        let mut ways = tables::of_open(self.asked, open, is_text);
+        let mut open = open.clone();
+        if !is_text {
+            open.readings = self.with_rows(&open.readings);
+        }
+        let mut ways = tables::of_open(self.asked, &open, is_text);
         let mut message = self.cannot(e).key("reason", e.to_string());
         let mut why = Vec::new();
         match &open.question {
@@ -430,7 +484,8 @@ impl<'a> Read<'a> {
         left: &[(String, String)],
         change: impl FnOnce(&mut Asked),
     ) -> Option<[String; 2]> {
-        self.changed_to(change)?;
+        self.changed_to(change)
+            .filter(|then| then.left_out.is_none())?;
         let join = |of: fn(&(String, String)) -> &str| {
             left.iter().map(of).collect::<Vec<_>>().join(" and ")
         };
@@ -657,11 +712,9 @@ impl<'a> Read<'a> {
                 row,
                 readings,
             } => {
-                let by_blanks = readings.iter().map(|reading| {
-                    tables::way(self.asked, &reading.call, "if blanks separate its columns")
-                });
+                let by_blanks = tables::ways(self.asked, readings, &ColumnNames::default());
                 let shown = format!("{}:{line} is {}.", self.file, cut(&printable(row), 60));
-                let ways = by_blanks.chain([
+                let ways = by_blanks.into_iter().chain([
                     Way::phrase("take the brackets off, one edge in each line: 1,2", ""),
                     Way::phrase(
                         "put a name that has a comma or a blank in quotes: \"Boston (MA, USA)\"",
@@ -720,18 +773,18 @@ impl<'a> Read<'a> {
                     let has = have(&[at], called, what).filter(|_| by_chance);
                     has.map(|has| format!("if {has}")).unwrap_or_default()
                 };
-                let way = crossed.right.clone().map(|types| {
+                let way = crossed.right.clone().and_then(|types| {
                     let call = file::Call {
                         node_types: Some(types),
                         ..file::Call::default()
                     };
-                    tables::way(self.asked, &call, &when(&format!("no {nodes}")))
+                    self.calling(&call, &when(&format!("no {nodes}")))
                 });
                 let other = || Way::phrase("name the types as no other column", "");
-                let as_given = by_chance.then(|| {
-                    let ends = crossed.ends.map(|at| column_at(&crossed.names, at));
-                    tables::way(self.asked, &tables::with_ends(ends), &when(&nodes))
-                });
+                let ends = || crossed.ends.map(|at| column_at(&crossed.names, at));
+                let as_given = by_chance
+                    .then(|| self.calling(&tables::with_ends(ends()), &when(&nodes)))
+                    .flatten();
                 let ways = [way.unwrap_or_else(other)].into_iter().chain(as_given);
                 self.cannot(e)
                     .key("column", crossed.column.as_str())
@@ -1005,7 +1058,9 @@ impl<'a> Read<'a> {
             n => (format!("{} rows are not valid", count(n)), "them"),
         };
         let fewer = counted(invalid, "row", "rows");
-        let skip = self.skip(&format!("leave {them} out: the graph has {fewer} fewer"));
+        // Where no edge is valid, no graph is left.
+        let skip = (summary.rows > 0)
+            .then(|| self.skip(&format!("leave {them} out: the graph has {fewer} fewer")));
         let columns = summary.problems.iter().map(|p| p.column.as_str());
         let one_set = self.without_types(columns);
         let problems: Vec<Value> = (summary.problems.iter())
@@ -1114,7 +1169,7 @@ impl<'a> Read<'a> {
                 let ends = [layout.source, layout.target];
                 let call = tables::with_ends(ends.map(|at| (at + 1).to_string()));
                 let note = format!("if columns {} and {} have nodes", ends[0] + 1, ends[1] + 1);
-                ways.push(tables::way(self.asked, &call, &note));
+                ways.extend(self.calling(&call, &note));
             }
             ways.push(place_ends(""));
             return self.rows(self.cannot(what).why(why).ways(ways), summary);
@@ -1145,7 +1200,7 @@ impl<'a> Read<'a> {
                 let rows = counted(invalid, "row", "rows");
                 let what = if invalid == 1 { "it" } else { "them" };
                 let note = format!("leave {what} out: the graph has {rows} fewer");
-                ways.extend(self.skip(&note));
+                ways.push(self.skip(&note));
             }
         }
         self.rows(self.cannot(what).why(why).ways(ways), summary)
@@ -1183,8 +1238,8 @@ impl<'a> Read<'a> {
             ProblemKind::TooLarge,
             ProblemKind::OutsideI64,
         ];
-        let of_none = |p: &&Problem| p.kind == ProblemKind::NoValue;
-        if let Some(problem) = summary.problems.iter().find(of_none) {
+        let of_none = |p: &Problem| p.kind == ProblemKind::NoValue;
+        if let Some(problem) = summary.problems.iter().find(|p| of_none(p)) {
             let value = problem
                 .span
                 .clone()
@@ -1306,7 +1361,20 @@ impl<'a> Read<'a> {
         let path = self.asked.path.display().to_string();
         let converted = |program, plain| converted(&path, compression, program, plain);
         let mut why = None;
+        if format == Format::Graph && compression == Compression::None {
+            let open = format!("eg.open({})", python_string(&path));
+            let way = Way::new(
+                &command("info", &path, &[]),
+                &open,
+                "what the graph is; each operation takes the file as it is",
+            );
+            return (self.cannot(format))
+                .key("reason", format.to_string())
+                .ways(vec![way]);
+        }
         let ways = match format {
+            Format::Graph => vec!["unpack it: a graph file is opened as it is".to_owned()],
+            Format::Map => vec!["read the table that the map was made from".to_owned()],
             Format::Zip => vec!["unzip it, then read the file that it holds".to_owned()],
             Format::SevenZip | Format::Tar => {
                 vec!["unpack it, then read the file that it holds".to_owned()]
@@ -1379,14 +1447,16 @@ impl<'a> Read<'a> {
             .why(why)
             .key("column", "source and target")
             .key("invalid_rows", keys.count)
-            .ways(way.into_iter().chain(skip).collect())
+            .ways(way.into_iter().chain([skip]).collect())
     }
 
     /// The option that leaves out the rows that are not valid.
-    fn skip(&self, note: &str) -> Option<Way> {
-        self.adding("--skip-invalid", note, |asked| {
-            asked.text.on_invalid = OnInvalid::Skip;
-        })
+    fn skip(&self, note: &str) -> Way {
+        let call = file::Call {
+            skip_invalid: true,
+            ..file::Call::default()
+        };
+        tables::way(self.asked, &call, note)
     }
 
     /// Two stored columns of one `name`: a weight column named as one of the columns that

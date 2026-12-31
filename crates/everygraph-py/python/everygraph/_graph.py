@@ -284,10 +284,11 @@ def read(
     if separator is not None and not _native.is_separator(separator):
         raise ValueError(f"separator takes one mark, as ';' or ':', or 'tab' or 'space', not {separator!r}")
     words = [missing] if isinstance(missing, str) else [] if missing is None else missing
-    if not isinstance(words, Sequence) or not all(isinstance(word, str) and 0 < len(word.encode()) <= 512
-                                                  for word in words):
-        raise ValueError("missing takes the word of a cell that has no value, as 'NA', of 1 to 512 bytes, or a list "
-                         f"of such words, not {missing!r}")
+    if not isinstance(words, Sequence) or not all(isinstance(word, str) and word for word in words):
+        raise ValueError("missing takes the word of a cell that has no value, as 'NA', or a list of such words, "
+                         f"not {missing!r}")
+    if not _native.are_missing(list(words)):
+        raise ValueError("missing= takes words of 1,024 bytes in all at the most.")
     if node_types is not None:
         node_types = _node_types(node_types)
         if nodes is not None:

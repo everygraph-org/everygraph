@@ -947,18 +947,9 @@ fn the_siblings_and_the_counts_read_from_any_source() {
             children[p as usize] += 1;
         }
         let table = inner.table(&Memory::unlimited()).unwrap();
-        let counts = (0..)
-            .zip(children)
-            .zip(table.nodes.iter().zip(table.internal.iter()));
-        let of = |((x, children), (&nodes, &internal))| {
-            let counts = RegionCounts {
-                nodes,
-                children,
-                internal,
-            };
-            (x, counts)
-        };
-        let counts: Vec<_> = counts.map(of).collect();
+        let counts = table.nodes.iter().zip(children);
+        let counts = counts.map(|(&nodes, children)| RegionCounts { nodes, children });
+        let counts: Vec<_> = (0..).zip(counts).collect();
         assert_eq!(regions, counts, "{name}");
     }
 }
@@ -1265,14 +1256,15 @@ fn check_finds_a_stored_map_that_breaks_its_rules() {
     let mut inside = whole.clone();
     for x in Read::path(&read.parent, low as u32) {
         inside.internal[x as usize] += 1;
+        inside.volume[x as usize] += 2;
     }
     forged_whole.push((inside, "not those of the graph"));
-    // 2^63 more there: twice the count is the same modulo 2^64.
+    // 2^63 more there: twice the count is the same modulo 2^64, and the volume that of before.
     let mut wrapped = whole.clone();
     for x in Read::path(&read.parent, low as u32) {
         wrapped.internal[x as usize] += 1 << 63;
     }
-    forged_whole.push((wrapped, "not those of the graph"));
+    forged_whole.push((wrapped, "above half its volume"));
     // A tree whose widest region has one child more than the record's fan-out, and
     // exactly as many.
     let widest = (0..r).map(kids).max().unwrap() as u32;

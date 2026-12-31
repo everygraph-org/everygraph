@@ -415,13 +415,14 @@ fn json_string(text: &str, out: &mut String) {
 
 /// A text as a field of CSV, quoted when a reader would not give it back as it is without:
 /// it holds a delimiter, a quote or a line end; it starts or ends with a blank, which many
-/// readers take off, `everygraph_ingest::text` among them; or it is empty, which is a null.
+/// readers take off, `everygraph_ingest::text` among them; it is empty, which is a null; or it has
+/// neither a letter nor a digit, as the line that a table draws under its names.
 fn csv_field(text: &str, out: &mut String) {
     let blank = [' ', '\t'];
     if text.contains([',', '"', '\n', '\r'])
         || text.starts_with(blank)
         || text.ends_with(blank)
-        || text.is_empty()
+        || !text.contains(char::is_alphanumeric)
     {
         out.push('"');
         out.push_str(&text.replace('"', "\"\""));
@@ -829,11 +830,11 @@ mod tests {
         csv_field("a,\"b\"", &mut out);
         assert_eq!(out, "\"a,\"\"b\"\"\"");
         out.clear();
-        for text in ["", " a", "a\t", "a b", "#a"] {
+        for text in ["", " a", "a\t", "a b", "#a", "--"] {
             csv_field(text, &mut out);
             out.push(',');
         }
-        assert_eq!(out, "\"\",\" a\",\"a\t\",a b,#a,");
+        assert_eq!(out, "\"\",\" a\",\"a\t\",a b,#a,\"--\",");
         out.clear();
         json_string("a\"\n\u{1}", &mut out);
         assert_eq!(out, r#""a\"\n\u0001""#);

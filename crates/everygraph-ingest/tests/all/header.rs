@@ -90,7 +90,9 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
         ),
         ("who whom since\nanna bruno 2024-01-02\n", &auto, true, Sure),
         ("id1,id2,amount\nuser1,user2,12\n", &auto, true, Sure),
-        ("node,friend\nn1,m1\nn2,m2\n", &auto, true, Sure),
+        // No digit over an end that has one in every row: it may be a row, as `EGFR` over `TP53`.
+        ("node,friend\nn1,m1\nn2,m2\n", &auto, true, Guessed),
+        ("EGFR,MYC\nTP53,BRCA1\nCDK2,TP53\n", &auto, true, Guessed),
         (
             "node friend\nn1 m1\nde luca r2\nn3 m3\n",
             &TextOptions {
@@ -98,7 +100,7 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
                 ..TextOptions::default()
             },
             true,
-            Sure,
+            Guessed,
         ),
         // Of the ends, and not of another column.
         ("anna,bruno,home\ncarla,dora,x5\n", &auto, true, Guessed),
@@ -1502,4 +1504,47 @@ fn a_column_that_is_passed_over_for_it_has_no_value_is_empty_to_the_end() {
         assert_eq!(problems, [(302, ProblemKind::NoName)], "{names}");
         assert_same_everywhere(text.as_bytes(), &TextOptions::default());
     }
+}
+
+/// A line that a database client draws under the names is no row, by each mark that the client may
+/// have and wherever it is, and is counted; the same signs in quotes, or one alone, are values. The
+/// source of truth is the list of the rows.
+#[test]
+fn a_line_that_draws_a_rule_is_no_row_and_is_counted() {
+    let rows = "anna;bruno\nbruno;carla\n".repeat(100);
+    for (mark, rule, rules, others) in [
+        (" ", "---- --", 1, 0),
+        (" ", "==== ==", 1, 0),
+        (
+            " ",
+            "\u{2500}\u{2500}\u{2500}\u{2500} \u{2500}\u{2500}",
+            1,
+            0,
+        ),
+        (",", "----,--", 1, 0),
+        ("\t", "----\t--", 1, 0),
+        ("|", "----+--", 1, 0),
+        ("|", ":---|---:", 1, 0),
+        (" ", "\"----\" \"--\"", 0, 1),
+        (",", "-,-", 0, 0),
+    ] {
+        let rows = rows.replace(';', mark);
+        let text = format!("from{mark}to\n{rule}\n{rows}{rule}\n");
+        let (layout, edges, summary) = read(text.as_bytes(), &TextOptions::default());
+        let is_header = layout.header.is_some() && layout.first_line == FirstLine::Sure;
+        let found = (is_header, edges.len(), summary.remarks.rules);
+        assert_eq!(found, (true, 200 + 2 * others, 2 * rules), "{rule}");
+        let invalid = 2 * u64::from(rules == 0 && others == 0);
+        assert_eq!(summary.invalid_rows, invalid, "{rule}");
+        assert_same_everywhere(text.as_bytes(), &TextOptions::default());
+    }
+    // One above the names too, and each line has its number.
+    let text = "---- --\n\nfrom to\n---- --\nanna bruno\nbruno\n";
+    let (layout, edges, summary) = read(text.as_bytes(), &TextOptions::default());
+    assert!(layout.header.is_some());
+    assert_eq!(
+        (edges.len(), summary.remarks.rules, summary.lines),
+        (1, 2, 6)
+    );
+    assert_eq!(summary.problems[0].line, 6);
 }

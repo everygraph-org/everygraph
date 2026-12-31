@@ -194,6 +194,7 @@ fn open(
         readings.truncate(SHOWN);
     }
     held.back_to(before)?;
+    let top = table.body.grid.row(0).map_or(0, |row| row.record.line);
     let question = match asks {
         Asks::Short => Question::Short {
             names: table.columns - 1,
@@ -225,7 +226,7 @@ fn open(
         edits,
         names,
         top: Some(Top {
-            line: text.line(0),
+            line: text.line(top),
             is_header: first.is_header,
             known: first.known,
         }),
@@ -348,18 +349,14 @@ impl Wanted {
             call.types = (self.roles.types).map(|types| types.map(|at| (at + 1).to_string()));
             (wanted.has_header, wanted.above) = (false, above);
         }
-        let Some((mut call, then)) = pinned(text, table.options, call, wanted, held)? else {
+        let Some(mut offer) = pinned(text, table.options, call, wanted, held)? else {
             return Ok(None);
         };
         let of_names = text.head.direction.map(|says| says.directed);
         let of_names = of_names.or(self.roles.name_direction.then_some(true));
         let is_directed = of_names.or(self.is_directed.then_some(true));
-        call.directed = is_directed.filter(|&is| is != then.layout.is_directed());
-        Ok(Some(Reading {
-            call,
-            ends: self.ends,
-            counts_on: self.counts_on.clone(),
-        }))
+        offer.call.directed = is_directed.filter(|&is| is != offer.then.layout.is_directed());
+        Ok(Some(offer.reading(self.counts_on.clone())))
     }
 }
 

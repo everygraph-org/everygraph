@@ -846,7 +846,7 @@ understood, and the plan and the progress when the read is long.
 | `skip_lines` | The lines above the table that are passed over: a title. |
 | `separator` | The character between the columns, or `"tab"` or `"space"`. `None`: tab, comma, semicolon or `\|`, whichever makes a table, else blanks; where two may, the file is refused with each of them. |
 | `decimal` | The mark before the decimals of the weight, `"."` or `","`. `None`: as its numbers say; where they do not, `1.500`, the file is refused with both readings. |
-| `missing` | The word of a cell that has no value, `"NA"`, or a list of such words in any order, `["NA", "-"]`: such a cell is an empty one in every column that is read, so its row is invalid; the summary says how many there were of each, also 0. A column of numbers or of times in Parquet has the number or the time that the word is: `"999"`, `"9999-12-31"`. `None`: at an end `NA` or `null` is no value, but among codes of its form (`ZA`, `BW`), where it is a node and the summary counts it (`docs/spec/graph-semantics.md` § 2.3). |
+| `missing` | The word of a cell that has no value, `"NA"`, or a list of such words in any order, `["NA", "-"]`, of 1,024 bytes in all at the most, since the graph keeps them: such a cell is an empty one in every column that is read, so its row is invalid; the summary says how many there were of each, also 0. A column of numbers or of times in Parquet has the number or the time that the word is: `"999"`, `"9999-12-31"`. `None`: at an end `NA` or `null` is no value, but among codes of its form (`ZA`, `BW`), where it is a node and the summary counts it (`docs/spec/graph-semantics.md` § 2.3). |
 | `directed` | `None`: what a comment at the head says (`# Directed graph`, KONECT's `% asym`), else directed when the columns are named like a direction (the names above), else undirected. The summary and the graph say which, why, and the option for the opposite. |
 | `self_loops` | `"drop"` leaves out the edges from a node to itself and counts them. `"keep"` keeps them. |
 | `duplicates` | What to do with several edges between one pair (on an undirected graph `a,b` and `b,a` are one pair). `"events"` keeps each one, and the algorithms read the pair once with its weight. `"collapse"` keeps the first in input order, with its columns, and counts the others as dropped. `"sum"` keeps one edge with the sum of the weights, the number of edges (`edges`) and the first and last time. |
@@ -1822,7 +1822,9 @@ always makes: `.csv` (a header, RFC 4180 quotes, an empty field for a null), `.j
 of objects, one for each row; `null` also for a number that is not finite), `.parquet`, and
 `.arrow`, also `.feather` and `.ipc`. Another extension is a usage error, before any work.
 Identifiers are integers when the graph has integers, else text. A CSV field is quoted also when
-it is empty, or starts or ends with a blank: else ` x` and `x` would come back as one node.
+it is empty, or starts or ends with a blank: else ` x` and `x` would come back as one node. So is one
+that has neither a letter nor a digit: a line of such fields would come back as a rule (§ 2.3 of
+`docs/spec/graph-semantics.md`).
 
 Only in Python, because they need a session: the node sets that are not a node or the top
 hubs (`c[i]`, a selection, the result of `khop`), `c.of`, `m.highlight`, `m.selection`,

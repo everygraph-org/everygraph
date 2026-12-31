@@ -415,8 +415,8 @@ pub fn left_out(columns: &[&str], nodes: u64, rows: u64) -> Vec<String> {
 const LOWERED: &str = "ids: read in lowercase: one address in two cases is one node";
 
 /// What the build of `report` left out of the graph, each with its count, and what it read
-/// otherwise than the input that was `asked` for, of `layout`, has it, after the weights of the graph in figures:
-/// these are given last, when nothing of the input is held.
+/// otherwise than the input that was `asked` for, of `layout`, has it, after the weights of the
+/// graph in figures: these are given last, when nothing of the input is held.
 pub fn changes(
     report: &Report,
     layout: &Layout,
@@ -466,7 +466,13 @@ pub fn changes(
             &n => format!("cells: {} are {value} and were read as empty", count(n)),
         }
     });
+    let line = count(remarks.first_rule.unwrap_or_default());
     let notes = [
+        (
+            remarks.rules,
+            format!("lines: 1 only draws a rule, line {line}, and was passed over"),
+            format!("lines: N only draw a rule, the first at line {line}, and were passed over"),
+        ),
         (
             remarks.missing_as_nodes,
             format!("ids: 1 is {missing} and was read as a node{left_out}"),

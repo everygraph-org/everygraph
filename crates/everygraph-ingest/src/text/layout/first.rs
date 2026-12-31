@@ -36,7 +36,8 @@ pub(super) struct Said<'a> {
 /// 4. One of its ends, or a part of a list there, is an end of a row too, or a column has one mark
 ///    or an arrow in it and in every row, as the `->` of `anna -> bruno`: a row.
 /// 5. It has a word in a column where every row has a figure, or no arrow and no other mark where
-///    every row has an arrow, or no digit where an end of every row has one: a header.
+///    every row has an arrow: a header. So it is where it has no digit and an end of every row has one,
+///    but `EGFR,MYC` over `TP53,BRCA1` may be a row: it is a guess.
 /// 6. An end of it has a digit where that end of a row has one, as in `user1`, and none of its
 ///    ends is empty: a row.
 /// 7. It has a figure: a row.
@@ -54,16 +55,16 @@ pub(super) fn first_line(lines: Body<'_, '_>, said: Said<'_>) -> (bool, FirstLin
     let rows = Under::of(&line, lines, said.ends);
     if let Some(known) = is_row_by(&line, &rows, said) {
         (false, known)
-    } else if line.values().any(is_figure) {
+    } else if line.first_values().any(is_figure) {
         (rows.has_word_over_figures, FirstLine::Guessed)
-    } else if rows.has_word_over_figures
-        || rows.have_arrows && !line.values().any(is_mark)
-        || rows.have_digits && !has_digit(line.record.text)
-    {
+    } else if rows.has_word_over_figures || rows.have_arrows && !line.first_values().any(is_mark) {
         (true, FirstLine::Sure)
     } else {
         let lacks_end = (said.ends.into_iter()).any(|end| line.value(end) == Some(b""));
-        let is_header = lines.grid.mark.is_some() || lacks_end || rows.have_what_it_lacks;
+        let is_header = lines.grid.mark.is_some()
+            || lacks_end
+            || rows.have_what_it_lacks
+            || rows.have_digits && !has_digit(line.record.text);
         (is_header, FirstLine::Guessed)
     }
 }
@@ -72,7 +73,11 @@ pub(super) fn first_line(lines: Body<'_, '_>, said: Said<'_>) -> (bool, FirstLin
 /// under it, is a row, and how that is known.
 fn is_row_by(line: &Row<'_, '_>, rows: &Under, said: Said<'_>) -> Option<FirstLine> {
     let at_ends = || said.ends.into_iter().filter_map(|end| line.value(end));
-    let has_figures_only = line.values().any(is_figure) && !line.values().any(is_word);
+    // After the first columns a value without a digit is a word: the forms of all would take long.
+    let is_word_there = |value: &[u8]| !has_digit(value) && !is_none(value);
+    let has_word =
+        || line.first_values().any(is_word) || line.values().skip(COLUMNS).any(is_word_there);
+    let has_figures_only = line.first_values().any(is_figure) && !has_word();
     if has_figures_only || rows.has_mark_again {
         return Some(FirstLine::Sure);
     }
@@ -133,7 +138,7 @@ impl Under {
             values.peek().is_some() && values.all(is_figure)
         };
         // The rows are read at each of them.
-        let columns = || line.values().enumerate().take(COLUMNS);
+        let columns = || line.first_values().enumerate();
         // `de luca r0` between blanks is of three.
         let is_like = |row: &Row<'_, '_>| row.fields == line.fields;
         // `x5` under `home` may be a value as it is; so many are none by chance.
@@ -245,7 +250,7 @@ pub(super) fn under_title(lines: Body<'_, '_>, said: Said<'_>) -> Option<(usize,
     // `,from,to` under `Payments,,`: no row is without its first node.
     let has_blank_first = || {
         let mut values = next.values();
-        values.next() == Some(b"") && has(&next, 1) > 0 && !next.values().any(is_figure)
+        values.next() == Some(b"") && has(&next, 1) > 0 && !next.first_values().any(is_figure)
     };
     let is_sure = |lines| first_line(lines, nothing) == SURE_HEADER;
     let is_header = || has_blank_first() || !is_sure(lines) && is_sure(lines.below(1));
@@ -253,7 +258,7 @@ pub(super) fn under_title(lines: Body<'_, '_>, said: Said<'_>) -> Option<(usize,
         is_only: true,
         ..said
     };
-    let may_be_words = || first.values().any(is_word) && !is_of_names(&first, asks_for_one);
+    let may_be_words = || first.first_values().any(is_word) && !is_of_names(&first, asks_for_one);
     if width(&next) == cells + 1 && may_be_words() && is_header() {
         return Some((named, 1));
     }
@@ -264,7 +269,7 @@ pub(super) fn under_title(lines: Body<'_, '_>, said: Said<'_>) -> Option<(usize,
                 && lines.all().nth(3).is_some()
                 && Under::of(&next, lines.below(1), said.ends).has_words_at_ends
         };
-        says_pair(names_of(&next)) || !next.values().any(is_figure) && is_over_figures()
+        says_pair(names_of(&next)) || !next.first_values().any(is_figure) && is_over_figures()
     };
     if width(&next) == cells && may_be_words() && names_ends() {
         return Some((named, 1));
@@ -272,7 +277,7 @@ pub(super) fn under_title(lines: Body<'_, '_>, said: Said<'_>) -> Option<(usize,
     if cells < 2 || has_known_name(&first) || !(named == 1 || has(&first, 1) + 2 < cells) {
         return None;
     }
-    let has_words = || has(&next, 0) > 0 && !next.values().any(is_figure);
+    let has_words = || has(&next, 0) > 0 && !next.first_values().any(is_figure);
     // `Payments,,` and not `,,score`.
     let starts = first.value(0) != Some(b"");
     let is_all = first.fields.is_some_and(|fields| fields <= COLUMNS);
@@ -284,7 +289,7 @@ pub(super) fn under_title(lines: Body<'_, '_>, said: Said<'_>) -> Option<(usize,
         .zip(lines.all().skip(1))
         .find(|(_, row)| is_whole(row))?;
     let below = lines.below(at);
-    let has_figure = line.values().any(is_figure);
+    let has_figure = line.first_values().any(is_figure);
     // `anna;bruno;;;7` over `carla;dora;x;y;3` has two names and is no title of them.
     let names = || match has_figure && named > 1 {
         true => starts && first_line(below, nothing).0,
@@ -334,6 +339,6 @@ pub(super) fn is_short(line: &Row<'_, '_>, body: Body<'_, '_>, is_header: bool) 
         body.rows().count() > 1 && rows.all(|(at, (_, value))| is_place(at, value))
     };
     is_header
-        || line.values().any(|value| !is_figure(value))
+        || line.first_values().any(|value| !is_figure(value))
         || names <= COLUMNS && numbers_columns() && numbers_rows()
 }

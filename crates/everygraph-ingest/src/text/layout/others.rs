@@ -4,9 +4,9 @@
 //! asked for, or nothing says which it is.
 
 use super::mark::named;
-use super::reading::{Call, Claim, Open, Question, Reading, SHOWN, Tables};
+use super::reading::{Call, Claim, Open, Question, SHOWN, Tables, Top};
 use super::settled::{First, Settled};
-use super::tried::{is_table, tried};
+use super::tried::{Offer, is_table, offer, offered};
 use super::{Held, Tell, Text, Verdict, excerpt, settle, settle_mark};
 use crate::text::names::first_of;
 use crate::text::{ColumnNames, Delimiter, FirstLine, TextError, TextOptions, widen};
@@ -18,6 +18,8 @@ pub(super) struct Found {
     rows: [u64; 2],
     /// Whether it leaves a question open.
     is_open: bool,
+    /// Whether it passes over a line, after the first, that has the form of a row.
+    passes_rows: bool,
     /// Whether the first line names the columns, and how that is known; `None` where it is a part of
     /// a question.
     first: Option<First>,
@@ -46,26 +48,30 @@ pub(super) fn tables_of(
     let found = settle(&below, &options, Tell::Tables, held);
     held.back_to(before)?;
     match found {
-        Ok(Verdict::Read(mut then)) => {
-            let rows = then.check(&below, &options, held)?;
-            let layout = &then.layout;
-            let one = Reading {
-                call: call.clone(),
-                ends: [layout.source, layout.target],
-                counts_on: vec![claims(Some(&then))],
-            };
-            let first = First {
-                is_header: layout.header.is_some(),
-                known: layout.first_line,
-            };
-            Ok(is_table(rows).then(|| Found {
-                tables: Tables {
-                    readings: vec![one],
-                    ..Tables::default()
-                },
-                rows,
-                is_open: false,
-                first: Some(first),
+        Ok(Verdict::Read(then)) => {
+            // A line that is drawn starts no table that is below a title.
+            let rule = then.layout.rules.map(|(line, _)| line);
+            if call.skip_lines.is_some() && rule == Some(below.head.lines + 1) {
+                return Ok(None);
+            }
+            let found = offer(text, given, call.clone(), *then, held)?;
+            Ok(found.filter(|found| is_table(found.rows)).map(|found| {
+                let layout = &found.then.layout;
+                let first = First {
+                    is_header: layout.header.is_some(),
+                    known: layout.first_line,
+                };
+                let claim = claims(Some(&found.then));
+                Found {
+                    tables: Tables {
+                        readings: vec![found.reading(under_title(&found, vec![claim]))],
+                        ..Tables::default()
+                    },
+                    rows: found.rows,
+                    is_open: false,
+                    passes_rows: found.passes_rows[1],
+                    first: Some(first),
+                }
             }))
         }
         Ok(Verdict::Open(Some(open))) if !open.has_no_table() => {
@@ -80,35 +86,56 @@ pub(super) fn tables_of(
                 let records = super::records(below.sample, below.complete, None, 3, below.tuning);
                 rows[0] = widen(records.len());
             }
-            for reading in &open.readings {
-                let options = with(reading.call.clone()).on(given);
-                if let Some(mut then) = tried(text, &options, held)? {
-                    rows = rows.max(then.check(&text.below(&options), &options, held)?);
+            // The options may have the names of a first line that is a header by a guess.
+            let is_guess = |top: &Top| top.is_header && top.known == FirstLine::Guessed;
+            let is_header = open
+                .top
+                .filter(is_guess)
+                .map(|top| Claim::IsHeader(top.line));
+            let of_text = match (claims(None), is_header) {
+                (Claim::StartsAt(_) | Claim::IsHeader(_), Some(is_header)) => vec![is_header],
+                (claim, is_header) => [claim].into_iter().chain(is_header).collect(),
+            };
+            let (mut readings, mut passes_rows) = (Vec::new(), false);
+            for reading in open.readings {
+                let found = offered(text, given, with(reading.call), held)?;
+                if let Some(found) = found.filter(|found| is_table(found.rows)) {
+                    rows = rows.max(found.rows);
+                    passes_rows |= found.passes_rows[1];
+                    let claims = of_text.iter().cloned().chain(reading.counts_on);
+                    readings.push(found.reading(under_title(&found, claims.collect())));
                 }
             }
-            let readings = open.readings.into_iter().map(|reading| {
-                let of_now = std::iter::once(claims(None));
-                Reading {
-                    call: with(reading.call),
-                    counts_on: of_now.chain(reading.counts_on).collect(),
-                    ..reading
-                }
-            });
             let edits = (open.edits.into_iter()).map(|(edit, call)| (edit, with(call)));
-            Ok(Some(Found {
-                tables: Tables {
-                    readings: readings.collect(),
-                    more: open.more,
-                    edits: edits.collect(),
-                },
+            let tables = Tables {
+                readings,
+                more: open.more,
+                edits: edits.collect(),
+            };
+            let has_one = !tables.readings.is_empty() || !tables.edits.is_empty();
+            Ok(has_one.then_some(Found {
+                tables,
                 rows,
                 is_open: true,
+                passes_rows,
                 first,
             }))
         }
         Err(e @ TextError::Budget(_)) => Err(e),
         _ => Ok(None),
     }
+}
+
+/// The `claims` of a table, and where a line that `found` passes over has the form of a row, that it is a
+/// title.
+fn under_title(found: &Offer, mut claims: Vec<Claim>) -> Vec<Claim> {
+    if let Some(lines) = found.call.skip_lines
+        && found.passes_rows.contains(&true)
+    {
+        claims.retain(|claim| !matches!(claim, Claim::StartsAt(_)));
+        claims.insert(0, Claim::TitleAbove(lines + 1));
+    }
+    claims
 }
 
 /// The tables of `text` by `mark`; `None` where it is none.
@@ -151,7 +178,7 @@ pub(super) fn by_marks(
             Some(found) => whole.push((found.rows[1], mark, found.tables)),
             None => below.extend(
                 below_title(text, options, (false, Some(mark)), held)?
-                    .map(|(lines, found)| (lines, mark, found.tables)),
+                    .map(|below| (below.lines, mark, below.tables)),
             ),
         }
     }
@@ -198,12 +225,18 @@ pub(super) fn in_brackets(
     let (line, row) = records.last().map_or((0, String::new()), |record| {
         (record.line, excerpt(record.text))
     });
-    let readings = match or_blanks {
-        true => {
-            by_mark(text, options, None, held)?.map_or_else(Vec::new, |found| found.tables.readings)
-        }
-        false => Vec::new(),
+    let by_blanks = match or_blanks {
+        true => by_mark(text, options, None, held)?,
+        false => None,
     };
+    let mut readings = by_blanks.map_or_else(Vec::new, |found| found.tables.readings);
+    for reading in &mut readings {
+        // The mark is the question, and not how many columns it gives.
+        let is_other = |claim: &Claim| !matches!(claim, Claim::Mark(_) | Claim::Columns(..));
+        reading.counts_on.retain(is_other);
+        let mark = Claim::Mark(Delimiter::Whitespace);
+        reading.counts_on.insert(0, mark);
+    }
     Ok(TextError::InBrackets {
         line: text.line(line),
         row,
@@ -244,11 +277,11 @@ fn of_question(question: Question, tables: Tables) -> Box<Open> {
     })
 }
 
-/// The tables of a text whose first line is a `title`, or is the header or an edge all the same.
+/// The tables of a text whose `first` line is a `title`, or is the header or an edge all the same.
 pub(super) fn past_title(
     text: &Text<'_>,
     options: &TextOptions,
-    title: Question,
+    (first, title): (u64, Question),
     tell: Tell,
     held: &mut Held<'_>,
 ) -> Result<Option<Box<Open>>, TextError> {
@@ -259,7 +292,6 @@ pub(super) fn past_title(
         return Ok(None);
     }
     let below = from_line(text, options, line - 1, held)?;
-    let first = text.line(0);
     let with = |is_header| Call {
         header: Some(is_header),
         ..Call::default()
@@ -314,18 +346,28 @@ fn from_line(
 }
 
 /// Whether the rows were read `to_the_end`, and the mark of the table, where it is known.
-type Below = (bool, Option<Option<u8>>);
+type By = (bool, Option<Option<u8>>);
 
-/// The tables below the title above them, and the lines of the title. Rows of figures under a line of
-/// words are a table where the file was read to its end: lines that are only not valid are no title.
-/// Rows without a header are one where all are valid: by a mark below the first line alone, else
-/// where the first of them has figures and no word.
+/// The tables below a title.
+struct BelowTitle {
+    /// The lines of the title, with the head.
+    lines: u64,
+    tables: Tables,
+    /// Whether nothing says that its first line names the columns, or is an edge: there is a table for
+    /// each.
+    is_guessed: bool,
+}
+
+/// The tables below the title above them. Rows of figures under a line of words are a table where the
+/// file was read to its end: lines that are only not valid are no title. Rows without a header are one
+/// where all are valid: by a mark below the first line alone, else where the first line has a word. The
+/// first line that is surely the header or a row starts the table, else the first that may.
 fn below_title(
     text: &Text<'_>,
     options: &TextOptions,
-    (to_the_end, mark): Below,
+    (to_the_end, mark): By,
     held: &mut Held<'_>,
-) -> Result<Option<(u64, Found)>, TextError> {
+) -> Result<Option<BelowTitle>, TextError> {
     const TITLE: usize = 40;
     let by = |lines, delimiter| Call {
         skip_lines: Some(lines),
@@ -333,7 +375,8 @@ fn below_title(
         ..Call::default()
     };
     let mut next = text.head.lines + 1;
-    for _ in 0..TITLE {
+    let mut start = None;
+    for at in 0..TITLE {
         // The empty lines between the title and the table are of the title.
         let below = text.below(&by(next, None).on(options));
         if below.sample.is_empty() {
@@ -345,36 +388,57 @@ fn below_title(
         };
         next = lines + 1;
         let starts = |_: Option<&Settled>| Claim::StartsAt(lines + 1);
-        let of =
-            |mark, held: &mut Held<'_>| tables_of(text, options, &by(lines, mark), starts, held);
-        let Some(found) = of(mark.map(named), held)? else {
+        let call = by(lines, mark.map(named));
+        let Some(found) = tables_of(text, options, &call, starts, held)? else {
             continue;
         };
-        let has_header = (found.first)
-            .is_some_and(|first| first.is_header && !(to_the_end && found.is_guessed()));
-        // Rows without a header: by a mark, or because figures are no names.
+        let is_guessed = found.is_guessed();
+        let has_header =
+            (found.first).is_some_and(|first| first.is_header && !(to_the_end && is_guessed));
+        // Rows without a header: by a mark, or below words.
         let has_rows = found.rows[1] == 0
             && text.starts_with_words()
             && match mark {
-                Some(_) => lines == text.head.lines + 1,
-                None => !found.is_guessed(),
+                Some(_) => at == 0,
+                None => !(to_the_end && is_guessed),
             };
         // The last two lines of a text that is no table may leave the same question open.
         if !has_header && !has_rows || found.is_open && found.rows[0] == 1 {
             continue;
         }
-        // Below the title the mark may be clear without its option.
-        let is_clear = match mark {
-            None => false,
-            Some(mark) => matches!(settle_mark(&below, options, held)?, Ok(of) if of == mark),
-        };
-        let found = match is_clear {
-            true => of(None, held)?.unwrap_or(found),
-            false => found,
-        };
-        return Ok(Some((lines, found)));
+        if !is_guessed {
+            // A header under rows of its table may be one of them.
+            start = start.filter(|_| found.passes_rows).or(Some((lines, false)));
+            break;
+        }
+        start.get_or_insert((lines, true));
     }
-    Ok(None)
+    let Some((lines, is_guessed)) = start else {
+        return Ok(None);
+    };
+    // Below the title the mark may be clear without its option.
+    let is_clear = match mark {
+        None => true,
+        Some(mark) => {
+            let below = text.below(&by(lines, None).on(options));
+            matches!(settle_mark(&below, options, held)?, Ok(of) if of == mark)
+        }
+    };
+    let delimiter = mark.filter(|_| !is_clear).map(named);
+    // Beside the tables of other marks the note of the first line is enough.
+    let found = match mark {
+        Some(_) => {
+            let starts = |_: Option<&Settled>| Claim::StartsAt(lines + 1);
+            let found = tables_of(text, options, &by(lines, delimiter), starts, held)?;
+            found.into_iter().collect()
+        }
+        None => from_line(text, options, lines, held)?,
+    };
+    Ok(Some(BelowTitle {
+        lines,
+        tables: found.into_iter().map(|found| found.tables).collect(),
+        is_guessed,
+    }))
 }
 
 /// Why other tables of a text are looked for.
@@ -413,54 +477,37 @@ pub(in crate::text) fn others(
             _ => Tables::default(),
         });
     }
-    let below_first = |held: &mut Held<'_>| -> Result<Option<Tables>, TextError> {
-        let found = from_line(text, options, text.head.lines + 1, held)?;
-        let is_table = |found: &Found| {
-            let has_header = found.first.is_some_and(|first| first.is_header);
-            found.rows[1] == 0 && (has_header || text.starts_with_words())
-        };
-        let whole = found.into_iter().filter(is_table);
-        let mut tables = whole.map(|found| found.tables).peekable();
-        Ok(tables.peek().is_some().then(|| tables.collect()))
-    };
-    if failed == Failed::EveryRow
-        && let Some(found) = below_first(held)?
-    {
-        return Ok(found);
-    }
     let before = held.bytes();
     let now = settle(text, options, Tell::All, held);
     held.back_to(before)?;
+    let mut has_no_row = failed == Failed::EveryRow;
     if let Ok(Verdict::Read(mut then)) = now {
-        if is_table(then.check(text, options, held)?) {
+        let rows = then.check(text, options, held)?;
+        if is_table(rows) {
             return Ok(Tables::default());
         }
+        has_no_row |= then.may_be_title(rows);
         // The other table of its names.
-        if let Some(other) = then.layout.other.take() {
-            let options = other.call.on(options);
-            if let Some(mut then) = tried(text, &options, held)?
-                && then.check(&text.below(&options), &options, held)?[1] == 0
-            {
-                return Ok(Tables {
-                    readings: vec![*other],
-                    ..Tables::default()
-                });
-            }
+        if let Some(other) = then.layout.other.take()
+            && let Some(found) = offered(text, options, other.call.clone(), held)?
+            && found.rows[1] == 0
+        {
+            return Ok(Tables {
+                readings: vec![*other],
+                ..Tables::default()
+            });
         }
     }
-    let titled = below_title(text, options, (failed != Failed::First, None), held)?;
-    let titled = titled.map(|(_, found)| found);
-    if titled.as_ref().is_some_and(|found| !found.is_guessed()) {
-        return Ok(titled.map(|found| found.tables).unwrap_or_default());
-    }
-    if let Some(found) = by_one_of(b":^~;,|\t", text, options, held)? {
-        return Ok(found);
-    }
-    let found = match failed {
-        Failed::First => below_first(held)?,
-        _ => None,
+    // Where no row was valid, one that may be the first is as good as one that is.
+    let to_the_end = failed == Failed::Rows && !has_no_row;
+    let titled = below_title(text, options, (to_the_end, None), held)?;
+    let (titled, guessed) = match titled {
+        Some(titled) if titled.is_guessed && !has_no_row => (None, titled.tables),
+        titled => (titled.map(|titled| titled.tables), Tables::default()),
     };
-    Ok(found
-        .or(titled.map(|found| found.tables))
-        .unwrap_or_default())
+    if let Some(titled) = titled {
+        return Ok(titled);
+    }
+    let by_mark = by_one_of(b":^~;,|\t", text, options, held)?;
+    Ok(by_mark.unwrap_or(guessed))
 }

@@ -500,7 +500,7 @@ transfers.csv · 240 GB · ~1.83 B rows
 | Line | Content, in order | Variants |
 |---|---|---|
 | headline | name · size · rows | `~1.83 B rows` when the count is estimated from the sample; `no valid row` when none that was looked at is one. A Parquet file declares its rows, so they are exact. A folder or a pattern of them says how many files it has, with the size of all: `transfers · 366 Parquet files · 41 GB · 1,204,113,920 rows`. For a graph: name · size · nodes · edges |
-| `header` | what the first line of a text was taken for | the names, `from, to, amount`, or `none: the first row is anna, bruno`. Where its words do not say which, a second line has the option for the opposite: `if this is a row: --header no`, `if this names the columns: --header yes` |
+| `header` | what the first line of a text was taken for | the names, `from, to, amount`, or `none: the first row is anna, bruno`. Where its words do not say which, a second line has the option for the opposite: `if this is a row: --header no`, `if this names the columns: --header yes`; with the two ends too where it needs them, and no line where the opposite gives no graph |
 | `ids` | the kind of identifier | `integers`, `text`; `integers (10.0 is read as 10)`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)`; `text (00100 starts with a zero: as an integer it would be 100)`; `text (1,2,3 is one node, and no list of nodes)`. Where two types of node have two kinds, each: `user: integers; film: text` |
 | `nodes` | `one set: user 1 and film 1 are the same node`, then `if they are two types of node: --node-types user,film` | only when two columns may be two types of node: the names of the columns are no known pair of a direction, and the identifiers are integers or text. Without a header `one set: 1 in column 1 and 1 in column 2 are the same node`; where the names of the columns cannot name a type, `--node-types NAME,NAME`. With two types `two types: user and film`; of a KONECT file that says so, `two types: left and right (the first line of the file says bip)`; of a header with two groups of identifiers, `two types: User and Film (from the column names)`. Where columns give the types of each row, `types of node from source_type and target_type`: their names are known once the rows are read, and the summary counts the nodes of each. No such line where the caller gave `--no-types`. With a table of nodes, the line is its rows, its name and the column of its identifiers: `68,310,442 rows of accounts.parquet · address → identifier`, then `ignored:` the rest |
 | `edges` | direction · repeated edges · self-loops | the direction, when the caller did not say it, has its origin and the option for the opposite: `directed (from the column names; to change: --undirected)`, `undirected (nothing says a direction; to change: --directed)`, `directed (from the comment # Directed graph; to change: --undirected)`. Repeated edges: `duplicates kept as events`, `duplicates collapsed`, `duplicates summed`. `self-loops dropped` or `self-loops kept`. A second line when one does not fit |
@@ -862,12 +862,15 @@ user's files.
     value, and the last line `Nothing was changed.` (`Nothing was written.` for an ingest).
 
   An ingest has two checkpoints before it writes any output, and may be refused at each of them,
-  once at most. With types of node it comes to the first once for each type. `cause.named`
+  once at most. With types of node it comes to the first once for each type. At the first it is
+  refused only for what it has counted: what it holds until its cut, with the identifiers and the
+  rows that it read. The lists are not counted yet, so what follows the cut refuses nothing there:
+  it is a part of what is enough, with one list as long as the rows can make it. `cause.named`
   (§ 6.1) and the words say what the named budget promises:
 
   | Checkpoint | `cause.named` | The sentence | The budget named |
   |---|---|---|---|
-  | its identifiers are read: it knows its nodes | `identifiers` | `ingest needs at least 34 MB, now its identifiers are read. The size of the largest lists is known only after them. The budget is 28 MB.` | completes, or reaches the cut (or the next type of node): `smallest_budget_bytes` is null |
+  | its identifiers are read: it knows its nodes | `identifiers` | `ingest needs at least 34 MB, now its identifiers are read. The size of the largest lists is known only after them. The budget is 28 MB.` | both figures, as above: `enough, whatever the size of the largest lists` completes, and `at least this; it may be refused again at the largest lists` reaches the cut. While a type of node is still to be read nothing is known to be enough, and the least alone is named: `… again at the next type of node`. Its sentence is then `Those of the next type of node are read after them.` |
   | its cut: it knows the length of each list | `exact` | `ingest needs 55 MB, now counted exactly. The budget is 34 MB.` | completes: `smallest_budget_bytes` is it |
 
   Where the ingest stores an in-adjacency, its cut has counted the lists of both directions,
@@ -2044,6 +2047,7 @@ When the last phase finishes, the result block follows after one empty line:
   | Line | Key |
   |---|---|
   | `cells: 12 are NA and were read as empty`; `cells: 0 are Na, a value of --missing, in the columns that were read` (in Python `missing=`); a line for each value | `counts.missing_cells.NA` |
+  | `lines: 1 only draws a rule, line 2, and was passed over`; `lines: 3 only draw a rule, the first at line 2, and were passed over` | `counts.rules` |
   | `ids: 12 start with a zero and were read as the integers without it` (`--ids uint64` or `int64`) | `counts.leading_zeros` |
   | `ids: read in lowercase: one address in two cases is one node` (some address or UUID has an uppercase letter) | `ids_lowered` |
   | `weights: 1,204 of value are above 2^53 in size and were rounded to the nearest number` | `counts.rounded_weights` |
@@ -2947,7 +2951,7 @@ Nothing was changed.
 
   | `cause.code` | What it carries |
   |---|---|
-  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, for a run with a count ahead what it counts there as `checkpoint` and what is enough as `at_most_bytes` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22); `elsewhere`, what the other graphs and calls of a Python process hold and the budget that they share, where that leaves the call its budget (P-13). |
+  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, what is enough as `at_most_bytes`, for a run with a count ahead and for an ingest that has read its identifiers, those of its last type of node; for the run what it counts there as `checkpoint` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22); `elsewhere`, what the other graphs and calls of a Python process hold and the budget that they share, where that leaves the call its budget (P-13). |
   | `above_machine` | P-16: `asked_bytes`, `free_bytes`, `default_bytes`. |
   | `cannot` | For `Unsupported`, the entry's own `reason` (`declared`) or the engine's reason by name; with `no_property`, the graph's `columns` that the call could read instead, the nearest name first. For `InvalidInput`, what the weight column holds that no weight may be (`docs/spec/graph-semantics.md` § 2.7). |
   | `not_kept` | The kept result that the plan was made for is not in the file. |
@@ -3251,7 +3255,7 @@ Nothing was changed.
           "required": ["kind"],
           "properties": {
             "kind": {
-              "enum": ["unbounded", "per_node", "in_adjacency", "largest_lists"]
+              "enum": ["unbounded", "per_node", "in_adjacency"]
             },
             "holder": {"type": ["string", "null"]}
           }
@@ -3489,7 +3493,6 @@ $ everygraph ingest transfers.csv --source from --target to --weight value
 
   Ways forward:
     correct those 2 lines, then run the same command again
-    or leave out --weight value: line 1204877310 is then a valid edge
     --skip-invalid          leave them out: the graph has 2 rows fewer
 
 Nothing was written.
@@ -3502,33 +3505,36 @@ Nothing was written.
 
   | What is wrong | The way |
   |---|---|
-  | Any row that is not valid | `--skip-invalid`, which leaves the invalid rows out and counts them (G-12). It is not a way where fewer than 1 row in 10 is valid, nor in a file without a header whose rows differ in length: what is left would be another graph. Where no row is valid the file is refused with it too. |
-  | An end that is `NA`, `null` or another word for no value | `--ids string`: `read them as text: NA is then a node`; and `--skip-invalid`, however many they are |
+  | Any row that is not valid | `--skip-invalid`, which leaves the invalid rows out and counts them (G-12). It is not a way where the call has it, where fewer than 1 row in 10 is valid, nor in a file without a header whose rows differ in length: what is left would be another graph. Where no row is valid the file is refused with it too. |
+  | An end that is `NA`, `null` or another word for no value | `--ids string`: `read them as text: NA is then a node`; and `--skip-invalid`, however many they are, where a row is left |
   | A file without a header whose rows differ in length | `or, if each line is a node and its neighbours: write one edge in each row` |
   | A type of node that is missing, or that cannot be a name | `--no-types`: `one set: a name that two types have is then one node` |
   | Every invalid row has an identifier that starts with a zero | `--ids string`: the file is right, and its column is not of integers |
   | Negative integers | `--ids int64` |
   | An identifier that is no integer, or does not fit | `--ids string`, which says so where `10.0` and `10` are then two nodes; not for one longer than 65,536 bytes |
-  | A weight or a time that is none | the read without that column; before it, where every one shown has another form, the option that reads it: `--decimal ,`, `--time-format %d/%m/%Y` |
+  | A weight or a time that is none | the read without that column, where every row is then valid; before it, where every one shown has another form, the option that reads it: `--decimal ,`, `--time-format %d/%m/%Y` |
   | Almost every row, or a line above the names of the columns | `--skip-lines N`, where a table starts below; else `--separator`, where another mark makes one |
   | A time with a fraction | `--time-unit s` |
 
   Each way is the read that was asked for with one change, and in Python the whole call,
   `memory=` and `overwrite=` included. It is offered only where that read, tried on the first
-  lines, has the same source, target and header, and more valid rows where it is for them.
-  `--header`, `--skip-lines` and `--separator` make another table: each is offered where the first
-  lines are one by it.
+  lines, has the same source, target and header, gives a graph, and has fewer rows that are not
+  valid. Where some are left it has `--skip-invalid` too, and its words end with what that leaves
+  out: `2 of the first 98 rows are not valid, and left out`. `--header`, `--skip-lines` and
+  `--separator` make another table: each is offered where the first lines are one by it, by the
+  same rule.
 - **M-14** What a file leaves open is refused before the read, with an option for each table that it may
   be (`docs/spec/graph-semantics.md` § 2.3) and what is true of the file then. The rules of these ways:
-  - **An option was tried.** The file read with it is that table, and leaves nothing open, whatever
-    lines it passes over and whatever its types are.
+  - **An option was tried.** The file read with it is that table, gives a graph, and leaves nothing open,
+    whatever lines it passes over and whatever its types are. Of a file in Parquet it is tried on the first
+    rows. What it leaves out it says, as in M-6; what it cannot read, it does not offer.
   - **What is true of the file is the note:** `if column 1 numbers or names the rows`,
-    `if line 1 names the columns`, `if line 2 is an edge`, `its table starts on line 4`, what the first
-    value is (`1.500 is 1500`), or the columns by a separator (`3 columns: name | city | amount`). A
-    note names each column in question that the table counts on, as the option calls it, by its name or
-    by its position: `if columns 1 and 2 have no nodes`, `if score has no nodes`. Where the names of
-    the columns lie in two ways, it says both:
-    `if the first field of each row is its name and column 3 has no nodes`.
+    `if line 1 names the columns`, `if line 2 is an edge`, `its table starts on line 4`, `if the lines
+    above line 4 are a title`, what the first value is (`1.500 is 1500`), or the columns by a separator
+    (`3 columns: name | city | amount`). A note names each column in question that the table counts on,
+    as the option calls it, by its name or by its position: `if columns 1 and 2 have no nodes`, `if
+    score has no nodes`. Where the names of the columns lie in two ways, it says both: `if the first
+    field of each row is its name and column 3 has no nodes`.
   - **Four at most, and how many more there are.** The table with most of the names is the first, and that
     of the first two columns the second. The last way is `name the two columns of an edge with
     --source and --target`, `for one of 3 more tables`. It is alone where more than eight columns are in
@@ -3557,7 +3563,7 @@ error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
 Nothing was written.
 ```
 - **M-7** A way forward that changes the meaning of the data is offered only with its
-  consequence stated (`line 1204877310 is then a valid edge`), and only where nothing else in
+  consequence stated (`line 2 is then a valid edge`), and only where nothing else in
   that line is wrong.
 
 ### 6.2 Warnings
@@ -3920,7 +3926,7 @@ stand for `everygraph-cli` and so on.
 | P-11 | With stated figures of a system, and with none, the default budget follows the rule. The Linux probe runs on fake cgroup trees; on macOS and Windows the figures are compared with the system's own. Two graphs of one process share the budget. | `core/tests/all/system_memory.rs`, `io/tests/all/memory_query.rs`, `io/tests/commit_limit.rs`, `io/tests/job_memory_limit.rs`, `engine/tests/planner/` |
 | P-19, P-20 | The plan's schema has no key in seconds outside `measured`. A run with a fake clock and fake read counters fills `measured` with the rates that the counters give. | `engine/tests/planner/documents.rs`, `engine/tests/measured.rs` |
 | P-21 | The no-OOM suite runs each operation in a control group whose hard limit is its budget. The heap beyond the ledger stays within `16 MiB + t × 2 MiB`; kept blocks and bytes not yet on the drive leave room for the whole reserve. The validation matrix runs each cold cell of the planner's choice again under its tight limit. | `memtest/tests/cgroup.rs`, `io/tests/`, `engine/tests/planner/admission.rs`, `tools/matrix.py` |
-| P-22 | At budgets between what is held until the checkpoint and the upper bound, a run goes to its checkpoint, then continues or is refused with the exact smallest budget; a run at that budget succeeds, and one byte less is refused. An operation that counts twice, at budgets on each side of its first count, of its exact need and of what is enough: the refusal with both figures, the warning, the run that begins again. The communities of graphs on each side of each figure, and their fast mode many times at what its refusals call enough. With each reservation refused in turn, and with statistics that lie, a run ends with its result or with the refusal, the ledger back at its start and the graph file unchanged. An ingest is refused at most once at each of its two checkpoints. | `engine/tests/planner/checkpoints.rs`, `engine/tests/planner/faults.rs`, `engine/tests/planner/builds.rs`, `host/tests/all/counts.rs`, `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs`, `py/tests/test_kernels.py`; the fuzz target `stats` |
+| P-22 | At budgets between what is held until the checkpoint and the upper bound, a run goes to its checkpoint, then continues or is refused with the exact smallest budget; a run at that budget succeeds, and one byte less is refused. An operation that counts twice, at budgets on each side of its first count, of its exact need and of what is enough: the refusal with both figures, the warning, the run that begins again. The communities of graphs on each side of each figure, and their fast mode many times at what its refusals call enough. With each reservation refused in turn, and with statistics that lie, a run ends with its result or with the refusal, the ledger back at its start and the graph file unchanged. An ingest is refused at most once at each of its two checkpoints, and completes in what the first calls enough. | `engine/tests/planner/checkpoints.rs`, `engine/tests/planner/faults.rs`, `engine/tests/planner/builds.rs`, `host/tests/all/counts.rs`, `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs`, `py/tests/test_kernels.py`; the fuzz target `stats` |
 | M-14 | Tables as spreadsheets, an accounting system and banks save them: each is its graph, or a refusal whose option reads it. Each way of a refusal is followed on both surfaces. | `cli/tests/all/tables.rs`, `py/tests/test_surfaces.py` |
 | P-23, G-24 | A graph under a limit below and above what holds its edges beside the run, and a small budget with much free memory: the plan says it, or says nothing. Under a hard limit, a run with the memory that was named reads the edges from the disk once, and with less it reads them again. The recorded events of each. | `host/tests/all/counts.rs`, `host/tests/all/progress.rs`, `memtest/tests/cgroup.rs`, `py/tests/test_progress.py` |
 | M-5, G-15 – G-17, G-19 | Every document that a test produces is validated against the schemas of this document and of `docs/api-sketch.md` § 5.3, read from the documents themselves. On recorded streams: `plan` first, exactly one final event, one final `phase` event per phase, one `job` in all. | `py/tests/conftest.py`, `py/tests/test_progress.py`, `everygraph-fixtures/src/schema.rs` |

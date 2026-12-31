@@ -28,7 +28,7 @@ use everygraph_ingest::native::{
     self, Call, Held, Leftover, Output, ResumePoint, Spec, WriteError, Written,
 };
 use everygraph_ingest::text::{
-    Decimal, Delimiter, Header, IdType, OnInvalid, TextOptions, TimeFormat, TimeUnit,
+    Decimal, Delimiter, Header, IdType, Missing, OnInvalid, TextOptions, TimeFormat, TimeUnit,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -166,6 +166,12 @@ impl Arguments {
 #[pyfunction]
 pub(crate) fn is_separator(name: &str) -> bool {
     Delimiter::named(name).is_some()
+}
+
+/// Whether a graph can keep `words`, the values for a cell that has none.
+#[pyfunction]
+pub(crate) fn are_missing(words: Vec<String>) -> bool {
+    words.into_iter().collect::<Missing>().fits()
 }
 
 /// Whether `eg.read` takes `source` and `target` as the names of two types of node.

@@ -1134,7 +1134,17 @@ pub fn needs(
     rounding: Rounding,
 ) -> BuildNeeds {
     let ahead = Dictionary::of(sample, options, (ledger, rounding), &[]);
-    staged(sample, options, (ledger, rounding), &ahead)
+    let lists = Uncounted::AsSampled;
+    staged(sample, options, (ledger, rounding), &ahead, lists)
+}
+
+/// The lengths of the lists that a plan takes before a cut counted them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Uncounted {
+    /// Those that the sample shows, or short ones: the longest may be longer.
+    AsSampled,
+    /// The longest that the items make, or that the sample shows where it is the whole input.
+    Any,
 }
 
 /// The distinct identifiers of a set at a checkpoint of the build that makes it.
@@ -1177,6 +1187,8 @@ pub struct Identifiers<'a> {
     /// The sets built before, and the one that is made now; what is not here is as its sample
     /// says.
     pub(super) sets: &'a [Known],
+    /// How many sets the dictionary has, with those that are still to be made.
+    pub(super) count: usize,
     pub(super) blocks: u64,
     pub(super) rows: u64,
     /// The rows from an identifier to itself.
@@ -1217,17 +1229,42 @@ impl Identifiers<'_> {
         self.threads
     }
 
-    /// What the build of this input, sampled as `sample`, holds with `options` within a
-    /// ledger of `ledger` bytes, stage by stage, as [`needs`](crate::build::needs()) but
+    /// What the build of this input, sampled as `sample`, holds until its cut with `options`
+    /// within a ledger of `ledger` bytes, stage by stage, as [`needs`](crate::build::needs()) but
     /// from what its read found: its blocks, its rows, and its distinct identifiers and their
-    /// lengths, which size the dictionary's passes from here and its resident part, the
-    /// item counts and the index. A sample that was the whole input gives them exactly.
+    /// lengths, which size the dictionary's passes from here and its resident part, and the
+    /// item counts. A sample that was the whole input gives them exactly.
     /// The blocks the dictionary read are given back; its working set is no less than
     /// what reading them takes on the threads of `options`, with what is collected
     /// beside them (the bitmap of integer identifiers, which a budget may not have
     /// held). A dictionary that was kept is there: nothing more is counted for it.
+    /// The stages after the cut are not here: the lengths of the lists decide them, and only the
+    /// cut counts these.
     #[must_use]
     pub fn needs(&self, sample: &Sample, options: &BuildOptions, ledger: u64) -> BuildNeeds {
+        let mut needs = self.staged(sample, options, ledger, Uncounted::AsSampled);
+        needs.stages.truncate(FILLING);
+        needs
+    }
+
+    /// What is enough for the build to its end, whatever the lengths of its lists: every stage of
+    /// [`needs`](crate::build::needs()) in the least ledger that holds them, with one list as long
+    /// as the items that the read found make it, and with repeated edges made one, every row
+    /// another edge. `None` while a set of the dictionary is still to be read, for nothing bounds
+    /// that. It rests on the identifiers' hashes as [`needs`](Self::needs) does.
+    #[must_use]
+    pub fn enough(&self, sample: &Sample, options: &BuildOptions) -> Option<BuildNeeds> {
+        (self.sets.len() == self.count).then(|| self.staged(sample, options, 0, Uncounted::Any))
+    }
+
+    /// The plan of every stage, with the lengths of the `lists` that it says.
+    fn staged(
+        &self,
+        sample: &Sample,
+        options: &BuildOptions,
+        ledger: u64,
+        lists: Uncounted,
+    ) -> BuildNeeds {
         let read = Sample {
             blocks: self.blocks,
             rows: self.rows,
@@ -1240,8 +1277,9 @@ impl Identifiers<'_> {
             },
             ..sample.clone()
         };
-        let dictionary = Dictionary::of(&read, options, (ledger, self.rounding), self.sets);
-        staged(&read, options, (ledger, self.rounding), &dictionary)
+        let within = (ledger, self.rounding);
+        let dictionary = Dictionary::of(&read, options, within, self.sets);
+        staged(&read, options, within, &dictionary, lists)
     }
 }
 
@@ -1356,8 +1394,13 @@ fn staged(
     options: &BuildOptions,
     (ledger, rounding): (u64, Rounding),
     dictionary: &Dictionary,
+    lists: Uncounted,
 ) -> BuildNeeds {
-    let given_back = |ledger| staged_in(sample, options, (ledger, rounding), false, dictionary);
+    let within = |ledger, keep| {
+        let ahead = (dictionary, lists);
+        staged_in(sample, options, (ledger, rounding), keep, ahead)
+    };
+    let given_back = |ledger| within(ledger, false);
     let fits = |needs: &BuildNeeds, ledger| needs.most_held(rounding) <= ledger;
     let (mut below, mut least) = (0, 1);
     while !fits(&given_back(least), least) {
@@ -1371,15 +1414,9 @@ fn staged(
             below = ledger;
         }
     }
-    let mut needs = Some(staged_in(
-        sample,
-        options,
-        (ledger, rounding),
-        true,
-        dictionary,
-    ))
-    .filter(|kept| ledger > least && fits(kept, ledger))
-    .unwrap_or_else(|| given_back(least));
+    let mut needs = Some(within(ledger, true))
+        .filter(|kept| ledger > least && fits(kept, ledger))
+        .unwrap_or_else(|| given_back(least));
     let filling = &mut needs.stages[FILLING];
     let left = least.saturating_sub(filling.held(rounding));
     for items in filling.needs.iter_mut().filter(|n| n.name == ITEMS) {
@@ -1393,12 +1430,12 @@ fn staged(
 const FILLING: usize = 2;
 
 /// The cut of a build of `sample` before its input is read, in a ledger of `ledger` bytes beside
-/// the `dictionary`: its lists as the sample bounds them.
+/// the `dictionary`: its lists as the sample bounds them, or as `lists` says.
 fn cut_ahead(
     sample: &Sample,
     options: &BuildOptions,
     (ledger, rounding): (u64, Rounding),
-    dictionary: &Dictionary,
+    (dictionary, lists): (&Dictionary, Uncounted),
 ) -> Cut<'static> {
     let graph = options.graph;
     let events = graph.duplicates == Duplicates::Events;
@@ -1438,6 +1475,8 @@ fn cut_ahead(
     let bounds = |longest: [u64; 2]| {
         let mean = items.div_ceil(nodes.max(1));
         let most = items.min(1 << tuning.segment_bits);
+        let any = lists == Uncounted::Any && !sample.whole;
+        let longest = if any { [items; 2] } else { longest };
         let [longest, next] = longest.map(|rows| rows.max(mean).min(most));
         Lengths::Known(Bounds {
             items,
@@ -1496,9 +1535,9 @@ fn staged_in(
     options: &BuildOptions,
     (ledger, rounding): (u64, Rounding),
     keep: bool,
-    dictionary: &Dictionary,
+    (dictionary, lists): (&Dictionary, Uncounted),
 ) -> BuildNeeds {
-    let cut = cut_ahead(sample, options, (ledger, rounding), dictionary);
+    let cut = cut_ahead(sample, options, (ledger, rounding), (dictionary, lists));
     let (threads, graph) = (options.threads.get(), options.graph);
     let (shape, sizes, held) = (&cut.shape, cut.sizes, cut.held);
     let &Dictionary {
@@ -1592,7 +1631,7 @@ fn staged_in(
     filling.needs.extend(of_filling.into_iter().map(planned));
     writing.needs.extend(of_writing.into_iter().map(planned));
     filling.arrays += FILLING_ARRAYS;
-    let mut next = cut.after_the_lists(threads, ledger);
+    let mut next = cut.after_the_lists(threads, ledger, lists == Uncounted::Any);
     for stage in &mut next {
         stage.needs = stage.needs.iter().copied().map(planned).collect();
     }
@@ -1867,7 +1906,7 @@ impl Cut<'_> {
         }
         let stages = with_next(
             stages,
-            self.after_the_lists(threads, ledger),
+            self.after_the_lists(threads, ledger, false),
             shape.rounding,
         );
         let items = self.lengths.items();
@@ -1915,13 +1954,18 @@ impl Cut<'_> {
     /// What follows the out-adjacency of a directed graph on `threads` threads, stage by stage: the
     /// transposition that writes the in-adjacency ([`Transposition::ahead`]), or without one the
     /// count of the in-lists. When the pairs are collapsed, the items of the transposition are not
-    /// known: it is counted for the least there are.
-    pub(super) fn after_the_lists(&self, threads: usize, ledger: u64) -> Vec<BuildStage> {
+    /// known: it is counted for the least there are, or, on one thread, for the `most`.
+    pub(super) fn after_the_lists(
+        &self,
+        threads: usize,
+        ledger: u64,
+        most: bool,
+    ) -> Vec<BuildStage> {
         if !self.directed {
             return Vec::new();
         }
         if self.in_adjacency {
-            return self.in_pass(threads, false).needs(threads, ledger).stages;
+            return self.in_pass(threads, most).needs(threads, ledger).stages;
         }
         let longest = self.lengths.longest(self.nodes, 1);
         vec![counting_in_lists(
@@ -1938,7 +1982,7 @@ impl Cut<'_> {
     }
 
     /// The pass that writes the in-adjacency, on `threads` threads. When the pairs are collapsed,
-    /// its items are not known: it is of the least there are, or of the `most`.
+    /// its items are not known: it is of the least there are, or, on one thread, of the `most`.
     fn in_pass(&self, threads: usize, most: bool) -> Transposition<'_> {
         let (items, longest, in_lengths, columns) = if let Some(lengths) = self.in_lengths {
             let longest = self.lengths.longest(self.nodes, threads);
@@ -1969,6 +2013,7 @@ impl Cut<'_> {
         Transposition::ahead(OutPass {
             nodes: self.nodes,
             events: self.in_lengths.is_some(),
+            most: most || self.in_lengths.is_some(),
             items,
             longest,
             in_lengths,
@@ -2009,7 +2054,7 @@ impl Cut<'_> {
     /// [`BuildError::Budget`] for the first of its stages that `ledger` does not hold.
     pub(super) fn check_what_follows(&self, threads: usize, ledger: u64) -> Result<(), BuildError> {
         let rounding = self.shape.rounding;
-        let stages = self.after_the_lists(threads, ledger);
+        let stages = self.after_the_lists(threads, ledger, false);
         match stages.iter().find(|stage| stage.held(rounding) > ledger) {
             Some(stage) => Err(BuildError::Budget(InsufficientBudget::new(
                 if self.in_adjacency {
@@ -2118,6 +2163,7 @@ mod tests {
                 sets: &[Known::Collected(Collected::of_read(KeyLengths::uniform(
                     nodes, 8,
                 )))],
+                count: 1,
                 blocks,
                 rows,
                 loops: 0,
@@ -2127,7 +2173,7 @@ mod tests {
             };
             let plans = [(2_499_019_314, 5_000), (4, 1)].map(|(rows, blocks)| {
                 let guess = Sample::new(&reader, rows, blocks);
-                read.needs(&guess, &options, 4_000_000_000)
+                read.enough(&guess, &options).unwrap()
             });
             assert_eq!(plans[0], plans[1]);
             let writing = plans[0].stages.last().unwrap();
@@ -2154,7 +2200,8 @@ mod tests {
             let mut options = BuildOptions::new(GraphOptions::default(), threads);
             options.ids.kind = Some(KeyKind::Bytes);
             let found = Dictionary::of(&sample, &options, (1 << 40, Rounding::NONE), &[]);
-            let plan = staged_in(&sample, &options, (1 << 40, Rounding::NONE), false, &found);
+            let found = (&found, Uncounted::AsSampled);
+            let plan = staged_in(&sample, &options, (1 << 40, Rounding::NONE), false, found);
             let mut needs = plan.stages[0].needs.iter();
             let scratch = needs.find(|need| need.name == SCRATCH_IN_MEMORY);
             scratch.unwrap().least

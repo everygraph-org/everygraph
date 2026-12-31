@@ -107,7 +107,8 @@ impl Report {
         let nodes = (nodes > 0).then_some(("counts.missing_as_nodes", nodes));
         let cells = (self.remarks.missing_cells.iter())
             .map(|(value, cells)| (format!("counts.missing_cells.{value}"), *cells));
-        (counts.into_iter().chain(nodes))
+        let rules = Some(("counts.rules", self.remarks.rules)).filter(|&(_, lines)| lines > 0);
+        (counts.into_iter().chain(rules).chain(nodes))
             .map(|(key, count)| (key.to_owned(), count))
             .chain(cells)
             .collect()

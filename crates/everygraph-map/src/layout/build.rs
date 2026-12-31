@@ -14,7 +14,7 @@ use everygraph_core::{ByteSource, Memory, NodeArray, ScratchPool, index, par};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Settings, Source, all};
 
 use super::leaf::{Leaf, Links, SOLVED, add_pair, units};
-use super::plan::{BATCH_NODE, Plan, SIBLING_BATCH, leaf_words};
+use super::plan::{BATCH_NODE, Plan, SIBLING_BATCH, each_leaf};
 use super::turn::Turn;
 use super::{Disc, invalid, place};
 use crate::array::{array, whole, whole_mut};
@@ -382,17 +382,12 @@ impl Leaves {
         let mut words = array(memory, "layout leaves", r + 1, |_| 0_u64)?;
         let (starts, ends) = (whole_mut(&mut start), whole_mut(&mut words));
         let mut over = false;
-        tree.each_region(|x, region| {
+        each_leaf(tree, |x, _, leaf| {
             let x = x as usize;
-            let nodes = if region.children == 0 {
-                region.nodes
-            } else {
-                0
-            };
-            let end = starts[x].checked_add(nodes);
+            let end = starts[x].checked_add(leaf.nodes);
             over |= end.is_none();
             starts[x + 1] = end.unwrap_or(0);
-            ends[x + 1] = ends[x].saturating_add(leaf_words(region));
+            ends[x + 1] = ends[x].saturating_add(leaf.words);
         })?;
         let leaf = tree.membership(memory)?;
         let empty = |l: &u32| first[*l as usize] != first[*l as usize + 1];

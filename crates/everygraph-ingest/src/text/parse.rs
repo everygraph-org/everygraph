@@ -217,6 +217,24 @@ impl Field {
     }
 }
 
+/// Whether `line` draws a rule, as a database client writes one under the names of the columns,
+/// `---------- ----------` or `|---+---|`: it has two marks that draw a line side by side, and nothing
+/// but such marks, the `delimiter`, bars, colons and blanks. A cell in quotes draws none.
+pub(super) fn is_rule(line: &[u8], delimiter: Option<u8>) -> bool {
+    let draws = |c: char| "-=_~*+".contains(c) || matches!(c, '\u{2500}'..='\u{257f}');
+    let is_mark = |c: char| {
+        draws(c) || "|: \t".contains(c) || delimiter.is_some_and(|mark| char::from(mark) == c)
+    };
+    let first = line.iter().find(|&&b| !is_blank(b));
+    if first.is_none_or(u8::is_ascii_alphanumeric) {
+        return false;
+    }
+    str::from_utf8(line).is_ok_and(|text| {
+        let two = text.chars().zip(text.chars().skip(1));
+        text.chars().all(is_mark) && two.into_iter().any(|(one, next)| one == next && draws(one))
+    })
+}
+
 /// The lines of a record: a quoted cell may hold line breaks.
 pub(super) fn lines_of(record: &[u8]) -> u64 {
     1 + widen(memchr_iter(b'\n', record).count())
@@ -548,6 +566,8 @@ pub(super) struct Counts {
     pub(super) leading_zeros: LeadingZeros,
     /// The invalid rows that have a word for no value at an end ([`ProblemKind::NoValue`]).
     pub(super) without_value: u64,
+    /// Those that have nothing there ([`ProblemKind::Empty`]).
+    pub(super) empty: u64,
     /// The cells of the columns used that have each value for none ([`Missing`]), of every line;
     /// empty where there is none.
     pub(super) missing_cells: Vec<u64>,
@@ -609,6 +629,8 @@ pub(super) struct CompiledLayout {
     ids: [IdType; 2],
     /// The values that are asked to stand for none.
     pub(super) missing: Missing,
+    /// Whether the lines that [draw a rule](is_rule) are passed over.
+    passes_rules: bool,
     /// Whether every word is an identifier, `NA` too: the caller asked for text.
     has_every_word: bool,
     /// [`Layout::codes`].
@@ -665,6 +687,7 @@ impl CompiledLayout {
             header: layout.header.is_some(),
             ids,
             missing: options.missing.clone(),
+            passes_rules: layout.rules.is_some(),
             has_every_word: layout.ids_asked,
             codes: layout.codes,
             zeros: layout.reads_zeros(),
@@ -685,7 +708,8 @@ impl CompiledLayout {
             kept: highest + 1,
             names: used.map(|i| (i, layout.column_name(i))).collect(),
             max_problems: options.max_problems,
-            fast: FastRow::new(layout).filter(|_| options.missing.is_empty()),
+            fast: FastRow::new(layout)
+                .filter(|_| options.missing.is_empty() && layout.rules.is_none()),
         }
     }
 
@@ -852,6 +876,12 @@ impl CompiledLayout {
                 if is_empty(line, self.delimiter) {
                     break raw;
                 }
+                if self.passes_rules && is_rule(line, self.delimiter) {
+                    let remarks = &mut part.counts.remarks;
+                    remarks.rules += 1;
+                    remarks.first_rule.get_or_insert(line_no);
+                    break raw;
+                }
                 if !part.fits(line.len()) {
                     return at;
                 }
@@ -930,6 +960,7 @@ impl CompiledLayout {
         let counts = &mut part.counts;
         counts.invalid += 1;
         counts.without_value += u64::from(kind == ProblemKind::NoValue);
+        counts.empty += u64::from(kind == ProblemKind::Empty);
         let most = part.say.problems(self.max_problems);
         if counts.problems.len() < most {
             super::grow_within(&mut counts.problems, 1, most);

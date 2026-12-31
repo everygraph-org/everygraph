@@ -5,10 +5,10 @@
 //! ```text
 //! map_bench encode --csr DIR | --hubs DEGREE --out FILE.eg
 //! map_bench tree --eg FILE.eg [--from SAME.eg] [--threads T] [--leaf L] [--fan-out F]
+//! map_bench measures --eg FILE.eg [--threads T] [--leaf L] [--fan-out F] [--sums A,B]
 //! map_bench layout --eg FILE.eg [--threads T] [--leaf L] [--fan-out F] [--reps R]
 //!     [--source mmap|file|direct] [--window BYTES] [--budget-mib M | --budget B]
 //!     [--plan 1] [--store 1] [--places FILE.f32] [--levels DIR]
-//! map_bench measures --eg FILE.eg [--threads T] [--leaf L] [--fan-out F] [--sums A,B]
 //! map_bench map --eg FILE.eg --out FILE.egmap [--scratch FILE] [--threads T]
 //!     [--leaf L] [--fan-out F] [--source mmap|file|direct] [--budget-mib M | --budget B]
 //!     [--plan 1] [--counted events,pairs,A] [--names CHARACTERS|ids|hex] [--no-search 1]
@@ -24,6 +24,9 @@
 //! a directed one as its undirected projection,
 //! and prints the time and the peaks of each phase and the bytes that the tree added.
 //!
+//! `measures` stores what the map counts: the pairs, which the layout reads too, the events and
+//! the columns of `--sums`.
+//!
 //! `layout` lays that tree out and prints one JSON line (with `--plan`, only its plan): the
 //! plan and the budget of a process that runs it (`process_plan`: with the index and the
 //! reserve), the times of the plan and of every repetition, the peak of the ledger, of the
@@ -34,7 +37,6 @@
 //! ADR 0017 read, and prints the share of the map that the discs of the nodes cover.
 //! `--levels DIR` writes the region that holds each node at each depth (`depth_D.u32`).
 //!
-//! `measures` stores what the map counts: the pairs, the events and the columns of `--sums`.
 //! `map` builds the map file of the stored tree, layout and measures, with the numbers of the
 //! nodes as their names, filled up to `--names` characters, or their identifiers in the graph
 //! file, or addresses of 40 hexadecimal digits, and prints one JSON line: as `layout`, the seconds

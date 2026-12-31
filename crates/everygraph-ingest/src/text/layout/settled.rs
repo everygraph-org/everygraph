@@ -42,12 +42,13 @@ pub(in crate::text) struct Settled {
     rows_end: usize,
     /// Of the first rows, those that are valid and those that are not, once they are looked at.
     pub(in crate::text) first_rows: [u64; 2],
-    /// Whether none of them has a value at both ends, but a word for none, once they are looked at.
-    pub(super) has_no_value: bool,
+    /// Of those that are not valid, the ones with a word for none at an end.
+    without_value: u64,
 }
 
 impl Settled {
-    /// The first rows, those that are valid and those that are not.
+    /// The first rows, those that have the form of the table and those that have not: one without a
+    /// value at an end, or with nothing there, has it, and is not valid.
     pub(super) fn check(
         &mut self,
         text: &Text<'_>,
@@ -58,7 +59,8 @@ impl Settled {
         Ok(rows_of(valid, &counts))
     }
 
-    /// [`check`](Self::check), where the first rows are `enough` for a table.
+    /// [`check`](Self::check), where the first rows are `enough` for a table: here one with nothing at
+    /// an end is none of it.
     ///
     /// # Errors
     ///
@@ -71,9 +73,8 @@ impl Settled {
         held: &mut Held<'_>,
     ) -> Result<[u64; 2], TextError> {
         let (valid, counts) = self.read_first(text, options, held)?;
-        let first = rows_of(valid, &counts);
-        if enough(first) {
-            return Ok(first);
+        if enough(self.with_words()) {
+            return Ok(rows_of(valid, &counts));
         }
         let mut found = Collector::<()>::new(self.lines_before, options.max_problems);
         found.push(PartOutput {
@@ -87,10 +88,43 @@ impl Settled {
         })
     }
 
-    /// Reads the first rows. Where nothing says the form of its numbers or its times, a row is valid
-    /// by its ends.
+    /// The first rows that are valid or have a word for none at an end, and the others, once they are
+    /// looked at.
+    pub(super) fn with_words(&self) -> [u64; 2] {
+        let [valid, invalid] = self.first_rows;
+        [valid + self.without_value, invalid - self.without_value]
+    }
+
+    /// Whether none of the first rows is valid and some have a word for none at an end.
+    pub(super) fn has_no_value(&self) -> bool {
+        self.first_rows[0] == 0 && self.without_value > 0
+    }
+
+    /// Whether the first line, which does not say itself that it is a row, is the only one of the first
+    /// `rows` that has the form of the table: it may be a title.
+    pub(super) fn may_be_title(&self, rows: [u64; 2]) -> bool {
+        let is_row = self.layout.header.is_none() && self.layout.first_line != FirstLine::Sure;
+        is_row && rows[0] <= 1 && rows[1] > 0
+    }
+
     fn read_first(
         &mut self,
+        text: &Text<'_>,
+        options: &TextOptions,
+        held: &mut Held<'_>,
+    ) -> Result<(u64, Counts), TextError> {
+        let rows = &text.sample[self.data..self.rows_end];
+        let read = self.read_rows(rows, text, options, held)?;
+        self.first_rows = [read.0, read.1.invalid];
+        self.without_value = read.1.without_value;
+        Ok(read)
+    }
+
+    /// Reads `rows`, whole lines, as rows of this table. Where nothing says the form of its numbers or
+    /// its times, one is valid by its ends.
+    fn read_rows(
+        &mut self,
+        rows: &[u8],
         text: &Text<'_>,
         options: &TextOptions,
         held: &mut Held<'_>,
@@ -101,23 +135,49 @@ impl Settled {
         }
         let plan = CompiledLayout::new(&self.layout, options, text.tuning);
         (self.layout.weight, self.layout.time) = asked;
-        let rows = &text.sample[self.data..self.rows_end];
-        let before = held.bytes();
-        held.take(plan.checking_bytes(rows))?;
-        let read = plan.check(rows);
-        held.back_to(before)?;
-        self.has_no_value = read.0 == 0 && read.1.without_value > 0;
-        Ok(read)
+        checked(&plan, rows, held)
+    }
+
+    /// Whether one of `lines`, whole ones above the table, has the form of its rows: as many cells, and
+    /// both ends, whatever they are.
+    pub(super) fn has_a_row(
+        &mut self,
+        lines: &[u8],
+        text: &Text<'_>,
+        options: &TextOptions,
+        held: &mut Held<'_>,
+    ) -> Result<bool, TextError> {
+        if lines.is_empty() {
+            return Ok(false);
+        }
+        let layout = &mut self.layout;
+        let as_text = [IdType::String, IdType::String].map(IdsRead::from);
+        let ids = std::mem::replace(&mut layout.ids, as_text);
+        let empty = std::mem::take(&mut layout.empty);
+        let asked = (layout.weight.take(), layout.time.take());
+        let plan = CompiledLayout::new(layout, options, text.tuning);
+        (layout.ids, layout.empty) = (ids, empty);
+        (layout.weight, layout.time) = asked;
+        Ok(checked(&plan, lines, held)?.0 > 0)
     }
 }
 
-/// The first rows that have the form of the table, and those that have not. One without a value at an
-/// end has it.
+fn checked(
+    plan: &CompiledLayout,
+    rows: &[u8],
+    held: &mut Held<'_>,
+) -> Result<(u64, Counts), TextError> {
+    let before = held.bytes();
+    held.take(plan.checking_bytes(rows))?;
+    let read = plan.check(rows);
+    held.back_to(before)?;
+    Ok(read)
+}
+
+/// [`Settled::check`] of so many `valid` rows, and the `counts` of the others.
 fn rows_of(valid: u64, counts: &Counts) -> [u64; 2] {
-    [
-        valid + counts.without_value,
-        counts.invalid - counts.without_value,
-    ]
+    let without = counts.without_value + counts.empty;
+    [valid + without, counts.invalid - without]
 }
 
 /// What is known of the first line.
@@ -164,6 +224,7 @@ pub(super) fn settle(
         first_line: first.known,
         skipped: text.head.lines.min(options.skip_lines),
         form: options.form(),
+        rules: rules_of(text, body),
         columns: table.columns,
         source,
         target,
@@ -176,6 +237,7 @@ pub(super) fn settle(
         empty,
         row_names,
         other: None,
+        if_first: None,
         arrow: arrow::beside_ends(body, roles.ends).filter(|&(at, _)| !roles.is_used(at)),
         ids,
         ids_asked: options.ids != IdType::Auto,
@@ -192,7 +254,8 @@ pub(super) fn settle(
         && may_share_ids(body, roles.ends, layout.ids[0].read);
     let fault = read_values(text, body, options, &mut layout).err();
     let above = body.first.checked_sub(1).and_then(|at| body.grid.row(at));
-    let lines_above = above.map_or(0, |row| lines_of(row.record.text));
+    // With those above it that are no record: a rule, and lines of blanks.
+    let lines_above = above.map_or(0, |row| widen(row.record.line) + lines_of(row.record.text));
     Ok(Settled {
         layout,
         fault,
@@ -200,9 +263,18 @@ pub(super) fn settle(
         data: above.map_or(0, |row| row.record.end),
         lines_before: text.head.lines + lines_above,
         first_rows: [0; 2],
-        has_no_value: false,
+        without_value: 0,
         rows_end: body.rows().last().or(above).map_or(0, |row| row.record.end),
     })
+}
+
+/// [`Layout::rules`].
+fn rules_of(text: &Text<'_>, body: Body<'_, '_>) -> Option<(u64, u64)> {
+    let [above, under] = body.grid.rules;
+    let line = above.or(under)?;
+    // Without a header the one above is at the top of the rows.
+    let is_above = above.is_some() && body.first > 0;
+    Some((text.line(line), u64::from(is_above)))
 }
 
 /// The names of the columns, with an empty one where the first line lacks it.

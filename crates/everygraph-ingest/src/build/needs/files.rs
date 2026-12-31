@@ -11,7 +11,7 @@ use everygraph_format::adjacency::{
 use super::super::BuildOptions;
 use super::super::columns::{COLUMN_BUFFER, Layouts};
 use super::super::layout::{Lengths, values};
-use super::{Cut, Dictionary, MappedRows, Sample, cut_ahead};
+use super::{Cut, Dictionary, MappedRows, Sample, Uncounted, cut_ahead};
 use crate::ids::{KeyKind, Stored};
 
 /// The most bytes that the files of a build have at once.
@@ -273,7 +273,12 @@ pub fn files(
     let files = |end| {
         let sample = &sample.at(end);
         let dictionary = Dictionary::of(sample, options, (ledger, rounding), &[]);
-        let cut = cut_ahead(sample, options, (ledger, rounding), &dictionary);
+        let cut = cut_ahead(
+            sample,
+            options,
+            (ledger, rounding),
+            (&dictionary, Uncounted::AsSampled),
+        );
         let stored = match end {
             End::Likely => {
                 let blocks = cut.shape.sets(threads).saturating_mul(cut.shape.set(0));
@@ -327,7 +332,7 @@ fn surely(sample: &Sample, options: &BuildOptions, ledger: (u64, Rounding)) -> F
         stored,
         ..Dictionary::default()
     };
-    let cut = cut_ahead(seen, options, ledger, &dictionary);
+    let cut = cut_ahead(seen, options, ledger, (&dictionary, Uncounted::AsSampled));
     cut.surely(Files::of(copy + stored.building, 0), copy + built, [0; 2])
 }
 

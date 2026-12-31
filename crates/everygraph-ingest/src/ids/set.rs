@@ -379,6 +379,8 @@ pub struct Set<'a, S> {
     sections: [Option<S>; 11],
     accountant: &'a dyn MemoryAccountant,
     resident: Reservation<'a>,
+    /// Of `resident`, the page tables of what it maps.
+    mapped: u64,
     prefix: OnceLock<PrefixIndex<'a>>,
 }
 
@@ -468,6 +470,7 @@ impl<'a, S: ByteSource> Set<'a, S> {
             sections,
             accountant,
             resident,
+            mapped: 0,
             prefix: OnceLock::new(),
         };
         d.validate()?;
@@ -790,7 +793,10 @@ impl<'a, S: ByteSource> Set<'a, S> {
     pub(crate) fn map(&mut self) -> Result<(), DictionaryError> {
         let mapped = self.sections().filter(|(_, s)| s.as_slice().is_some());
         let bytes = mapped.map(|(_, s)| s.len()).sum();
-        self.resident.grow(everygraph_core::page_tables(bytes))
+        let tables = everygraph_core::page_tables(bytes);
+        self.resident.grow(tables)?;
+        self.mapped += tables;
+        Ok(())
     }
 
     /// Bytes reserved for what it holds: in memory, and in the page tables of what it maps
@@ -799,14 +805,11 @@ impl<'a, S: ByteSource> Set<'a, S> {
         self.resident.bytes()
     }
 
-    /// Bytes held in memory: the hash function, or the rank bitmap.
+    /// Bytes held in memory, as they are reserved: the hash function, or the rank bitmap, whose
+    /// words may be fewer than what was reserved for them (`build_dense`).
     #[must_use]
     pub fn resident_bytes(&self) -> u64 {
-        self.mphf.bytes()
-            + self
-                .dense
-                .as_ref()
-                .map_or(0, |d| RankBitmap::bytes(d.words().len()))
+        self.resident.bytes() - self.mapped
     }
 
     fn normalize<'k>(&self, key: Key<'k>, buf: &'k mut [u8; MAX_FIXED_WIDTH]) -> Option<&'k [u8]> {

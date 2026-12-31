@@ -295,10 +295,17 @@ fn the_missing_value_is_empty_in_each_column_of_parquet() {
     let [source, target] = ends.clone();
     let texts = TableIds::Strings(source, target);
     let numbers = TableIds::Int64([1, 7, 3].map(Some).to_vec(), [7, 7, 8].map(Some).to_vec());
+    let uuids = TableIds::Uuids(
+        [1, 0xab, 3].map(Some).to_vec(),
+        [2, 5, 0xab].map(Some).to_vec(),
+    );
+    // The text of a UUID in capitals is that UUID.
+    let uuid = "00000000-0000-0000-0000-0000000000AB";
     let tables = [
         (of(texts.clone(), Some(types)), "NA", 5, 2),
         (of(texts, None), "NA", 4, 3),
         (of(numbers, None), "7", 3, 1),
+        (of(uuids, None), uuid, 2, 1),
     ];
     for (table, missing, times, valid) in &tables {
         for optional in [false, true] {
@@ -535,37 +542,67 @@ fn a_text_and_typed_columns_of_parquet_are_one_graph() {
     }
 }
 
-/// A time in nanoseconds is compared to its last digit, as pandas has its last one.
+/// A time is compared to its last digit, as pandas has the last one of its nanoseconds, and is no
+/// value of a column whose unit does not have that digit.
 #[test]
-fn a_missing_time_in_nanoseconds_is_the_whole_of_it() {
-    let bytes = columns(
-        "message t { required int64 a; required int64 b; required int64 t (TIMESTAMP(NANOS,true)); }",
-        &[
-            Values::Int64(vec![1, 2, 3]),
-            Values::Int64(vec![2, 3, 1]),
-            Values::Int64(vec![i64::MAX, i64::MAX - 1, i64::MIN]),
-        ],
-    );
-    let last = "2262-04-11 23:47:16.854775807";
-    let given = [
-        ("1677-09-21 00:12:43.145224192", 1),
-        ("2262-04-11 23:47:16.854775", 0),
-        (last, 1),
-        ("9999-12-31", 0),
+fn a_missing_time_is_the_whole_of_it() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let nanos = Values::Int64(vec![i64::MAX, i64::MAX - 1, i64::MIN]);
+    // 2024-01-01, at midnight and an hour later.
+    let millis = Values::Int64(vec![1_704_067_200_000, 1_704_070_800_000, 0]);
+    // Two 32-bit words of nanoseconds, then a day.
+    let [hour, high] = [HOUR % (1 << 32), HOUR >> 32].map(|word| u32::try_from(word).unwrap());
+    let int96 = Values::Int96(vec![
+        [hour, high, 2_440_588],
+        [hour, 0, 2_440_588],
+        [hour, high, 2_440_589],
+    ]);
+    let cases: [(_, _, &[_]); 3] = [
+        (
+            "int64 t (TIMESTAMP(NANOS,true))",
+            nanos,
+            &[
+                ("1677-09-21 00:12:43.145224192", 1),
+                ("2262-04-11 23:47:16.854775", 0),
+                ("2262-04-11 23:47:16.854775807", 1),
+                ("9999-12-31", 0),
+            ],
+        ),
+        (
+            "int64 t (TIMESTAMP(MILLIS,true))",
+            millis,
+            &[
+                ("1970-01-01", 1),
+                ("2024-01-01T00:00:00.0005", 0),
+                ("2024-01-01T01:00:00", 1),
+            ],
+        ),
+        (
+            "int96 t",
+            int96,
+            &[("1970-01-01 01:00:00", 1), ("1970-01-02 01:00:00", 1)],
+        ),
     ];
-    let options = ParquetOptions {
-        time: Some("t".to_owned()),
-        missing: given.iter().map(|(value, _)| *value).collect(),
-        on_invalid: OnInvalid::Skip,
-        ..ParquetOptions::default()
-    };
-    let table = ParquetTable::open(
-        vec![MemorySource::new(bytes)],
-        &options,
-        &Memory::unlimited(),
-    );
-    let (rows, summary) = rows_of_blocks(&table.unwrap()).unwrap();
-    assert_eq!((rows.len(), summary.missing_cells), (1, cells(&given)));
+    for (column, values, given) in cases {
+        let bytes = columns(
+            &format!("message t {{ required int64 a; required int64 b; required {column}; }}"),
+            &[
+                Values::Int64(vec![1, 2, 3]),
+                Values::Int64(vec![2, 3, 1]),
+                values,
+            ],
+        );
+        let options = ParquetOptions {
+            time: Some("t".to_owned()),
+            missing: given.iter().map(|(value, _)| *value).collect(),
+            on_invalid: OnInvalid::Skip,
+            ..ParquetOptions::default()
+        };
+        let files = vec![MemorySource::new(bytes)];
+        let table = ParquetTable::open(files, &options, &Memory::unlimited()).unwrap();
+        let (rows, summary) = rows_of_blocks(&table).unwrap();
+        assert_eq!((rows.len(), summary.missing_cells), (1, cells(given)));
+    }
 }
 
 proptest! {

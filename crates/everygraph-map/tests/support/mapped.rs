@@ -276,17 +276,6 @@ impl Mapped {
         let held = MemorySource::new(&bytes[..]);
         let file = Container::open(&held).unwrap();
         let stored = StoredMap::find(&file, &tree).unwrap().unwrap();
-        let key = layout::key(id, &tree).unwrap();
-        if spirals {
-            let [parents, homes] = [stored.parents(&memory), stored.membership(&memory)]
-                .map(|ids| ids.unwrap().iter().copied().collect::<Vec<u32>>());
-            Laid::spirals(&parents, &homes).store(&mut w, &key);
-        } else {
-            let plan = layout::Plan::new(&stored, &memory, 1, 0, 1 << 12).unwrap();
-            let laid =
-                layout::build(&stored, &lists.csr(), false, &memory, settings, &plan).unwrap();
-            layout::store(&mut w, &key, &about(), &stored, &laid).unwrap();
-        }
         let counted: Vec<Counted> = measures()
             .into_iter()
             .map(|(kind, ..)| match kind {
@@ -299,6 +288,22 @@ impl Mapped {
             let key = measure::key(id, &tree, of).unwrap();
             let made = measure::measure(&file, &stored, of, &memory, settings).unwrap();
             measure::store(&mut w, &key, &about(), &made).unwrap();
+        }
+        w.commit().unwrap();
+        let bytes = w.sink().as_slice().unwrap().to_vec();
+        let held = MemorySource::new(&bytes[..]);
+        let file = Container::open(&held).unwrap();
+        let stored = StoredMap::find(&file, &tree).unwrap().unwrap();
+        let key = layout::key(id, &tree).unwrap();
+        if spirals {
+            let [parents, homes] = [stored.parents(&memory), stored.membership(&memory)]
+                .map(|ids| ids.unwrap().iter().copied().collect::<Vec<u32>>());
+            Laid::spirals(&parents, &homes).store(&mut w, &key);
+        } else {
+            let plan = layout::Plan::new(&stored, &memory, 1, 0, 1 << 12).unwrap();
+            let laid =
+                layout::build(&stored, &lists.csr(), false, &memory, settings, &plan).unwrap();
+            layout::store(&mut w, &key, &about(), &stored, &laid).unwrap();
         }
         w.commit().unwrap();
         Self {

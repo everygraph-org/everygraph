@@ -963,6 +963,8 @@ fn a_file_of_another_format_is_refused_by_its_name() {
         .flat_map(|pair| [pair[1], pair[0]])
         .collect();
     for (bytes, format) in [
+        (b"\x89EGRAPH\n\x0D\x0C\x0B\x0A".to_vec(), Format::Graph),
+        (b"PMTiles\x03\x7F\0".to_vec(), Format::Map),
         (entry(b"edges.csv"), Format::Zip),
         (b"PK\x05\x06\0\0\0\0".to_vec(), Format::Zip),
         (entry(b"xl/workbook.xml"), Format::Excel),
