@@ -431,14 +431,6 @@ def recount(path, graph):
         joined = [sum(between(a, b, way) for _, way in parts) for a, b in siblings + around]
         extent(of, "between_regions", joined, real)
         extent(of, "between_nodes", [sum(of_link(link[way]) for _, way in parts) for link in cells], real)
-        if i == 0:
-            exact = lambda a, b: sum(Fraction(between(a, b, way)) for _, way in parts)
-            beside = [[] for _ in range(regions)]
-            for r, g in rows:
-                if tree.parent[r] == tree.parent[g]:
-                    beside[r].append(g)
-            same("regions.partner", (min(of, key=lambda g: (-exact(r, g), g), default=0)
-                                     for r, of in enumerate(beside)))
 
     for name, layer in said.get("layers", {}).items():
         colours(graph, f"layers.{name}", layer, tree, digests, vals, same)

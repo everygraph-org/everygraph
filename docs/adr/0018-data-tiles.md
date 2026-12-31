@@ -42,6 +42,9 @@ network.
 - **The format has one number,** the same in the tiles, the table and the metadata. Its major
   part is 0 until the formats freeze (#273). A reader opens its own number and refuses every
   other as a map of another version, never as a damaged one.
+- **Damage to any byte is found when a reader reads it:** a gzip member ends with its checksum,
+  and the section table has one of the header, the root directory and itself. A chunk index has
+  none: it gives the bounds of such members, which do not fit them when it is damaged.
 
 ## Why
 

@@ -365,9 +365,8 @@ fn level<S: Source>(
     let g = LevelGraph::new(plan, w, k);
     let (st, refining, schedule) = communities(g, memory, tables, k, bound, ctx, &mut stats)?;
     let worth = refining.worth;
-    let rcomm = refine(g, memory, &st, refining, &schedule, tables, ctx)?;
+    let rcomm = refine(g, memory, &st, refining, schedule, tables, ctx)?;
     step();
-    drop(schedule);
     let comm = st.into_communities();
     let d = dense(plan, memory, |v| rcomm.load(v, Relaxed).get())?;
     drop(rcomm);

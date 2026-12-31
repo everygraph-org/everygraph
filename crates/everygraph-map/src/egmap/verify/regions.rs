@@ -19,7 +19,7 @@ impl<S: ByteSource> MapReader<S> {
         let info = self.info();
         let array = |n: &str| self.array(&format!("regions.{n}"));
         let (mut parent, mut kind, mut nodes) = (array("parent")?, array("kind")?, array("nodes")?);
-        let (mut merged, mut partner) = (array("merged")?, array("partner")?);
+        let mut merged = array("merged")?;
         let mut discs = array("disc")?;
         let zoom = self.metadata().zoom;
         let nested = self.metadata().source.layout == LayoutKind::NestedDiscs;
@@ -141,15 +141,6 @@ impl<S: ByteSource> MapReader<S> {
             r.whole = above.whole && above.is_split();
             let kind = RegionKind::from(r.kind);
             r.colour = colour(index(i), kind, r.parent, above.colour, &hues);
-            let mate = partner.id(i)?;
-            let sibling = regions.get(usize_of(mate)).is_some_and(|m| {
-                i > 0 && u64::from(mate) != i && m.parent == regions[index(i)].parent
-            });
-            if mate != 0 && !sibling {
-                return Err(malformed(format!(
-                    "region {i} has a partner that is not its sibling"
-                )));
-            }
         }
         self.check_splits(regions)?;
         self.check_names(regions)

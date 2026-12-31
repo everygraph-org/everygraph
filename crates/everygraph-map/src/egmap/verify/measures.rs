@@ -14,17 +14,9 @@ use super::{Region, is_zero, mix};
 /// Ranks fit 16 bits: a parent of more children has no matrix (§ 5.3).
 pub(super) const MAX_RANKS: u32 = 65_535;
 
-/// What the matrix says of one child of a parent.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Joined {
-    /// The amounts between it and its siblings, one for each array of what crosses a
-    /// region's edge.
-    crossing: [Wide; 2],
-    /// The largest amount between it and one of them, both directions added, and that
-    /// sibling; 0 for none.
-    most: Wide,
-    partner: u32,
-}
+/// What the matrix says of one child of a parent: the amounts between it and its siblings, one for
+/// each array of what crosses a region's edge.
+pub(super) type Joined = [Wide; 2];
 
 /// The names of the arrays of a map's measures, one for each direction.
 struct Arrays {
@@ -105,7 +97,7 @@ impl<S: ByteSource> MapReader<S> {
         if let Some(pairs) = of(MeasureKind::Pairs) {
             self.check_counts(pairs, of(MeasureKind::Events), &arrays)?;
         }
-        for (rank, m) in measures.iter().enumerate() {
+        for m in measures {
             let Some(element) = m.kind.element() else {
                 continue;
             };
@@ -120,7 +112,7 @@ impl<S: ByteSource> MapReader<S> {
             if element != Element::F64 {
                 self.check_sums(m, regions, &arrays)?;
                 if self.info().summary == 0 && !arrays.matrix.is_empty() {
-                    self.check_siblings(m, rank == 0, regions, joined, room, &arrays)?;
+                    self.check_siblings(m, regions, joined, room, &arrays)?;
                 }
             }
             self.check_extents(m, &arrays)?;
@@ -307,11 +299,10 @@ impl<S: ByteSource> MapReader<S> {
     }
 
     /// The rows of `m`: those of a region against what crosses its edge, and against the
-    /// outer rows of its children. For the `main` measure, `regions.partner` too.
+    /// outer rows of its children.
     fn check_siblings(
         &self,
         m: &Measure,
-        main: bool,
         regions: &NodeArray<Region>,
         joined: &mut NodeArray<Joined>,
         room: &mut NodeArray<[u64; 2]>,
@@ -325,7 +316,6 @@ impl<S: ByteSource> MapReader<S> {
         let mut named = self.array("outer.regions")?;
         let mut outer = self.amounts(m, arrays.outer)?;
         let mut around = self.amounts(m, arrays.crossing)?;
-        let mut partners = self.array("regions.partner")?;
         let last = arrays.crossing.len() - 1;
         // For each region and direction, its amounts to the regions that its rows name less
         // those of its children to them, each times a number of that region, modulo a prime:
@@ -339,35 +329,24 @@ impl<S: ByteSource> MapReader<S> {
             for e in offsets.get(p)?..offsets.get(p + 1)? {
                 let pair = pairs.id(e)?;
                 let (i, j) = ((pair >> 16) - 1, (pair & 0xFFFF) - 1);
-                let mut both = Wide::default();
                 for (side, a) in matrix.iter_mut().enumerate() {
                     let amount = a.wide(e)?;
-                    both = both.plus(amount);
                     // What leaves the one enters the other.
                     for (child, mate, side) in [(i, j, side), (j, i, last - side)] {
-                        let sum = &mut joined[usize_of(child)].crossing[side];
+                        let sum = &mut joined[usize_of(child)][side];
                         *sum = sum.plus(amount);
                         let (child, mate) = (r.child + child, r.child + mate);
                         let own = &mut room[usize_of(child)][side];
                         *own = added(*own, weighed(amount, mate));
                     }
                 }
-                // The siblings of a child come in the order of their ids: the first of
-                // equals stays.
-                for (child, mate) in [(i, j), (j, i)] {
-                    let child = &mut joined[usize_of(child)];
-                    if child.partner == 0 || both.above(child.most) {
-                        (child.most, child.partner) = (both, r.child + mate);
-                    }
-                }
             }
             for (rank, c) in r.children().enumerate() {
-                let row = if ranked {
+                let mut crossing = if ranked {
                     joined[rank]
                 } else {
                     Joined::default()
                 };
-                let mut crossing = row.crossing;
                 for e in starts.get(c.into())?..starts.get(u64::from(c) + 1)? {
                     let g = named.id(e)?;
                     for (side, a) in outer.iter_mut().enumerate() {
@@ -389,11 +368,6 @@ impl<S: ByteSource> MapReader<S> {
                             m.name
                         )));
                     }
-                }
-                if main && ranked && partners.id(c.into())? != row.partner {
-                    return Err(malformed(format!(
-                        "region {c} has another partner than the matrix gives"
-                    )));
                 }
             }
         }

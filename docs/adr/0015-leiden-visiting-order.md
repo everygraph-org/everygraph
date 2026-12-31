@@ -91,6 +91,11 @@ of a sub-round decide on the state at its start, and then their moves are applie
 
 - A level with `m` nodes that have an edge has `clamp(next_pow2(m / 65,536), 4, 1,024)`
   sub-rounds.
+- **A sub-round has at most 262,144 nodes,** or a 256th of those of the level where that is more:
+  over three times those of an average one. A draw gives more only where most of the nodes are in a
+  few blocks and these come together. Then the sub-round is cut, in refinement
+  between two blocks, and each part decides on what the one before left. So the memory of a
+  sub-round has a bound that holds for every graph and every seed.
 - **Local moving draws a sub-round, from the seed, for each block of nodes,** not for each node.
   A block is a run of nodes with about `E` entries of positive weight, so that a sweep reads each
   list once and in long runs. `E` is `2^min(14, floor(log2(M / 32R)))`, at least 1, with `M`
@@ -132,6 +137,12 @@ applies each move at once. Its result changes from run to run.
    is reserved. Until its count the second is planned from none to as large as the first: it has no
    more nodes and no more entries. The later ones are no larger than the two that a level holds, so
    they need no count.
+7. **The state of a level is counted from what bounds each step,** and the schedule keeps to the same
+   functions: arrays of a value for each node, what the nodes of the largest sub-round take, and
+   what the blocks take. Refinement holds 40 bytes a node, and 40 more only for the nodes of one
+   sub-round: where each of them goes is one value a node, and what the joins of a block bring to a
+   community is one sum, because all of them are made or none is. A row too wide for a table asks
+   for 8 bytes a node.
 
 **A change of the schedule changes every deterministic result.** It is made on purpose: the
 recorded hashes change in the same commit, this record states the new rule, and the results kept
@@ -145,10 +156,10 @@ All figures are for 16 threads and exploratory unless a line says otherwise.
 is a reason for quality. Visits in the order of the ids cost 2.0 to 2.1 points of modularity against
 blocks of 64 in random order (com-livejournal and orkut, one iteration, idle host), while Louvain
 and Leiden in the same order differ by 0.4 at most. The random order took 1.38 to 1.63 times as long.
-With the present default, on 18 small and middle graphs, the draw wins by more than the spread between seeds on two:
-by 0.023 on soc-epinions1 and by 0.00001 on web-google.
+With the present default, on 20 graphs, the draw wins by more than the spread between seeds on four: by
+0.023 on soc-epinions1, 0.011 on com-orkut, 0.003 on com-livejournal and 0.00001 on web-google.
 
-**In the deterministic mode the draw is no reason for quality.** On the same 18 graphs neither order
+**In the deterministic mode the draw is no reason for quality.** On the same 20 graphs neither order
 is better by more than the spread on any: the largest gaps are 0.0032 on w-karate and 0.0021 on
 com-youtube, both for the ids. The draw is kept so that both modes have one rule. The reads speak
 for the ids: 1.54 times less on level 0 of com-friendster through a memory map and 1.17 times less
@@ -170,11 +181,11 @@ graphs, where it is 0.00004 below on lfr-0.2 and 0.00012 on lfr-0.4. A gap under
 modularity on one family is one that no person can see, so it is still the default. On seeds 101 to
 121, with the repair of the joint moves and on the 18 small and middle graphs, it fails on lfr-0.2
 alone, by 0.00002. Without the repair it would have failed on two families there, by 0.0073 on
-lfr-0.2. It costs 2.1 to 2.8 times the instructions of one iteration before, and 35 more bytes for each node.
+lfr-0.2. It costs 2.1 to 2.8 times the instructions of one iteration before.
 
-**The other two qualities** ([FINDINGS](../FINDINGS.md#the-three-qualities)), on 21 graphs beside the
-default. `low` takes 0.45 times the instructions, and is below the best reference by more than the
-spread on 16 of them, by up to 0.029. `high` takes 2.9 times, is below on none, and gains at most
+**The other two qualities** ([FINDINGS](../FINDINGS.md#the-three-qualities)), on 23 graphs beside the
+default. `low` takes 0.44 times the instructions, and is below the best reference by more than the
+spread on 17 of them, by up to 0.030. `high` takes 2.9 times, is below on none, and gains at most
 0.0032 on the default.
 
 *What the default was compared with:*
@@ -246,7 +257,7 @@ graph whose groups hold blocks, and more iterations change nothing. The present 
 groups with every seed. On a forest it makes levels where no node moves, for the same partition.
 There each community is a whole tree, so the later iterations are not run.
 
-**The memory.** These figures are of one iteration, with a level state of 49 bytes a node, 35 less
+**The memory.** These figures are of one iteration, with a level state of 49 bytes a node, 3 less
 than now; com-friendster has not run with the present default (#455). On 16 threads it holds
 18.0 GB in the ledger. What its plan says:
 
@@ -275,6 +286,9 @@ long on a graph with few communities.
 - *A seeded renumbering of the nodes when a file is built.* It costs 5 to 31 % of the size and
   slows every operation. A renumbered copy for the run alone stays the way out for #60, if the
   reads do not follow the model.
+- *A joint gain that counts the edges between the nodes that join.* It costs nothing and gives
+  nothing that a person can see: on 108 pairs of a graph and a resolution up to 100, the most is 0.0002
+  ([FINDINGS](../FINDINGS.md#moves-that-lose-together)).
 - *Tables that grow with the keys they find.* A worker still holds the widest row, and that row
   is one task: slower on nine graphs of nine.
 - *One large table that workers wait for.* Wide rows are 27 % of the first quotient graph of orkut
@@ -291,10 +305,11 @@ long on a graph with few communities.
   com-youtube, for it has three iterations. The refinement also reads every list once more in each
   iteration, for the weights that a good connection asks for: 2.11 times the file in place of 1.11,
   and 2.49 in place of 1.48 (windows of 64 KiB, 4 threads).
-- **A budget that was enough can be refused now.** The plan has 84 bytes for each node of the graph
-  where it had 49: 80 for the refinement, which keeps the cut of each refined community and what a
-  sub-round decided, and 4 for the communities of the iteration before. The run reserves all of
-  them at its start, so the peak of a small budget grows by as much.
+- **The state of a level takes about 52 bytes for each node** of a graph of millions of nodes: 48 for
+  the refinement and for the build of the quotient graph, and 4 for the communities of the iteration
+  before. On a graph of fewer than 262,144 nodes one sub-round can have them all, and it is up to
+  92 with a few kilobytes for the blocks. The run reserves all of it at its start
+  ([FINDINGS](../FINDINGS.md#the-state-of-a-level)).
 - Coarser levels are in memory only (#60).
 - A run whose budget is less than its plan at the start can be refused at a count. Each iteration
   makes a new quotient graph of the whole graph, whose size nobody knows before: so a run counts

@@ -319,7 +319,7 @@ fn block_numbers_start_at_1_and_unknown_ones_are_skipped_only_when_optional() {
     zero.extend_from_slice(&with(0)[bytes.len()..]);
     refused(Tile::decode(&zero), "do not start at 1");
     // Every other version, an earlier one too, whatever follows it.
-    for (at, version) in [(4, 1), (6, 3), (6, 5)] {
+    for (at, version) in [(4, 1), (6, 4), (6, 6)] {
         let mut other = bytes[..8].to_vec();
         other[at] = version;
         assert!(matches!(

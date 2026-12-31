@@ -297,6 +297,8 @@ const stateOf = (page: Page): Promise<{ selection: Selection; goal: Camera; home
 
 test("<everygraph-map> is a map in a page with no build step, shows what its attributes say, and goes with the element", async ({ page, server, browserName }) => {
   await serves(server, TREE);
+  const ofTree = server.answer;
+  server.answer = (request, ...rest) => (request.url!.endsWith("/meeting.egmap") ? ofTree : answerRange)(request, ...rest);
   // A page of somebody else: text, and one script that the element comes from.
   await page.route("**/article.html", (route) => route.fulfill({
     contentType: "text/html",
@@ -330,7 +332,6 @@ test("<everygraph-map> is a map in a page with no build step, shows what its att
     await Promise.resolve();
     one.setAttribute("src", "maps/folded.egmap");
   });
-  server.answer = answerRange;
   await expect(page.locator(".top .title")).toBeVisible();
   await expect.poll(() => element(page).evaluate((one) => (one as EverygraphMap).map?.source.about.nodes)).toBe(Number(mapBytes("folded.egmap").readBigUInt64LE(127 + Number(mapBytes("folded.egmap").readBigUInt64LE(16)) + 16)));
   // Firefox says nothing of the workers that ended.

@@ -3,15 +3,17 @@
 //! Which nodes a sweep visits, and how it runs over them.
 
 use std::num::NonZeroUsize;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 
 use everygraph_core::rng::{Purpose, draw};
 use everygraph_core::{Held, Memory, MemoryKind, NodeArray, index, par, widen};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Node, Reduce, Row, Source, Worker};
 
 use super::{
-    BLOCKS_PER_ROUND, Ctx, LevelGraph, MAX_BLOCK_SHIFT, ORDER_BLOCK, RANK_BLOCK, ROUND_GRAIN,
-    Ranks, SERIAL,
+    BLOCKS_PER_ROUND, Ctx, LevelGraph, MAX_BLOCK_SHIFT, MAX_ROUNDS, ORDER_BLOCK, ROUND_GRAIN,
+    ROUND_NODES, Ranks, SERIAL,
 };
 use crate::array::{GRAIN, Whole, array};
 use crate::shared::{On, Shared, Wide, visit};
@@ -30,12 +32,34 @@ pub(crate) enum Schedule {
     /// Refinement in the deterministic mode: the blocks of sub-round `r` are
     /// `blocks[starts[r]..starts[r + 1]]`, increasing.
     Blocks {
-        /// The first node with an entry of each block, then the node count: a block holds
-        /// the nodes with an entry from its first to the first of the next.
-        firsts: Held<Vec<u32>>,
-        blocks: NodeArray<u32>,
+        blocks: NodeArray<Block>,
         starts: Vec<usize>,
     },
+}
+
+/// A block of refinement's schedule: the nodes with an entry from `first` to before `end`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Block {
+    /// The sub-round drawn for it.
+    round: u32,
+    pub(super) first: u32,
+    end: u32,
+    /// How many they are.
+    pub(super) count: u32,
+}
+
+impl Block {
+    /// Its nodes, and those without an entry that lie between.
+    pub(super) fn nodes(&self) -> Range<u32> {
+        self.first..self.end
+    }
+}
+
+/// The most bytes that the blocks of a schedule of refinement take on a level of at most
+/// `nodes` nodes and `entries` entries: their first nodes beside them while they are made,
+/// and then the places of a sub-round's.
+pub(super) fn blocks_bytes(nodes: u64, entries: u64) -> u64 {
+    most_blocks(nodes, entries) * widen(size_of::<u64>() + size_of::<Block>())
 }
 
 impl Schedule {
@@ -53,9 +77,24 @@ impl Schedule {
         }
         let cuts = Cuts::new(g, ranks)?;
         let round = rounds(ranks, ctx, Purpose::LEIDEN_ROUND);
-        let (ids, starts) = drawn(ranks, memory, ranks.count(), ranks.blocks(), |b, sink| {
-            cuts.each(g, ranks, b, |v, block| sink.push(round(block), v));
-        })?;
+        let mut ids = array(memory, "schedule", index(ranks.count().into()), |_| 0_u32)?;
+        let buckets = NonZeroUsize::new(index(sub_rounds(ranks).into())).expect("non-zero");
+        let drawn = par::scatter(
+            memory,
+            "sub-rounds",
+            ranks.blocks(),
+            buckets,
+            |b, sink| {
+                cuts.each(g, ranks, b, |(v, _), block| {
+                    sink.push(index(round(block).into()), v);
+                });
+                Ok::<(), Error>(())
+            },
+            [ids.whole_mut()],
+        )?;
+        let most = index(most_nodes(ranks.count().into()));
+        let starts = drawn.windows(2).flat_map(|r| (r[0]..r[1]).step_by(most));
+        let starts = starts.chain([ids.len()]).collect();
         Ok(Self::Rounds { ids, starts })
     }
 
@@ -67,43 +106,31 @@ impl Schedule {
         memory: &Memory,
         ctx: &Ctx<'_>,
     ) -> Result<Self, Error> {
-        let cuts = Cuts::new(g, ranks)?;
-        // A block's number and first node (8 bytes) in the vectors of the parts and its first
-        // node in the last one, each up to twice as long as it needs, beside the half that it
-        // grew from.
-        let most = cuts.most_blocks().min(ranks.count().into()) + 1;
-        let mut held = memory.reserve("schedule", MemoryKind::Anonymous, 36 * most)?;
-        let parts = par::map_ranges(ranks.blocks(), NonZeroUsize::MIN, |r| {
-            let mut firsts: Vec<(u32, u32)> = Vec::new();
-            for b in r {
-                cuts.each(g, ranks, b, |v, block| {
-                    if firsts.last().is_none_or(|last| last.0 != block) {
-                        firsts.push((block, v));
-                    }
-                });
-            }
-            firsts
-        });
-        // A block that goes on in the next part is there again.
-        let mut last = None;
-        let blocks = parts.into_iter().flatten();
-        let firsts = blocks.filter(|&(block, _)| last.replace(block) != Some(block));
-        let n = u32::try_from(ranks.k.len()).expect("a node count");
-        let mut firsts: Vec<u32> = firsts.map(|(_, v)| v).chain([n]).collect();
-        firsts.shrink_to_fit();
-        held.shrink(held.bytes() - widen(firsts.capacity() * size_of::<u32>()));
-        let count = u32::try_from(firsts.len() - 1).expect("no more than the nodes");
+        let firsts = Cuts::new(g, ranks)?.firsts(g, ranks, memory)?;
+        // Those of the blocks that a list starts in.
+        let started = || {
+            let firsts = firsts.whole().iter().map(|x| x.load(Relaxed));
+            firsts.filter(|&x| x != NO_FIRST).map(halves)
+        };
+        let end = u32::try_from(ranks.k.len()).expect("a node count");
+        let ends = started().skip(1).chain([(end, ranks.count())]);
         let round = rounds(ranks, ctx, Purpose::LEIDEN_REFINE_ROUND);
-        let tasks = index(count.into()).div_ceil(RANK_BLOCK.get());
-        let (blocks, starts) = drawn(ranks, memory, count, tasks, |t, sink| {
-            let task = (0..count).skip(t * RANK_BLOCK.get()).take(RANK_BLOCK.get());
-            task.for_each(|b| sink.push(round(b), b));
-        })?;
-        Ok(Self::Blocks {
-            firsts: Held::new(firsts, held),
-            blocks,
-            starts,
-        })
+        let mut blocks = array(memory, "schedule", started().count(), |_| Block::default())?;
+        let places = blocks.whole_mut().iter_mut().zip(0..);
+        for ((block, place), ((first, rank), (end, next))) in places.zip(started().zip(ends)) {
+            *block = Block {
+                round: round(place),
+                first,
+                end,
+                count: next - rank,
+            };
+        }
+        // A serial sort: a block has 2^14 entries on a level where the time shows.
+        blocks
+            .whole_mut()
+            .sort_unstable_by_key(|b| (b.round, b.first));
+        let starts = cut(blocks.whole(), most_nodes(ranks.count().into()));
+        Ok(Self::Blocks { blocks, starts })
     }
 
     /// The fast mode's order: every node, blocks of [`ORDER_BLOCK`] ids in a drawn order.
@@ -159,65 +186,115 @@ impl Cuts {
         Ok(Self { before, shift })
     }
 
-    /// No level has more blocks.
-    fn most_blocks(&self) -> u64 {
-        (self.before[self.before.len() - 1] >> self.shift) + 1
+    /// How many blocks there are, with those that no list starts in.
+    fn blocks(&self) -> usize {
+        index(self.before[self.before.len() - 1] >> self.shift) + 1
     }
 
-    /// Calls `f(v, block)` for each node `v` with an entry in block `b` of [`Ranks`], in
-    /// order, with the number of its block of entries.
+    /// The first node of each block in the high half of a value and its number among those with
+    /// an entry in the low half ([`halves`]); [`NO_FIRST`] where no list starts in the block.
+    fn firsts<S: Source>(
+        &self,
+        g: LevelGraph<'_, '_, '_, S>,
+        ranks: &Ranks<'_>,
+        memory: &Memory,
+    ) -> Result<NodeArray<AtomicU64>, Error> {
+        let firsts = array(memory, "schedule", self.blocks(), |_| {
+            AtomicU64::new(NO_FIRST)
+        })?;
+        let of = firsts.whole();
+        par::for_each_range(ranks.blocks(), NonZeroUsize::MIN, |r| {
+            for b in r {
+                let mut last = None;
+                self.each(g, ranks, b, |(v, rank), block| {
+                    if last.replace(block) != Some(block) {
+                        let first = u64::from(v) << 32 | u64::from(rank);
+                        of[index(block.into())].fetch_min(first, Relaxed);
+                    }
+                });
+            }
+        });
+        Ok(firsts)
+    }
+
+    /// Calls `f((v, r), block)` for each node `v` with an entry in block `b` of [`Ranks`], in
+    /// order, with its number `r` and the number of its block of entries.
     fn each<S: Source>(
         &self,
         g: LevelGraph<'_, '_, '_, S>,
         ranks: &Ranks<'_>,
         b: usize,
-        mut f: impl FnMut(u32, u32),
+        mut f: impl FnMut((u32, u32), u32),
     ) {
         let mut at = self.before[b];
-        ranks.each(b, |v, _| {
+        ranks.each(b, |v, r| {
             // Below 2^32: below 64R when `shift` < 14 (`block_shift`), below 2^46 / 2^14
             // otherwise.
-            f(v, u32::try_from(at >> self.shift).expect("below 2^32"));
+            f((v, r), u32::try_from(at >> self.shift).expect("below 2^32"));
             at += g.entries(v);
         });
     }
 }
 
-/// The sub-round that `purpose` draws for each number.
-fn rounds(ranks: &Ranks<'_>, ctx: &Ctx<'_>, purpose: Purpose) -> impl Fn(u32) -> usize + Sync {
-    let bits = 64 - sub_rounds(ranks).trailing_zeros();
-    move |x| index(draw(ctx.options.seed, purpose, ctx.counter(x)) >> bits)
+/// Above every first node of a block ([`Cuts::firsts`]).
+const NO_FIRST: u64 = u64::MAX;
+
+/// The high and the low half of `x`.
+fn halves(x: u64) -> (u32, u32) {
+    let half = |x| u32::try_from(x).expect("32 bits");
+    (half(x >> 32), half(x & u64::from(u32::MAX)))
 }
 
-/// The `len` ids that the tasks `emit` send to their sub-rounds, sub-round by sub-round, and
-/// where each sub-round starts.
-fn drawn(
-    ranks: &Ranks<'_>,
-    memory: &Memory,
-    len: u32,
-    tasks: usize,
-    emit: impl Fn(usize, &mut par::Sink<'_, &mut [u32]>) + Send + Sync,
-) -> Result<(NodeArray<u32>, Vec<usize>), Error> {
-    let mut ids = array(memory, "schedule", index(len.into()), |_| 0_u32)?;
-    let buckets = NonZeroUsize::new(index(sub_rounds(ranks).into())).expect("non-zero");
-    let starts = par::scatter(
-        memory,
-        "sub-rounds",
-        tasks,
-        buckets,
-        |t, sink| {
-            emit(t, sink);
-            Ok::<(), Error>(())
-        },
-        [ids.whole_mut()],
-    )?;
-    Ok((ids, starts))
+/// The sub-round that `purpose` draws for each number.
+fn rounds(ranks: &Ranks<'_>, ctx: &Ctx<'_>, purpose: Purpose) -> impl Fn(u32) -> u32 + Sync {
+    let bits = 64 - sub_rounds(ranks).trailing_zeros();
+    move |x| {
+        let round = draw(ctx.options.seed, purpose, ctx.counter(x)) >> bits;
+        u32::try_from(round).expect("at most `MAX_ROUNDS`")
+    }
+}
+
+/// Where each sub-round starts, and the last ends, of `blocks` in the order of their
+/// sub-rounds: those drawn, a drawn one of more than `most` nodes in two or more.
+fn cut(blocks: &[Block], most: u64) -> Vec<usize> {
+    let (mut starts, mut nodes) = (Vec::new(), 0);
+    for (i, b) in blocks.iter().enumerate() {
+        nodes += u64::from(b.count);
+        if i == 0 || blocks[i - 1].round != b.round || nodes > most {
+            starts.push(i);
+            nodes = b.count.into();
+        }
+    }
+    starts.push(blocks.len());
+    starts
 }
 
 /// The number of sub-rounds of a level of the deterministic mode, from its nodes with an
 /// entry (module documentation).
 fn sub_rounds(ranks: &Ranks<'_>) -> u32 {
-    (ranks.count() / 65_536).next_power_of_two().clamp(4, 1024)
+    rounds_of(ranks.count().into())
+}
+
+/// The sub-rounds that a level of `nodes` nodes draws.
+fn rounds_of(nodes: u64) -> u32 {
+    let rounds = (nodes / ROUND_NODES).next_power_of_two();
+    u32::try_from(rounds.clamp(4, MAX_ROUNDS.into())).expect("at most `MAX_ROUNDS`")
+}
+
+/// The most nodes of a sub-round of a level of `nodes` nodes, and no fewer of a level of more
+/// nodes: over three times those of an average one. A draw gives more only where the nodes are
+/// in few blocks, of short lists, and most of these come together; then the sub-round is cut
+/// ([`Block`]s stay whole). So what a sub-round needs is bounded on every graph.
+pub(super) fn most_nodes(nodes: u64) -> u64 {
+    nodes.min(4 * ROUND_NODES.max(nodes / u64::from(MAX_ROUNDS)))
+}
+
+/// The most blocks of a level of at most `nodes` nodes and `entries` entries: under twice the
+/// [`BLOCKS_PER_ROUND`] of every sub-round, or blocks of `2^MAX_BLOCK_SHIFT` entries; and none
+/// without an entry but the last.
+fn most_blocks(nodes: u64, entries: u64) -> u64 {
+    let drawn = 2 * BLOCKS_PER_ROUND * u64::from(rounds_of(nodes));
+    drawn.max(entries >> MAX_BLOCK_SHIFT).min(entries) + 1
 }
 
 /// `log2 E`, for blocks of `E` entries in local moving: at most [`MAX_BLOCK_SHIFT`],

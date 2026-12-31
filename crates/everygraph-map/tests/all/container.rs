@@ -14,7 +14,7 @@ use proptest::prelude::*;
 use crate::support::fixtures::{directed, many, small};
 use crate::support::framing::{self, entries, laid_out};
 use crate::support::map::{Map, bare, chain, corners, pyramid};
-use crate::support::raw::{Entry, Raw, directory, gzip, region};
+use crate::support::raw::{Entry, Raw, directory, gzip, region, seal, table_of};
 use crate::{Mem, bounded, open, read_array, refused, verify};
 
 static SMALL: LazyLock<Vec<u8>> = LazyLock::new(|| small().write(5));
@@ -25,11 +25,16 @@ proptest! {
     #[test]
     fn a_damaged_file_is_refused_or_read_without_a_panic(
         hits in proptest::collection::vec((any::<u32>(), any::<u8>()), 1..6),
+        sealed in any::<bool>(),
     ) {
         let mut bytes = SMALL.clone();
         for (at, x) in hits {
             let i = at as usize % bytes.len();
             bytes[i] ^= x | 1;
+        }
+        // The rules behind the checksum of the head.
+        if sealed {
+            seal(&mut bytes);
         }
         if let Ok(reader) = open(bytes) {
             let _ = reader.verify(&bounded());
@@ -37,6 +42,18 @@ proptest! {
             let _ = reader.region_name(1);
         }
     }
+}
+
+#[test]
+fn each_bit_of_the_head_is_as_it_was_written() {
+    let head = 8 * table_of(&SMALL).unwrap().end;
+    let mut bytes = SMALL.clone();
+    for bit in 0..head {
+        bytes[bit / 8] ^= 1 << (bit % 8);
+        assert!(open(bytes.clone()).is_err(), "bit {bit}");
+        bytes[bit / 8] ^= 1 << (bit % 8);
+    }
+    open(bytes).unwrap();
 }
 
 /// Each tile, chunk and directory is a gzip member, which ends with a checksum of what it
@@ -48,9 +65,7 @@ fn a_tile_of_a_file_with_a_changed_bit_is_the_one_written_or_an_error() {
     let mut refused = 0;
     for _ in 0..1000 {
         let mut bytes = SMALL.clone();
-        // Not in the header, which no member holds: the deepest zoom that it says is believed
-        // (#722).
-        let bit = 8 * 127 + rng.below(8 * (bytes.len() as u64 - 127));
+        let bit = rng.below(8 * bytes.len() as u64);
         bytes[bit as usize / 8] ^= 1 << (bit % 8);
         let Ok(reader) = open(bytes) else {
             refused += 1;
@@ -198,6 +213,7 @@ fn sizes_the_file_cannot_hold_are_refused_before_they_are_allocated() {
     let open_with = |edit: &dyn Fn(&mut Vec<u8>)| {
         let mut f = file.clone();
         edit(&mut f);
+        seal(&mut f);
         open(f)
     };
     let entry = |name: &[u8]| {
@@ -304,6 +320,7 @@ fn an_array_of_a_second_level_table_lies_apart_from_every_other() {
     out[at + 48..at + 56].copy_from_slice(&start.to_le_bytes());
     let len = out.len() as u64 - start;
     out[at + 56..at + 64].copy_from_slice(&len.to_le_bytes());
+    seal(&mut out);
     refused(open(out), "overlap");
 }
 
@@ -347,6 +364,7 @@ fn an_array_of_an_unknown_element_type_is_skipped_unless_its_name_is_known() {
         .unwrap();
     let mut overlap = file;
     overlap[at + 48..at + 56].copy_from_slice(&0_u64.to_le_bytes());
+    seal(&mut overlap);
     refused(open(overlap), "overlap");
 }
 
