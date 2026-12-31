@@ -400,9 +400,12 @@ pub fn columns(schema: &str, columns: &[Values]) -> Vec<u8> {
 
 /// That of [`columns`], with `groups` row groups of them.
 pub fn in_groups(schema: &str, columns: &[Values], groups: usize) -> Vec<u8> {
-    let schema = Arc::new(parse_message_type(schema).unwrap());
+    written(parse_message_type(schema).unwrap(), columns, groups)
+}
+
+fn written(schema: Type, columns: &[Values], groups: usize) -> Vec<u8> {
     let props = Arc::new(WriterProperties::builder().build());
-    let mut writer = SerializedFileWriter::new(Vec::new(), schema, props).unwrap();
+    let mut writer = SerializedFileWriter::new(Vec::new(), Arc::new(schema), props).unwrap();
     for _ in 0..groups {
         let mut group = writer.next_row_group().unwrap();
         for values in columns {
@@ -447,6 +450,23 @@ pub fn empty(schema: &str) -> Vec<u8> {
 
 /// A file of no rows whose required columns have these names, of any text, and these types.
 pub fn empty_of(columns: &[(&str, PhysicalType, Option<LogicalType>)]) -> Vec<u8> {
+    written(schema_of(columns), &[], 0)
+}
+
+/// A file of one row, whose columns have these names, of any text, and these integers.
+pub fn integers(columns: &[(&str, i64)]) -> Vec<u8> {
+    let typed = columns
+        .iter()
+        .map(|&(name, _)| (name, PhysicalType::INT64, None));
+    let row = columns.iter().map(|&(_, value)| Values::Int64(vec![value]));
+    written(
+        schema_of(&typed.collect::<Vec<_>>()),
+        &row.collect::<Vec<_>>(),
+        1,
+    )
+}
+
+fn schema_of(columns: &[(&str, PhysicalType, Option<LogicalType>)]) -> Type {
     let field = |(name, physical, logical): &(&str, PhysicalType, Option<LogicalType>)| {
         let field = Type::primitive_type_builder(name, *physical)
             .with_repetition(Repetition::REQUIRED)
@@ -455,10 +475,7 @@ pub fn empty_of(columns: &[(&str, PhysicalType, Option<LogicalType>)]) -> Vec<u8
     };
     let fields = columns.iter().map(field).collect();
     let schema = Type::group_type_builder("m").with_fields(fields);
-    let props = Arc::new(WriterProperties::builder().build());
-    let schema = Arc::new(schema.build().unwrap());
-    let writer = SerializedFileWriter::new(Vec::new(), schema, props).unwrap();
-    writer.into_inner().unwrap()
+    schema.build().unwrap()
 }
 
 /// A gzip level for [`Writing::compression`].

@@ -747,7 +747,8 @@ def test_a_table_is_read_in_the_same_words_on_both_surfaces(tmp_path, monkeypatc
     assert last["counts"] == document["counts"]
     assert {k: v for k, v in last["dropped"].items() if v} == document["dropped"]
     graphs = [eg.open(file) for file in ("command.eg", "python.eg")]
-    assert pa.table(graphs[0].degrees()).equals(pa.table(graphs[1].degrees()))
+    degrees = [graph.degrees() for graph in graphs]
+    assert degrees[0]._rows(0, len(degrees[0])) == degrees[1]._rows(0, len(degrees[1]))
     infos = [json.loads(command(tmp_path, "info", file, "--json").stdout) for file in ("command.eg", "python.eg")]
     infos = [(i["graph"], [s for s in i["sections"] if s["kind"] != "provenance"]) for i in infos]
     assert infos[0] == infos[1]

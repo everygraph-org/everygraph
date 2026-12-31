@@ -62,8 +62,9 @@ impl<F: Files> ParquetTable<F> {
     /// is not valid Parquet or declares sizes its bytes do not justify;
     /// [`ParquetError::Unsupported`] for what this reader does not read;
     /// [`ParquetError::UnknownColumn`] or [`ParquetError::BeyondColumns`] for a column
-    /// asked for that does not exist; [`ParquetError::NameTwice`] for one asked for by a name that
-    /// two have; [`ParquetError::SameColumn`] for one asked for as both
+    /// asked for that does not exist; [`ParquetError::NameTwice`] for one found by a name that
+    /// two have; [`ParquetError::NotAsFirst`] or [`ParquetError::OtherName`] for one of the first
+    /// file that another does not have; [`ParquetError::SameColumn`] for one asked for as both
     /// ends, and [`ParquetError::NoColumnLeft`] if other roles leave fewer than two;
     /// [`ParquetError::Budget`] if what it keeps does not fit. Where there are several files,
     /// each but the last is the cause of an [`ParquetError::InFile`].
@@ -159,7 +160,7 @@ impl<F: Files> ParquetTable<F> {
     ) -> Result<(), ParquetError> {
         let (options, _, memory) = within;
         let (count, of_nodes) = (self.files.count(), options.node_files);
-        let settled = asked_again(options, &self.layout);
+        let settled = asked_again(options, &self.layout, &self.files);
         if let Some(nodes) = &self.nodes {
             let edges = &self.edges;
             let types = [
@@ -400,21 +401,24 @@ fn layout(edges: &mut Opened, options: &ParquetOptions) -> Result<Layout, Parque
     Ok(layout)
 }
 
-/// What the files after the first are asked for, whose columns are `layout`.
-fn asked_again(options: &ParquetOptions, layout: &Layout) -> Asked {
+/// What those of the `files` after the first are asked for, whose columns are `layout`.
+fn asked_again(options: &ParquetOptions, layout: &Layout, files: &impl Files) -> Asked {
+    // The names of the folders of a file come after those of its columns.
+    let own = |names: &[String], file| names.len() - files.folders(file).len();
     let names = layout.header.as_deref().unwrap_or_default();
-    let again = |asked: &Option<String>, at| select::again(asked.as_ref(), at, names);
-    let nodes = layout.nodes.as_ref();
+    let columns = (names, own(names, options.node_files));
+    let again = |option, at| select::again(option, at, columns);
     Asked {
-        source: Some(again(&options.source, layout.source)),
-        target: Some(again(&options.target, layout.target)),
-        weight: layout.weight.map(|at| again(&options.weight, at)),
-        time: layout.time.map(|at| again(&options.time, at)),
-        types: layout.types.map(|types| {
-            let asked = options.types.as_ref().map(<[String; 2]>::each_ref);
-            [0, 1].map(|end| select::again(asked.map(|asked| asked[end]), types[end], names))
+        source: Some(again("source", layout.source)),
+        target: Some(again("target", layout.target)),
+        weight: layout.weight.map(|at| again("weight", at)),
+        time: layout.time.map(|at| again("time", at)),
+        types: (layout.types)
+            .map(|[source, target]| [again("source_type", source), again("target_type", target)]),
+        node: layout.nodes.as_ref().map(|nodes| {
+            let columns = (&nodes.columns[..], own(&nodes.columns, 0));
+            select::again("node_id", nodes.id, columns)
         }),
-        node: nodes.map(|nodes| select::again(options.node_id.as_ref(), nodes.id, &nodes.columns)),
         dates: (layout.time.filter(|_| layout.times == Some(Times::Dates)))
             .map(|at| names[at].clone())
             .into_iter()
@@ -551,8 +555,8 @@ impl<S: ByteSource + Sync> Read<S> {
             first_block: 0,
             blocks: Vec::new(),
             starts: Vec::new(),
-            weight: Ok(0.0),
-            time: Ok(0),
+            weight: Ok((0.0, false)),
+            time: Ok((0, false)),
         };
         if let (Some(Value::Folder(())), Some((name, value))) =
             (plan.weight, of_folder(self.picked.weight))

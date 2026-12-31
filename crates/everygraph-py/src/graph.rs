@@ -29,8 +29,9 @@ use everygraph_engine::run::{Call, Session};
 use everygraph_format::container::{Container, Section};
 use everygraph_host::budget::{self, NO_LIMIT};
 use everygraph_host::explain::explain;
-use everygraph_host::message::{self, PythonCall, Way};
+use everygraph_host::message::{self, Message, PythonCall, Way};
 use everygraph_host::render::Surface;
+use everygraph_host::table::Nodes;
 use everygraph_host::text::python_string;
 use everygraph_host::{FileError, GraphFile, MapError, Opens};
 use everygraph_ingest::graph::Graph as Opened;
@@ -360,6 +361,20 @@ impl Shared {
         })
     }
 
+    /// The names of `ids`, which are text, for a person to read; `None` for [`NULL`].
+    pub(crate) fn shown(
+        &self,
+        ids: impl Iterator<Item = u32>,
+    ) -> Result<Vec<Option<String>>, DictionaryError> {
+        let nodes = Nodes::new(self.file().dictionary(&self.memory)?);
+        let ids: Vec<Option<u32>> = ids.map(|id| (id != NULL).then_some(id)).collect();
+        let names = nodes.ids(ids.iter().copied())?;
+        let rows = ids.iter().enumerate();
+        Ok(rows
+            .map(|(j, id)| id.and_then(|_| names.shown(j).last()))
+            .collect())
+    }
+
     /// What `work` gives of the `given` nodes of the call `operation` in its budget `memory`, which
     /// takes all that they need beside the graph before any of them is looked up: as `rows`, 4 bytes
     /// each, else a set.
@@ -447,6 +462,28 @@ impl Shared {
     /// The error of a call that the dictionary of the graph failed.
     pub(crate) fn unread(&self, e: DictionaryError) -> Failure {
         error::dictionary(self.path(), e, self.budget_bytes())
+    }
+
+    /// The refusal of a table of nodes, a result of `operation`, that leaves as data, where a name is
+    /// not UTF-8.
+    pub(crate) fn names_not_utf8(&self, operation: &str) -> Result<Option<Message>, Failure> {
+        let unread = |e| self.unread(e);
+        let nodes = Nodes::new(self.file().dictionary(&self.memory).map_err(unread)?);
+        let record =
+            (self.file().container().graph_record()).map_err(|e| error::stored(self.path(), e))?;
+        let Some((first, count)) = nodes.not_utf8(&record).map_err(unread)? else {
+            return Ok(None);
+        };
+        let path = self.path().map(|path| path.display().to_string());
+        let mut entries =
+            (everygraph_engine::operations().into_iter()).chain(everygraph_engine::queries());
+        let entry = entries.find(|entry| entry.name == operation);
+        Ok(Some(message::names_not_utf8(
+            (operation, path.as_deref().unwrap_or("this graph")),
+            &record.inputs,
+            (&first, count),
+            entry.zip(path.as_deref()),
+        )))
     }
 
     /// The dictionary of the identifiers.

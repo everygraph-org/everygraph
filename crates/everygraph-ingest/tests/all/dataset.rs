@@ -14,8 +14,8 @@ use everygraph_ingest::parquet::{
 use everygraph_ingest::text::TimeUnit;
 use everygraph_oracle::scratch::Dir;
 
-use crate::parquet::rows_of_blocks;
-use crate::support::parquet::{Values, columns};
+use crate::parquet::{Key, rows_of_blocks};
+use crate::support::parquet::{Values, columns, integers};
 
 /// A folder of this name, removed on drop.
 fn folder(name: &str) -> Dir {
@@ -163,6 +163,146 @@ fn the_folders_of_a_file_are_columns_of_it_wherever_the_path_starts() {
     let same = |read: &[String]| identity(days[0], read) == identity(days[1], read);
     assert!(same(&[]) && same(&["w".into()]));
     assert!(!same(&["w".into(), "day".into()]));
+}
+
+/// A weight and a time of a folder with more digits than are kept are counted in each row of its files,
+/// as those of a column are.
+#[test]
+fn a_value_of_a_folder_that_loses_digits_is_counted_in_each_row() {
+    let held = folder("digits");
+    let dir = held.path();
+    let schema = "message t { required int64 a; required int64 b; }";
+    for (folders, rows) in [
+        ("w=9007199254740993/day=2026-03-01T00%3A00%3A00.1234567", 3),
+        ("w=9007199254740994/day=2026-03-01T00%3A00%3A00.1234567", 5),
+        ("w=1.10/day=2026-03-01T00%3A00%3A00.1234560", 7),
+    ] {
+        let of = |id| Values::Int64(vec![id; rows]);
+        write(
+            &dir.join("in").join(folders).join("a.parquet"),
+            &columns(schema, &[of(1), of(2)]),
+        );
+    }
+    let (_, summary) = rows_of_blocks(&table(&dir.join("in"), true, None).unwrap()).unwrap();
+    let counts = (summary.rounded_weights, summary.truncated_times);
+    assert_eq!((summary.rows, counts), (15, (3, 8)));
+}
+
+/// A weight may be a column of the files or the name of their folders. Where both have the name that
+/// is asked for, the table is refused with the position of each, and a position reads the one or the
+/// other in every file: the source of truth is the values, which are of 10 and more in the files. In
+/// a file with more columns or fewer than the first one, it is never the other of the two.
+#[test]
+fn a_column_and_a_folder_of_one_name_are_two_and_never_the_one_for_the_other() {
+    let held = folder("both");
+    let dir = held.path();
+    let first = [("from", 1), ("to", 2), ("w", 10)];
+    let refused = |said: &str| Err(said.to_owned());
+    for (case, second, of_files, of_folders) in [
+        (
+            "same",
+            &[("from", 2), ("to", 3), ("w", 20)][..],
+            Ok(vec![10.0, 20.0]),
+            Ok(vec![2.0, 5.0]),
+        ),
+        (
+            "more",
+            &[("from", 2), ("to", 3), ("x", 7), ("w", 20)],
+            refused("column 3 is x, and w in the first file"),
+            Ok(vec![2.0, 5.0]),
+        ),
+        (
+            "fewer",
+            &[("from", 2), ("to", 3)],
+            refused("it has 2 columns, so there is no column 3"),
+            Ok(vec![2.0, 5.0]),
+        ),
+    ] {
+        let edges = dir.join(case);
+        write(&edges.join("w=2/a.parquet"), &integers(&first));
+        write(&edges.join("w=5/b.parquet"), &integers(second));
+        let weights = |asked: &str| {
+            let (found, _held) = Dataset::find(&edges, None, &Memory::unlimited()).unwrap();
+            let options = ParquetOptions {
+                weight: Some(asked.to_owned()),
+                ..ParquetOptions::default()
+            };
+            let table = ParquetTable::open(found, &options, &Memory::unlimited());
+            let table = table.map_err(|e| match e {
+                ParquetError::InFile { cause, .. } => *cause,
+                e => e,
+            })?;
+            let (rows, _) = rows_of_blocks(&table)?;
+            let weights = rows.iter().map(|row| f64::from_bits(row.weight.unwrap()));
+            Ok(weights.collect::<Vec<_>>())
+        };
+        let said = |found: Result<_, ParquetError>| found.map_err(|e| e.to_string());
+        assert_eq!(said(weights("3")), of_files, "{case}");
+        assert_eq!(said(weights("4")), of_folders, "{case}");
+        match weights("w") {
+            Err(ParquetError::NameTwice(twice)) => {
+                let found = (&twice.positions[..], &twice.folders[..], twice.option);
+                let both = ["w=2".to_owned()];
+                assert_eq!(found, (&[3, 4][..], &both[..], Some("weight")), "{case}");
+            }
+            other => panic!("{case}: {other:?}"),
+        }
+    }
+}
+
+/// The name of a folder is no end of an edge and no identifier of a node: where a column of the file
+/// has the same one, in whatever place, it is that column, asked for or not. A file without the column
+/// that the first one has is refused for that, also where its folder has the name.
+#[test]
+fn a_folder_with_the_name_of_an_end_or_of_an_identifier_leaves_the_column_to_it() {
+    let held = folder("ends");
+    let dir = held.path();
+    let edges = dir.join("edges");
+    write(
+        &edges.join("to=8/id=5/a.parquet"),
+        &integers(&[("from", 1), ("to", 2)]),
+    );
+    write(
+        &edges.join("to=9/id=5/b.parquet"),
+        &integers(&[("to", 3), ("from", 2)]),
+    );
+    for (names, id, asked) in [
+        (["x", "node"], 1, None),
+        (["x", "id"], 1, None),
+        (["x", "id"], 1, Some("id")),
+        (["x", "y"], 0, None),
+    ] {
+        let nodes = dir.join(format!("{}/id=5/a.parquet", names[1]));
+        write(&nodes, &integers(&[(names[0], 1), (names[1], 1)]));
+        for target in [None, Some("to"), Some("2")] {
+            let memory = Memory::unlimited();
+            let (found, _held) = Dataset::find(&edges, Some(&nodes), &memory).unwrap();
+            let options = ParquetOptions {
+                node_files: 1,
+                node_id: asked.map(str::to_owned),
+                target: target.map(str::to_owned),
+                ..ParquetOptions::default()
+            };
+            let table = ParquetTable::open(found, &options, &memory).unwrap();
+            let of_nodes = table.layout().nodes.as_ref().unwrap().id;
+            assert_eq!(of_nodes, id, "{names:?}, {asked:?}");
+            let (rows, _) = rows_of_blocks(&table).unwrap();
+            let ends = rows.into_iter().map(|row| (row.source, row.target));
+            let of = |(source, target)| (Key::Signed(source), Key::Signed(target));
+            // The first row is the one node, at both ends.
+            let there = [(1, 1), (1, 2), (2, 3)].map(of);
+            assert!(ends.eq(there), "{names:?}, {target:?}");
+        }
+    }
+    let fewer = &integers(&[("from", 1), ("x", 2)]);
+    write(&edges.join("to=9/id=5/c.parquet"), fewer);
+    match table(&edges, false, None) {
+        Err(ParquetError::InFile { cause, .. }) => {
+            let said = "it has no column named to, as the first file has";
+            assert_eq!(cause.to_string(), said);
+        }
+        other => panic!("{:?}", other.map(drop)),
+    }
 }
 
 /// A weight or a time that is of one type in a file and of another in the next is refused, with

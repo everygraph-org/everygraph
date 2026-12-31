@@ -455,3 +455,45 @@ Nothing was written.
   `ran on 1 of 4 threads: all 4 need 67.2 MB`.
 - Not a warning when it goes on between the two figures, as a run has: an ingest counts its lists
   soon after, before it writes the graph, and a refusal there has their size.
+
+## R21. Names that a table cannot hold
+
+A name that is not UTF-8 is a node of its own. `export` and the tables of Python refuse such a graph.
+A pipe, a terminal and the table that Python shows write `al\xff`. A backslash of a name is `\\` in a
+pipe, and in the other two where the name would read as such a byte. `run` and `query` write `al\xff` with
+`--out` and with `--json` too, but a backslash is itself there: the file has the name of another node, or
+of none, and nothing says it. Issue #837:
+
+```text
+$ everygraph run degrees names.eg --out degrees.csv
+✗ A table cannot hold the names of names.eg.
+
+  2 nodes have a name that is not UTF-8, the first al\xff. A table holds text in
+  UTF-8, and two such names could become one.
+
+  Ways forward:
+    everygraph run degrees names.eg > FILE
+                            every row, between tabs, with al\xff for that name
+    iconv -f CP1252 -t UTF-8 names.csv > NEW
+                            if they are in CP1252, as most are; then read NEW
+
+Nothing was changed.
+```
+
+- **Before the work,** for each table that has a column of nodes. The groups of `communities` have no
+  node in them, so they are printed as today; its file has one row for each node, so it is refused,
+  without the first way.
+- Not refused in a pipe: it is what a person looks at first, and no name is lost there.
+- The footer of a terminal and the way of a result that is not kept, `--out degrees.parquet`, are not
+  shown for such a graph: they would be refused.
+
+## R22. A weight that the graph does not keep whole
+
+An ingest counts the weights that have more digits than a 64-bit number keeps, and says it once. `info`
+says it for as long as the graph exists, and so does the graph that Python shows, which says nothing
+today after a read with `progress=False`. Issue #839:
+
+```text
+  columns   w (weight)
+            2 of w have more digits than the graph keeps and were rounded
+```

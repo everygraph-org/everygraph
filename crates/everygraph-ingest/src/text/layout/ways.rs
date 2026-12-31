@@ -186,7 +186,7 @@ fn open(
             header: Some(true),
             ..Call::default()
         };
-        let found = tables_of(text, table.options, &call, |_| Claim::IsHeader(line), held)?;
+        let found = tables_of(text, table.options, &call, &|_| Claim::IsHeader(line), held)?;
         let named = found.map(|found| found.tables).unwrap_or_default();
         more += named.more;
         readings.extend(named.readings);

@@ -437,7 +437,8 @@ pub fn changes(
     let [one, first] = remarks.not_utf8_line.map_or_else(Default::default, |line| {
         let file = asked.path.display().to_string();
         let convert = converted(&file, layout.compression, "iconv -f CP1252 -t UTF-8", "");
-        [", at", ", the first at"].map(|at| format!("{at} line {line}; to convert: {convert}"))
+        [", at", ", the first at"]
+            .map(|at| format!("{at} line {line}; to convert if they are in CP1252: {convert}"))
     });
     let unit = match layout.times {
         Some(Times::Since1970(TimeUnit::Nanoseconds)) => "nanosecond",
@@ -488,10 +489,12 @@ pub fn changes(
         (
             remarks.rounded_weights,
             format!(
-                "weights: 1 of {weight} is above 2^53 in size and was rounded to the nearest number"
+                "weights: 1 of {weight} has more digits than the graph keeps and was rounded to the \
+                 nearest number"
             ),
             format!(
-                "weights: N of {weight} are above 2^53 in size and were rounded to the nearest number"
+                "weights: N of {weight} have more digits than the graph keeps and were rounded to the \
+                 nearest number"
             ),
         ),
         (

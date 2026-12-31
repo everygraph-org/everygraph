@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import warnings
+from collections.abc import Callable
 
 import pytest
 
@@ -55,6 +56,55 @@ def test_a_read_never_writes_over_its_input(table: pathlib.Path) -> None:
             assert str(error).endswith("Nothing was changed.")
             assert path.read_text(encoding="utf-8") == EDGES, out
     assert eg.read(table, out=here / "new.eg", progress=False).num_edges == 2
+
+
+def test_a_name_that_is_not_utf_8_is_in_no_table(tmp_path: pathlib.Path) -> None:
+    """Two names that are not UTF-8 would be one in a table: each way out refuses it, in the words of
+    the command, before anything is written. What Python shows has each name apart, and a table
+    without nodes leaves as before. The table of a shell has the bytes of each name."""
+    edges = tmp_path / "names.csv"
+    edges.write_bytes(b"from,to\nal\xff,bob\nal\xfe,bob\nal\\xff,bob\n")
+    g = eg.read(edges, out=tmp_path / "names.eg", progress=False)
+    degrees = g.degrees()
+    for name in ("al\\xff ", "al\\xfe ", "al\\\\xff "):
+        assert repr(degrees).count(f"│ {name}") == 1, name
+    out = tmp_path / "degrees.csv"
+    ways: list[Callable[[], object]] = [
+        degrees.to_arrow, degrees.to_pandas, degrees.top(1).to_arrow, degrees.__arrow_c_stream__,
+        lambda: degrees.write(out), g.nodes().to_arrow, lambda: g.neighbors("bob").to_arrow(),
+    ]
+    for way in ways:
+        with pytest.raises(eg.Unsupported) as refused:
+            way()
+        error = refused.value
+        assert "A table cannot hold the names of" in str(error)
+        assert "2 nodes have a name that is not UTF-8, the first al\\xff." in str(error)
+        convert = "to UTF-8, then read it again" if os.name == "nt" else "iconv -f CP1252 -t UTF-8 names.csv > NEW"
+        assert convert in error.ways_forward[-1].python
+    assert not out.exists()
+    assert g.components().sizes().to_arrow().num_rows == 1
+
+    # The command of a shell comes first, where the graph is in a file: it runs once it has the nodes
+    # that the call has.
+    for result, command, nodes in [
+        (degrees, "run degrees", []),
+        (g.bfs("bob"), "run bfs", ["NODE"]),
+        (g.neighbors("bob"), "query neighbors", ["NODE..."]),
+        (g.khop("bob", k=1), "query khop", ["NODE..."]),
+        (g.common_neighbors(b"al\xff", b"al\xfe"), "query common-neighbors", ["NODE..."]),
+        (g.edges_between("bob", b"al\xfe"), "query edges-between", ["NODE..."]),
+    ]:
+        with pytest.raises(eg.Unsupported) as refused:
+            result.to_arrow()
+        piped, last = refused.value.ways_forward
+        words = piped.python.split()
+        assert (" ".join(words[:3]), words[4:]) == (f"everygraph {command}", [*nodes, ">", "FILE"])
+        assert ("with the nodes and the options" in piped.note) == bool(nodes)
+        assert convert in last.python
+    with pytest.raises(eg.Unsupported) as refused:
+        eg.read(edges, progress=False).degrees().to_arrow()
+    assert [convert in way.python for way in refused.value.ways_forward] == [True]
+    assert [g.neighbors(name).num_rows for name in (b"al\xff", b"al\xfe")] == [1, 1]
 
 
 def test_a_result_that_did_not_converge_warns(table: pathlib.Path) -> None:

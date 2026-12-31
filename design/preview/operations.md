@@ -588,28 +588,39 @@ This run went on, and ended with 33 communities.
 
 `communities` adds its weights as whole numbers, so that every run gives the same groups. A weight
 that is very small beside the sum of all rounds to 0 and joins nobody. The run counts them and says
-nothing (#837). Six payments, four of 1e30 and two of 1:
+nothing (#837). Three triangles that share no node, of payments of 1e20 in one and of 1 in the others:
 
 ```text
-$ everygraph run communities dust.eg
-3 communities · modularity 0.375
+$ everygraph run communities three.eg
+7 communities · modularity 0.000
 
 community   nodes   rank
 0               3      1
-2               2      2
-1               1      3
+1               1      2
+2               1      3
+…
 
-3 of 3 rows shown · weighted by weight
-2 of 6 pairs count as no link: beside the others their weight rounds to 0
-not kept in dust.eg: the next call computes it again
+7 of 7 rows shown · weighted by w
+not kept in three.eg: the next call computes it again
 each node's community: --out communities.parquet
+! 6 of 9 pairs count as no link: beside the others their weight rounds to 0.
+
+  The groups are made without them: a node that has no other pair is alone.
+
+  Ways forward:
+    --no-weight             each edge counts as 1
 ```
 
+- **A warning, since the groups are not those of the weights.** With exact fractions the best groups
+  are the three triangles. It comes after the result, as that of a result that did not converge, also
+  with `--out` and with `--json`.
 - **`pairs`,** each once: the lists of an undirected graph have a pair at both of its ends.
 - A pair whose weight is 0 in the table is not counted: the table says it.
-- **Python** has it in the footer, `3 rows · in graph order · weighted by weight · 2 pairs count as
-  no link`, and in `meta["rounded_to_zero"]`, as `--json` has. The key is there when the graph has
-  weights, with 0 too.
-- Not a warning: the groups are right, for those pairs weigh nothing beside the others. Not silence:
-  who sees two nodes with a payment between them in no group together asks why.
-- When every pair of a node is so, the node is a group by itself, and the line is the reason.
+- **In Python** a `RuntimeWarning` at the line of the call, so a script that shows no table hears it
+  too. `meta["rounded_to_zero"]` has the number, as `--json` has, and 0 when each pair counts. A graph
+  without weights has no such key.
+- **`map` says the same,** when it makes the groups and when it goes on with those that it kept.
+- `--no-weight` is the way that works on the graph as it is: here it gives the three triangles. Who
+  needs the weights ingests a table with the logarithm of 1 + each, which gives the three too: a line for
+  `communities` in `docs/api-sketch.md`, not for the warning. A cap does not go in: one of 1e18 changes
+  nothing here, and one that is low enough is lower than most weights of a real table.

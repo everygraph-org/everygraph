@@ -13,6 +13,7 @@ use super::layout::Cell;
 use super::missing::{Codes, Missing, Word, is_none};
 use super::output::type_of_node;
 use super::records::{End, Quote, Records};
+use super::rounded::is_rounded;
 use super::tuning::Tuning;
 use super::{
     Batch, ButFor, Delimiter, IdType, Layout, LeadingZeros, Numbers, Problem, ProblemKind, Remarks,
@@ -556,36 +557,6 @@ pub(super) fn float(b: &[u8]) -> Result<f64, ProblemKind> {
         .ok_or(ProblemKind::NotANumber)
 }
 
-/// Whether a 64-bit float cannot hold the integer of this magnitude: it has more
-/// significant bits than a float's 53.
-pub(crate) fn is_rounded(magnitude: u128) -> bool {
-    u128::BITS - magnitude.leading_zeros() > 53 + magnitude.trailing_zeros()
-}
-
-/// Whether `b`, a weight read as `value`, is an integer that `value` is not.
-pub(super) fn rounds(b: &[u8], value: f64) -> bool {
-    // Below 2^53 a float holds every integer.
-    if value.abs() < 9_007_199_254_740_992.0 {
-        return false;
-    }
-    let digits = b.strip_prefix(b"-").or_else(|| b.strip_prefix(b"+"));
-    let digits = digits.unwrap_or(b);
-    if !is_digits(digits) {
-        return false;
-    }
-    let magnitude = digits.iter().try_fold(0_u128, |v, &c| {
-        v.checked_mul(10)?.checked_add(u128::from(c - b'0'))
-    });
-    magnitude.map_or_else(
-        || {
-            // A float is written with every digit of the integer that it is.
-            let zeros = digits.iter().take_while(|&&c| c == b'0').count();
-            format!("{:.0}", value.abs()).as_bytes() != &digits[zeros..]
-        },
-        is_rounded,
-    )
-}
-
 /// What the lines of one part of the input counted. Line numbers are from 0, relative to
 /// the part.
 #[derive(Debug, Default)]
@@ -935,7 +906,7 @@ impl CompiledLayout {
                     cells[value] += 1;
                 }
                 match row {
-                    Ok(()) if self.remarks => self.remark(line, part),
+                    Ok(()) if self.remarks && part.say.remarks() => self.remark(line, part),
                     Ok(()) => {}
                     Err(reject) => {
                         if reject.0 == ProblemKind::LeadingZero {
@@ -961,7 +932,7 @@ impl CompiledLayout {
         let Some(fast) = &self.fast else { return 0 };
         let first = part.batch.len();
         let within = (part.room - first, self.records.limit);
-        let (rows, at) = fast.rows(text, within, &mut part.batch);
+        let (rows, at) = fast.rows(text, within, part.say.remarks(), &mut part.batch);
         truncate(&mut part.batch, first + rows);
         part.counts.lines += widen(rows);
         at
@@ -1081,7 +1052,7 @@ impl CompiledLayout {
         }
         if let (Some(c), Some(&w)) = (self.weight, batch.weight.as_ref().and_then(|w| w.last())) {
             let number = self.numbers.plain(fields[c].value(line));
-            remarks.rounded_weights += u64::from(number.is_ok_and(|b| rounds(&b, w)));
+            remarks.rounded_weights += u64::from(number.is_ok_and(|b| is_rounded(&b, w)));
         }
         if self.zeros {
             remarks.leading_zeros += self.leading_zeros(line, fields);

@@ -994,6 +994,10 @@ pub(crate) fn with(asked: &Asked, command: &str) -> Option<Asked> {
             "--target" => text.target = Some(value()),
             "--weight" => text.weight = Some(value()),
             "--time" => text.time = Some(value()),
+            "--source-type" => text.types.get_or_insert_default()[0] = value(),
+            "--target-type" => text.types.get_or_insert_default()[1] = value(),
+            "--nodes" => asked.nodes = Some(value().into()),
+            "--node-id" => asked.node_id = Some(value()),
             "--node-types" => {
                 let types = value();
                 let (source, target) = types.split_once(',').unwrap();

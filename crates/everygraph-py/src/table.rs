@@ -32,6 +32,7 @@ use everygraph_host::message;
 use everygraph_host::table::{
     Cells, Nodes, Read, WriteError, most_bytes, of_type, write_rows, written_from,
 };
+use everygraph_host::text::printable;
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, TimeForm};
 use everygraph_kernels::result::Validity;
@@ -221,6 +222,16 @@ pub(crate) enum Ids {
     Some(Arc<dyn Index<usize, Output = u32> + Send + Sync>),
 }
 
+impl Ids {
+    /// The dense id of row `i`.
+    fn id(&self, i: usize) -> u32 {
+        match self {
+            Self::All => row(i),
+            Self::Some(ids) => ids[i],
+        }
+    }
+}
+
 /// A column of a table: values, or the nodes named by dense ids; and whether a row of it
 /// may have none.
 #[derive(Clone)]
@@ -386,14 +397,8 @@ impl Table {
                     }
                 }
             }
-            Column::Ids(ids, _) => match ids {
-                Ids::All => self.graph.keys((start..end).map(row)),
-                Ids::Some(ids) => self.graph.keys((start..end).map(|i| ids[i])),
-            },
-            Column::Types(ids, _) => match ids {
-                Ids::All => self.graph.types((start..end).map(row)),
-                Ids::Some(ids) => self.graph.types((start..end).map(|i| ids[i])),
-            },
+            Column::Ids(ids, _) => self.graph.keys((start..end).map(|i| ids.id(i))),
+            Column::Types(ids, _) => self.graph.types((start..end).map(|i| ids.id(i))),
         }
     }
 
@@ -552,6 +557,20 @@ fn values(chunks: &[ArrayRef]) -> PyResult<Read<'_, f64>> {
 type IsOfType<'t> = Box<dyn Fn(usize) -> bool + Sync + 't>;
 
 impl Table {
+    /// Refuses the table, a result of `operation`, as data where it has a column of nodes, and the
+    /// graph a name that none holds.
+    fn leaves(&self, py: Python<'_>, operation: &str) -> PyResult<()> {
+        let of_nodes = |column| matches!(column, &Column::Ids(..));
+        if !self.columns.iter().any(of_nodes) {
+            return Ok(());
+        }
+        let refused = py.detach(|| self.graph.names_not_utf8(operation));
+        match refused.map_err(|e| e.into_err(py))? {
+            Some(message) => Err(error::document(&message).into_err(py)),
+            None => Ok(()),
+        }
+    }
+
     /// Whether the `node` of a row is of the type `asked` for; any row where none is.
     fn of_type(&self, py: Python<'_>, asked: Option<&str>) -> PyResult<IsOfType<'_>> {
         let Some(asked) = asked else {
@@ -704,6 +723,7 @@ impl Table {
                 &call,
             )));
         }
+        self.leaves(py, operation)?;
         let budget = self.graph.budget_bytes();
         let mut raised = None;
         let written = py.detach(|| -> Result<u64, Fail> {
@@ -783,7 +803,7 @@ impl Table {
         let batch = self
             .batch(&schema, start, stop)
             .map_err(|e| self.unread(py, e))?;
-        let values = |c: &ArrayRef| match cells(std::slice::from_ref(c)) {
+        let values = |(column, c): (&Column, &ArrayRef)| match cells(std::slice::from_ref(c)) {
             // A time as text, alike in every row.
             Ok(Cells::Time(form, read)) => (0..c.len())
                 .map(|i| {
@@ -791,9 +811,21 @@ impl Table {
                     Ok(text.into_pyobject(py)?.unbind())
                 })
                 .collect(),
+            // A name moves no cursor of the terminal, and is that of one node.
+            _ if let Some(names) = c.as_string_opt::<i32>() => {
+                let names: Vec<Option<String>> = match column {
+                    Column::Ids(ids, _) => (self.graph.shown((start..stop).map(|i| ids.id(i))))
+                        .map_err(|e| self.graph.unread(e).into_err(py))?,
+                    _ => names.iter().map(|name| name.map(str::to_owned)).collect(),
+                };
+                let names = names.iter().map(|name| name.as_deref().map(printable));
+                names
+                    .map(|name| Ok(name.into_pyobject(py)?.unbind()))
+                    .collect()
+            }
             _ => (0..c.len()).map(|i| scalar(py, c.as_ref(), i)).collect(),
         };
-        let columns: Vec<Vec<Py<PyAny>>> = (batch.columns().iter())
+        let columns: Vec<Vec<Py<PyAny>>> = (self.columns.iter().zip(batch.columns()))
             .map(values)
             .collect::<PyResult<_>>()?;
         let rows = (0..stop - start).map(|i| {
@@ -813,14 +845,16 @@ impl Table {
         PyCapsule::new_with_value(py, schema, c"arrow_schema")
     }
 
-    /// The Arrow C stream of the table, in batches, with `meta` (JSON) under the key
-    /// `everygraph` of its schema.
-    #[pyo3(signature = (meta=None))]
+    /// The Arrow C stream of the table, a result of `operation`, in batches, with `meta` (JSON) under
+    /// the key `everygraph` of its schema.
+    #[pyo3(signature = (operation, meta=None))]
     fn stream_capsule<'py>(
         &self,
         py: Python<'py>,
+        operation: &str,
         meta: Option<String>,
     ) -> PyResult<Bound<'py, PyCapsule>> {
+        self.leaves(py, operation)?;
         let schema = self.schema(meta);
         let reader = Batches {
             table: self.clone(),

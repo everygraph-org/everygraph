@@ -9,16 +9,16 @@ use std::path::Path;
 
 use everygraph_core::ReadError;
 use everygraph_core::math::ln;
-use everygraph_format::container::{ContainerError, FormatVersion};
+use everygraph_format::container::{ContainerError, FormatVersion, Input};
 use everygraph_ingest::build::{BuildError, Duplicates};
-use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES};
+use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES, as_text, shown};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
     self as file, ColumnNames, Compression, Decimal, Delimiter, Failed, FirstLine, Format, Header,
-    IdType, Layout, OnInvalid, Open, Problem, ProblemKind, Question, Summary, TextError,
+    IdType, Layout, NameTwice, OnInvalid, Open, Problem, ProblemKind, Question, Summary, TextError,
     TextOptions, TimeFormat, TimeUnit, Top, Unclear, UnknownColumn, integer_of,
 };
-use everygraph_kernels::operation::{Call, Literal, Value as Arg};
+use everygraph_kernels::operation::{Call, Entry, Literal, Param, Type, Value as Arg};
 use everygraph_kernels::result::{Fact, FactSpec};
 use serde_json::{Value, json};
 
@@ -26,6 +26,7 @@ use super::engine::apart;
 use super::{Message, Warning, Way, tables};
 use crate::build::{Asked, Settled, column_option, others, settled, text_option, unit_option};
 use crate::render::Surface;
+use crate::table::escaped;
 use crate::text::{
     self, WIDTH, command, converted, count, counted, cut, listed, option, phrases, printable,
     python_string, shell_word,
@@ -362,7 +363,7 @@ impl<'a> Read<'a> {
     fn changed_to(&self, change: impl FnOnce(&mut Asked)) -> Option<Changed> {
         let mut asked = self.asked.clone();
         change(&mut asked);
-        let is_same = asked.text == self.asked.text && asked.duplicates == self.asked.duplicates;
+        let is_same = asked == *self.asked;
         let then = settled(&asked, self.budget).filter(|then| !is_same && then.has_edge())?;
         let asks_header = asked.text.header != self.asked.text.header;
         let table = |l: &Layout| (l.source, l.target, asks_header || l.header.is_some());
@@ -781,6 +782,7 @@ impl<'a> Read<'a> {
                     .ways(left.into_iter().collect())
             }
             TextError::UnknownColumn(unknown) => self.unknown(unknown, "The header has"),
+            TextError::NameTwice(twice) => self.name_twice(twice),
             TextError::NoHeader { name } => {
                 let mut ways = self.others(Failed::First);
                 ways.extend([
@@ -868,25 +870,64 @@ impl<'a> Read<'a> {
     /// No column has the name that was asked for: the first of those that there `are`.
     fn unknown(&self, unknown: &UnknownColumn, are: &str) -> Message {
         let UnknownColumn {
-            name,
-            first,
-            columns,
-            is_several,
+            name, is_several, ..
         } = unknown;
         if *is_several {
             return self.key_of_columns(name);
         }
-        let shown: Vec<String> = first.iter().map(|n| cut(&printable(n), 40)).collect();
-        let more = match columns - first.len() {
-            0 => String::new(),
-            more => format!(", and {more} more"),
-        };
         let ways = self.others(Failed::First);
         let one = Way::phrase("name one of them, or give its position, from 1", "");
         self.cannot(unknown)
-            .why(vec![format!("{are}: {}{more}.", shown.join(", "))])
+            .why(vec![names_of(unknown, are)])
             .key("column", name.as_str())
             .ways(or(ways, one))
+    }
+
+    /// More than one column has the name of one that is read: the way is the position of each that
+    /// gives a graph.
+    fn name_twice(&self, twice: &NameTwice) -> Message {
+        const WHICH: [&str; 3] = ["the first of them", "the second", "the third"];
+        let positions: Vec<String> = twice.positions.iter().map(usize::to_string).collect();
+        let own = positions.len() - twice.folders.len();
+        let folders = twice
+            .folders
+            .iter()
+            .map(|folder| format!("the folder {}", printable(folder)));
+        let folders: Vec<String> = folders.collect();
+        let which = match own {
+            1 => ["the column of the file"].iter(),
+            _ => WHICH[..own].iter(),
+        };
+        let which = which.copied().chain(folders.iter().map(String::as_str));
+        let ways = twice
+            .positions
+            .iter()
+            .zip(which)
+            .filter_map(|(&position, which)| {
+                let option = twice.option_at(position)?;
+                let (_, command) = column_option(option, &position.to_string());
+                self.adding(&command, which, |asked| ask_for(asked, option, position))
+            });
+        // The position may be one of more options that the call needs.
+        let can_ask = (twice.positions.iter()).any(|&at| twice.option_at(at).is_some());
+        let naming = match can_ask {
+            true => "give each of them a name of its own, or ask for every column by its position",
+            false => "give each of them a name of its own",
+        };
+        let ways = or(ways.collect(), Way::phrase(naming, ""));
+        let more = twice.columns - positions.len();
+        let more = (more > 0).then(|| format!("{} more", count(more as u64)));
+        let columns = positions[..own].iter().cloned();
+        let places = listed(&columns.chain(folders).chain(more).collect::<Vec<_>>());
+        let places = match own {
+            0 => places.replacen("the", "The", 1),
+            1 => format!("Column {places}"),
+            _ => format!("Columns {places}"),
+        };
+        self.cannot(twice)
+            .key("column", twice.name.as_str())
+            .why(vec![format!("{places} have that name.")])
+            .ways(ways)
     }
 
     /// The columns `names` that together name a node, as a chain and an address do: an end of an
@@ -932,6 +973,7 @@ impl<'a> Read<'a> {
             ParquetError::UnknownColumn(unknown) => {
                 return self.unknown(unknown, "Its columns are");
             }
+            ParquetError::NameTwice(twice) => TextError::NameTwice(twice.clone()),
             _ => return self.of_parquet(e),
         };
         self.text(&same)
@@ -942,14 +984,30 @@ impl<'a> Read<'a> {
         let again = Way::phrase("write it again, with DuckDB, pandas or Polars", "");
         let ways =
             match e {
-                ParquetError::NameTwice { name, positions } => {
-                    let [first, next] = [positions[0], positions[1]];
-                    return (self.cannot(e).key("column", name.as_str()))
-                        .why(vec![format!("Columns {first} and {next} have that name.")])
-                        .ways(vec![Way::phrase(
-                            "give the position of the one to read, from 1",
-                            "",
-                        )]);
+                ParquetError::NotAsFirst(unknown) => {
+                    return (self.cannot(e).key("column", unknown.name.as_str()))
+                        .why(vec![names_of(unknown, "Its columns are")])
+                        .ways(vec![one_name()]);
+                }
+                ParquetError::OtherName {
+                    position,
+                    first,
+                    option,
+                    others,
+                    ..
+                } => {
+                    let named = match first.trim() {
+                        "" => "without a name".to_owned(),
+                        _ => format!("named {}", cut(&printable(first), 40)),
+                    };
+                    let note = format!("another column {named}, in all the files");
+                    let other = |&at: &usize| {
+                        let (_, command) = column_option(option, &at.to_string());
+                        self.adding(&command, &note, |asked| ask_for(asked, option, at))
+                    };
+                    let others = others.iter().filter_map(other);
+                    return (self.cannot(e).key("column", format!("column {position}")))
+                        .ways(others.chain([one_name()]).collect());
                 }
                 ParquetError::InvalidRows(rows) => return self.invalid_parquet_rows(rows),
                 ParquetError::Changed => return self.changed(),
@@ -1642,6 +1700,31 @@ pub(super) fn have(
     })
 }
 
+/// The first names that a table has, where `unknown` is none: those that there `are`.
+fn names_of(unknown: &UnknownColumn, are: &str) -> String {
+    let UnknownColumn { first, columns, .. } = unknown;
+    let shown: Vec<String> = first.iter().map(|n| cut(&printable(n), 40)).collect();
+    let more = match columns - first.len() {
+        0 => String::new(),
+        more => format!(", and {more} more"),
+    };
+    format!("{are}: {}{more}.", shown.join(", "))
+}
+
+/// Makes `asked` ask for the column at the `position`, from 1, by the parameter `option` of a read.
+fn ask_for(asked: &mut Asked, option: &str, position: usize) {
+    if option == "node_id" {
+        asked.node_id = Some(position.to_string());
+    } else if let Some(call) = file::Call::default().asking(&asked.text, option, position) {
+        asked.text = call.on(&asked.text);
+    }
+}
+
+/// The way of a column that not every file of a table has under one name.
+fn one_name() -> Way {
+    Way::phrase("give that column one name in all the files", "")
+}
+
 /// The way of a column of integers that a program wrote as decimals.
 pub(super) fn as_integers(column: &str) -> Way {
     let column = python_string(column);
@@ -1971,63 +2054,81 @@ pub fn no_node_type(asked: &str, types: Option<&[&str]>) -> Message {
     Message::new("UsageError", what).ways(ways)
 }
 
-/// What an identifier of a file with `\\`, `\t`, `\n` or `\r` in it is, where the file is read by
-/// the other rule.
+/// What an identifier of a file with `\\`, `\t`, `\n`, `\r` or `\xff` in it is, where the file is
+/// read by the other rule.
 #[derive(Clone, Debug)]
 pub struct OtherName {
     /// The name.
-    pub name: String,
+    pub name: Vec<u8>,
     /// Whether that is as it is written, since the file is read as a piped table, whose escapes are
     /// turned back.
     pub is_as_written: bool,
 }
 
 /// What the escapes of a piped table are.
-const ESCAPES: &str = "A table that a pipe gets has \\\\ for a backslash, and \\t, \\n and \\r for a tab \
-                       and the ends of a line.";
+const ESCAPES: &str = "A table that a pipe gets has \\\\ for a backslash, \\t, \\n and \\r for a tab and \
+                       the ends of a line, and \\xff for a byte that is not UTF-8.";
 
-/// The way that names each node as it is.
-fn a_table_as_csv() -> Way {
-    Way::phrase(
-        "give a CSV table, as --out FILE.csv writes it: a name is there as it is",
-        "",
-    )
+impl OtherName {
+    /// The name on the line of `node`, as the file has it; and as a pipe writes them, which tells them
+    /// apart, the two that it may be: the one that is written, and the one with its escapes turned back.
+    fn of_line(&self, node: &[u8]) -> [String; 3] {
+        let (written, turned) = match self.is_as_written {
+            true => (&*self.name, node),
+            false => (node, &*self.name),
+        };
+        [
+            as_text(written).into_owned(),
+            escaped(written),
+            escaped(turned),
+        ]
+        .map(|name| printable(&name))
+    }
+}
+
+/// The ways that name each node by one rule; of a list that is read as it is `written`, whose names
+/// may be the first column of a piped table, also the one that keeps the rule of that.
+fn by_one_rule(written: bool) -> Vec<Way> {
+    let piped = "keep two columns of a piped table (cut -f 1,2): its escapes are turned back";
+    let csv = "give a CSV table, as --out FILE.csv writes it: a name is there as it is";
+    let ways = [written.then_some(piped), Some(csv)];
+    (ways.into_iter().flatten().map(|way| Way::phrase(way, ""))).collect()
 }
 
 /// An identifier on `line` of the file `file` that may be two nodes of `graph`, `node` and
 /// `other`: nothing says whether its backslashes are escapes.
 #[must_use]
 pub fn two_names_in_file(
-    node: &str,
+    node: &[u8],
     other: &OtherName,
     (file, line): (&str, u64),
     graph: &str,
 ) -> Message {
-    let (written, turned) = match other.is_as_written {
-        true => (&*other.name, node),
-        false => (node, &*other.name),
-    };
-    let [written, turned] = [written, turned].map(printable);
+    let [there, written, turned] = other.of_line(node);
     let headline = format!(
-        "{written}, on line {} of {file}, may be two nodes of {graph}: {written} and {turned}.",
+        "{there}, on line {} of {file}, may be two nodes of {graph}: {written} and {turned}.",
         count(line)
     );
     Message::new("InvalidInput", headline)
-        .key("node", node)
+        .key("node", &*as_text(node))
         .why(vec![ESCAPES.to_owned()])
-        .ways(vec![a_table_as_csv()])
+        .ways(by_one_rule(!other.is_as_written))
 }
 
 /// Identifiers of the file `file` that are not nodes of `graph`: `unknown` of the `given`
 /// there, the first of them `node`, on `line`, with what it is by the other rule.
 #[must_use]
 pub fn unknown_in_file(
-    (node, other): (&str, Option<&OtherName>),
+    (node, other): (&[u8], Option<&OtherName>),
     (file, line): (&str, u64),
     graph: &str,
     (unknown, given): (u64, u64),
 ) -> Message {
-    let (first, line) = (printable(node), count(line));
+    let both = other.map(|other| other.of_line(node));
+    let first = both
+        .as_ref()
+        .map_or_else(|| printable(&shown(node)), |[there, ..]| there.clone());
+    let line = count(line);
     let message = if unknown == 1 {
         let headline = format!("{first}, on line {line} of {file}, is not in {graph}.");
         Message::new("UnknownNode", headline)
@@ -2044,19 +2145,15 @@ pub fn unknown_in_file(
         "check the identifiers: they are matched as the input wrote them",
         "",
     );
-    let message = message.key("node", node);
-    match other {
-        Some(OtherName {
-            name,
-            is_as_written,
-        }) => {
-            let read = if *is_as_written {
-                format!("The file has it as {}.", printable(name))
-            } else {
-                format!("With its escapes turned back it is {}.", printable(name))
-            };
+    let message = message.key("node", &*as_text(node));
+    match other.zip(both) {
+        Some((other, [_, written, turned])) => {
+            let read = format!(
+                "As it is written it is {written}, and with its escapes turned back {turned}."
+            );
             let why = [message.why.clone(), vec![read, ESCAPES.to_owned()]].concat();
-            message.why(why).ways(vec![check, a_table_as_csv()])
+            let ways = [vec![check], by_one_rule(!other.is_as_written)].concat();
+            message.why(why).ways(ways)
         }
         None => message.ways(vec![check]),
     }
@@ -2104,19 +2201,75 @@ pub fn nodes_of_text(nodes: &Path) -> Message {
         )])
 }
 
-/// An export of `graph`, read from `input`, with `count` names that are not UTF-8, the `first`
-/// of them among them: no format of a table holds them.
+/// A table of `operation` that leaves as data, of a `graph` built of these `inputs`, where `count`
+/// nodes have a name that is not UTF-8, the `first` of them among them. `piped` is the operation of a call
+/// in Python and the path of the graph: the output of its command has all the rows.
 #[must_use]
-pub fn names_not_utf8(graph: &str, input: &str, first: &[u8], count: u64) -> Message {
-    let first = cut(&first.escape_ascii().to_string(), 40);
+pub fn names_not_utf8(
+    (operation, graph): (&str, &str),
+    inputs: &[Input],
+    (first, count): (&[u8], u64),
+    piped: Option<(&Entry, &str)>,
+) -> Message {
+    let first = cut(&printable(&shown(first)), 40);
     let nodes = counted(count, "node has", "nodes have");
     let reason = format!(
         "{nodes} a name that is not UTF-8, the first {first}. A table holds text in UTF-8, \
          and two such names could become one"
     );
-    let convert = format!("convert {input} to UTF-8, then read it again");
-    let way = Way::phrase(&convert, "");
-    super::unsupported(Surface::Command, "export", graph, &reason, vec![way])
+    let file = match inputs {
+        [one] => &*one.name,
+        _ => "FILE",
+    };
+    let is_a = |ending: &str| {
+        let extension = Path::new(file).extension();
+        extension.is_some_and(|written| written.eq_ignore_ascii_case(ending))
+    };
+    let compression = if is_a("gz") {
+        Compression::Gzip
+    } else if is_a("zst") {
+        Compression::Zstd
+    } else {
+        Compression::None
+    };
+    let convert = if is_a("parquet") {
+        Way::phrase(
+            &format!("write the names in {file} as text, then read it again"),
+            "",
+        )
+    } else if cfg!(windows) {
+        Way::phrase(&format!("convert {file} to UTF-8, then read it again"), "")
+    } else {
+        Way::phrase(
+            &converted(file, compression, "iconv -f CP1252 -t UTF-8", ""),
+            "if they are in CP1252, as most are; then read NEW",
+        )
+    };
+    let piped = piped.map(|(entry, path)| {
+        let is_node = |p: &&Param| matches!(p.ty, Type::Node | Type::Nodes) && p.default.is_none();
+        let (verb, node) = match entry.is_query() {
+            true => ("query", "NODE..."),
+            false => ("run", "NODE"),
+        };
+        let (nodes, given) = match entry.params.iter().find(is_node) {
+            Some(_) => (&[node][..], "the nodes and the options"),
+            None => (&[][..], "the options"),
+        };
+        let name = entry.name.replace('_', "-");
+        let command = command(&format!("{verb} {name}"), path, nodes);
+        let note = format!(
+            "in a shell, with {given} of the call: every row, between tabs, with {first} for that name"
+        );
+        Way::phrase(&format!("{command} > FILE"), &note)
+    });
+    Message::new(
+        "Unsupported",
+        format!("A table cannot hold the names of {graph}."),
+    )
+    .why(vec![format!("{reason}.")])
+    .key("operation", operation)
+    .key("reason", reason)
+    .ways(piped.into_iter().chain([convert]).collect())
 }
 
 /// A CSV export of `graph`, with `count` names that hold a NUL byte, the `first` of them among
@@ -2130,7 +2283,14 @@ pub fn names_with_nul(graph: &str, first: &[u8], count: u64) -> Message {
          read as text"
     );
     let way = Way::new("--out FILE.parquet", "", "a format that holds such a name");
-    super::unsupported(Surface::Command, "export", graph, &reason, vec![way])
+    Message::new(
+        "Unsupported",
+        format!("A CSV file cannot hold the names of {graph}."),
+    )
+    .why(vec![format!("{reason}.")])
+    .key("operation", "export")
+    .key("reason", reason)
+    .ways(vec![way])
 }
 
 /// Another run of the same job holds its scratch directory.

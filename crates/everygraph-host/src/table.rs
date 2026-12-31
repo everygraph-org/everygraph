@@ -16,8 +16,10 @@ use everygraph_core::{Budget, ByteSource, Memory, MemoryKind, NodeArray, NodeId}
 use everygraph_engine::planner::Refusal;
 use everygraph_engine::run::{self, Validity};
 use everygraph_format::columns::TimeUnit;
-use everygraph_format::container::Container;
-use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, KeyKind, Named};
+use everygraph_format::container::{Container, Provenance};
+use everygraph_ingest::ids::{
+    Dictionary, DictionaryError, IdColumnType, KeyKind, Named, OwnedKey, as_text, shown,
+};
 use everygraph_io::table::{
     self, FileSize, Format, TableError, TableWriter, TimeForm, Type, Values,
 };
@@ -101,12 +103,20 @@ impl Ids {
         types.chain([self.keys.values()])
     }
 
-    /// Row `j` of each of its columns, as text; empty for none.
-    pub fn text(&self, j: usize) -> impl Iterator<Item = String> {
+    /// Row `j` of each of its columns, for a person to read ([`shown`]); empty for none.
+    pub fn shown(&self, j: usize) -> impl Iterator<Item = String> {
         let types = self.types.iter();
         types
             .map(move |types| types[j].clone().unwrap_or_default())
-            .chain([self.keys.text(j)])
+            .chain([self.keys.written(j, shown)])
+    }
+
+    /// Row `j` of each of its columns, as a pipe gets it ([`escaped`]); empty for none.
+    pub fn piped(&self, j: usize) -> impl Iterator<Item = String> {
+        let types = self.types.iter();
+        types
+            .map(move |types| escaped(types[j].as_deref().unwrap_or_default().as_bytes()))
+            .chain([self.keys.written(j, escaped)])
     }
 
     /// Row `j` of each of its columns, as JSON: a number for integers.
@@ -125,8 +135,9 @@ enum Keys {
     Unsigned(Vec<Option<u64>>),
     /// Integers, some of them negative.
     Signed(Vec<Option<i64>>),
-    /// Identifiers of any other kind, as text.
-    Text(Vec<Option<String>>),
+    /// Identifiers of any other kind, as text; and in the order of their rows, the bytes of those
+    /// that are not UTF-8.
+    Text(Vec<Option<String>>, Vec<(usize, Vec<u8>)>),
 }
 
 impl Keys {
@@ -134,15 +145,19 @@ impl Keys {
         match self {
             Self::Unsigned(v) => Values::U64(v),
             Self::Signed(v) => Values::I64(v),
-            Self::Text(v) => Values::Text(v),
+            Self::Text(v, _) => Values::Text(v),
         }
     }
 
-    fn text(&self, j: usize) -> String {
+    /// Row `j`, whose bytes are text as `write` writes them; empty for none.
+    fn written(&self, j: usize, write: fn(&[u8]) -> String) -> String {
         match self {
             Self::Unsigned(v) => v[j].map_or_else(String::new, |x| x.to_string()),
             Self::Signed(v) => v[j].map_or_else(String::new, |x| x.to_string()),
-            Self::Text(v) => v[j].clone().unwrap_or_default(),
+            Self::Text(v, bytes) => match bytes.binary_search_by_key(&j, |(row, _)| *row) {
+                Ok(at) => write(&bytes[at].1),
+                Err(_) => write(v[j].as_deref().unwrap_or_default().as_bytes()),
+            },
         }
     }
 
@@ -150,9 +165,36 @@ impl Keys {
         match self {
             Self::Unsigned(v) => v[j].map_or(Value::Null, Value::from),
             Self::Signed(v) => v[j].map_or(Value::Null, Value::from),
-            Self::Text(v) => v[j].clone().map_or(Value::Null, Value::from),
+            Self::Text(v, _) => v[j].clone().map_or(Value::Null, Value::from),
         }
     }
+}
+
+/// `text` as a pipe gets it (`docs/api-sketch.md` § 5.3): a tab, a line end and a backslash are
+/// written `\t`, `\n`, `\r` and `\\`, as PostgreSQL's text `COPY` does, and a byte that is not UTF-8
+/// `\xff`. A value that a reader of tables would change, which starts or ends with a blank or starts
+/// with a quote, is in quotes.
+#[must_use]
+pub fn escaped(text: &[u8]) -> String {
+    let quoted = text.starts_with(b" ") || text.starts_with(b"\"") || text.ends_with(b" ");
+    let quote = if quoted { "\"" } else { "" };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push_str(quote);
+    for chunk in text.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\\' => out.push_str("\\\\"),
+                '"' if quoted => out.push_str("\"\""),
+                c => out.push(c),
+            }
+        }
+        out.extend(chunk.invalid().iter().map(|byte| format!("\\x{byte:02x}")));
+    }
+    out.push_str(quote);
+    out
 }
 
 /// How the identifiers of a graph are written: what sizes the rows that hold them.
@@ -275,6 +317,45 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
         }
     }
 
+    /// The first of the names that are not UTF-8, and how many there are: no table that leaves as data
+    /// holds them, for its text is in UTF-8 and two of them could be written as one. Every name is
+    /// read, unless the `record` of the build counts none.
+    ///
+    /// # Errors
+    ///
+    /// A key could not be read.
+    pub fn not_utf8(&self, record: &Provenance) -> Result<Option<(Vec<u8>, u64)>, DictionaryError> {
+        let counted = record.parameters.get("counts.not_utf8");
+        if counted.is_some_and(|count| count == "0") {
+            return Ok(None);
+        }
+        self.names_that(|name| std::str::from_utf8(name).is_err())
+    }
+
+    /// The first of the names that are such as `is` says, and how many there are. Every name is
+    /// read, but for those of the kinds that are written in digits and letters.
+    ///
+    /// # Errors
+    ///
+    /// A key could not be read.
+    pub fn names_that(
+        &self,
+        is: impl Fn(&[u8]) -> bool,
+    ) -> Result<Option<(Vec<u8>, u64)>, DictionaryError> {
+        let (mut name, mut found) = (Vec::new(), None);
+        let of_text = (self.dictionary.sets().iter().map(Named::set)).filter(|set| {
+            set.column() == IdColumnType::Utf8
+                && matches!(set.kind(), KeyKind::Bytes | KeyKind::Fixed { .. })
+        });
+        for (set, id) in of_text.flat_map(|set| (0..set.len()).map(move |id| (set, id))) {
+            set.normalized_key(NodeId::new(id), &mut name)?;
+            if is(&name) {
+                found.get_or_insert_with(|| (name.clone(), 0)).1 += 1;
+            }
+        }
+        Ok(found)
+    }
+
     /// The dictionary of the identifiers.
     #[must_use]
     pub const fn dictionary(&self) -> &Dictionary<'a, S> {
@@ -314,8 +395,8 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
     pub fn form_of(&self, ids: impl Iterator<Item = u32>) -> Result<IdForm, DictionaryError> {
         let (mut longest, mut most, mut total, mut read) = (0, 0, 0, 0_u64);
         for id in ids {
-            let text = self.text(id)?;
-            longest = longest.max(text.capacity());
+            let (text, bytes) = self.text(id)?;
+            longest = longest.max(text.capacity() + bytes.map_or(0, |bytes| bytes.capacity()));
             most = most.max(text.len() as u64);
             total += text.len() as u64;
             read += 1;
@@ -331,9 +412,13 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
         }))
     }
 
-    /// The identifier of `id`, as text.
-    fn text(&self, id: u32) -> Result<String, DictionaryError> {
-        Ok(self.dictionary.key(NodeId::new(id))?.to_string())
+    /// The identifier of `id`, as text; and its bytes, where it is not UTF-8.
+    fn text(&self, id: u32) -> Result<(String, Option<Vec<u8>>), DictionaryError> {
+        Ok(match self.dictionary.key(NodeId::new(id))? {
+            OwnedKey::Text(text) => (text, None),
+            OwnedKey::NotUtf8(bytes) => (as_text(&bytes).into_owned(), Some(bytes)),
+            key => (key.to_string(), None),
+        })
     }
 
     /// The identifiers of `ids`, in vectors of the length `ids` says it has.
@@ -362,7 +447,15 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
         let keys = match self.written.kind {
             Kind::Unsigned => Keys::Unsigned(each(&ids, &mut integer)?),
             Kind::Signed => Keys::Signed(each(&ids, |id| Ok((integer(id)? ^ SIGN).cast_signed()))?),
-            Kind::Text => Keys::Text(each(&ids, |id| self.text(id))?),
+            Kind::Text => {
+                let (mut names, mut not_utf8) = (Vec::with_capacity(ids.len()), Vec::new());
+                for (row, &id) in ids.iter().enumerate() {
+                    let (name, bytes) = id.map(|id| self.text(id)).transpose()?.unzip();
+                    names.push(name);
+                    not_utf8.extend(bytes.flatten().map(|bytes| (row, bytes)));
+                }
+                Keys::Text(names, not_utf8)
+            }
         };
         Ok(Ids {
             types: types.transpose()?,

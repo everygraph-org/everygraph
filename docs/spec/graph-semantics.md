@@ -47,6 +47,22 @@ enumerations of `docs/ux-contract.md` § 3.6 (`detected.edges`).
 is asked for by its name in the header, or by its position from 1; a name that is a number
 wins. A column without a name is `column 3`, and so is one whose name has more than 512 bytes.
 
+**A name that may mean two columns is none of them.** A name is that of the column that has it
+letter by letter, else of the one that has it in another case. Where two have it, the table is refused
+with their positions, and a position says which one is read. This holds also for a name that no one
+asked for: that of the ends (§ 2.3) and that of the identifiers in a table of nodes. Two columns of one
+name that nothing looks for are no reason to refuse.
+
+A weight and a time may also be the name of a folder on the path of a Parquet file, `w=2`: its position
+comes after those of the columns. Where a column and a folder have the name, they are two that it may
+mean. No other column is the name of a folder, so of an end and an identifier it means the column.
+
+**In a table of several files** a column is found once, in the first file, and in each other file it
+is the column of that name, wherever it is there: also where it was asked for by its position. A name in
+another case is that name where no other column of the two files has it so. A file without the name is
+refused. Where the first file has no name for the column, or has two of that name, the column is at the
+same position in each file, asked for or not, and a file with another name there is refused.
+
 The options are not in the graph's identity, which keys the stored results; what they make of
 the input is (`eg-container.md` § 6): the number of nodes, the direction, the pairs with the
 kept loops, and the multiplicity of each pair. So the same rows read with `"events"` and with
@@ -124,9 +140,9 @@ A row with a null or an empty identifier is rejected, as in step 1.
 
 **A file of nodes** for a calculation is a list of one's own or what a pipe wrote (`docs/api-sketch.md`
 § 2.2). A known limit: no sign tells the two apart in a table of more than one column between tabs, each
-of whose backslashes begins `\\`, `\t`, `\n` or `\r`. It is read as what a pipe wrote: `e\\f` is the node
-`e\f`, with nothing said, where the graph has no node `e\\f`. With both in the graph the call stops. A CSV
-file names each node as it is written.
+of whose backslashes begins `\\`, `\t`, `\n`, `\r` or `\x80` to `\xff`, which is a byte that is not UTF-8.
+It is read as what a pipe wrote: `e\\f` is the node `e\f`, with nothing said, where the graph has no node
+`e\\f`. With both in the graph the call stops. A CSV file names each node as it is written.
 
 **Graph order** is the order of the dense node ids at the build, and of `g.nodes()`
 (`docs/api-sketch.md` § 2.2, ADR 0008). Integers are in the order of their values (`sorted-key`).
@@ -137,7 +153,8 @@ Every other kind of identifier is in the order in which the input first names it
 
 - When neither is asked for, they are the first pair of the list of § 2.2 that the names hold, the
   whole names before those that go on; else the first two, as § 2.3 says where one has no name ("A column
-  without a name"). In a table without a header every column counts.
+  without a name"). In a table without a header every column counts. An end that is found by its name,
+  where another column has the same, is refused (§ 2.1): `from,to,to` does not say its target.
 - A column asked for in another role (the weight, the time, the edge type, one to keep) is left
   out of these: with `user,time,item`, `--time time` reads `user` and `item`.
 - When only one of the two is asked for, the other is its counterpart in the pair of names that
@@ -555,8 +572,8 @@ read as the text of its UUIDs, and is refused beside one of bytes that nothing s
 Of a text the caller can give the type instead (`ids=` / `--ids`: `uint64`, `int64`, `string`). Every
 value is checked against it. An integer type that was given reads `00100` as 100, because the
 caller said that the column holds numbers, and the identifiers that lost a zero are counted.
-Text is kept as its bytes, also when they are not UTF-8; such identifiers are counted, because
-tables and JSON cannot show them as they are.
+Text is kept as its bytes, also when they are not UTF-8; such identifiers are counted, because a table
+in a file and JSON cannot hold them (`docs/api-sketch.md` § 5.3).
 
 **A file that is not a table of edges** is refused before the read, with `InvalidInput`, also
 with `skip_invalid=True`:
@@ -637,7 +654,7 @@ ordered by graph position, not by storage order; the two differ only after a ren
 | Role | Accepted Arrow types | Stored as | Notes |
 |---|---|---|---|
 | source, target | integers; text; byte arrays. Of a Parquet file, the byte arrays with no logical type, or with STRING, ENUM, JSON, BSON or UUID | an identifier of the dictionary (ADR 0008) | An identifier is compared by its integer or by its bytes, so equal values must have equal bytes. A decimal, a float, an interval or a time is refused as a column of the wrong type: `0x0001` and `0x01` are both the decimal 1. |
-| weight | in a text, a number as programs of several countries write it, below; `float32`, `float64`; `int8`–`int64`, `uint8`–`uint64`; `decimal128(p, s)`, `decimal256(p, s)` | the input type, exactly; until #839 always `float64` | Integers and decimals are kept exact: a token amount with 18 decimals does not fit in `float64`. Until #839 a weight is stored as `float64`, and the integers that it cannot hold are counted (§ 2.8). Text in a weight column is `InvalidInput` (3). |
+| weight | in a text, a number as programs of several countries write it, below; `float32`, `float64`; `int8`–`int64`, `uint8`–`uint64`; `decimal128(p, s)`, `decimal256(p, s)` | the input type, exactly; until #839 always `float64` | Integers and decimals are kept exact: a token amount with 18 decimals does not fit in `float64`. Until #839 a weight is stored as `float64`, and those with more digits than it keeps are counted (§ 2.8): the `float64`, written with as many significant digits as the number has, is another number. So 0.1 is not counted, and 9007199254740993 is. The zeros at the end of a number are none of its digits: `1.10` has as many as `1.1`. Where the `float64` is halfway between two numbers of so many digits, neither is counted, as programs write either. A number above the largest `float64` is infinite there, and is counted. Text in a weight column is `InvalidInput` (3). |
 | time | Arrow `timestamp` (any unit; a zone is converted to UTC, a naive time is UTC), `date32`/`date64` (stored as the day's first instant), any integer type (compared in its own unit: block number, epoch count) | timestamp in UTC, or the integer type | In a text file, whole numbers are an integer type, `int64`, and a date is ISO 8601, or in the format that the caller gives (`time_format=` / `--time-format %d/%m/%Y`), stored as `timestamp[us]`; a column of dates in another form is refused, with each format that reads its first lines; the first time in the first 100 rows says which of the two the column has, and a value of the other is an invalid row. A unit that the caller gives (`time_unit=` / `--time-unit`: `s`, `ms`, `us`, `ns`) makes the numbers of a text or of an integer column times since 1970 in UTC: `ns` is stored as `timestamp[ns]`, the others as `timestamp[us]`. What is kept is a microsecond, or a nanosecond with the unit that asks for it (and of a Parquet timestamp in nanoseconds): a time with a digit beyond that, other than zero, loses it and is counted (§ 2.8), and so does an `INT96`. A floating-point time that is a whole number is that number. One with a fraction is read as the shortest decimal number that gives it, in 32 or in 64 bits as its column has it, which is what a text file has for it. The unit is never guessed: a number with a fraction and no unit is refused, and so is a unit for a column of dates. Windows and filters on it: `docs/api-sketch.md` § 2.3 ("Time windows"). |
 | edge type | a dictionary-encoded or text column with few distinct values | dictionary-encoded, `uint8` codes up to 256 values, `uint16` up to 65,536, otherwise `uint32` (`eg-columns.md` § 6) | A small categorical column, for filters (`g.filter(edges="kind == 'swap'")`). No kernel treats it specially. Not read yet (§ 9). |
 
@@ -726,7 +743,7 @@ document (`docs/ux-contract.md` § 4.4, rules G-11 and G-12, and § 4.7):
 | `comments` | lines at the head of a text file passed over as comments (§ 2.3) | `counts.comments` |
 | `leading_zeros` | identifiers read as an integer without the zeros that they start with, because the caller gave an integer type; one for each time it is in a row | `counts.leading_zeros` |
 | `not_utf8` | identifiers that are not UTF-8, one for each time it is in a row | `counts.not_utf8` |
-| `rounded_weights` | weights that are integers a `float64` does not hold, stored as the nearest one | `counts.rounded_weights` |
+| `rounded_weights` | weights with more digits than a `float64` keeps, stored as the nearest one (§ 2.6) | `counts.rounded_weights` |
 | `truncated_times` | times with a digit beyond a microsecond, or beyond a nanosecond where these are kept, stored without it (§ 2.6) | `counts.truncated_times` |
 | `rules` | lines of a text that draw a rule, passed over (§ 2.3) | `counts.rules`, left out when 0 |
 | `missing_as_nodes` | words for no value, `NA`, read as nodes among codes of that form (§ 2.3); one for each time it is in a row | `counts.missing_as_nodes`, left out when 0 |

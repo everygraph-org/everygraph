@@ -117,6 +117,7 @@ mod parse;
 #[cfg(feature = "native")]
 mod parts;
 mod records;
+mod rounded;
 mod time;
 mod time_format;
 pub(crate) mod tuning;
@@ -137,8 +138,8 @@ use everygraph_core::{
 pub use format::Format;
 pub use header::CrossedType;
 pub(crate) use header::{
-    ends_of_types, of_nodes as column_of_nodes, say_direction, source_and_target, types_before,
-    types_by_role, types_in_order, types_of_ends,
+    check_only, ends_of_types, of_nodes as column_of_nodes, say_direction, source_and_target,
+    types_before, types_by_role, types_in_order, types_of_ends,
 };
 pub(crate) use layout::{Answer, Answers, Has, Passed, SHOWN, answers, is_of_no_nodes};
 pub use layout::{
@@ -147,25 +148,26 @@ pub use layout::{
 pub(crate) use missing::add_cells;
 pub use missing::{Codes, Missing, Word};
 pub(crate) use names::name_bytes;
-pub use names::{ColumnNames, UnknownColumn};
+pub(crate) use names::only;
+pub use names::{ColumnNames, NameTwice, UnknownColumn};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{
     Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout,
     NodeTypes, NodesLayout, OnInvalid, TextOptions, TimeUnit, Times, TypesFrom,
 };
-pub(crate) use options::{column_at, column_name, has_no_name};
+pub(crate) use options::{NoColumn, column_at, column_name, column_named, has_no_name};
 pub use output::{
     Batch, ButFor, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
 pub(crate) use output::{
     NOT_A_TYPE, beyond_columns, no_column_left, question, same_column, table_of_nodes, type_of_node,
 };
-pub(crate) use parse::is_rounded;
 pub use parse::{Ids, Strings};
 #[cfg(feature = "native")]
 pub use parts::Parts;
 #[cfg(feature = "native")]
 use parts::{Ended, Part};
+pub(crate) use rounded::is_rounded_integer;
 pub(crate) use time::{moment, of_float};
 pub use time_format::TimeFormat;
 
@@ -227,14 +229,18 @@ pub fn integer_of(id: &str) -> Option<&str> {
     id.get(..decimal.digits)
 }
 
-/// The weight that the text `b` gives, as a field of a weight column does.
-pub(crate) fn weight_of(b: &[u8]) -> Option<f64> {
-    parse::float(b).ok()
+/// The weight that the text `b` gives, as a field of a weight column does, and whether it has more
+/// digits than that keeps.
+pub(crate) fn weight_of(b: &[u8]) -> Option<(f64, bool)> {
+    let weight = parse::float(b).ok()?;
+    Some((weight, rounded::is_rounded(b, weight)))
 }
 
-/// The time that the text `b` gives, as a field of a time column read as `times` does.
-pub(crate) fn time_of(b: &[u8], times: Times) -> Option<i64> {
-    time::parse(b, times).ok()
+/// The time that the text `b` gives, as a field of a time column read as `times` does, and whether a
+/// digit of it is dropped.
+pub(crate) fn time_of(b: &[u8], times: Times) -> Option<(i64, bool)> {
+    let time = time::parse(b, times).ok()?;
+    Some((time, time::is_truncated(b, times)))
 }
 
 /// Whether the text `b` is a date, or a time of one.

@@ -18,9 +18,9 @@ use everygraph_engine::run::{Column, Table, Validity};
 use everygraph_host::disks::may_fill;
 use everygraph_host::message;
 use everygraph_host::table::{
-    BATCH, IdForm, Ids, Nodes, WriteError, most_bytes, time_form, write_rows,
+    BATCH, IdForm, Ids, Nodes, WriteError, escaped, most_bytes, time_form, write_rows,
 };
-use everygraph_host::text::separated;
+use everygraph_host::text::{printable, separated};
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{FileSize, Format, TableError, TimeForm, Type};
 use everygraph_kernels::operation::{Call, Shape};
@@ -37,9 +37,9 @@ use crate::render::{Style, WIDTH, count};
 
 /// Bytes reserved per row of a batch, beside the text of its identifiers. A batch holds
 /// for each row its number (4 bytes) and a holder of each of its identifiers (16 or 24
-/// bytes); written to a file (`write_rows`), also a copy of each column (an `Option` of at
-/// most 16 bytes). The rest is room for the cells of the one row being
-/// printed, its values as text.
+/// bytes, and 32 more for a name that is not UTF-8); written to a file (`write_rows`), also
+/// a copy of each column (an `Option` of at most 16 bytes). The rest is room for the cells
+/// of the one row being printed, its values as text.
 const ROW_BYTES: u64 = 256;
 /// Rows shown on a terminal without `--top` (§ 5.3).
 pub(crate) const SHOWN: usize = 10;
@@ -281,11 +281,17 @@ impl Shown<'_> {
         }
     }
 
-    /// The text of row `j` of `batch`: identifiers, values (`human` for a terminal,
-    /// plain otherwise, N-2), and the rank.
+    /// The text of row `j` of `batch`: identifiers, values (`human` for a terminal, plain and
+    /// escaped otherwise, N-2), and the rank.
     fn cells(&self, batch: &Batch, j: usize, human: Option<&[usize]>) -> Vec<String> {
         let id = batch.ids[j] as usize;
-        let mut row: Vec<String> = batch.nodes.iter().flat_map(|ids| ids.text(j)).collect();
+        let names = |ids: &Ids| -> Vec<String> {
+            match human {
+                Some(_) => ids.shown(j).map(|name| printable(&name)).collect(),
+                None => ids.piped(j).collect(),
+            }
+        };
+        let mut row: Vec<String> = batch.nodes.iter().flat_map(names).collect();
         let none = if human.is_some() { "-" } else { "" };
         for (k, ids) in batch.columns.iter().enumerate() {
             if let Some(ids) = ids {
@@ -296,7 +302,7 @@ impl Shown<'_> {
                         text
                     }
                 };
-                row.extend(ids.text(j).map(shown));
+                row.extend(names(ids).into_iter().map(shown));
                 continue;
             }
             row.push(self.cell(k, id, human).unwrap_or_else(|| none.to_owned()));
@@ -389,7 +395,9 @@ impl Shown<'_> {
         corrupt: &dyn Fn(DictionaryError) -> Failure,
     ) -> Result<(), Failure> {
         let mut out = Pipe::new(out);
-        let header = self.names(nodes).join("\t");
+        let names = self.names(nodes);
+        let names: Vec<String> = names.iter().map(|name| escaped(name.as_bytes())).collect();
+        let header = names.join("\t");
         out.send(|out| {
             writeln!(out, "{header}")?;
             out.flush()
@@ -405,12 +413,10 @@ impl Shown<'_> {
                     let cells = self.cells(batch, j, None);
                     out.send(|out| {
                         for (k, cell) in cells.iter().enumerate() {
-                            if k > 0 {
-                                out.write_all(b"\t")?;
-                            }
-                            escape(cell, out)?;
+                            let before = if k > 0 { "\t" } else { "" };
+                            write!(out, "{before}{cell}")?;
                         }
-                        out.write_all(b"\n")
+                        writeln!(out)
                     })?;
                 }
                 out.send(Write::flush)
@@ -438,7 +444,11 @@ impl Shown<'_> {
             .columns()
             .map(|(_, c, v)| decimals(v, c, &self.rows))
             .collect();
-        let names = self.names(nodes);
+        let names: Vec<String> = self
+            .names(nodes)
+            .iter()
+            .map(|name| printable(name))
+            .collect();
         // What names the row: the type of its node, where the graph has types, and its identifier.
         let (of_row, words) = self.leading(nodes);
         let mut widths: Vec<usize> = names.iter().map(String::len).collect();
@@ -780,37 +790,6 @@ pub(crate) fn format_of(path: &Path) -> Result<Format, Failure> {
         let message = message::no_format(path);
         Failure::of_class(message).about(path)
     })
-}
-
-/// Writes `value` to `out` with a tab, a newline, a carriage return and a backslash
-/// written `\t`, `\n`, `\r` and `\\`, as PostgreSQL's text `COPY` does
-/// (`docs/api-sketch.md` § 5.3). A value that a reader of tables would change, which starts or
-/// ends with a blank or starts with a quote, is in quotes.
-fn escape(value: &str, out: &mut impl Write) -> io::Result<()> {
-    let quoted = value.starts_with([' ', '"']) || value.ends_with(' ');
-    if quoted {
-        out.write_all(b"\"")?;
-    }
-    let bytes = value.as_bytes();
-    let mut start = 0;
-    for (i, b) in bytes.iter().enumerate() {
-        let escaped: &[u8] = match b {
-            b'\t' => b"\\t",
-            b'\n' => b"\\n",
-            b'\r' => b"\\r",
-            b'\\' => b"\\\\",
-            b'"' if quoted => b"\"\"",
-            _ => continue,
-        };
-        out.write_all(&bytes[start..i])?;
-        out.write_all(escaped)?;
-        start = i + 1;
-    }
-    out.write_all(&bytes[start..])?;
-    if quoted {
-        out.write_all(b"\"")?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

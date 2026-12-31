@@ -10,6 +10,7 @@ use super::header::say_direction;
 use super::integer_of;
 use super::layout::{Call, Reading, RowNames};
 use super::missing::{Codes, Missing};
+use super::names::{NameTwice, only};
 use super::number::{Decimal, Numbers};
 use super::time_format::TimeFormat;
 #[cfg(doc)]
@@ -92,25 +93,63 @@ pub enum Header {
     Absent,
 }
 
-/// The column that `asked` names among `columns` columns: the one with that name in the
-/// header, `names`, exactly or else in any case; or, for a number that is no name, the
-/// column at that position, from 1.
+/// Why what is asked for is no column of a table.
+#[derive(Debug)]
+pub(crate) enum NoColumn {
+    /// It is no name of one, and no position.
+    Unknown,
+    /// It is this position, from 1, and there are fewer.
+    Beyond(usize),
+    /// More than one has the name.
+    Twice(Box<NameTwice>),
+}
+
+impl From<Box<NameTwice>> for NoColumn {
+    fn from(twice: Box<NameTwice>) -> Self {
+        Self::Twice(twice)
+    }
+}
+
+/// The column that the parameter `option` asks for with `asked`, among `columns` columns: the one
+/// with that name in the header, `names`, exactly or else in any case; or, for a number that is no
+/// name, the column at that position, from 1.
 ///
 /// # Errors
 ///
-/// The position, when there are fewer columns; `None` when `asked` is neither.
+/// [`NoColumn`], also where two have that name.
 pub(crate) fn column_at<'n>(
-    asked: &str,
+    (option, asked): (&'static str, &str),
     names: impl Iterator<Item = &'n str> + Clone,
     columns: usize,
-) -> Result<usize, Option<usize>> {
-    let named = |same: fn(&str, &str) -> bool| names.clone().position(|name| same(name, asked));
-    if let Some(at) = named(|a, b| a == b).or_else(|| named(str::eq_ignore_ascii_case)) {
+) -> Result<usize, NoColumn> {
+    if let Some(at) = column_named((asked, Some(option)), names)? {
         return Ok(at);
     }
     match position(asked) {
         Some(position) if position <= columns => Ok(position - 1),
-        beyond => Err(beyond),
+        Some(position) => Err(NoColumn::Beyond(position)),
+        None => Err(NoColumn::Unknown),
+    }
+}
+
+/// The column whose name in the header, `names`, is `name`, exactly or else in any case, as `option`
+/// asks for it; `None` without one.
+///
+/// # Errors
+///
+/// [`NameTwice`] where two have that name.
+pub(crate) fn column_named<'n>(
+    (name, option): (&str, Option<&'static str>),
+    names: impl Iterator<Item = &'n str> + Clone,
+) -> Result<Option<usize>, Box<NameTwice>> {
+    let named = |same: fn(&str, &str) -> bool| {
+        let found = names.clone().enumerate();
+        let found = found.filter(move |(_, other)| same(other, name));
+        only(found.map(|(at, _)| at), (name, option), names.clone())
+    };
+    match named(|a, b| a == b)? {
+        None => named(str::eq_ignore_ascii_case),
+        exact => Ok(exact),
     }
 }
 

@@ -9,7 +9,7 @@ use std::fmt;
 use everygraph_core::widen;
 use everygraph_format::columns::MAX_NAME_BYTES;
 
-use super::options::{Layout, has_no_name};
+use super::options::{Layout, has_no_name, position};
 
 /// The first names of a table that a refusal keeps.
 const FIRST: usize = 20;
@@ -34,14 +34,16 @@ pub struct ColumnNames(Vec<(usize, String)>);
 impl ColumnNames {
     /// Of a table whose columns have these `names`, those of the columns at the places `at`, from
     /// 0, by which an option asks for them: not a blank one, one that another column has in any
-    /// case, one that is a position, or one longer than the name of a column of a graph.
+    /// case, one that is a position, one longer than the name of a column of a graph, or one with a
+    /// control character, which the shells of Windows read in no form.
     pub fn of<'n>(
         names: impl Iterator<Item = &'n str> + Clone,
         at: impl IntoIterator<Item = usize>,
     ) -> Self {
         let name = |at: usize| {
             let name = names.clone().nth(at)?;
-            let is_said = !has_no_name(name) && name.len() <= MAX_NAME_BYTES;
+            let is_typed = name.len() <= MAX_NAME_BYTES && !name.contains(char::is_control);
+            let is_said = is_typed && !has_no_name(name);
             let mut same = names.clone().filter(|n| n.eq_ignore_ascii_case(name));
             (is_said && name.parse::<usize>().is_err() && same.nth(1).is_none())
                 .then(|| (at, name.to_owned()))
@@ -105,6 +107,71 @@ impl fmt::Display for UnknownColumn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "it has no column named {}", self.name)
     }
+}
+
+/// The places that a [`NameTwice`] keeps.
+const PLACES: usize = 3;
+
+/// More than one column has the name by which one is looked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameTwice {
+    /// The name.
+    pub name: String,
+    /// How many columns have it.
+    pub columns: usize,
+    /// The positions of the first three of them, from 1.
+    pub positions: Vec<usize>,
+    /// The folders at the last of these positions, as `w=2`: the names of the folders of a Parquet
+    /// file come after its columns.
+    pub folders: Vec<String>,
+    /// The parameter of a read that asks for one of them by its position; `None` where none does.
+    pub option: Option<&'static str>,
+    /// Those of these positions that are also the name of a column, which the number asks for.
+    pub names: Vec<usize>,
+}
+
+impl NameTwice {
+    /// The parameter of a read that asks for the column at `position` by its number; `None` where none
+    /// does.
+    #[must_use]
+    pub fn option_at(&self, position: usize) -> Option<&'static str> {
+        self.option.filter(|_| !self.names.contains(&position))
+    }
+}
+
+impl fmt::Display for NameTwice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "it has more than one column named {}", self.name)
+    }
+}
+
+/// The only one of the columns at the places `found`, from 0, those of the `name` that `option`
+/// looks for in a table whose columns have these `names`; `None` without one.
+///
+/// # Errors
+///
+/// [`NameTwice`] where there are more: a name that may mean two columns is never one of them.
+pub(crate) fn only<'n>(
+    found: impl Iterator<Item = usize> + Clone,
+    (name, option): (&str, Option<&'static str>),
+    names: impl Iterator<Item = &'n str>,
+) -> Result<Option<usize>, Box<NameTwice>> {
+    let mut places = found.clone();
+    let first = places.next();
+    if places.next().is_none() {
+        return Ok(first);
+    }
+    let positions: Vec<usize> = found.clone().take(PLACES).map(|at| at + 1).collect();
+    let names = names.filter_map(position);
+    let names = names.filter(|at| positions.contains(at)).collect();
+    Err(Box::new(NameTwice {
+        name: start(name),
+        columns: found.count(),
+        positions,
+        folders: Vec::new(),
+        option,
+        names,
+    }))
 }
 
 /// The first of `names`, or the start of each.

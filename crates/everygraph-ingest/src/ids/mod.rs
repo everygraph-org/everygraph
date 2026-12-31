@@ -143,7 +143,9 @@ pub use dict::{
     is_type_name,
 };
 pub(crate) use kind::{Detector, LONGEST_ADDRESS, UUID_TEXT, check_stored, write_uuid};
-pub use kind::{IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
+pub use kind::{
+    IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE, as_text, shown,
+};
 pub(crate) use lengths::KeyLengths;
 pub(crate) use scratch::{Buf, buf};
 pub use scratch::{MemoryScratch, Scratch};

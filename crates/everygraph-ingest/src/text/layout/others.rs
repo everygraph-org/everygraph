@@ -3,6 +3,8 @@
 //! The tables that a text may be by another mark or below another line, where it is none as it was
 //! asked for, or nothing says which it is.
 
+use std::collections::BTreeSet;
+
 use super::mark::named;
 use super::reading::{Call, Claim, Open, Question, SHOWN, Tables, Top};
 use super::settled::{First, Settled};
@@ -31,15 +33,91 @@ impl Found {
         self.first
             .is_none_or(|first| first.known == FirstLine::Guessed)
     }
+
+    /// These tables and those of `other`, which has the same first line.
+    fn and(self, other: Self) -> Self {
+        let tables: Tables = [self.tables, other.tables].into_iter().collect();
+        Self {
+            tables: tables.shown(),
+            rows: self.rows.max(other.rows),
+            is_open: self.is_open || other.is_open,
+            passed: self.passed.max(other.passed),
+            first: self.first,
+        }
+    }
 }
 
+/// The most calls that are tried for the names that two columns have: each name in one more option
+/// asks for up to three times as many.
+const TRIED: usize = 32;
+
 /// The tables of `text` with `call`; `None` where it is none so. Each has what `claims` says of the
-/// one that is read, or of those of a question.
+/// one that is read, or of those of a question. Where two columns have the name that one is looked for
+/// by, there is a table for the position of each, until there are as many as a refusal shows.
 pub(super) fn tables_of(
     text: &Text<'_>,
     given: &TextOptions,
     call: &Call,
-    claims: impl Fn(Option<&Settled>) -> Claim,
+    claims: &dyn Fn(Option<&Settled>) -> Claim,
+    held: &mut Held<'_>,
+) -> Result<Option<Found>, TextError> {
+    let mut all: Option<Found> = None;
+    // The last one is the next, with the columns of such a name that it asks for.
+    let mut calls = vec![(call.clone(), BTreeSet::new())];
+    for _ in 0..TRIED {
+        let is_full = |all: &Found| all.tables.readings.len() >= SHOWN;
+        let next = calls.pop().filter(|_| !all.as_ref().is_some_and(is_full));
+        let Some((call, columns)) = next else {
+            break;
+        };
+        match by_call(text, given, &call, claims, held) {
+            Ok(None) => {}
+            Ok(Some(mut found)) => {
+                let says = |(column, which, name): &(usize, usize, String)| Claim::OneOfName {
+                    column: *column,
+                    which: *which,
+                    name: name.clone(),
+                };
+                for reading in &mut found.tables.readings {
+                    reading.counts_on.extend(columns.iter().map(says));
+                }
+                all = Some(match all {
+                    Some(all) => all.and(found),
+                    None => found,
+                });
+            }
+            Err(TextError::NameTwice(twice)) => {
+                for (which, &position) in twice.positions.iter().enumerate().rev() {
+                    let option = twice.option_at(position);
+                    let call = option.and_then(|option| call.asking(given, option, position));
+                    // One column is not both ends, whatever the other options ask for.
+                    let is_loop = |call: &Call| {
+                        let options = call.on(given);
+                        options.source.is_some() && options.source == options.target
+                    };
+                    if let Some(call) = call.filter(|call| !is_loop(call)) {
+                        let mut columns = columns.clone();
+                        columns.insert((position - 1, which, twice.name.clone()));
+                        calls.push((call, columns));
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(all)
+}
+
+/// [`tables_of`] by the `call` alone.
+///
+/// # Errors
+///
+/// [`TextError::NameTwice`] where two columns have the name of one that is looked for.
+fn by_call(
+    text: &Text<'_>,
+    given: &TextOptions,
+    call: &Call,
+    claims: &dyn Fn(Option<&Settled>) -> Claim,
     held: &mut Held<'_>,
 ) -> Result<Option<Found>, TextError> {
     let options = call.on(given);
@@ -121,7 +199,7 @@ pub(super) fn tables_of(
                 first,
             }))
         }
-        Err(e @ TextError::Budget(_)) => Err(e),
+        Err(e @ (TextError::Budget(_) | TextError::NameTwice(_))) => Err(e),
         _ => Ok(None),
     }
 }
@@ -155,7 +233,7 @@ fn by_mark(
             Claim::Columns(first_of(names), then.layout.columns)
         })
     };
-    tables_of(text, options, &call, columns, held)
+    tables_of(text, options, &call, &columns, held)
 }
 
 /// The tables of a text that one of `marks` separates, and nothing says which: by the mark itself, or
@@ -261,12 +339,10 @@ impl FromIterator<Tables> for Tables {
 
 fn of_question(question: Question, tables: Tables) -> Box<Open> {
     let Tables {
-        mut readings,
+        readings,
         more,
         edits,
-    } = tables;
-    let more = more + readings.len().saturating_sub(SHOWN);
-    readings.truncate(SHOWN);
+    } = tables.shown();
     Box::new(Open {
         question,
         readings,
@@ -297,7 +373,7 @@ pub(super) fn past_title(
         ..Call::default()
     };
     let is_header = |_: Option<&Settled>| Claim::IsHeader(first);
-    let mut names = tables_of(text, options, &with(true), is_header, held)?;
+    let mut names = tables_of(text, options, &with(true), &is_header, held)?;
     if names.is_none()
         && let Some([source, target]) = options.node_types.clone()
     {
@@ -306,13 +382,13 @@ pub(super) fn past_title(
             node_types: Some([target, source]),
             ..with(true)
         };
-        names = tables_of(text, options, &call, is_header, held)?;
+        names = tables_of(text, options, &call, &is_header, held)?;
     }
     // Where every row is valid below the title, one that is not says that no name is above it.
     if below.iter().any(|found| found.rows[1] == 0) {
         names = names.filter(|found| found.rows[1] == 0);
     }
-    let edge = tables_of(text, options, &with(false), |_| Claim::IsEdge(first), held)?;
+    let edge = tables_of(text, options, &with(false), &|_| Claim::IsEdge(first), held)?;
     let edge = edge.filter(|found| found.rows[1] == 0);
     let tables = below.into_iter().chain(names).chain(edge);
     let tables = tables.map(|found| found.tables).collect();
@@ -335,14 +411,14 @@ fn from_line(
         ..Call::default()
     };
     let line = lines + 1;
-    let found = tables_of(text, options, &by(None), |_| Claim::StartsAt(line), held)?;
+    let found = tables_of(text, options, &by(None), &|_| Claim::StartsAt(line), held)?;
     if let Some(found) = found.filter(|found| !found.is_guessed()) {
         return Ok(vec![found]);
     }
     let mut both = Vec::new();
     for (is_header, claim) in [(true, Claim::IsHeader(line)), (false, Claim::IsEdge(line))] {
         let call = by(Some(is_header));
-        both.extend(tables_of(text, options, &call, |_| claim.clone(), held)?);
+        both.extend(tables_of(text, options, &call, &|_| claim.clone(), held)?);
     }
     Ok(both)
 }
@@ -387,7 +463,7 @@ fn below_title(
         next = lines + 1;
         let call = by(lines, mark.map(named));
         let claim = |_: Option<&Settled>| Claim::StartsAt(lines + 1);
-        let found = tables_of(text, options, &call, claim, held)?;
+        let found = tables_of(text, options, &call, &claim, held)?;
         // The last lines of a text that is no table may leave the same question open, and the last one
         // has its own form.
         let is_last = |found: &Found| {
@@ -494,4 +570,59 @@ pub(in crate::text) fn others(
     }
     let by_mark = by_one_of(b":^~;,|\t", text, options, held)?;
     Ok(by_mark.unwrap_or(guessed))
+}
+
+#[cfg(test)]
+mod tests {
+    use everygraph_core::{Memory, MemorySource};
+
+    use super::{Failed, Held, TextOptions, others};
+    use crate::text::tuning::TUNING;
+    use crate::text::{Start, Tables};
+
+    /// The tables below a title whose columns, all of the name `a`, have the `cell` of each column in
+    /// two rows, where the first `asked` options ask for `a`; and how often something is reserved for
+    /// them, which each call that is tried does.
+    fn of_one_name(cell: fn(u32) -> String, asked: usize) -> (Tables, u32) {
+        let row: Vec<String> = (1..=8).map(cell).collect();
+        let row = row.join(",");
+        let text = format!("Report\na,a,a,a,a,a,a,a\n{row}\n{row}\n");
+        let asks = |at: usize| (at < asked).then(|| "a".to_owned());
+        let options = TextOptions {
+            source: asks(0),
+            target: asks(1),
+            weight: asks(2),
+            time: asks(3),
+            types: asks(4).map(|of| [of.clone(), asks(5).unwrap_or("8".to_owned())]),
+            ..TextOptions::default()
+        };
+        let source = MemorySource::new(text.as_bytes());
+        let start = Start::read(&source, &options, TUNING, &Memory::unlimited(), Some(false));
+        let mut count = 0;
+        let mut reserve = |_| {
+            count += 1;
+            Ok(())
+        };
+        let mut held = Held::new(&mut reserve, 4096);
+        let start = start.unwrap();
+        let tables = others(&start.text(&TUNING), &options, Failed::First, &mut held).unwrap();
+        (tables, count)
+    }
+
+    /// Six options that ask for a name of three columns have 3^6 calls. The search ends with the tables
+    /// that are shown, and where there are none it does not grow with the options.
+    #[test]
+    fn a_name_in_many_options_is_looked_for_in_a_few_calls() {
+        for asked in 2..=6 {
+            let (tables, _) = of_one_name(|at| at.to_string(), asked);
+            assert_eq!((tables.readings.len(), tables.more), (4, 0), "{asked}");
+        }
+        let [few, many] = [3, 6].map(|asked| {
+            // No weight is a word.
+            let (tables, count) = of_one_name(|at| format!("n{at}"), asked);
+            assert_eq!(tables, Tables::default(), "{asked}");
+            count
+        });
+        assert!(0 < few && many <= 2 * few, "{few} and {many}");
+    }
 }

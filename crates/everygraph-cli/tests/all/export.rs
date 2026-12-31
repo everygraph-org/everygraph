@@ -192,16 +192,18 @@ fn an_export_of_names_that_are_not_utf_8_is_refused() {
         let said = stderr(&out);
         assert!(
             said.starts_with(
-                "error: export cannot be done on g.eg.\n\n  2 nodes have a name that is not \
-                 UTF-8, the first \\xe9a. A table holds text in\n  UTF-8, and two such names \
+                "error: A table cannot hold the names of g.eg.\n\n  2 nodes have a name that is \
+                 not UTF-8, the first \\xe9a. A table holds text in\n  UTF-8, and two such names \
                  could become one.\n"
             ),
             "{said}"
         );
-        assert!(
-            said.contains("convert ") && said.contains(" to UTF-8, then read it"),
-            "{said}"
-        );
+        let convert = if cfg!(windows) {
+            "convert in.csv to UTF-8, then read it again"
+        } else {
+            "iconv -f CP1252 -t UTF-8 in.csv > NEW"
+        };
+        assert!(said.contains(convert), "{said}");
         assert!(said.ends_with("Nothing was changed.\n"), "{said}");
         assert!(!dir.join(name).exists());
     }
@@ -284,7 +286,7 @@ fn an_export_to_csv_of_a_name_with_a_nul_byte_is_refused() {
     ok(&dir, &["ingest", "in.txt", "--out", "g.eg"]);
     let out = run(&dir, &["export", "g.eg", "--out", "e.csv"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
-    let words = "error: export cannot be done on g.eg.\n\n  1 node has a name with a NUL byte, \
+    let words = "error: A CSV file cannot hold the names of g.eg.\n\n  1 node has a name with a NUL byte, \
                  the first a\\x00b. A file with such a byte\n  is not read as text.\n\n  Ways \
                  forward:\n    --out FILE.parquet      a format that holds such a name\n\n\
                  Nothing was changed.\n";

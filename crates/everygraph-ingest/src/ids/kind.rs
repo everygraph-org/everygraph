@@ -3,6 +3,7 @@
 //! Key typing: what the identifiers of a column look like, decided from a sample, and
 //! the normalized bytes each key is stored, hashed and compared as.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -213,8 +214,59 @@ pub enum OwnedKey {
     /// From a text column: hexadecimal and UUIDs in lowercase, hexadecimal with `0x`
     /// when the input had a prefix.
     Text(String),
+    /// From a text column, one that is not UTF-8.
+    NotUtf8(Vec<u8>),
     /// From a binary column.
     Bytes(Vec<u8>),
+}
+
+/// `name` as text: each byte that is not UTF-8 is written `\xff`. A backslash is itself, so it may be
+/// the text of another name too.
+#[must_use]
+pub fn as_text(name: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(name) {
+        return text.into();
+    }
+    let mut text = String::with_capacity(name.len() + 3);
+    for chunk in name.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|byte| format!("\\x{byte:02x}")));
+    }
+    text.into()
+}
+
+/// `name` for a person to read: as [`as_text`], but each backslash before such an escape, or before
+/// what reads as one, is written twice. So two names are never one.
+#[must_use]
+pub fn shown(name: &[u8]) -> String {
+    let is_escape = |rest: &str| {
+        matches!(
+            rest.as_bytes(),
+            [
+                b'x',
+                b'8'..=b'9' | b'a'..=b'f',
+                b'0'..=b'9' | b'a'..=b'f',
+                ..,
+            ]
+        )
+    };
+    let (mut text, mut backslashes) = (String::with_capacity(name.len() + 3), 0);
+    for chunk in name.utf8_chunks() {
+        let valid = chunk.valid();
+        for (at, c) in valid.char_indices() {
+            if is_escape(&valid[at..]) {
+                text.push_str(&"\\".repeat(backslashes));
+            }
+            backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+            text.push(c);
+        }
+        for byte in chunk.invalid() {
+            text.push_str(&"\\".repeat(backslashes));
+            text.push_str(&format!("\\x{byte:02x}"));
+            backslashes = 0;
+        }
+    }
+    text
 }
 
 impl fmt::Display for OwnedKey {
@@ -223,6 +275,7 @@ impl fmt::Display for OwnedKey {
             Self::Int(v) => v.fmt(f),
             Self::UInt(v) => v.fmt(f),
             Self::Text(t) => t.fmt(f),
+            Self::NotUtf8(name) => as_text(name).fmt(f),
             Self::Bytes(b) => {
                 for byte in b {
                     write!(f, "{byte:02x}")?;
@@ -584,9 +637,9 @@ impl KeyKind {
                 _ => OwnedKey::Text(code.to_string()),
             };
         }
-        let mut out = Vec::with_capacity(bytes.len() * 2 + 2);
-        match self {
+        let out = match self {
             Self::Hex { prefixed, digits } => {
+                let mut out = Vec::with_capacity(bytes.len() * 2 + 2);
                 if prefixed {
                     out.extend_from_slice(b"0x");
                 }
@@ -596,16 +649,19 @@ impl KeyKind {
                         out.push(HEX_DIGITS[usize::from(nibble)]);
                     }
                 }
+                out
             }
-            Self::Uuid => write_uuid(bytes, &mut out),
-            Self::Base58 { .. } => out = base58_encode(bytes),
-            _ => out.extend_from_slice(bytes),
-        }
+            Self::Uuid => {
+                let mut out = Vec::with_capacity(bytes.len() * 2 + 4);
+                write_uuid(bytes, &mut out);
+                out
+            }
+            Self::Base58 { .. } => base58_encode(bytes),
+            _ => bytes.to_vec(),
+        };
         match column {
-            IdColumnType::Utf8 => OwnedKey::Text(
-                String::from_utf8(out)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
-            ),
+            IdColumnType::Utf8 => String::from_utf8(out)
+                .map_or_else(|e| OwnedKey::NotUtf8(e.into_bytes()), OwnedKey::Text),
             _ => OwnedKey::Bytes(out),
         }
     }
@@ -913,6 +969,40 @@ mod tests {
             .expect("accepted")
             .to_vec();
         kind.render(column, &bytes)
+    }
+
+    /// Each name has its own text for a person, also beside what an escape looks like: of all the names
+    /// of up to seven of these bytes, no two are one. A backslash that reads as none is itself.
+    #[test]
+    fn two_names_are_never_shown_as_one() {
+        let mut names: Vec<Vec<u8>> = vec![Vec::new()];
+        let mut from = 0;
+        for _ in 0..7 {
+            let longest = names.len();
+            for at in from..longest {
+                for byte in *b"\\xf8" {
+                    names.push([&names[at][..], &[byte]].concat());
+                }
+                names.push([&names[at][..], b"\xf8"].concat());
+            }
+            from = longest;
+        }
+        let shown_as: std::collections::HashSet<String> = names.iter().map(|n| shown(n)).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(shown_as.len(), names.len());
+        for (name, text) in [
+            (&b"al\xff"[..], r"al\xff"),
+            (br"al\xff", r"al\\xff"),
+            (b"\xff\xfexff", r"\xff\xfexff"),
+            (b"a\\\xff", r"a\\\xff"),
+            (br"\\srv\x", r"\\srv\x"),
+            (br"C:\temp\xfiles", r"C:\temp\xfiles"),
+            (br"\x41 \xFF \x7f", r"\x41 \xFF \x7f"),
+            ("\u{e9}".as_bytes(), "\u{e9}"),
+        ] {
+            assert_eq!(shown(name), text);
+        }
     }
 
     const ADDRESS: &str = "0x28C6c06298d514Db089934071355E5743bf21d60";

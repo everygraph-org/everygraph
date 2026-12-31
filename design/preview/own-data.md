@@ -494,24 +494,6 @@ Nothing was written.
 - A word that looks like a second FILE after `run`, `info` or `verify` stays an error: they take
   one.
 
-**One name for two columns, and a column with the name of its folder.** A text is refused as a
-Parquet file is today, and the way is the option with the position:
-
-```text
-✗ Cannot read two.csv: it has more than one column named x.
-
-  Columns 1 and 2 have that name.
-
-  Ways forward:
-    --source 1              the first of them
-    --source 2              the second
-
-Nothing was written.
-```
-
-A column of the file goes before one that a folder's name gives (`w=2/e.parquet` with a column `w`),
-and the summary says it: `columns   … · w → weight (of the files, not of the folder w=2)`.
-
 ## D15. The columns of the nodes
 
 A table of nodes has more than names. Today its other columns are ignored. Issue #839.
@@ -590,8 +572,8 @@ dec.parquet · 495 B · 2 rows
 ```
 
 - **The sum and the range have the decimals of the column,** every digit exact: `15.60`, not `15.6`.
-  A whole number is exact too, so the line `weights: 1,204 of value are above 2^53 in size and were
-  rounded` goes.
+  A whole number is exact too, so the line `weights: 1,204 of value have more digits than the graph
+  keeps and were rounded to the nearest number` goes.
 - The summary has the type only where it is not a plain number: `(DECIMAL(18,2))`.
 - `degrees()` gives `in_weight` as a DECIMAL with the same decimals. `pagerank()` and
   `communities()` calculate with 64-bit numbers, as they do for every weight.

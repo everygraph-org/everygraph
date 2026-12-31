@@ -2059,7 +2059,14 @@ When the last phase finishes, the result block follows after one empty line:
   which a file of edges cannot hold; and `N repeated rows`, those that `duplicates="sum"`
   merged into their pair or that `--topology-only` writes once. The file document has them
   always, as `left_out` (§ 4.7). A graph with names that are not UTF-8 is refused before the
-  export writes: two such names could come out as one.
+  export writes: two such names could come out as one. Python refuses each of its tables that has such
+  a graph's nodes and leaves as data: `write`, Arrow, pandas, and a library that takes the table. The way
+  is what converts the input: `iconv -f CP1252 -t UTF-8 names.csv > NEW`, `if they are in CP1252, as most
+  are; then read NEW`. In Python the first way is a command whose output has each name apart: `everygraph
+  run degrees names.eg > FILE`, `in a shell, with the options of the call: every row, between tabs, with
+  al\xff for that name`. Of a call that is given nodes the command says where they go, `everygraph query
+  common-neighbors names.eg NODE... > FILE`, and the words are `with the nodes and the options of the
+  call`.
 - **G-25** `weight amount: sum 12,840,113.2, from 0.01 to 98,000` follows when the graph has a
   weight: a mark that was read wrongly is seen in it. The figures are those of the edges as they
   are stored, so of the sum of each pair with `--duplicates sum`. An undirected graph that kept
@@ -2074,10 +2081,10 @@ When the last phase finishes, the result block follows after one empty line:
   | `lines: 1 only draws a rule, line 2, and was passed over`; `lines: 3 only draw a rule, the first at line 2, and were passed over` | `counts.rules` |
   | `ids: 12 start with a zero and were read as the integers without it` (`--ids uint64` or `int64`) | `counts.leading_zeros` |
   | `ids: read in lowercase: one address in two cases is one node` (some address or UUID has an uppercase letter) | `ids_lowered` |
-  | `weights: 1,204 of value are above 2^53 in size and were rounded to the nearest number` | `counts.rounded_weights` |
+  | `weights: 1,204 of value have more digits than the graph keeps and were rounded to the nearest number` (`docs/spec/graph-semantics.md` § 2.6 says which) | `counts.rounded_weights` |
   | `times: 12 of when have a digit beyond a microsecond, which was not kept` (a nanosecond with `--time-unit ns`) | `counts.truncated_times` |
   | `ids: 12 such as NA were read as nodes; if NA means that there is no value: --missing NA --skip-invalid` (in Python `missing="NA", skip_invalid=True`; with the values that the call has, `--missing=- --missing NA`, `missing=["-", "NA"]`) | `counts.missing_as_nodes` |
-  | `names: 12 are not UTF-8, the first at line 48; to convert: iconv -f CP1252 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c < FILE \| iconv -f CP1252 -t UTF-8 > NEW`, `zstd -d -c < FILE \| …`: its first bytes say so, not its name). Of Parquet, `names: 12 are not UTF-8` | `counts.not_utf8` |
+  | `names: 12 are not UTF-8, the first at line 48; to convert if they are in CP1252: iconv -f CP1252 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c < FILE \| iconv -f CP1252 -t UTF-8 > NEW`, `zstd -d -c < FILE \| …`: its first bytes say so, not its name). Of Parquet, `names: 12 are not UTF-8` | `counts.not_utf8` |
 
 - **G-13** At most two hints follow, each a label and something that can be run, the
   runnable part in bold: `next:` on the command line; in Python a call (`reopen later:
@@ -3377,10 +3384,10 @@ The headline of each kind of error, and its exception (the classes are in
 |---|---|
 | `InsufficientBudget` | `Not enough memory for this step.`, or at a checkpoint `Not enough memory to go on.` |
 | `InsufficientDisk` | `Not enough disk space for this step.`, or once the work has begun `Not enough disk space to go on.` |
-| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is not a Parquet file` (of one in a folder), `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `what separates its columns is inside brackets or quotes`, `its first line names 2 columns, and each row has 3 fields`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`, `a node has at least 2,147,483,647 rows of edges, and a graph holds at most 268,435,456 for one node`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has more than one column named x`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`). For a file of nodes: `ID, on line N of FILE, may be two nodes of GRAPH: ID and ID.` |
+| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is not a Parquet file` (of one in a folder), `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `what separates its columns is inside brackets or quotes`, `its first line names 2 columns, and each row has 3 fields`, `it has 3 columns, so there is no column 7`, `it has more than one column named x`, `when has numbers with a fraction, and no unit`, `a node has at least 2,147,483,647 rows of edges, and a graph holds at most 268,435,456 for one node`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has no column named x, as the first file has`, `column 2 is y, and x in the first file`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`). For a file of nodes: `ID, on line N of FILE, may be two nodes of GRAPH: ID and ID.`, the two as a pipe writes them. |
 | `InvalidExpression`: `planned #1037` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
-| `Unsupported` | `OPERATION cannot be done on FILE.` |
+| `Unsupported` | `OPERATION cannot be done on FILE.`; `A table cannot hold the names of FILE.` (names that are not UTF-8); `A CSV file cannot hold the names of FILE.` (names with a NUL byte) |
 | `OutputExists` | `FILE exists and holds another graph.` or `FILE exists and was not written by Everygraph.`; for a result, `FILE exists.`; for an output that is the file that the call reads, by any path or link, `Cannot write FILE: it is the same file as the input, INPUT.`, or `Cannot write FILE: it is first written as FILE.partial, the same file as the input, INPUT.` |
 | `CorruptFile` | `FILE is damaged: REASON.`; for an input, `Cannot read FILE: the gzip data is damaged (REASON).` or `it is not a valid Parquet file (REASON)`; for one that was cut, `FILE is damaged: it ends at 1.0 MB, and its contents need 37.0 MB.`; for one that is none, `FILE is not a graph file.`; for one of another format, `Cannot read FILE: an earlier version of Everygraph wrote it.` (or `a later version`); of `compact`, for one that lost its newest commit, `FILE has lost its newest commit, generation 3: the copy would hold nothing of it.` |
 | `IoError` (command line only; in Python the operating system's own `OSError` subclass, with its own text) | `Cannot read FILE: REASON.` or `Cannot write FILE: REASON.`, the reason as the operating system gives it, or `it is a directory`, or `it is a pipe, and only a file can be read` |
@@ -3589,6 +3596,19 @@ Nothing was written.
     `df.to_csv(path, index=False)`, `in pandas, when it writes the file`. Lines that start with a word and
     a colon, `0: 1`, have the separators after `if each line is a node and its neighbours: write one edge
     in each row`.
+  - **A name that two columns have** has an option for each of the first three, where that column gives a
+    graph: `--weight 3`, `the first of them`; `--weight 4`, `the second`; and where one is a folder on the
+    path, `the column of the file` and `the folder w=2`. Above them is `Columns 3 and 4 have that name.`
+    Where none is left, as where two names are those of two columns, the way is `give each of them a name
+    of its own, or ask for every column by its position`. A position that is also the name of a column has
+    no option: the number asks for that one. Below a title the option of the title and that of the
+    position are one way, and its words say which column it is: `--skip-lines 1 --target 2`, `its table
+    starts on line 2; column 2 is the first named to`. The search ends with the fourth of these tables, or
+    after 32 calls, so no number of more tables is given.
+  - **A column that the first file of a folder has twice** and that has another name in a later file,
+    `column 2 is branch, and account in the first file`, has an option for each other one of that name
+    that reads the folder: `--target 3`, `another column named account, in all the files`. The last way is
+    `give that column one name in all the files`.
   - **The headline names only what makes a table:** the separators of the options, and not one that a
     title alone has.
 

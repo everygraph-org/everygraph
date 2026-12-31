@@ -1233,28 +1233,28 @@ fn a_backslash_in_a_table_of_nodes_never_names_another_node_in_silence() {
         (
             "node\tscore\nCORP\\nina\t1\n",
             6,
-            r"The file has it as CORP\nina.",
+            r"it is CORP\\nina, and with its escapes turned back CORP\nina.",
         ),
         (
             "node\tscore\n\\\\srv\\x\t1\n",
             3,
-            r"may be two nodes of g.eg: \\srv\x and \srv\x.",
+            r"\\srv\x, on line 2 of s.tsv, may be two nodes of g.eg: \\\\srv\\x and \\srv\\x.",
         ),
         // A row of another program is enough to doubt the escapes of all the others.
         (
             "node\tscore\nc\\\\d\t1\nC:\\\\temp\t1\ne\\f\t1\n",
             3,
-            r"may be two nodes of g.eg: c\\d and c\d.",
+            r"may be two nodes of g.eg: c\\\\d and c\\d.",
         ),
         (
             "node\nc\\\\d\n",
             3,
-            r"may be two nodes of g.eg: c\\d and c\d.",
+            r"may be two nodes of g.eg: c\\\\d and c\\d.",
         ),
         (
             "node\ne\\\\f\n",
             6,
-            r"With its escapes turned back it is e\f.",
+            r"it is e\\\\f, and with its escapes turned back e\\f.",
         ),
     ] {
         let out = of(text);

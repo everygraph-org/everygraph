@@ -84,6 +84,27 @@ impl Call {
         options
     }
 
+    /// This call, which asks for the column at `position`, from 1, by the parameter `option` of a read,
+    /// beside the options `given`; `None` where it has no such.
+    #[must_use]
+    pub fn asking(&self, given: &TextOptions, option: &str, position: usize) -> Option<Self> {
+        let mut call = self.clone();
+        let place = position.to_string();
+        match option {
+            "source" => call.ends[0] = Some(place),
+            "target" => call.ends[1] = Some(place),
+            "weight" => call.weight = Some(place),
+            "time" => call.time = Some(place),
+            "source_type" | "target_type" => {
+                let mut types = call.types.or_else(|| given.types.clone())?;
+                types[usize::from(option == "target_type")] = place;
+                call.types = Some(types);
+            }
+            _ => return None,
+        }
+        Some(call)
+    }
+
     /// What this call says, and what `other` says where it says nothing.
     #[must_use]
     pub(super) fn or(self, other: &Self) -> Self {
@@ -144,6 +165,16 @@ pub enum Claim {
     IsHeader(u64),
     /// It is an edge.
     IsEdge(u64),
+    /// More than one column has the name that is looked for, and the call asks for this one. It comes
+    /// after what says which table it is.
+    OneOfName {
+        /// The column.
+        column: usize,
+        /// Which one of those with the name it is, from 0.
+        which: usize,
+        /// The name.
+        name: String,
+    },
 }
 
 impl Claim {
@@ -261,6 +292,15 @@ pub struct Tables {
     pub more: usize,
     /// The changes of the file, each with the call that reads it then.
     pub edits: Vec<(Edit, Call)>,
+}
+
+impl Tables {
+    /// Those of which so many are shown as a refusal has room for.
+    pub(super) fn shown(mut self) -> Self {
+        self.more += self.readings.len().saturating_sub(SHOWN);
+        self.readings.truncate(SHOWN);
+        self
+    }
 }
 
 /// What the first line of a table was taken for.

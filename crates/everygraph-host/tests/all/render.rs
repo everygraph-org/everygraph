@@ -28,9 +28,9 @@ use everygraph_ingest::ids::{DictionaryError, InvalidKeys};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
     Call as TableCall, Claim, ColumnNames, Comments, Compression, CrossedType, Decimal, Delimiter,
-    Edit, FirstLine, Header, IdType, Layout, LeadingZeros, NoEnd, OnInvalid, Open, Problem,
-    ProblemKind, Question, Reading, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Times,
-    Top, Unclear, UnknownColumn,
+    Edit, FirstLine, Header, IdType, Layout, LeadingZeros, NameTwice, NoEnd, OnInvalid, Open,
+    Problem, ProblemKind, Question, Reading, Summary, TextError, TextOptions, TimeFormat, TimeUnit,
+    Times, Top, Unclear, UnknownColumn,
 };
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::{Value, json};
@@ -77,7 +77,7 @@ fn shortfall(machine: Option<u64>, scratch_in_memory: bool) -> Shortfall<'static
 /// The messages of the catalogue, each as a document.
 fn messages() -> Vec<message::Message> {
     let other = |is_as_written| message::OtherName {
-        name: "a\\\\nb".to_owned(),
+        name: b"a\\\\nb".to_vec(),
         is_as_written,
     };
     let call = Call("g.pagerank()".to_owned());
@@ -121,16 +121,21 @@ fn messages() -> Vec<message::Message> {
         .unwrap(),
         message::corrupt("g.eg", "the table of contents is cut short", Some("toc")),
         message::unknown_node("zz", "g.eg", Some((2, 3))),
-        message::unknown_in_file(("zz", None), ("seeds.txt", 3), "g.eg", (2, 4)),
+        message::unknown_in_file((b"zz", None), ("seeds.txt", 3), "g.eg", (2, 4)),
         message::unknown_in_file(
-            ("a\nb", Some(&other(true))),
+            (b"a\nb", Some(&other(true))),
             ("seeds.txt", 3),
             "g.eg",
             (1, 4),
         ),
-        message::unknown_in_file(("a\\nb", Some(&other(false))), ("s.txt", 3), "g.eg", (2, 4)),
-        message::two_names_in_file("a\nb", &other(true), ("seeds.txt", 3), "g.eg"),
-        message::two_names_in_file("a\\nb", &other(false), ("seeds.txt", 3), "g.eg"),
+        message::unknown_in_file(
+            (b"a\\nb", Some(&other(false))),
+            ("s.txt", 3),
+            "g.eg",
+            (2, 4),
+        ),
+        message::two_names_in_file(b"a\nb", &other(true), ("seeds.txt", 3), "g.eg"),
+        message::two_names_in_file(b"a\\nb", &other(false), ("seeds.txt", 3), "g.eg"),
         message::no_files(Path::new(".")),
         message::no_files(Path::new("day=*/*.parquet")),
         message::nodes_of_text(Path::new("people.csv")),
@@ -227,6 +232,18 @@ fn unknown(name: &str) -> Box<UnknownColumn> {
     })
 }
 
+/// The refusal of a name that so many `columns` have.
+fn name_twice(columns: usize, option: Option<&'static str>) -> Box<NameTwice> {
+    Box::new(NameTwice {
+        name: "when".to_owned(),
+        columns,
+        positions: [3, 4, 9][..columns.min(3)].to_vec(),
+        folders: Vec::new(),
+        option,
+        names: Vec::new(),
+    })
+}
+
 /// Each way in which an input in Parquet is refused, of one file and of many.
 fn refused_parquet() -> Vec<BuildError> {
     let named = |i| format!("day=2026-01-0{i}/it's \u{1b}[31m.parquet");
@@ -274,9 +291,13 @@ fn refused_parquet() -> Vec<BuildError> {
             wrong("a time"),
             ParquetError::TwoTypes([(column.clone(), of.clone()), (of.clone(), column.clone())]),
             ParquetError::UnknownColumn(unknown(&column)),
-            ParquetError::NameTwice {
-                name: column.clone(),
-                positions: vec![2, 5],
+            ParquetError::NotAsFirst(unknown(&column)),
+            ParquetError::OtherName {
+                position: 5,
+                name: String::new(),
+                first: column.clone(),
+                option: "target",
+                others: vec![2, 7],
             },
             ParquetError::BeyondColumns {
                 position: 7,
@@ -448,6 +469,8 @@ fn refused_inputs() -> Vec<BuildError> {
             readings: Vec::new(),
         },
         TextError::UnknownColumn(unknown(&name)),
+        TextError::NameTwice(name_twice(2, Some("source"))),
+        TextError::NameTwice(name_twice(1_204, None)),
         TextError::NoHeader { name: name.clone() },
         TextError::BeyondColumns {
             position: 7,
@@ -548,6 +571,14 @@ fn open(name: &str) -> Vec<Open> {
         vec![Claim::TitleAbove(2)],
         vec![Claim::TitleAbove(4), Claim::IsHeader(4)],
         vec![Claim::IsEdge(2)],
+        vec![
+            Claim::StartsAt(12),
+            Claim::OneOfName {
+                column: 2,
+                which: 1,
+                name: column(),
+            },
+        ],
         Vec::new(),
     ];
     let call = TableCall {
@@ -698,7 +729,7 @@ fn every_rendering_keeps_its_rules() {
         dropped: vec!["4,201 self-loops".to_owned()],
         left_out: left_out(&["amount", "a\u{1b}[2J long name", "when"], 3, 8),
         notes: vec![
-            "names: 12 are not UTF-8, the first at line 48; to convert: iconv -f CP1252 -t UTF-8 \
+            "names: 12 are not UTF-8, the first at line 48; to convert if they are in CP1252: iconv -f CP1252 -t UTF-8 \
              transfers.csv > NEW"
                 .to_owned(),
         ],

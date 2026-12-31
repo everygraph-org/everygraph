@@ -173,6 +173,85 @@ fn the_nodes_of_a_question_come_from_a_file_or_a_pipe() {
     }
 }
 
+/// A name that is not UTF-8 is one name in what a pipe gets, and the node of it in the next question:
+/// each node asked from there has its own neighbour, also beside a name with the same letters. A
+/// terminal and a message tell the two apart too, and a terminal gets no control character of a name.
+#[test]
+fn a_name_that_is_not_utf_8_is_its_own_node_in_a_pipe() {
+    let dir = dir("queries", "not-utf-8");
+    let names: [(&[u8], &str); 5] = [
+        (b"al\xff", r"al\xff"),
+        (b"al\xfe", r"al\xfe"),
+        (br"al\xff", r"al\\xff"),
+        ("ré\t\u{e9}\u{e8}".as_bytes(), "ré\\t\u{e9}\u{e8}"),
+        (b"\"\x1b[31m\xc3 \"", "\"\u{1b}[31m\\xc3 \""),
+    ];
+    let mut text = b"from,to\n".to_vec();
+    for (i, (name, _)) in names.iter().enumerate() {
+        text.extend([name, format!(",{i}\n").as_bytes()].concat());
+    }
+    std::fs::write(dir.join("n.csv"), text).unwrap();
+    let made = run(&dir, &["ingest", "n.csv"]);
+    assert!(made.status.success(), "{}", stderr(&made));
+    let table = run(&dir, &["run", "degrees", "n.eg"]);
+    let table = String::from_utf8(table.stdout).unwrap();
+    let (header, rows) = table.split_once('\n').unwrap();
+    for (i, (_, written)) in names.iter().enumerate() {
+        let is_of = |row: &&str| row.split('\t').next() == Some(written);
+        let row = rows.lines().find(is_of);
+        let row = row.unwrap_or_else(|| panic!("{written} is not in {rows}"));
+        std::fs::write(dir.join("one.tsv"), format!("{header}\n{row}\n")).unwrap();
+        let asked = piped(&dir, &["neighbors", "n.eg", "--nodes-from", "one.tsv"]);
+        let i = i.to_string();
+        assert_eq!(asked[1..], [[*written, &i, "1"]], "{written}");
+    }
+    // The name that may be either: a graph that has both, and one that has the bytes alone.
+    let edges = b"from,to\nal\xff,bob\n";
+    std::fs::write(dir.join("one.csv"), edges).unwrap();
+    assert!(run(&dir, &["ingest", "one.csv"]).status.success());
+    std::fs::write(dir.join("list.txt"), "node\nal\\xff\n").unwrap();
+    for (graph, said) in [
+        (
+            "n.eg",
+            r"al\xff, on line 2 of list.txt, may be two nodes of n.eg: al\\xff and al\xff.",
+        ),
+        (
+            "one.eg",
+            r"it is al\\xff, and with its escapes turned back al\xff.",
+        ),
+    ] {
+        let args = ["run", "pagerank", graph, "--personalize", "list.txt"];
+        let words = stderr(&run(&dir, &args));
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(said), "{words}");
+    }
+    // The first column alone is a list, read as it is written; its refusal names what does work.
+    let columns = |count: usize| -> String {
+        let cut = |row: &str| row.split('\t').take(count).collect::<Vec<_>>().join("\t") + "\n";
+        let two = table
+            .lines()
+            .filter(|row| !row.starts_with(['1', '"']))
+            .take(4);
+        two.map(cut).collect()
+    };
+    for (count, status) in [(1, 3), (2, 0)] {
+        std::fs::write(dir.join("some.tsv"), columns(count)).unwrap();
+        let args = ["run", "pagerank", "n.eg", "--personalize", "some.tsv"];
+        let out = run(&dir, &args);
+        assert_eq!(out.status.code(), Some(status), "{}", stderr(&out));
+        let way = "keep two columns of a piped table (cut -f 1,2): its escapes are turned back";
+        assert_eq!(stderr(&out).contains(way), status != 0, "{}", stderr(&out));
+    }
+    let Some(shown) = in_terminal(&dir, &["run", "degrees", "n.eg"], &[]) else {
+        return;
+    };
+    for name in [r"al\xfe ", r"al\xff ", r"al\\xff "] {
+        assert_eq!(shown.matches(name).count(), 1, "{name}: {shown}");
+    }
+    assert!(shown.contains(r"\u{1b}[31m\xc3"), "{shown}");
+    assert!(!shown.contains("\u{1b}[31m"), "{shown}");
+}
+
 /// One rule for the rows that leave: the first ones are the highest of all the neighbours of a hub,
 /// a limit leaves these too, and `--top` has as many as it asks for, printed or written.
 #[test]

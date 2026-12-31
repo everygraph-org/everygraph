@@ -13,8 +13,8 @@ use crate::table;
 #[cfg(doc)]
 use crate::text::OnInvalid;
 use crate::text::{
-    CrossedType, NOT_A_TYPE, Open, UnknownColumn, beyond_columns, no_column_left, question,
-    same_column, table_of_nodes,
+    CrossedType, NOT_A_TYPE, NameTwice, Open, UnknownColumn, beyond_columns, no_column_left,
+    question, same_column, table_of_nodes,
 };
 
 /// Why a row is not valid.
@@ -73,8 +73,8 @@ pub struct Summary {
     pub invalid_rows: u64,
     /// Of these, those of nodes.
     pub invalid_nodes: u64,
-    /// Weights of the valid rows that are integers a 64-bit float does not hold, given as
-    /// the nearest one.
+    /// Weights of the valid rows with more digits than a 64-bit float keeps, given as the nearest
+    /// one.
     pub rounded_weights: u64,
     /// Times of the valid rows with a digit beyond a microsecond, or beyond a nanosecond in
     /// the unit of these, given without it.
@@ -159,12 +159,24 @@ pub enum ParquetError {
     TwoTypes([(String, String); 2]),
     /// A column was asked for by a name the schema does not have at its top.
     UnknownColumn(Box<UnknownColumn>),
-    /// A column was asked for by a name that more than one of them has.
-    NameTwice {
-        /// The name asked for.
+    /// No column has the name that one that is read has in the first file.
+    NotAsFirst(Box<UnknownColumn>),
+    /// More than one column has the name of one that is read.
+    NameTwice(Box<NameTwice>),
+    /// The column at a position has another name than in the first file, where no name tells the
+    /// column that is read: it is blank, or two have it.
+    OtherName {
+        /// The position, from 1.
+        position: usize,
+        /// The name in this file.
         name: String,
-        /// The first positions of these columns, from 1.
-        positions: Vec<usize>,
+        /// The name in the first file.
+        first: String,
+        /// The parameter of a read that asks for the column.
+        option: &'static str,
+        /// The positions, from 1, by which it asks for another column of the first file that has that
+        /// name: those of the first three.
+        others: Vec<usize>,
     },
     /// A column was asked for by a position the schema does not have.
     BeyondColumns {
@@ -254,8 +266,19 @@ impl fmt::Display for ParquetError {
                 )
             }
             Self::UnknownColumn(unknown) => unknown.fmt(f),
-            Self::NameTwice { name, .. } => {
-                write!(f, "it has more than one column named {name}")
+            Self::NotAsFirst(unknown) => write!(f, "{unknown}, as the first file has"),
+            Self::NameTwice(twice) => twice.fmt(f),
+            Self::OtherName {
+                position,
+                name,
+                first,
+                ..
+            } => {
+                let [name, first] = [name, first].map(|name| match name.trim() {
+                    "" => "without a name",
+                    _ => name,
+                });
+                write!(f, "column {position} is {name}, and {first} in the first file")
             }
             Self::BeyondColumns {
                 position, columns, ..
