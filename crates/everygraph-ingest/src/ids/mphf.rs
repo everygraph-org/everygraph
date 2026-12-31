@@ -484,22 +484,11 @@ impl Mphf {
                 row
             })
     }
-
-    /// Bytes this function occupies in memory.
-    pub(crate) fn bytes(&self) -> u64 {
-        let len = |l: usize| u64::try_from(l).expect("length fits in u64");
-        self.parts.iter().map(Part::bytes).sum::<u64>() + len(self.slot_base.len() * 4)
-    }
 }
 
 impl Part {
-    /// Bytes this part holds in memory: its pilots, its remap and itself.
-    pub(crate) fn bytes(&self) -> u64 {
-        let len = |l: usize| u64::try_from(l).expect("length fits in u64");
-        len(self.pilots.len() + 4 * self.remap.len() + std::mem::size_of::<Self>())
-    }
-
-    /// Bytes a solved part of `n` keys holds, before it is solved.
+    /// Bytes a solved part of `n` keys holds, its pilots, its remap and itself, before it is
+    /// solved.
     pub(crate) fn bytes_for(n: u32) -> u64 {
         let (slots, buckets) = part_shape(n);
         u64::from(buckets)
@@ -620,7 +609,8 @@ mod tests {
             + (u64::from(buckets) + 1) * 9;
         assert!(Part::solver_bytes(n, Rounding::NONE) >= measured);
         let part = build_part(&hashes(0..u64::from(n), 5), Pages::HEAP).unwrap();
-        assert_eq!(part.bytes(), Part::bytes_for(n));
+        let held = part.pilots.len() + 4 * part.remap.len() + std::mem::size_of::<Part>();
+        assert_eq!(u64::try_from(held).unwrap(), Part::bytes_for(n));
     }
 
     #[test]

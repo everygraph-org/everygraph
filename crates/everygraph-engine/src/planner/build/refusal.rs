@@ -3,7 +3,7 @@
 //! The refusal of a build: before any work, and at a checkpoint (P-13, P-14, P-22).
 
 use super::{BuildPlan, INGEST};
-use crate::planner::document::{free_for_none, largest, rounded};
+use crate::planner::document::{between, free_for_none, largest, rounded};
 use crate::planner::{
     Breakdown, Cause, Change, NamedBudget, Refusal, RefusedAt, Shortfall, StillNeeds, Way, WayNote,
 };
@@ -13,7 +13,9 @@ use crate::planner::{
 /// `named` is what these budgets are at a checkpoint, and `None` before any work: a build
 /// then has no bound, and they are the least it needs. The ways forward are the budget of
 /// one thread, and the one of all when the two round apart and the machine has it (P-14);
-/// before them a disk, where the scratch is held in memory (P-18).
+/// before them a disk, where the scratch is held in memory (P-18). Once the identifiers are read
+/// the lists are still to be counted: the ways are what is `enough` on one thread whatever they
+/// are, `None` where types of node are to be read, and the least on one (P-22).
 /// Only a [`NamedBudget::Exact`] budget is called the smallest, and only that refusal names
 /// a smallest budget.
 pub(super) fn refusal(
@@ -21,6 +23,7 @@ pub(super) fn refusal(
     all: &BuildPlan,
     one: &BuildPlan,
     named: Option<NamedBudget>,
+    enough: Option<u64>,
 ) -> Refusal {
     let machine = plan.machine.memory.map(|m| m.total());
     let fits_machine = |bytes| machine.is_none_or(|m| bytes <= m);
@@ -38,10 +41,11 @@ pub(super) fn refusal(
             | NamedBudget::Nodes
             | NamedBudget::Input
             | NamedBudget::FirstCount
-            | NamedBudget::ThisRun,
+            | NamedBudget::ThisRun
+            // Its notes say it.
+            | NamedBudget::Identifiers,
         ) => StillNeeds::Nothing,
         Some(NamedBudget::OutAdjacency) => StillNeeds::InAdjacency,
-        Some(NamedBudget::Identifiers) => StillNeeds::LargestLists,
     };
     let gives = |threads: usize| match named {
         Some(NamedBudget::Exact) => WayNote::Smallest {
@@ -59,7 +63,13 @@ pub(super) fn refusal(
             needs_bytes: None,
         });
     }
-    if !fits_machine(least) {
+    if named == Some(NamedBudget::Identifiers) {
+        let left = match enough {
+            Some(_) => "the largest lists",
+            None => "the next type of node",
+        };
+        ways.extend(between(least, enough, Some(left), &fits_machine));
+    } else if !fits_machine(least) {
         ways.push(Way::machine(least, WayNote::None));
     } else if rounded(least) == rounded(most) {
         let (bytes, note) = if exact {
@@ -95,7 +105,7 @@ pub(super) fn refusal(
         threads: if before { threads } else { one.threads.get() },
         parts,
         named,
-        at_most_bytes: None,
+        at_most_bytes: enough,
         counting: None,
         on_disk: false,
         budget_bytes: plan.budget,

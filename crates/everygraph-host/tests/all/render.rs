@@ -1862,8 +1862,8 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         ),
         way(
             budget(Some(2_600_000), None),
-            json!({"kind": "least", "threads": 4}),
-            Some("largest_lists"),
+            json!({"kind": "at_least", "then": "the largest lists"}),
+            None,
         ),
         way(
             budget(Some(64), None),
@@ -2026,8 +2026,7 @@ fn the_words_of_a_refusal_come_from_its_cause() {
             [
                 "--memory 2.6MB",
                 "eg.read(\"e.txt\", memory=\"2.6MB\")",
-                "the least it needs (4 threads); the size of the largest lists is known only \
-                 after the identifiers",
+                "at least this; it may be refused again at the largest lists",
             ],
             [
                 "--memory 64B",

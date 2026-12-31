@@ -844,9 +844,6 @@ fn then(t: &Value) -> Option<String> {
         "in_adjacency" => {
             "the in-adjacency is counted once the out-adjacency is written".to_owned()
         }
-        "largest_lists" => {
-            "the size of the largest lists is known only after the identifiers".to_owned()
-        }
         _ => return None,
     })
 }
