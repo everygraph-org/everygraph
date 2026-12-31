@@ -17,7 +17,7 @@ export class EgmapError extends Error {
 }
 
 /** The one format that this reader reads. */
-export const FORMAT = "0.4";
+export const FORMAT = "0.5";
 
 /** The map is of another format than `FORMAT`, which does not make it a damaged one (§ 8). */
 export class VersionError extends EgmapError {
@@ -55,6 +55,16 @@ export const pad8 = (n: number): number => Math.ceil(n / 8) * 8;
 /** Whether `bytes` have `magic` at `at`. */
 export const hasMagic = (bytes: Uint8Array, at: number, magic: string): boolean =>
   [...magic].every((c, i) => bytes[at + i] === c.charCodeAt(0));
+
+/** The CRC-32 of gzip, of these bytes after those of `before`. */
+export function crc32(bytes: Uint8Array, before = 0): number {
+  let crc = ~before;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return ~crc >>> 0;
+}
 
 /** The major and the minor number at `at`, as the metadata writes them. */
 export const formatAt = (view: DataView, at: number): string =>

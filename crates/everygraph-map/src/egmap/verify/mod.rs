@@ -336,4 +336,4 @@ fn is_zero(bytes: &[u8]) -> bool {
 
 // The figures of the docs of `verify`: a region has room for two numbers beside its row. They
 // are less where a `u64` has 4 bytes of alignment.
-const _: () = assert!(size_of::<Region>() <= 64 && size_of::<Joined>() <= 128);
+const _: () = assert!(size_of::<Region>() <= 64 && size_of::<Joined>() <= 80);

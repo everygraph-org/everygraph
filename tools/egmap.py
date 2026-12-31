@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""Independent reader of the `.egmap` map file, format 0.4.
+"""Independent reader of the `.egmap` map file, format 0.5.
 
 This reader is written from `docs/spec/egmap.md` (and the public PMTiles v3
 specification) alone, without the Rust code. It shows that a third party can implement
@@ -28,7 +28,7 @@ import zlib
 from bisect import bisect_right
 from fractions import Fraction
 
-VERSION = 0, 4
+VERSION = 0, 5
 CAP = 1 << 20
 LEAST_CHUNK = 1024
 MAX_RANK = 65535
@@ -87,6 +87,23 @@ def same_version(found, what):
     need(found == VERSION, "another version of Everygraph wrote this map: its {} is of format {}.{}, and this "
          "reader reads {}.{}; build the map again, or open it with the viewer that came with it"
          .format(what, *found, *VERSION))
+
+
+def checksum(first, at):
+    """The checksum of the first bytes of a map, whose section table is whole and starts at `at`
+    (§ 5.1)."""
+    end = at + 48 + 64 * struct.unpack_from("<I", first, at + 12)[0]
+    return zlib.crc32(first[:at + 44] + bytes(4) + first[at + 48:end])
+
+
+def sealed(data):
+    """`data` with the checksum of its head, where it has a whole section table: for the tests,
+    which change a head."""
+    at = 127 + int.from_bytes(data[16:24], "little")
+    end = at + 48 + 64 * int.from_bytes(data[at + 12:at + 16], "little")
+    if data[at:at + 8] != b"EGMAPTBL" or end > min(FIRST, len(data)):
+        return data
+    return data[:at + 44] + struct.pack("<I", checksum(data, at)) + data[at + 48:]
 
 
 def pad8(n):
@@ -459,6 +476,14 @@ class Metadata:
     what a reader shows: a step, a unit, an origin or a layout whole, a measure or a layer
     by its name; `unknown` lists those names."""
 
+    def type_of(self, node):
+        """The name of the type of a node, or None in a map without types (§ 2.2)."""
+        for t in self.said.get("node_types", []):
+            if node < t["nodes"]:
+                return t["name"]
+            node -= t["nodes"]
+        return None
+
     def __init__(self, meta, table):
         self.unknown = []
         self.summary = table["summary"] > 0
@@ -488,7 +513,6 @@ class Metadata:
         counted = [(m["kind"], m.get("column")) for m in said["measures"] if m["name"] in self.measures]
         need(len(set(counted)) == len(counted), "metadata: a measure of one kind and column is there twice")
         self.main = next((n for n in names if n in self.measures), None)
-        self.first_is_known = bool(names) and names[0] in self.measures
         or_null = lambda v: v is None or is_number(v)
         said["levels"] = [{"modularity": get(v, "modularity", "a level", or_null),
                            "baseline": get(v, "baseline", "a level", or_null),
@@ -683,7 +707,7 @@ def expected(table, meta, counts):
     split = when("regions.split.weak" in counts)
     links, loops = counts.get("adjacency.targets"), counts.get("adjacency.loops")
     out = {"regions.parent": (True, U32, r), "regions.kind": (True, U8, r), "regions.nodes": (True, U64, r),
-           "regions.merged": (True, U32, r), "regions.partner": (True, U32, r), "regions.disc": (True, F32, 3 * r),
+           "regions.merged": (True, U32, r), "regions.disc": (True, F32, 3 * r),
            "regions.main": (mapped, U32, 3 * r), "regions.first": (mapped, U64, r),
            "regions.name.bytes": (False, U8, None),
            "regions.name.offsets": (when("regions.name.bytes" in counts), U64, r + 1),
@@ -759,10 +783,14 @@ class MapFile:
         v = HEADER.unpack_from(first)
         need(v[0] == b"PMTiles", "no PMTiles header")
         need(v[1] == 3, "a PMTiles version other than 3")
-        # The version before any other rule (§ 8): the table follows the root directory.
+        # The version and then the checksum, before any other rule (§ 5.1, § 8): the table follows
+        # the root directory.
         at = 127 + v[3]
         if first[at:at + 8] == b"EGMAPTBL" and len(first) >= at + 12:
             same_version(struct.unpack_from("<HH", first, at + 8), "section table")
+            *_, said = self._table_head(first, at)
+            need(said == checksum(first, at),
+                 "the checksum of the header, the root directory and the section table is wrong")
         root_off, root_len, meta_off, meta_len, leaf_off, leaf_len, data_off, data_len = v[2:10]
         addressed, entries, contents, clustered, icomp, tcomp, ttype, minz, maxz = v[10:19]
         need(root_off == 127, "header: the root directory must start at 127")
@@ -824,15 +852,19 @@ class MapFile:
                  if p[0] in there and p[1] not in there[p[0]]}
         return [f"{family} {name}: arrays without a description" for family, name in sorted(found)]
 
+    def _table_head(self, first, at):
+        """The fields of the section table at `at`, all of which is there."""
+        need(at + 48 <= len(first), "the section table does not end within the first 16 KiB")
+        fields = TABLE.unpack_from(first, at)
+        need(at + 48 + 64 * fields[3] <= len(first), "the section table does not end within the first 16 KiB")
+        return fields
+
     def _open_table(self, first, t0):
-        need(t0 + 48 <= len(first), "the section table does not end within the first 16 KiB")
-        magic, _major, _minor, n, nodes, regions, edges, k, res = TABLE.unpack_from(first, t0)
-        need(magic == b"EGMAPTBL", "not a map: bad section table magic")
-        need(res == 0, "section table: reserved bytes not zero")
+        need(first[t0:t0 + 8] == b"EGMAPTBL"[:len(first) - t0], "not a map: bad section table magic")
+        _, _major, _minor, n, nodes, regions, edges, k, _ = self._table_head(first, t0)
         need(regions >= 1, "the section table counts no region")
         need(nodes < 1 << 32 and regions < 1 << 32, "section table: more nodes or regions than 32 bits number")
         self.table_end = t0 + 48 + 64 * n
-        need(self.table_end <= len(first), "the section table does not end within the first 16 KiB")
         self.table = {"nodes": nodes, "regions": regions, "edges": edges, "summary": k}
         return self._entries(first[t0 + 48:self.table_end], None)
 
@@ -1084,7 +1116,7 @@ def check_regions(m, vals):
     each region, the depths and the names."""
     nodes, regions, summary = m.table["nodes"], m.table["regions"], m.table["summary"]
     discs, nested = discs_of(vals), m.metadata.layout == "nested-discs"
-    par, kind, nn, merged, partner = (vals["regions." + n] for n in ("parent", "kind", "nodes", "merged", "partner"))
+    par, kind, nn, merged = (vals["regions." + n] for n in ("parent", "kind", "nodes", "merged"))
     need(par[0] == 0 and kind[0] == ROOT and nn[0] == nodes and discs[0] == (0.5, 0.5, 0.5),
          "region 0 is not the root of all nodes")
     depth, children = [0] * regions, [[] for _ in range(regions)]
@@ -1107,9 +1139,6 @@ def check_regions(m, vals):
         # The root's count is the table's `nodes`, which may be 0 (§ 5.3).
         need(nn[i] >= 1 or not i, f"{what} has no node")
         need((merged[i] >= 1) == (kind[i] in (AGGREGATE, OTHER)), f"{what} has merged regions that its kind does not have, or none")
-        q = partner[i]
-        need(q == 0 or (q < regions and q != i and i and par[q] == par[i]),
-             f"{what} has a partner that is not its sibling")
     for i in range(regions):
         need(sum(nn[c] for c in children[i]) <= nn[i], f"region {i}: its children have more nodes than it")
     need(sum(nn[c] for c in children[0]) == nn[0], "the children of the root do not hold every node")
@@ -1299,8 +1328,6 @@ def check_measures(m, vals, children):
             if full and between:
                 rows = rows_of(vals, children, of, between, outer)
                 check_siblings(vals, children, split, named, rows, [of[a] for a in crossing], counts, what)
-                if name == m.metadata.said["measures"][0]["name"]:
-                    check_partners(vals, children, rows)
         check_extents(vals, name, measure, [of[a] for a in between], [of[a] for a in outer], ways, what)
     return [sum(named[1:]), len(named) - 1 - sum(named[1:])] if full and between else [0, 0]
 
@@ -1358,16 +1385,6 @@ def check_siblings(vals, children, split, named, sides, edges, counts, what):
             own = {**mates[r], **others[r]}
             need(all(own.get(g, 0) == sums.get(g, 0) for g in {*own, *sums}),
                  f"{what}: the outer rows of the children of region {r} do not add up to its amounts")
-
-
-def check_partners(vals, children, sides):
-    """`regions.partner`: the sibling of the largest amount of the main measure, both
-    directions added, the lowest id of equals. The matrix says it only of the children of a
-    parent of at most 65,535."""
-    for r in (c for kids in children if len(kids) <= MAX_RANK for c in kids):
-        joined = {g: sum(mates[r][g] for mates, _ in sides) for g in sides[0][0][r]}
-        best = min(joined, key=lambda g: (-joined[g], g), default=0)
-        need(vals["regions.partner"][r] == best, f"region {r} has another partner than the matrix gives")
 
 
 def check_extents(vals, name, measure, between, outer, ways, what):
@@ -1875,8 +1892,8 @@ def check_index(pages, places, names, below):
 
 
 def check_search(m, tiles):
-    """The names of the nodes in the order of the search, and what its pages say of one another
-    (§ 5.7)."""
+    """The names of the nodes with their types in the order of the search, and what its
+    pages say of one another (§ 5.7)."""
     levels = [m.arrays[f"search.{k}"] for k in range(16) if f"search.{k}" in m.arrays]
     if not levels:
         return None
@@ -1889,7 +1906,7 @@ def check_search(m, tiles):
     of = dict(map(reversed, names))
     need(all(t["strings"][v[5]] == in_tile(of[v[0]]) for t in tiles for v in t["nodes"]),
          "a tile gives a node another name than search.*")
-    return [[text.decode(), node] for text, node in names]
+    return [[text.decode(), node, m.metadata.type_of(node)] for text, node in names]
 
 
 def dump(path):
@@ -1912,7 +1929,7 @@ def dump(path):
         return {"info": m.table, "zooms": [0, m.header["max_zoom"]],
                 "tile_count": m.header["tiles"], "metadata": meta.said,
                 "unknown": m.unknown + [f"region kind {k}" for k in kinds],
-                "main": meta.main, "partners": meta.first_is_known, "names": names,
+                "main": meta.main, "names": names,
                 "sections": [{"name": a.name, "element": a.element, "chunk": a.chunk, "count": a.count}
                              for a in m.arrays.values()],
                 "arrays": {n: [*map(shown[a.element], vals[n])] if a.element in shown else vals[n]

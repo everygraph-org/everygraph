@@ -1,4 +1,4 @@
-# The `.egmap` map file: format 0.4
+# The `.egmap` map file: format 0.5
 
 A map file is a **PMTiles v3 archive** of data tiles. A tile holds what is drawn at its zoom:
 regions and nodes as discs, and the labels chosen for it at build time; a tile that would show
@@ -101,7 +101,7 @@ The PMTiles metadata is a JSON object, gzip, at most the cap decoded. Its keys:
 | Key | Value |
 |---|---|
 | `format` | `"everygraph-egmap"` |
-| `version` | `"0.4"`: the number of the format that the writer followed (§ 8) |
+| `version` | `"0.5"`: the number of the format that the writer followed (§ 8) |
 | `name` | the graph's name, a string |
 | `description` | one line on what the map shows, a string |
 | `attribution` | where the graph comes from, a string; in a summary map, a label only (§ 7) |
@@ -301,7 +301,8 @@ leaf (at most 15 bytes an entry, so a leaf decodes within the cap).
 
 **Open.** Read the first `min(16384, file length)` bytes. The section table starts at
 `127 + root length` (§ 5.1): compare its version first, so that a map of another version is
-refused as one before any other rule is applied to it (§ 8). Check the header (§ 2.1).
+refused as one before any other rule is applied to it (§ 8), and then the checksum (§ 5.1). Check
+the header (§ 2.1).
 Inflate and parse the root directory (§ 2.3); check that each tile entry lies inside the
 tile data, that the leaf entries lie inside the leaf directories, the first at their
 start and none before the end of the one before it, and that the first entry is of tile 0,
@@ -350,9 +351,7 @@ itself in all that these sections say. It need not be true, and these may still 
   `float64` measure.
 - In a layer, the `min`, the `max`, the `sum` and the bins of a region without children
   against the values of its nodes: they are checked against its parent.
-- `regions.partner` when the main measure is `float64`, in a summary map, or under a parent of
-  more than 65,535 children, whose pairs the matrix leaves out; and in a summary map, the
-  matrix and the outer rows against the amounts of the regions.
+- In a summary map, the matrix and the outer rows against the amounts of the regions.
 - In `search.*`, whether the identifier of a node that no tile draws is that node's in the graph; of
   a drawn one, what its name in the tiles leaves out (§ 5.7).
 - `attributes.*` and `time.*`, beyond the bytes of their chunks.
@@ -1078,7 +1077,7 @@ A tile is stored gzip. Its payload — what the gzip decodes to — is at most t
 offset  size  field
 0       4     magic                 "EGMT"
 4       2     major version         0
-6       2     minor version         4, the number of the format (§ 8)
+6       2     minor version         5, the number of the format (§ 8)
 8       1     z                     0 … 16
 9       3     reserved
 12      4     x                     below 2^z
@@ -1138,7 +1137,7 @@ typed array without a copy.
 
 A reader refuses a tile that breaks any of these; a writer refuses to write one.
 
-1. The header: magic, version 0.4 (another is a map of another version: refused as such, §
+1. The header: magic, version 0.5 (another is a map of another version: refused as such, §
    8), zero reserved bytes, `z ≤ 16`, `x` and `y` below `2^z`; `cover` is 0 or the id of a
    region of the tile.
 2. The framing of § 4.2: block numbers from 1 and increasing, known lengths exact,
@@ -1173,15 +1172,23 @@ ends at or before byte 16384, so the first request of a viewer holds it.
 offset  size  field
 0       8     magic            "EGMAPTBL"
 8       2     major version    0
-10      2     minor version    4, the number of the format (§ 8)
+10      2     minor version    5, the number of the format (§ 8)
 12      4     entries          n
 16      8     nodes            of the graph, or of the view the map shows (§ 2.2)
 24      8     regions          of the map tree, the root included (≥ 1)
 32      8     edges            its pairs, a kept loop once
 40      4     summary k        0 for a full map; k ≥ 1 for a summary map (§ 7)
-44      4     reserved
+44      4     checksum         of the header, the root directory and this table
 48      64·n  entries
 ```
+
+The **checksum** is the CRC-32 of gzip (RFC 1952) of the bytes of the file from its first to the
+end of the section table, with the four bytes of the checksum itself as zeros. All else in the file
+is gzip members, which end with a CRC-32 of what they hold, and chunk indexes, whose offsets give
+the bounds of those members (§ 5.2). So a map with one damaged byte is refused where that byte is
+read, or gives what was written. The checksum finds damage, not a change that somebody made:
+whoever changes a map can write its checksum too. A reader compares it after the version and before
+any other rule, and refuses a map with a wrong one as a damaged file.
 
 An entry:
 
@@ -1235,7 +1242,6 @@ map with nodes has it, and no other:
 | `regions.kind` | u8 | the kind code of § 3.2 |
 | `regions.nodes` | u64 | its nodes, exactly; the root's is `nodes` |
 | `regions.merged` | u32 | for an aggregate or other, how many regions were merged into it, those merged into an aggregate inside it counted one by one; 0 otherwise |
-| `regions.partner` | u32 | the sibling with the largest amount of the main measure between the two, both directions added exactly, the lowest id of equals (the glyph's tick); 0 when no pair joins it to a sibling. Also where the parent has too many children for the matrix |
 | `regions.disc` | f32 | its disc: `x`, `y`, then the radius. So a line can end at a region that no loaded tile holds |
 | `regions.main` | u32 | its main members, the first first: their map positions (§ 5.5), and 4294967295 in each place without one |
 
@@ -1247,9 +1253,7 @@ The rules:
 - the tree is at most 255 deep below the root; a super region's parent is the root, a super
   region or an aggregate; kind other only in a summary map; the kinds are those that § 3.2 allows
   together;
-- `nodes ≥ 1` below the root, `merged ≥ 1` exactly for aggregate and other, and
-  `partner` 0 or a sibling (another region with the same parent); the root's `partner`
-  is 0;
+- `nodes ≥ 1` below the root, and `merged ≥ 1` exactly for aggregate and other;
 - the children's `nodes` add up to at most their parent's, and those of the root to all of its
   own (§ 3.3);
 - a disc has its centre in `[0, 1]²` and a radius above 0 and at most 1. The root's is
@@ -1407,8 +1411,6 @@ those. The whole-file check refuses a map where, adding integers and decimals ex
   to its own amounts**: the amounts of its children to a region `g`, added, are its own
   amount to `g`, from its outer row or from the matrix of its parent. Checked for a region
   whose children hold all its nodes and whose parent has at most 65,535 children;
-- in a full map whose main measure is not `float64`, `regions.partner` of a child of a parent
-  of at most 65,535 children is not the sibling that the matrix gives;
 - `between_regions` or `between_nodes` is not the least and the largest amount that the
   arrays give, in any type; for `between_nodes` of a measure without links, only that it is
   `null` exactly when no pair joins two nodes;
@@ -1419,8 +1421,8 @@ those. The whole-file check refuses a map where, adding integers and decimals ex
   every pair of `links`.
 
 A measure whose `kind` or `type` a reader does not know, it leaves out and says so. If it
-is the main one, the reader shows the first that it knows, and does not use
-`regions.partner`. When it knows none, it shows the map with its counts of nodes only.
+is the main one, the reader shows the first that it knows. When it knows none, it shows the
+map with its counts of nodes only.
 
 **Nodes and links**, required in every full map with nodes and in no other map, but for the
 last two, which say when they are there. All but `nodes.graph` are in **map order** (§ 5.5):
@@ -1781,7 +1783,7 @@ check it; no writer makes one yet (#196). It has `summary k ≥ 1` in its sectio
 The tile payload, the section table and the metadata carry one version, the same in the
 three: a major and a minor number. The format is not frozen, and no release freezes it (#273).
 
-The major version is 0 and the minor version is the number of the format, 4. It goes up by one
+The major version is 0 and the minor version is the number of the format, 5. It goes up by one
 with each change after which a writer would not write the same map: a new array, a field,
 another meaning. A reader opens its own number and refuses every other, earlier or later, as **a
 map of another version**. It names both numbers and the way, which is to build the map again or
@@ -1804,7 +1806,7 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   tile once, a tile before those below it, and keeps of the at most 16 tiles around it the ids
   of their entities and the discs of their nodes, to compare it with the nearest one (§ 3.6). It
   keeps dense arrays by region, by node and by tile: 80 bytes per region, 12 bytes and a bit per
-  node, 16 bytes per tile, and in a map with `matrix.pairs` 128 bytes for each child that one
+  node, 16 bytes per tile, and in a map with `matrix.pairs` 80 bytes for each child that one
   parent may have there, at most 65,535; and eleven times the largest chunk, for the arrays that
   it reads side by side. The validator reserves this through the memory budget before it reads a
   tile, so its memory is known from the header and the tables of arrays alone; a smaller budget
@@ -1845,7 +1847,7 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   | Value | The test |
   |---|---|
   | `regions.parent`, on the way up | below the region's own id, so the way ends at the root |
-  | `regions.partner`, and `first(p) + i − 1` for a rank `i` of the matrix | a rank of at least 1; below `regions`, and of the same parent |
+  | `first(p) + i − 1` for a rank `i` of the matrix | a rank of at least 1; below `regions`, and of the same parent |
   | `regions.first` and `regions.nodes`, as an interval | `first + nodes` checked, at most the map's `nodes` |
   | `regions.name.offsets`, `matrix.offsets`, `outer.offsets`, `adjacency.offsets`, two in a row | not decreasing, and at most the count of the array that they point into; a name of at most 1,024 bytes, UTF-8 |
   | `outer.regions` | below `regions`, and of a parent that is around the region of the row |
@@ -1891,6 +1893,10 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   directory and the regions that the header names.
 - **Second-level tables** (§ 5.4): the first 16 KiB holds about 230 entries. Layers would use
   them up and lower the room for the root directory.
+- **The checksum of the head is in the section table** (§ 5.1), since the header of a PMTiles file
+  has no place for one, and official readers check what it does have. One changed bit of the
+  deepest zoom would else make a whole map say that its tiles are not there. The rest of the file
+  needs none: each gzip member has its own.
 - **Chunked arrays with the index at the end**, so that a writer streams an array without
   knowing its length first, and a viewer reads one chunk with two small reads.
 - **Zoom 16 at most, binary32 coordinates** (§ 1), not quantized coordinates in each tile: one

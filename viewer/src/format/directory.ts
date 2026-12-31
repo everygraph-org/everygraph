@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // The PMTiles container: its header, its directories and the ids of tiles (§ 2.1, § 2.3).
 
-import { needTableFormat, needTableMagic } from "./arrays.ts";
+import { checkHead, needTableMagic } from "./arrays.ts";
 import { hasMagic, need, needInFile, u64, Varints, viewOf, type Span } from "./bytes.ts";
 
 /** The first request holds the header, the root directory and the section table. */
@@ -38,7 +38,7 @@ export function readHeader(first: Uint8Array, size: number): Header {
   need(first.length >= HEADER_BYTES, "no PMTiles header: the file is shorter", "cut");
   need(first[7] === 3, "a PMTiles version other than 3", "no-map");
   const view = viewOf(first);
-  needTableFormat(first, HEADER_BYTES + u64(view, 16));
+  checkHead(first, HEADER_BYTES + u64(view, 16), size);
   const span = (at: number): Span => ({ offset: u64(view, at), length: u64(view, at + 8) });
   const byte = (at: number): number => view.getUint8(at);
   const header: Header = {

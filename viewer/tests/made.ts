@@ -3,7 +3,7 @@
 // at its end, where any length has room.
 
 import assert from "node:assert/strict";
-import { gzipSync } from "node:zlib";
+import { crc32, gzipSync } from "node:zlib";
 import { tileId } from "../src/format/directory.ts";
 
 type Entry = readonly [id: number | bigint, offset: number, length: number, run: number];
@@ -26,12 +26,23 @@ export function directory(...entries: readonly Entry[]): Uint8Array {
 
 const at = (map: Buffer, field: number): number => Number(map.readBigUInt64LE(field));
 
+/** `map` itself, with the checksum of its head where that has a whole section table (§ 5.1). */
+export function sealed<B extends Buffer>(map: B): B {
+  const table = 127 + at(map, 16);
+  if (map.toString("latin1", table, table + 8) !== "EGMAPTBL") return map;
+  const end = table + 48 + 64 * map.readUInt32LE(table + 12);
+  if (end > Math.min(map.length, 16384)) return map;
+  map.writeUInt32LE(0, table + 44);
+  map.writeUInt32LE(crc32(map.subarray(0, end)), table + 44);
+  return map;
+}
+
 /** `map` with `bytes` after it, and their place in the header at `field`. */
 function appended(map: Buffer, field: number, bytes: Uint8Array): Buffer {
   const out = Buffer.concat([map, bytes]);
   out.writeBigUInt64LE(BigInt(map.length), field);
   out.writeBigUInt64LE(BigInt(bytes.length), field + 8);
-  return out;
+  return sealed(out);
 }
 
 export const withMetadata = (map: Buffer, packed: Uint8Array): Buffer => appended(map, 24, packed);
@@ -48,7 +59,7 @@ export function withTiles(map: Buffer, bytes: Uint8Array, ...entries: readonly E
   out.set(table, 127 + root.length);
   out.writeBigUInt64LE(BigInt(root.length), 16);
   for (const count of [72, 80, 88]) out.writeBigUInt64LE(BigInt(entries.length), count);
-  return out;
+  return sealed(out);
 }
 
 /** With one more entry in the section table, of an array of elements of this code: the head has free bytes after the last one. */
@@ -65,7 +76,7 @@ export function withEntry(map: Buffer, name: string, code: number): Buffer {
   out.write(name, place, "latin1");
   out.writeUInt8(code, place + 32);
   out.writeUInt32LE(count + 1, table + 12);
-  return out;
+  return sealed(out);
 }
 
 /** With an array of the section table that has these chunks, and the index of them. */
@@ -79,7 +90,7 @@ export function withArray(map: Buffer, name: string, chunk: number, count: numbe
   const out = appended(map, entry + 48, Buffer.concat([...chunks, new Uint8Array(index.buffer)]));
   out.writeUInt32LE(chunk, entry + 36);
   out.writeBigUInt64LE(BigInt(count), entry + 40);
-  return out;
+  return sealed(out);
 }
 
 export interface MadeRegion {
@@ -137,7 +148,7 @@ function tilePayload(
 ): Uint8Array {
   const parts: Buffer[] = [Buffer.alloc(24)];
   parts[0]!.write("EGMT");
-  parts[0]!.writeUInt16LE(4, 6);
+  parts[0]!.writeUInt16LE(5, 6);
   parts[0]!.writeUInt8(z, 8);
   for (const [i, value] of [x, y, cover].entries()) parts[0]!.writeUInt32LE(value, 12 + 4 * i);
   const block = (number: number, rows: number, ...columns: Buffer[]): void => {

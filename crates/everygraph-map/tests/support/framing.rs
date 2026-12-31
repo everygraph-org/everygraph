@@ -7,7 +7,7 @@ use everygraph_map::egmap::{Node, Region, RegionKind, Tile};
 
 use super::fixtures::{OTHER, Refused, alone, full, small};
 use super::map::{bare, chunk_of, summary};
-use super::raw::{Entry, Raw, directory, gzip, gzip_at, plain_directory, region};
+use super::raw::{Entry, Raw, directory, gzip, gzip_at, plain_directory, region, seal};
 
 /// `file` with another root directory (gzip) and other leaves (gzip, one after the other),
 /// which lie after its end.
@@ -24,6 +24,7 @@ pub fn laid_out(file: &[u8], root: &[u8], leaves: &[u8]) -> Vec<u8> {
     put(&mut out, 40, file.len() as u64);
     put(&mut out, 48, leaves.len() as u64);
     out.extend(leaves);
+    seal(&mut out);
     out
 }
 
@@ -212,12 +213,14 @@ fn head(file: &[u8]) -> Refused {
     let mut edited = |name: &str, what, edit: &dyn Fn(&mut Vec<u8>)| {
         let mut f = file.to_vec();
         edit(&mut f);
+        seal(&mut f);
         out.push((name.into(), what, f));
     };
     edited("no-magic", "no PMTiles header", &|f| f[0] = b'p');
     edited("pmtiles-2", "version other than 3", &|f| f[7] = 2);
     edited("not-clustered", "order", &|f| f[96] = 0);
     edited("contents-shared", "contents differ", &|f| f[88] -= 1);
+    edited("header-of-no-tile", "no tile", &|f| f[72..96].fill(0));
     edited("zoom-17", "0 to at most 16", &|f| f[101] = 17);
     edited("least-zoom-1", "0 to at most 16", &|f| f[100] = 1);
     edited("root-elsewhere", "root directory must", &|f| f[8] += 1);
@@ -249,11 +252,8 @@ fn head(file: &[u8]) -> Refused {
         f[table + 8..table + 12].copy_from_slice(&[1, 0, 0, 0]);
     });
     edited("section-table-after", OTHER, &|f| {
-        f[table + 10] = 5;
+        f[table + 10] = 6;
         f[96] = 0;
-    });
-    edited("reserved-bytes", "reserved", &|f| {
-        f[table + 47] = 1;
     });
     edited("reserved-bytes-of-an-entry", "reserved", &|f| {
         f[table + 48 + 34] = 1;
@@ -298,6 +298,21 @@ fn head(file: &[u8]) -> Refused {
     edited("whole-chunks-short-of-the-index", "do not fill it", &|f| {
         put(f, end - 8, (first - at(entry + 48) - 1) as u64);
     });
+    edited("whole-chunks-past-the-index", "do not fill it", &|f| {
+        put(f, end - 8, (first - at(entry + 48) + 1) as u64);
+    });
+    // One bit of the head is another, and every other rule holds: the deepest zoom, the bounds,
+    // the count of the links and the checksum itself.
+    for (name, at) in [
+        ("zoom", 101),
+        ("bounds", 102),
+        ("links", table + 32),
+        ("checksum", table + 44),
+    ] {
+        let mut f = file.to_vec();
+        f[at] ^= 1;
+        out.push((format!("changed-{name}"), "checksum", f));
+    }
     out
 }
 
@@ -312,6 +327,7 @@ fn cut() -> Refused {
             put(&mut f, at, 0);
         }
         put(&mut f, 32, 1);
+        seal(&mut f);
         f
     };
     [
@@ -338,6 +354,7 @@ fn empty_array(small: &Raw) -> Refused {
         put(&mut f, entry + 48, file.len() as u64);
         put(&mut f, entry + 56, 8 * index.len() as u64);
         index.iter().for_each(|o| f.extend(o.to_le_bytes()));
+        seal(&mut f);
         f
     };
     let what = "bytes in an array of no value";

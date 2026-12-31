@@ -268,7 +268,6 @@ pub fn bare(rows: &[(u32, RegionKind, u64)]) -> Map {
         rows.iter().map(|r| r.2).collect::<Vec<_>>(),
     );
     map.set("regions.merged", u32s(&|r| merged(r.1)));
-    map.set("regions.partner", vec![0_u32; rows.len()]);
     let mut discs = vec![TINY; rows.len()];
     discs[0] = ROOT;
     set_discs(&mut map, &discs);
@@ -339,16 +338,10 @@ pub fn crowd(children: usize) -> Map {
     ends.for_each(|(end, p)| *end = p.min(4));
     map.set("adjacency.targets", vec![1_u32, 0, 3, 2]);
     // A node alone in its region is its main member when it has a link.
-    let joined = [
-        (2, 2, 3),
-        (3, 3, 2),
-        (last - 2, 0, last - 1),
-        (last - 1, 1, last - 2),
-    ];
+    let joined = [(2, 2), (3, 3), (last - 2, 0), (last - 1, 1)];
     let mut external = vec![0_u64; last];
-    for (region, place, partner) in joined {
+    for (region, place) in joined {
         map.u32s("regions.main")[3 * region] = place;
-        map.u32s("regions.partner")[region] = partner as u32;
         external[region] = 1;
     }
     let mut internal = vec![0_u64; last];
@@ -810,18 +803,6 @@ fn add_measures(
             between_nodes: extent(*data, &along(true, true)),
             ..measure(&name, kind.clone())
         });
-        if i == 0 {
-            let partner = (0..regions).map(|g| {
-                let parent = tree.regions[g].parent;
-                let mates = tree.children(parent).into_iter();
-                mates
-                    .filter(|&s| g != 0 && s != g && joins(g, s))
-                    .max_by_key(|&s| (between(&[(g, s)], true, true)[0], Reverse(s)))
-                    .unwrap_or(0) as u32
-            });
-            let partner: Vec<u32> = partner.collect();
-            map.set("regions.partner", partner);
-        }
     }
 }
 
