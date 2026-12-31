@@ -1045,12 +1045,12 @@ impl CompiledLayout {
                 field.is_ok_and(|field| signed(field.value(line), true).is_ok())
             });
         }
-        let is_of = |other: Option<usize>| other == Some(column);
+        let is_it = |other: Option<usize>| other == Some(column);
         ButFor {
             text: text.into(),
             signed: signed_ids.into(),
-            weight: (is_of(self.weight) && has_time() && has_types()).into(),
-            time: (is_of(self.time) && has_types()).into(),
+            weight: (is_it(self.weight) && has_time() && has_types()).into(),
+            time: (is_it(self.time) && has_types()).into(),
             types: (self.types.is_some_and(|types| types.contains(&column))).into(),
         }
     }
