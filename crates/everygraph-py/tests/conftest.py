@@ -63,7 +63,7 @@ def small(request, tmp_path):
 
 
 @pytest.fixture
-def on_a_small_disk(tmp_path):
+def on_a_small_disk(tmp_path, tmp_path_factory):
     """Runs a program in a process of its own, for its disk, of 256 KiB, is one that only that process sees: the disk
     is its first argument and `tmp_path` its second. On the disk that CI names, which its tests take one after the other,
     it is a directory that goes with the program. Gives the disk and the JSON that the program printed."""
@@ -73,7 +73,7 @@ def on_a_small_disk(tmp_path):
     def run(program: str):
         named = os.environ.get("EVERYGRAPH_TEST_SMALL_DISK")
         call = [sys.executable, "-c", program]
-        with tempfile.TemporaryDirectory(dir=named or tmp_path) as disk:
+        with tempfile.TemporaryDirectory(dir=named or tmp_path_factory.mktemp("disk")) as disk:
             if named is None:
                 mounted = 'mount -t tmpfs -o size=256k none "$1" || exit 77; shift; exec "$@"'
                 call = ["unshare", "--user", "--map-root-user", "--mount", "sh", "-c", mounted, "sh", disk, *call]

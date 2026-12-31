@@ -827,7 +827,7 @@ except eg.InsufficientDisk as e:
     assert [event["event"] for event in events] == ["plan", "error"]
     assert events[0]["plan"]["fits"] is False
     assert events[0]["plan"]["refusal"]["needs_bytes"] == refused["needs_bytes"]
-    assert sorted(name for name in left if name != "disk") == ["e.csv", "e.eg"]
+    assert sorted(left) == ["e.csv", "e.eg"]
 
 
 def test_a_long_read_of_a_compressed_input_says_twice_what_it_needs(tmp_path, monkeypatch, capsys):
