@@ -365,7 +365,8 @@ fn calls(file: Vec<u8>, case: &Case<'_>, truthful: bool, seen: &mut Outcome) -> 
         .flat_map(|e| e.variants(out.index.nodes() / 2))
         .collect();
     // A graph with a hub is some tens of thousands of nodes: it runs one call, which the
-    // input chooses, so that an input stays a few milliseconds of work.
+    // input chooses. The dearest, `communities` at `quality=high`, is 0.1 s in a release
+    // build and 0.6 s in the build that fuzzes.
     let only = case.hub.then(|| chosen(&ops, case.degrees[14]));
     for (_, op) in (0..).zip(ops).filter(|&(i, _)| only.is_none_or(|k| k == i)) {
         let op = if case.hub { short(op) } else { op };
