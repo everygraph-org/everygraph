@@ -56,7 +56,8 @@ stage! {
 
 1. **A term has a name and rows.** A row says in which passes the term holds how many bytes. The
    name is for messages only: no list of names is compared with another.
-2. **A row says its least and its most.** The plan adds up the least.
+2. **A row says its least and its most.** The plan adds up the least. The least of a row is what
+   the plan counts for it, b in each of the four kinds, and not the fewest bytes that are held.
 
    | | The plan counts | The run holds |
    |---|---|---|
@@ -128,7 +129,7 @@ in what has to fit:
 | | The memory | The disk |
 |---|---|---|
 | What has to fit | what the build reserves, and it reserves its bound: of an `at_most(b)`, all of b | what is written, and no more |
-| What a row adds to the sum that refuses | its least | the fewest bytes that are surely written, and nothing for what a buffer may hold |
+| What a row adds to the sum that refuses | its least, which is what the plan counts: of an `at_most(b)`, all of b | the fewest bytes that are surely written, and nothing for what a buffer may hold |
 | What refuses before the read | the least that the sample shows | the same: the fewest bytes of its rows |
 
 So a row of a file needs a third figure, beside its least and its most: the fewest bytes that are
@@ -330,8 +331,9 @@ it. What it has to do, with the prototype as the text to start from:
    reservation twice, a term kept for one pass more, a pass that is not said, 1 MiB more in the
    memory of a term.
 8. **What must not change:** every budget that an ingest names, on the graphs of the table in #1234,
-   on tables of integers, for those graphs were read as text and have no bitmap (point 5), and in
-   `the_budgets_a_build_names_complete_where_each_part_of_it_decides`.
+   on its seven tables of integers with types (those graphs were read as text and have no bitmap,
+   point 5), and in `the_budgets_a_build_names_complete_where_each_part_of_it_decides`. The budgets
+   of the tables of integers are those after the repair of the wrong budget.
 
 **The buffers of the units are given back before those of the order buckets are taken,** as `dev`
 does it. In the other order the table is right and the run is refused, on one key of 9 bytes.
