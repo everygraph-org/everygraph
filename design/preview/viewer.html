@@ -846,7 +846,7 @@ LT[4] = Math.round(LT[3] * 13.7); LT[5] = Math.round(LT[4] * 9.2); LT[6] = Math.
 const REGION = { adj: RegionFamily.touching(root.kids) };
 /* An aggregate, and a region whose most common label is "none", takes the neutral: colour does not name what has no name. */
 root.kids.forEach(c => { c.neutral = c.kind === 'aggregate' || c.cat === 4; });
-/* Weak splits: the stored flag of a split whose parts do not shorten the description length (#456).
+/* Weak splits: the stored flag of a split whose parts do not shorten the description length (#78).
    The invented weak splits are those of the three unlabelled clusters; the invented lengths, in bits, are not shorter with the split. */
 root.kids.forEach(c => { c.weakSplit = /^Unlabelled cluster/.test(c.name); });
 const weakChild = n => !!n.parent && !!n.parent.weakSplit && n.kind !== 'address' && n.kind !== 'more';
@@ -1482,7 +1482,7 @@ const OPTS = [['theme', 'Theme', [['dark', 'Dark'], ['light', 'Light']]], ['dens
 const optRow = o => '<div class="optrow"><span>' + o[1] + '</span><div class="seg">' + o[2].map(v => '<button data-act="opt" data-k="' + o[0] + '" data-v="' + v[0] + '"' + (state[o[0]] === v[0] ? ' class="on"' : '') + '>' + v[1] + '</button>').join('') + '</div></div>';
 function renderOptions() {
   const el = $('#optpop'); el.style.display = on('options') && state.screen === 'map' ? 'block' : 'none'; $('#optbtn').style.display = state.screen === 'map' ? '' : 'none'; if (!on('options')) return;
-  el.innerHTML = '<h4>Page options <span class="tag dashed">Not the product</span></h4><p>This page is a direction for what the viewer does not have yet: search (#1129), colour by a result with its legend (#1129), the time strip (#79), paths (#74), the whole caption and “About this map” (#78), sharing (#75), compact density. The lines of the map are drawn here for a selection only; how the product draws them is in design/system/pages/data.html.</p>' +
+  el.innerHTML = '<h4>Page options <span class="tag dashed">Not the product</span></h4><p>This page is a direction for what the viewer does not have yet: search (#77), colour by a result with its legend (#77), the time strip (#1061), paths (#74), the whole caption and “About this map” (#78), sharing (#75), compact density. The lines of the map are drawn here for a selection only; how the product draws them is in design/system/pages/data.html.</p>' +
     OPTS.map(optRow).join('') +
     '<p class="url">In the URL: <span class="mono">#theme=light&amp;select=5&amp;also=10,7</span></p><div class="jump"><span class="muted">Other screens:</span><a href="#screen=open">First open</a><a href="#screen=preflight">Preflight</a><a href="#screen=progress">Progress</a><a href="#">Map</a></div>';
 }

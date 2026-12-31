@@ -2,7 +2,7 @@
 
 - **Status:** accepted
 - **Open:** #839, the edge type and the columns that nobody declared
-- **Open:** #834, the cost of a weight column on weighted graphs
+- **Open:** #1131, the cost of a weight column on weighted graphs
 
 ## Context
 

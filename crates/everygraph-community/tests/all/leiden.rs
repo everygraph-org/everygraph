@@ -270,7 +270,7 @@ fn reference_graphs() -> Vec<(&'static str, Pairs)> {
 }
 
 /// Within 1% of the best reference by default, within 3% with one iteration and in the fast
-/// mode (the gates of #61).
+/// mode (the gates of #259).
 ///
 /// Except on `planted-20x100-80-8`, a planted partition near the limit of detection
 /// (two thirds of each node's edges leave its block). The deterministic runs are pinned with a

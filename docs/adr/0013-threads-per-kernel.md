@@ -1,7 +1,7 @@
 # ADR 0013: a run takes the physical cores it may use
 
 - **Status:** accepted
-- **Open:** #1054, a number of threads and a place that follow from what the operation does
+- **Open:** #438, a number of threads and a place that follow from what the operation does
 - **Open:** #438, the limit of the memory bandwidth
 - **Open:** #259, how Leiden scales with the threads
 
@@ -36,7 +36,7 @@ From 16 to 32 threads on 16 cores (orkut, raw lists, idle host, exploratory):
 
 This is one processor. On compressed lists PageRank also gains from the second thread, and
 kernels that write here and there in shared state lose when the threads are on two caches: this
-is the subject of #1054.
+is the subject of #438.
 
 ## Consequences
 

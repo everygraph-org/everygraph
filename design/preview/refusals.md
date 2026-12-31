@@ -16,7 +16,7 @@ scratch and its result against their own drive. Issue #1027.
 ```
 
 - What the plan then checks, and the words of a disk that is too small, are in the page on the disk
-  of #1022: each figure names its place, `ingest writes at least 32.5 GB of scratch in /tmp, and
+  of #1027: each figure names its place, `ingest writes at least 32.5 GB of scratch in /tmp, and
   20.0 GB are free there.` In the plan document `scratch.free_bytes` and `output.free_bytes` are the
   two figures; on one drive they are equal, and the line has one.
 - Not a `disk` line of its own, always: with one drive, the usual case, it adds a line that says
@@ -103,7 +103,7 @@ says nothing of the machine or of the input. Issue #298.
 
 Where the scratch directory is held in memory, no sample bounds what the read writes there. A
 disk is then the first way of every refusal, and of the plan of a dry run that does not fit.
-Issue #1022.
+Issue #1027.
 
 ```text
   Ways forward:
@@ -404,7 +404,7 @@ Nothing was written.
 ## R19. A column that a wide table does not have
 
 A name of a column may have thousands of characters, and today a refusal prints 20 of them whole:
-81,940 characters for a table whose names have 4,097 each. Issue #1022:
+81,940 characters for a table whose names have 4,097 each. Issue #1027:
 
 ```text
 ✗ Cannot read features.parquet: it has no column named user.
@@ -462,7 +462,7 @@ A name that is not UTF-8 is a node of its own. `export` and the tables of Python
 A pipe, a terminal and the table that Python shows write `al\xff`. A backslash of a name is `\\` in a
 pipe, and in the other two where the name would read as such a byte. `run` and `query` write `al\xff` with
 `--out` and with `--json` too, but a backslash is itself there: the file has the name of another node, or
-of none, and nothing says it. Issue #837:
+of none, and nothing says it. Issue #1027:
 
 ```text
 $ everygraph run degrees names.eg --out degrees.csv

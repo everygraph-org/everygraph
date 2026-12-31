@@ -930,7 +930,7 @@ fn reaching_2_to_the_32_nodes_is_refused_naming_the_issue() {
     let err = check_node_count(1 << 32).unwrap_err();
     let message = err.to_string();
     assert!(
-        message.contains("#114") && message.contains("4294967296"),
+        message.contains("#500") && message.contains("4294967296"),
         "{message}"
     );
 }

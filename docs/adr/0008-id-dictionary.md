@@ -3,7 +3,7 @@
 - **Status:** accepted
 - **Open:** #439, string identifiers at the scale of Friendster
 - **Open:** #500, keys sent to the workers by their hash, so that each key is in one table
-- **Open:** #752, the budget named at the identifiers checkpoint
+- **Open:** #1260, the budget named at the identifiers checkpoint
 - **Open:** #111, dictionaries in layers for a file that grows
 
 ## Context

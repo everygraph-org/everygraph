@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The no-OOM test suite of Everygraph (issue #53): every operation either completes
+//! The no-OOM test suite of Everygraph (issue #866): every operation either completes
 //! within its memory budget or refuses with a typed error, at every budget, and the
 //! memory it holds without a reservation does not grow with the graph.
 //!

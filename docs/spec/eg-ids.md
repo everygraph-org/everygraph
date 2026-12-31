@@ -90,7 +90,7 @@ The header:
 | 16 | of a set of bytes (kind 6) from a column of UTF-8 text, the forms whose keys are in lowercase (§ 3): at most four, each as the kind `2 p d 0` or `3 0 0 0`, then zeros; else zeros |
 
 **The graph position** of an id is its place in the order that the header names. It is the id,
-until a set is renumbered (#179), which gives the keys other ids and keeps their positions. A set is
+until a set is renumbered (#438), which gives the keys other ids and keeps their positions. A set is
 renumbered in itself: the position of a node of the graph is the first node of its set and the
 position of its id.
 

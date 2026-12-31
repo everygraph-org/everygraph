@@ -1,8 +1,8 @@
 # ADR 0033: a result is a set of named, typed columns over a declared domain
 
 - **Status:** accepted
-- **Open:** #1059, one stored form for the results with parts, such as a hierarchy
-- **Open:** #114, ids inside the engine for more than 2^32 nodes
+- **Open:** #1131, one stored form for the results with parts, such as a hierarchy
+- **Open:** #500, ids inside the engine for more than 2^32 nodes
 
 ## Context
 
@@ -50,7 +50,7 @@ code for each operation.
 
 - The identity of a graph is a digest of its content, so a file that is written again in another
   encoding keeps its results.
-- Results with parts keep a form of their own (`docs/spec/eg-communities.md`) until #1059.
+- Results with parts keep a form of their own (`docs/spec/eg-communities.md`) until #1131.
 
 ## What would change it
 

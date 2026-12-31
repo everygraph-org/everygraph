@@ -17,7 +17,7 @@ hash of 0 means they did not). On the graphs of the oracle's corpus, which the n
 writes to a file, both run Leiden, the map tree and its layout, and hash the graph files
 that hold them (`layout-hash`). The toy also prints the golden digests of the core's
 numerics (crates/everygraph-core/tests/all/numerics_golden.rs); the native run checks them
-against the frozen values, so equal lines mean wasm32 has them too. Issue #54
+against the frozen values, so equal lines mean wasm32 has them too. Issue #866
 (determinism CI) replaces the toy.
 
 Usage: python3 tools/check_wasm_toy.py

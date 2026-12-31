@@ -187,11 +187,11 @@ read_rate = 150_000_000
 #             has too (bench/README.md, "A new number of the format")
 
 [graphs.twitter-2010]
-unbuilt = "BVGraph files: no reader in the product (#720)"
+unbuilt = "BVGraph files: no reader in the product (#85)"
 counts = { nodes = 41652230, edges = 1468364884, pairs = 1468364884 }
 
 [graphs.sk-2005]
-unbuilt = "BVGraph files: no reader in the product (#720)"
+unbuilt = "BVGraph files: no reader in the product (#85)"
 counts = { nodes = 50636073, edges = 1930292948, pairs = 1930292948 }
 
 [graphs.europe-osm]

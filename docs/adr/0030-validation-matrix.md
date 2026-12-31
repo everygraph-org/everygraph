@@ -1,11 +1,11 @@
 # ADR 0030: every graph, every machine: a default enters only after the validation matrix
 
 - **Status:** accepted
-- **Open:** #525, views run beside their parent, sweeps of the fixed constants, more file
+- **Open:** #866, views run beside their parent, sweeps of the fixed constants, more file
   systems and graphs
-- **Open:** #434, the ways to use memory that a stream leaves, compared in the timing subset
-- **Open:** #451, the official comparisons with the best known implementations
-- **Open:** #114, graphs with more than 2^32 nodes
+- **Open:** #435, the ways to use memory that a stream leaves, compared in the timing subset
+- **Open:** #100, the official comparisons with the best known implementations
+- **Open:** #500, graphs with more than 2^32 nodes
 
 ## Context
 

@@ -2,7 +2,7 @@
 
 - **Status:** accepted
 - **Open:** #77, frame times, the size of the caches, real graphics cards and Safari
-- **Open:** #79, a filter
+- **Open:** #1061, a filter
 
 ## Context
 
@@ -142,7 +142,7 @@ A tool, a panel or a view beside the map is a function `(map, place) → stop`. 
 to fill and a handle, and never the renderer. The handle has the state and a way to change it,
 the source, what the last scene drew as data, the names of any region or node, and what is at a
 point. A tool that needs something new on the map adds a field to the state, which the scene
-reads. So the tools of #504 and #312 are one file each.
+reads. So the tools of #504 and #74 are one file each.
 
 ## Why
 

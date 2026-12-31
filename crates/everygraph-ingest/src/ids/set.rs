@@ -1213,7 +1213,7 @@ impl<'a, S: ByteSource> Set<'a, S> {
 
     /// A dictionary with new ids: the key of old id `i` gets id `permutation[i]`. The
     /// hash function and the keys are kept; graph order is not changed
-    /// ([`Set::graph_position`]). For a locality renumbering (#179).
+    /// ([`Set::graph_position`]). For a locality renumbering (#438).
     ///
     /// # Errors
     ///

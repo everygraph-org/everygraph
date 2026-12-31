@@ -211,7 +211,7 @@ paths = ["std::{print,println,eprint,eprintln,dbg}"]
 # vector that grows), `ScratchPool` or next to a `Reservation`, never sized directly. What
 # it does not catch: growth through `push`, `extend`, `collect` and `clone`, which a lint
 # cannot tell apart from small vectors; a counting global allocator in the kernel tests
-# catches those (#53).
+# catches those (#866).
 [[lists.allocation.methods]]
 reason = "size large buffers through the memory budget: `NodeArray::try_from_fn` for a fixed length, `SegVec::try_reserve` for a vector that grows (ADR 0011)"
 paths = ["std::vec::Vec::with_capacity"]

@@ -627,7 +627,7 @@ The smallest and the largest weight of a pair are not offered.
 ### 2.5 The event model and storage order
 
 The adjacency stores one entry per pair, in increasing internal id of the neighbour, which is
-graph order until a renumbering (#179). The events of a pair are stored in the event columns, in
+graph order until a renumbering (#438). The events of a pair are stored in the event columns, in
 **(time, input order)** order with nulls of time last, at the event offsets that the adjacency's
 `.events` section gives (`eg-adjacency.md` § 3.1). So they are contiguous. On an undirected
 graph each pair appears in the lists of both ends, with the same events in the same order at
@@ -1113,14 +1113,14 @@ Python references are in `oracle/src`.
 
 ## 9. Not built
 
-- **Label propagation** (#65). It will be synchronous, as CDLP of LDBC Graphalytics: the first
+- **Label propagation** (#209). It will be synchronous, as CDLP of LDBC Graphalytics: the first
   label of a node is its position in the order of the original identifiers, and a tie goes to the
   smallest label. *It is the only standard that is deterministic, so results can be checked
   against its reference outputs.* It never takes the place of Leiden when the memory is short.
 - **Edge types and other columns.** `eg.read` reads the source, target, weight and time columns
   and lists the others as ignored. The option that reads one more has no name yet (#839).
 - **Exact weights.** Integers and decimals become `float64` when they are read (§ 2.6, #839).
-- **Windows and saved views** (#1037, #93).
+- **Windows and saved views** (#1037).
 
 ## 10. Decided here
 

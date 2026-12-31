@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
 # The communities of everygraph-community (example `leiden_bench`), in the deterministic
-# and the fast mode (#457). The time is that of the kernel in the process: it excludes the
+# and the fast mode (#259). The time is that of the kernel in the process: it excludes the
 # load of the graph and the last evaluation. Input: raw CSR in the heap, warm. The weights
 # are integers, in u64 fixed point, so they are exact.
 #
@@ -26,7 +26,7 @@
 schema = 1
 name = "leiden"
 description = "The communities of the product: both modes, the sources, the qualities, Friendster in memory"
-reference = "#457; docs/adr/0015-leiden-visiting-order.md"
+reference = "#259; docs/adr/0015-leiden-visiting-order.md"
 binaries = ["{bench}"]
 
 [defaults]

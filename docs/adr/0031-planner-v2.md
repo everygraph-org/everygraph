@@ -1,13 +1,13 @@
 # ADR 0031: the planner counts memory exactly, takes the obvious choice, and predicts no time
 
 - **Status:** accepted
-- **Open:** #448, frontier kernels that read only the lists of active nodes from the drive
+- **Open:** #435, frontier kernels that read only the lists of active nodes from the drive
 - **Open:** #435, streams of the in-lists and of the projection
-- **Open:** #434, data kept in memory beside a stream, and memory that is given back between two
+- **Open:** #435, data kept in memory beside a stream, and memory that is given back between two
   passes when another holder needs it
-- **Open:** #447, a rule by measured rates, if keeping the data always is not the best
-- **Open:** #464, one budget for the process, set from Python
-- **Open:** #525, the checks of these rules on more graphs, drives and file systems
+- **Open:** #1057, a rule by measured rates, if keeping the data always is not the best
+- **Open:** #1027, one budget for the process, set from Python
+- **Open:** #1226, the checks of these rules on more graphs, drives and file systems
 
 ## Context
 
@@ -110,10 +110,10 @@ budget stands for what is available):
   representation never raises the smallest budget.
 - Random reads follow [ADR 0011](0011-execution-regimes.md).
 
-**Step 3. Adaptation between passes** is decided and not built (#434, #447). The first pass of a
+**Step 3. Adaptation between passes** is decided and not built (#435, #1057). The first pass of a
 stream measures the rate of the reads and the time of the compute. Budget that is left then
-holds the data that is read again (#434). It holds less, by the measured rates, only if to hold
-always the most loses somewhere on the matrix (#447). A change happens only between two passes,
+holds the data that is read again (#435). It holds less, by the measured rates, only if to hold
+always the most loses somewhere on the matrix (#1057). A change happens only between two passes,
 never changes the result, and is written in the facts of the run.
 
 ### No prediction

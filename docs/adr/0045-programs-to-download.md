@@ -1,7 +1,7 @@
 # ADR 0045: the programs to download are those of the wheels, and they are not signed
 
 - **Status:** accepted
-- **Open:** #1125, the words about macOS and Windows that only a person at a screen can try
+- **Open:** #1045, the words about macOS and Windows that only a person at a screen can try
 - **Open:** #105, the release that switches the upload on
 
 ## Context

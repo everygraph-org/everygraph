@@ -290,7 +290,7 @@ columns, and exact sums of integers and decimals.
 - **Computed from the events when asked, not stored**: everything else over a pair's events.
   Examples are the smallest event cost of `path()` (`graph-semantics.md` § 4.2), counts and sums
   in a time window (§ 6 there), and the multiplicity under `duplicates="events"`, which is
-  `ev[e + 1] − ev[e]` of the `.events` section (1 without one; #834 measures a stored column for
+  `ev[e + 1] − ev[e]` of the `.events` section (1 without one; #1131 measures a stored column for
   it). Kernels never read per-event columns (ADR 0028).
 - **Edge types** are dictionary-encoded: `uint8` codes up to 256 values, `uint16` up to 65,536,
   `uint32` beyond (`graph-semantics.md` § 2.6).

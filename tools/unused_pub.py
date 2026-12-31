@@ -37,21 +37,21 @@ KEPT = {
     "RUN_FACTS": "the test of the registry",
     # The communities inside a community, for the levels in Python.
     "descendants": "#281",
-    # What #451 deletes, makes private or gives a caller.
-    "zip_pieces": "#451", "BlockWriter": "#451", "NUMERICS": "#451",
-    "LIBM_VERSION": "#451",
+    # What #1227 deletes, makes private or gives a caller.
+    "zip_pieces": "#1227", "BlockWriter": "#1227", "NUMERICS": "#1227",
+    "LIBM_VERSION": "#1227",
     # The views, which none reaches yet, and the planner's rule for their form.
     "with_events": "#1037", "build_directed": "#1037", "pair_values": "#1037",
     "multiplicity": "#1037", "event_sums": "#1037", "view_form": "#1037",
     # The map file: the figures of a selection in Python.
-    "main_measure": "#1039",
+    "main_measure": "#76",
     # The tests and the benchmark of the map read every tile with it.
     "for_each_tile": "the tests of the map",
     # A breadth-first search from many sources, which gets its entry in the registry.
-    "multi_bfs": "#440",
+    "multi_bfs": "#52",
     # Only tests call them: the reader of a source in segments, and three parts of the
     # identifier dictionary.
-    "Segments": "#451", "SegmentReader": "#451", "with_order": "#451", "prefix_search": "#451",
+    "Segments": "#1227", "SegmentReader": "#1227", "with_order": "#1227", "prefix_search": "#1227",
 }
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

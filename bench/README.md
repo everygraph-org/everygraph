@@ -452,7 +452,7 @@ machine shapes × operations.
 | Axis | Values |
 |---|---|
 | Graph families | social and skewed (lj, orkut, twitter-sym, Friendster); web in crawl order (web-google, uk-2005, the WDC 2012 host graph); road (roadNet-CA, europe-osm); bipartite; citation, nearly acyclic (cit-Patents, OpenAlex); natural weights (an OpenStreetMap extract); Kronecker and R-MAT with several skews; uniform random; lattice and path; many components with none giant; temporal multigraphs |
-| Sizes | 10^3 to 10^5 edges, 10^6 to 10^7, 10^8, 10^9; above 2^27 nodes; above 2^32 nodes when the format has 64-bit ids (#114) |
+| Sizes | 10^3 to 10^5 edges, 10^6 to 10^7, 10^8, 10^9; above 2^27 nodes; above 2^32 nodes when the format has 64-bit ids (#500) |
 | Budgets | from the smallest that works to twice the in-memory need: 1 % apart for estimates, which cost no run; runs on both sides of each change of plan; 2, 4, 8 and 16 GiB |
 | Machine shapes | [below](#machine-shapes) |
 
@@ -689,7 +689,7 @@ file when that is longer: a cold cell at its smallest budget reads its file many
 The exit status is 1 when a guarantee is broken; `tools/matrix.py` passes it on with
 `--check`. With `--matrix bench/matrix.toml`, a broken cell of the list `[[known]]` names the
 issue that holds its cause and does not fail the report. The matrix does not vary the share
-of a graph that stays in memory (#434), does not run views (the sweep checks their
+of a graph that stays in memory (#435), does not run views (the sweep checks their
 estimates), and does not sweep the fixed constants, which no setting changes.
 
 ### A new number of the format
@@ -730,8 +730,8 @@ those fields in every row. `seconds` is the call of the tool alone: loading is
 | rustworkx | `engines` | 0.18.1 |
 | LadybugDB | `engines` | 0.22.3 (`ladybug` on PyPI) |
 | GFQL (graphistry and polars) | `engines` | 0.62.2 and 2.1.0 |
-| DuckPGQ | `engines` | does not run: it needs DuckDB 1.3.2 (#1030) |
-| Neo4j with GDS | `engines` | does not run: it needs a server beside the harness (#1030) |
+| DuckPGQ | `engines` | does not run: it needs DuckDB 1.3.2 (#104) |
+| Neo4j with GDS | `engines` | does not run: it needs a server beside the harness (#104) |
 
 `runners/run.py validate` runs each tool of `references` once, with its result written out,
 and compares it with that of Everygraph before anything is timed. What the runners take care

@@ -44,7 +44,7 @@
 //!
 //! An input with 2^32 or more distinct keys is refused ([`DictionaryError::TooManyNodes`],
 //! ADR 0003) as soon as the count is exact: after each unit of phase B, or when the
-//! bitmap of dense integers is counted. Ids beyond 32 bits are issue #114.
+//! bitmap of dense integers is counted. Ids beyond 32 bits are issue #500.
 //!
 //! # Dense integers
 //!
@@ -251,7 +251,7 @@ impl fmt::Display for DictionaryError {
                 f,
                 "the input has at least {count} distinct node identifiers; this version of Everygraph \
                  numbers nodes with 32 bits and supports at most 4294967295 (2^32 - 1) nodes per graph. \
-                 Graphs with more nodes are planned in issue #114 (beyond 2^32 nodes)"
+                 Graphs with more nodes are planned in issue #500 (beyond 2^32 nodes)"
             ),
             Self::HashCollision => {
                 write!(f, "two different identifiers have the same 128-bit hash")

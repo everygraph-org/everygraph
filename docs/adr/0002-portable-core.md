@@ -1,7 +1,7 @@
 # ADR 0002: a core that is portable by construction
 
 - **Status:** accepted
-- **Open:** #613, one allocation for each per-node array on every target
+- **Open:** #1226, one allocation for each per-node array on every target
 
 ## Context
 

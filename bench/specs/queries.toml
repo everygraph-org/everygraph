@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The questions on nodes (#840): whether the compressed lists answer them fast enough, or a
+# The questions on nodes (#100): whether the compressed lists answer them fast enough, or a
 # flat index of 16 bytes a node is built (ADR 0004, condition 6).
 #
 # - `reader`: neighbours, common neighbours of the hub and of small nodes, and three hops
@@ -18,7 +18,7 @@
 schema = 1
 name = "queries"
 description = "The questions on nodes on compressed lists, on plain arrays and from a new process"
-reference = "#840; docs/adr/0004-compressed-adjacency-default.md"
+reference = "#100; docs/adr/0004-compressed-adjacency-default.md"
 interleave = true
 
 [defaults]

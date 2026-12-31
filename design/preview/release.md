@@ -1,6 +1,6 @@
 # The page of a release
 
-What a person reads who takes `everygraph` without Python (#1125). The text is
+What a person reads who takes `everygraph` without Python (#1045). The text is
 [`.github/release.md`](../../.github/release.md), with `VERSION` in the place of the number: GitHub
 shows it as it is there. The notes of the release (#1045) stand above it. The rules are in
 [`../DECISIONS.md`](../DECISIONS.md#the-page-of-a-release).

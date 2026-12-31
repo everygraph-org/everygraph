@@ -8,7 +8,7 @@ what a kernel needs.
 
 The version of this list is `everygraph_core::math::NUMERICS`, 1. A change of the pinned
 `libm`, of the generator or of a rule that changes a result needs a new version. No file
-records it yet (#451).
+records it yet (#1131).
 
 Not every rule has a tool that checks it. A rule marked **review** is one that only a person
 who reads the code can hold.
@@ -84,7 +84,7 @@ who reads the code can hold.
   wasm32 without relaxed SIMD. Nothing in the code stops a build for another one.
 - **R12. The floating-point mode of the host is not checked.** A foreign host, such as a
   Python process, can switch the processor to flush subnormal numbers to zero. The results
-  are then outside the promise. The check at the entry of a call is not built (#54).
+  are then outside the promise. The check at the entry of a call is not built (#866).
 - **R13. Text and back without loss.** A float is read with `str::parse`, which rounds
   correctly, and written with the shortest text that reads back to the same bits (`{}`). A key
   or a provenance value never holds a float with a fixed number of digits.
@@ -107,6 +107,6 @@ who reads the code can hold.
     (`crates/everygraph-core/tests/all/numerics_golden.rs`, `tools/check_wasm_toy.py`);
   - **(d)** the generator gives the published vectors of Philox, and one digest over 100,000
     draws on the same platforms;
-  - **(e)** a whole algorithm gives one hash natively and on wasm32: not built (#54).
+  - **(e)** a whole algorithm gives one hash natively and on wasm32: not built (#866).
 
 `CONTRIBUTING.md`, "The numerics rule", says what checks each rule.

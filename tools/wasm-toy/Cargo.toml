@@ -5,7 +5,7 @@
 # WCC, BFS; everygraph-kernels) on the raw and the compressed source, and the map tree and
 # its layout on the oracle's corpus, run natively and as wasm32 in Node; the hashes must be
 # equal. `tools/check_wasm_toy.py` runs it. Not a member of the workspace (it has its own
-# `[workspace]` table); the determinism CI (#54) replaces it.
+# `[workspace]` table); the determinism CI (#866) replaces it.
 
 [package]
 name = "everygraph-wasm-toy"
