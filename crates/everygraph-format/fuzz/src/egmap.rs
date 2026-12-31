@@ -20,8 +20,8 @@
 //! - 5: the rest is an array number, then hits on its uncompressed values. The entries
 //!   of a second-level table are the values of an array too.
 //!
-//! The harness compresses what modes 3 to 5 take and lays it out in the map, so that the
-//! rules behind gzip's check are reached.
+//! The harness compresses what modes 3 to 5 take and lays it out in the map, and writes the
+//! checksum of the head in modes 2 to 5, so that the rules behind both checks are reached.
 
 use std::io::{Read, Write};
 use std::ops::Range;
@@ -34,7 +34,10 @@ use everygraph_map::egmap::{MapReader, Search, Tile};
 #[path = "../../../everygraph-map/tests/support/mod.rs"]
 mod support;
 
-use support::{fixtures, map, raw::Raw};
+use support::{
+    fixtures, map,
+    raw::{Raw, seal},
+};
 
 pub const TARGET: Target = Target {
     name: "egmap",
@@ -80,7 +83,6 @@ fn file(bytes: Vec<u8>, seen: &mut Outcome) {
     };
     seen.see(reader.metadata());
     reader.unknown().for_each(|name| seen.see(&name));
-    seen.see(&reader.partners());
     seen.see(&reader.region_name(1));
     for (z, x, y) in [(0, 0, 0), (1, 1, 0), (1, 0, 0), (2, 1, 1)] {
         seen.work(1);
@@ -346,14 +348,15 @@ fn whole_file(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut map = maps[usize::from(mode / 6) % maps.len()].clone();
     match mode % 6 {
         2 => hit(&mut map, rest),
-        3 => return laid_out(map, rest),
+        3 => map = laid_out(map, rest)?,
         4 => {
             let text = gzip(rest);
             let start = append(&mut map, &text);
             put(&mut map, 24, start);
             put(&mut map, 32, text.len());
         }
-        _ => return with_values(map, rest),
+        _ => map = with_values(map, rest)?,
     }
+    seal(&mut map);
     Some(map)
 }

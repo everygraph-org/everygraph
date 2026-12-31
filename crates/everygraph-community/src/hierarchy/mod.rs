@@ -40,7 +40,7 @@ use crate::leiden::{Mode, Options};
 /// The operation of the result (`results/communities/<key>`).
 pub const OPERATION: &str = "communities";
 /// The version of the layout and of the algorithm that fills it, in the key.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// The parts of a level `level` (`<level>/nodes` and so on), and of the result.
 fn part(level: u32, name: &str) -> String {

@@ -83,7 +83,13 @@ fn the_writer_refuses_what_breaks_its_order() {
     });
     refuses(ended, "no array is open", &|w| w.end_array());
     refuses(open, "another type", &|w| w.write_values(Values::U32(&[1])));
-    refuses(open, "a NaN", &|w| w.write_values(Values::F32(&[f32::NAN])));
+    for bad in [f32::NAN, f32::INFINITY, -0.0] {
+        refuses(open, "a NaN", &|w| w.write_values(Values::F32(&[bad])));
+        refuses(none, "a NaN", &|w| {
+            w.begin_array("wide", Element::F64, 1024)?;
+            w.write_values(Values::F64(&[bad.into()]))
+        });
+    }
     refuses(open, "still open", &begin("other", Element::U8, 1024));
     // The names of the second-level tables are the writer's.
     for name in ["positions", "Bad name", "", "measures"] {
@@ -108,6 +114,24 @@ fn the_writer_refuses_what_breaks_its_order() {
     let most = 10_i128.pow(38);
     w.write_values(Values::I128(&[most - 1, 1 - most])).unwrap();
     invalid(w.write_values(Values::I128(&[-most])), "more digits");
+    let mut w = writer(map.info);
+    w.begin_array("wide", Element::I256, 32).unwrap();
+    // The number of these digits, in 32 bytes.
+    let number = |digits: String| {
+        digits.bytes().fold([0; 32], |mut number, digit| {
+            let mut carry = u16::from(digit - b'0');
+            for byte in &mut number {
+                let next = 10 * u16::from(*byte) + carry;
+                [*byte, _] = next.to_le_bytes();
+                carry = next >> 8;
+            }
+            number
+        })
+    };
+    w.write_values(Values::I256(&[number("9".repeat(76))]))
+        .unwrap();
+    let above = number(format!("1{}", "0".repeat(76)));
+    invalid(w.write_values(Values::I256(&[above])), "more digits");
     let w = MapWriter::create(Mem::new(vec![0]), &Memory::unlimited(), map.info);
     invalid(w, "an empty sink");
     for info in [
@@ -164,9 +188,10 @@ pub fn digest(file: Vec<u8>) -> u64 {
             hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3);
         }
     };
-    // The header after its offsets and counts, and the head of the section table.
+    // The header after its offsets and counts, and the head of the section table before its
+    // checksum.
     take(&file[96..127]);
-    take(&file[region(&file, 0).end..][..48]);
+    take(&file[region(&file, 0).end..][..44]);
     let mut json = Vec::new();
     let metadata = &file[region(&file, 1)];
     flate2::read::GzDecoder::new(metadata)
@@ -191,13 +216,13 @@ fn a_map_of_the_same_format_holds_the_same() {
     let text: serde_json::Value = serde_json::from_str(&maps[0].metadata.to_text()).unwrap();
     let format = text["version"].clone();
     let expected = [
-        0x6DC5_7A70_A085_39D6,
-        0x61C7_CDB9_59EA_A65A,
-        0xDA3F_6178_8665_52D3,
+        0xABEC_6735_219F_8BD3,
+        0x1D22_DFD8_19D6_9D1B,
+        0x3FB8_550F_6E5F_4CFB,
     ];
     assert_eq!(
         (format, maps.map(|m| digest(m.write(64)))),
-        ("0.4".into(), expected)
+        ("0.5".into(), expected)
     );
 }
 

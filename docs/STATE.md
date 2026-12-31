@@ -22,10 +22,9 @@ The owner's word of 30 December in the evening, by the monitor session: the deve
 pauses. There is no date any more. Each theme below is finished in its final form, with its review and its
 merge; a lane that ends takes no next theme, and no new agent takes its place.
 
-- **To finish:** #1242 (the disk), #1246 (the last of #455), #1247 (the map file, #459), #1216 (the layout of a text,
-  #1248), #722 (the map from the command line), and of #1226 the decision (ADR 0047, #1234) and one bug: a budget that is
-  named and then fails. Both halves of its repair come in one small pull request after #1242, or none if they need the
-  table of the stages.
+- **To finish:** #1242 (the disk), #1216 (the layout of a text, #1248), #722 (the map from the command line, in two pull
+  requests), and of #1226 the decision (ADR 0047, #1234) and one bug: a budget that is named and then fails. Both halves of
+  its repair come in one small pull request after #1242; they need no table of the stages.
 - **Then one theme more: no wrong result with nothing said.** One lane, one pull request, after #1242 and #1216, on the same
   files: of #839 two columns of one name, a position read by name in the other files of a Parquet folder, and the
   weight 9007199254740993; of #837 `run --out` that writes U+FFFD, and the weights that round to 0 in communities when
@@ -38,9 +37,9 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   tests, the tools, the documents, the plan and the method. It is not begun, and the plan is not written again
   for it, before their word. Tell the monitor session when only the last pull request is left.
 - **The baseline comes first in the pause:** on one commit where `dev` and `main` are the same and green, on a quiet host.
-  The list of its runs, with time and disk, goes to the monitor session before the first one. The runs of every
-  operation are in `scratch/window/base/ops.py`; the five jobs that were in the queue are in
-  `scratch/longrun/after-the-pause`. While times are measured nobody compiles, tests or reads.
+  The list of its runs is drafted (`scratch/window/base/RUNS.md`) and goes to the monitor session before the first one.
+  The scripts are beside it: `ops.py` for every operation, `builds.py` for the builds; the five jobs that were in the queue
+  are in `scratch/longrun/after-the-pause`. While times are measured nobody compiles, tests or reads.
 - **The reading of the pause** has its guide: `scratch/monitor-newuser/pausa/READING.md`.
 - **Nothing provisional** (the owner's word, `CLAUDE.md` § 4): what a pull request adds or changes has its final
   form and no known defect or weakness when it enters.
@@ -52,33 +51,31 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 
 ## In flight
 
-- **The disk of an ingest** (#1242, #1022 with the last bug of #298): its review found two must-fixes, a disk that has
-  room and is refused before the read. One fix round is on: a refusal rests only on bytes that are surely written, and each
-  other figure warns.
+- **The disk of an ingest** (#1242, #1022 with the last bug of #298): a refusal rests only on bytes that are surely
+  written, and each other figure warns. The check of its fixes is on.
 - **The memory of a build, declared once** (#1226, ADR 0047 in #1234): a stage is a table of terms, the plan sums them
-  and the run can reserve only through one. The author ends the record in this one form; then its review.
+  and the run can reserve only through one. Its review follows that of the disk.
 - **The layout of a text in one form** (#1216, the draft #1248): the code is written in new files (`text/layout/`), and is
-  compared with `dev` on 180,000 tables. It joins the old files when the disk is in.
+  compared with `dev` on 180,000 tables. It is joined to the disk on its branch, and its review comes after #1242 is in.
 - **#450:** its first part is in (#1232). The licences in the wheels of ARM and of macOS on Intel are checked by a run of
   `wheels.yml` on `dev`; then that box is ticked by hand.
 - **The previews** of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
 - **#722**, the map from the command line, comes in two pull requests: the engine side (a run of communities kept with its
-  levels, the room of a leaf), ready, after #1246 and #1247; then the commands `map` and `open`, the server on 127.0.0.1 with a
+  levels, the room of a leaf), which opens now; then the commands `map` and `open`, the server on 127.0.0.1 with a
   secret in its address and the page inside the program, whose shared files wait for #1242.
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
   as the first run of the baseline (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until
   then a trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
   box of #100: the branch `measure-blocks` and `scratch/blocks-data` stay for it.
 - **The map:** the layers and the names of a map are in (#1212), and so is the index of the names (#70, #1230, format 0.4
-  of the map file), with the search for a node in the viewer. #1247 finishes the file (format 0.5) and is approved; two
-  browser tests are red in its merge trial, and its author looks for the cause. #1209 comes after #455.
+  of the map file), with the search for a node in the viewer. The file has its final form (#1247, format 0.5).
 - **#840:** `everygraph query` with five questions, and the same from Python, is in (#1214, #1238). Its open boxes are
   times and the dictionary kept open for Python.
 - **The viewer:** the search by the names of groups and by the identifiers of nodes, the colours and the figure are in
   (#1217, #1230). Now only bugs and what #722 needs.
-- **#455:** the last pull request, #1246, is approved: the memory of a level is planned by its largest sub-round (51 bytes a
-  node for 89 on com-livejournal). Its fix round is on, with an older bug of the same count; then the check of the reviewer.
-- **`main`** is at 1fbc60560, green on every system. The slow test of the planner is repaired (#1245). The mutants of the
+- **#455 is closed** (#1246): the memory of a level is planned by its largest sub-round (51 bytes a node for 89 on
+  com-livejournal). #1209 can start after the pause.
+- **`main`** is at d1ed2086d, green on every system. The slow test of the planner is repaired (#1245). The mutants of the
   last diff run in the queue (#621).
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a

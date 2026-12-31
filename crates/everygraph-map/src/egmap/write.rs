@@ -672,7 +672,9 @@ impl<K: ByteSink> MapWriter<K> {
         let mut head = Vec::new();
         head.extend_from_slice(&header.encode());
         head.extend_from_slice(gzip::all(&root));
+        let table_at = head.len();
         head.extend_from_slice(&table);
+        sections::seal(&mut head, table_at);
         // The head makes the file a map: all that it points to is durable before it.
         self.sink.sync()?;
         self.sink.write_at(0, &head)?;

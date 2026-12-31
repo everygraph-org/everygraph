@@ -176,7 +176,7 @@ fn the_encoding_window_does_not_change_the_bytes() {
 
 /// The iterations behind `low`, `normal` and `high`, with the versions of the hierarchy and of the
 /// map that had them, the present ones last.
-const BEHIND: [([u32; 3], u32, u32); 1] = [([1, 3, 10], 3, 5)];
+const BEHIND: [([u32; 3], u32, u32); 2] = [([1, 3, 10], 3, 5), ([1, 3, 10], 4, 6)];
 
 /// The key of a kept result has the word of its quality and not the number behind it: with another
 /// number and the same version, an older result would be served for the new one.

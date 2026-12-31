@@ -52,7 +52,7 @@ use serde_json::{Value, json};
 use mapped::{Graph, Mapped, Rows, TEXT, by, least, random};
 use support::framing::{holding_its_length, laid_out};
 use support::map::{bare, set_discs};
-use support::raw::{Array, Entry, Raw, directory, gzip};
+use support::raw::{Array, Entry, Raw, directory, gzip, seal};
 use support::tree::ROOT;
 
 #[global_allocator]
@@ -279,6 +279,7 @@ fn below_leaves(payload: Vec<u8>) -> Vec<u8> {
         file[at..at + 8].copy_from_slice(&value.to_le_bytes());
     }
     file[101] = tile_of_id(count - 1).unwrap().0;
+    seal(&mut file);
     file
 }
 
@@ -396,27 +397,43 @@ fn a_build_holds_no_more_than_its_ledger() {
         let _ = write!(out, "{begins:05}{:z<1018}{}", "", place - begins);
         Ok(())
     };
-    for (n, directed, which, layers) in [
-        (20_000, false, &[1][..], &[][..]),
-        (20_000, true, &[4, 1, 2], &["count", "word"]),
-        (40_000, false, &[1], &["far"]),
-        (300, false, &[1], &vec!["letter"; most]),
-        (30_000, false, &[1], &[]),
+    // The nodes of a leaf, when the graph is given its leaves.
+    for (n, directed, which, layers, leaf) in [
+        (20_000, false, &[1][..], &[][..], None),
+        (20_000, true, &[4, 1, 2], &["count", "word"], None),
+        // In each leaf a sum of floats that are far apart.
+        (40_000, false, &[1], &["far"], Some(2)),
+        // More values than wait at once, in few leaves.
+        (300_000, false, &[1], &["wide"], Some(200)),
+        // More leaves than wait at once, and more statistics of regions.
+        (150_000, false, &[1], &["wide"], Some(1)),
+        (300, false, &[1], &vec!["letter"; most], None),
+        (30_000, false, &[1], &[], None),
     ] {
-        let rows = random(n, 10 * n, 11);
-        // Leaves of two nodes, each with a sum of floats that are far apart.
-        let pairs = (layers == ["far"]).then(|| (0..n).map(|v| v / 2).collect());
-        let m = Mapped::new(
-            Graph::new(n, directed, &rows),
-            pairs,
-            &MapOptions::default(),
-        );
+        let rows = random(n, if layers == ["wide"] { n } else { 10 * n }, 11);
+        let of_leaves = leaf.map(|leaf| (0..n).map(|v| v / leaf).collect());
+        let options = MapOptions::default();
+        let options = MapOptions {
+            leaf: options.leaf.max(leaf.unwrap_or(0)),
+            ..options
+        };
+        let m = Mapped::new(Graph::new(n, directed, &rows), of_leaves, &options);
         let text = |of: &dyn Fn(u32) -> String| Rows::Text((0..n).map(|v| Some(of(v))).collect());
         let m = m.with(|w| {
             let count = (0..n).map(|v| (v % 9 > 0).then(|| i64::from(v)));
             Rows::I64(count.collect()).of_nodes(w, "count", ColumnType::Int64);
             let far = (0..n).map(|v| Some([f64::MIN_POSITIVE, 1e150][v as usize % 2]));
             Rows::F64(far.collect()).of_nodes(w, "far", ColumnType::Float64);
+            let wide = (0..n).map(|v| {
+                let mut value = [0; 32];
+                value[..4].copy_from_slice(&v.to_le_bytes());
+                Some(value)
+            });
+            let ty = ColumnType::Decimal256 {
+                precision: 10,
+                scale: 0,
+            };
+            Rows::I256(wide.collect()).of_nodes(w, "wide", ty);
             text(&|v| format!("a word {}", v % 40)).of_nodes(w, "word", TEXT);
             text(&|v| char::from_u32(0x23 + v % 256).unwrap().to_string())
                 .of_nodes(w, "letter", TEXT);

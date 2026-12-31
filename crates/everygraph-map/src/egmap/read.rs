@@ -62,9 +62,9 @@ impl<S: ByteSource> MapReader<S> {
         let head_len = usize::try_from(file_len.min(HEAD_BYTES)).unwrap_or(HEAD_LEN);
         head.extend(std::iter::repeat_n(0, head_len));
         source.read_at(0, &mut head)?;
-        // Before any other rule, which another version may not have (§ 8).
-        sections::check_table_version(&head, pmtiles::table_at(&head))?;
-        let header = Header::parse(&head, file_len)?;
+        let fields = pmtiles::header(&head)?;
+        sections::check_head(&head, pmtiles::table_at(fields))?;
+        let header = Header::parse(fields, file_len)?;
         let root_span = span_range(header.root);
         let root_bytes = head
             .get(root_span.clone())
@@ -177,16 +177,6 @@ impl<S: ByteSource> MapReader<S> {
             .binary_search_by(|s| s.name.as_str().cmp(name))
             .ok()
             .map(|i| &self.sections[i])
-    }
-
-    /// The array `regions.partner`, unless this version does not know the main measure,
-    /// by which the partners were chosen (§ 5.3).
-    #[must_use]
-    pub fn partners(&self) -> Option<&Section> {
-        let main = self.metadata.measures.first()?;
-        main.kind
-            .element()
-            .and_then(|_| self.section("regions.partner"))
     }
 
     /// The name of region `region`, or `None` for a region without one (§ 5.3). A group
@@ -488,11 +478,15 @@ fn place(source: &impl ByteSource, section: &Section, i: u64) -> Result<Range<u6
     let index = section.index_start().unwrap_or(0);
     let mut pair = [0_u8; 16];
     source.read_at(section.offset + index + 8 * i, &mut pair)?;
-    let span = section.chunk_span(le::u64_at(&pair, 0), le::u64_at(&pair, 8))?;
-    if i == 0 && span.start != 0 || i + 1 == section.chunks() && span.end != index {
+    let (start, end) = (le::u64_at(&pair, 0), le::u64_at(&pair, 8));
+    if start >= end {
+        return Err(bad("the chunk index does not increase"));
+    }
+    let last = i + 1 == section.chunks();
+    if i == 0 && start != 0 || end > index || last && end < index {
         return Err(bad("the chunks do not fill it"));
     }
-    Ok(span)
+    Ok(start..end)
 }
 
 /// See [`MapReader::chunk`].

@@ -18,7 +18,7 @@ Contents: 1 Names · 2 Numbering · 3 What a writer and a checker guarantee · 4
 
 ## 1. Names
 
-The result is `results/communities/<key>` (operation `communities`, version 3). Its key
+The result is `results/communities/<key>` (operation `communities`, version 4). Its key
 holds every option of the run that can change the partition: `method` (`leiden`),
 `objective`, `use_direction`, `quality`, `resolution` and `seed`,
 with the reserved `graph`, `version` and `deterministic`. A run where each pair weighs 1
@@ -137,7 +137,7 @@ new version, and so a new key (`eg-container.md` § 6). A result of an older ver
 
 The **map tree** of a partition (ADR 0016) is a tree of regions: the root is
 the graph, and the regions without children, the leaves, partition its nodes. It is
-the result `results/map/<key>` (operation `map`, version 5). Its key holds the options
+the result `results/map/<key>` (operation `map`, version 6). Its key holds the options
 of the Leiden run that found the partition (as in § 1, `weight` and the scale of the record
 included), and `fan_out` (the most children
 of a region), `leaf` (a region of more nodes is split where Leiden finds more than one

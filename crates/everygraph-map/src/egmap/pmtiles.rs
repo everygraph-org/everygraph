@@ -117,11 +117,21 @@ pub(super) struct Header {
     pub max_zoom: u8,
 }
 
-/// Where the section table starts in `head`, by the length of the root directory that the
-/// header gives (§ 5.1).
-pub(super) fn table_at(head: &[u8]) -> usize {
-    let root = head.get(16..24).map_or(0, |len| le::u64_at(len, 0));
-    HEADER_BYTES.saturating_add(usize::try_from(root).unwrap_or(usize::MAX))
+/// The header that starts `head`, that of a PMTiles v3 archive.
+pub(super) fn header(head: &[u8]) -> Result<&[u8; HEADER_BYTES], EgmapError> {
+    let header = head.first_chunk().filter(|h| h.starts_with(MAGIC));
+    let header = header.ok_or(EgmapError::Foreign("no PMTiles header"))?;
+    if header[7] != 3 {
+        return Err(EgmapError::Foreign("a PMTiles version other than 3"));
+    }
+    Ok(header)
+}
+
+/// Where the section table starts, by the length of the root directory that `header` gives
+/// (§ 5.1).
+pub(super) fn table_at(header: &[u8; HEADER_BYTES]) -> usize {
+    let root = usize::try_from(le::u64_at(header, 16));
+    HEADER_BYTES.saturating_add(root.unwrap_or(usize::MAX))
 }
 
 impl Header {
@@ -157,14 +167,8 @@ impl Header {
         h
     }
 
-    /// Parses and checks the header of a file of `file_len` bytes.
-    pub(crate) fn parse(h: &[u8], file_len: u64) -> Result<Self, EgmapError> {
-        if h.len() < HEADER_BYTES || &h[..7] != MAGIC {
-            return Err(EgmapError::Foreign("no PMTiles header"));
-        }
-        if h[7] != 3 {
-            return Err(EgmapError::Foreign("a PMTiles version other than 3"));
-        }
+    /// Parses and checks what [`header`] gave of a file of `file_len` bytes.
+    pub(crate) fn parse(h: &[u8; HEADER_BYTES], file_len: u64) -> Result<Self, EgmapError> {
         if h[96..100] != [CLUSTERED, GZIP, GZIP, TILE_TYPE_OTHER] {
             return Err(EgmapError::Foreign(
                 "a PMTiles archive that is not a map (tile type, compression or order)",
@@ -186,6 +190,9 @@ impl Header {
             return Err(malformed(
                 "the counts of addressed tiles, entries and contents differ: a map stores each tile once",
             ));
+        }
+        if header.tile_count == 0 {
+            return Err(malformed("the header counts no tile"));
         }
         if h[100] != 0 || header.max_zoom > MAX_ZOOM {
             return Err(malformed(format!(

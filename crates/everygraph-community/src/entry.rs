@@ -17,7 +17,7 @@ use everygraph_kernels::operation::{
 use crate::leiden::{
     Communities as Found, Ledger, MAX_RESOLUTION, Mode, Objective, Options, Quality, leiden_with,
 };
-use crate::level::{MAX_SWEEPS, Weights};
+use crate::level::{MAX_SWEEPS, Weights, rounds_bytes};
 use crate::room::Room;
 use crate::weights::{EdgeWeights, power_of_two};
 use crate::{aggregate, hierarchy, table};
@@ -159,14 +159,6 @@ const COMMUNITIES: &str = "communities";
 const QUOTIENTS: &str = "quotient graphs";
 const PAIR_WEIGHTS: &str = "pair weights";
 
-/// The buckets of the sub-rounds and of the members (`par::scatter`), on a level of `nodes`
-/// nodes: a count and a slice (24 bytes) for each of at most 1,024 buckets of each block of
-/// 2^16 nodes, and 48 bytes a block.
-fn buckets(nodes: u64) -> u64 {
-    let buckets = nodes.div_ceil(256).clamp(4, 1024);
-    nodes.div_ceil(1 << 16) * (24 * buckets + 48)
-}
-
 /// The lists of a frontier as it is cut and where they start, on a level of `nodes` nodes:
 /// 32 bytes for each 1,024 of them.
 fn lists(nodes: u64) -> u64 {
@@ -175,60 +167,61 @@ fn lists(nodes: u64) -> u64 {
 
 /// The pieces of a row too wide for a table, on a level of `entries` entries: 24 bytes a
 /// piece, and at most three pieces per 2^13 entries, while their list doubles.
-fn pieces(entries: u64) -> u64 {
+pub(crate) fn pieces(entries: u64) -> u64 {
     entries / 32 + 1024
 }
 
 /// The most that the ends of the arrays of a level take.
 const ENDS: u64 = 128;
 
-/// What a level of `c` nodes and entries holds at its peak, besides its strengths, the
-/// tables and the quotient graphs: at most the most of its steps, by the bytes a node of
-/// their arrays (`leiden::level`), each a value per node or per community, of which there
-/// are no more:
+/// The most that each step of a level of `c` nodes and entries holds, besides its strengths, the
+/// tables and the quotient graphs. They are arrays of a value per node or per community, of
+/// which there are no more (`leiden::level`); by their bytes a node:
 ///
-/// - local moving: the schedule (4), a community, a tie draw, a volume and an active flag
-///   (17); in the deterministic mode a size (4), the frontier of a round (4) and its moves
-///   (20), in the fast mode the frontier as it is cut (8). A round is at most every node;
 /// - refinement: of local moving a community, a tie draw and a volume (16), a refined
-///   community, its mass and its cut (20). In the deterministic mode the blocks of the
-///   schedule, no more than the nodes (8), and what each node decided, with the change of the
-///   cut (12); and for the nodes of a sub-round their list (4) and the communities that gained
-///   (20). In the fast mode the schedule (4) and a frontier as it is cut (8). A sub-round with
-///   nearly every node has them in few blocks, so of the 80 bytes in all a run takes at most
-///   about 72, but on a graph of a few nodes;
+///   community, its mass and its cut (20). In the deterministic mode where each node decided to
+///   go (4), and for the blocks and the nodes of a sub-round what [`rounds_bytes`] says. In the
+///   fast mode the schedule (4) beside a frontier as it is cut (8), and then a frontier (4);
 /// - the quotient graph's build: the communities of local moving and of refinement (8),
 ///   the members (4), and for each refined community where its members start, the entries
-///   before it and its number of keys (20);
+///   before it and its number of keys (20). The buckets that put the members in order
+///   (`par::scatter`) have no term: they are given back before the last two of these arrays
+///   are made;
 /// - the last level: the communities of local moving, the connected parts of them and of the
 ///   graph, and what each part is worth (`level::split`, 44); then the communities and their
 ///   table (`quality::tally`, 40).
 ///
-/// Where a row can be too wide for a table, also the shared sums (8), and in the quotient
-/// graph's build their places (8), with the [`pieces`] of the row.
+/// Local moving comes before them and always takes less than refinement: at most 33 bytes a node
+/// where that takes 40 or more, and for each node of a sub-round 24 where that takes 40.
 ///
-/// Besides, the [`buckets`], the [`lists`] of a frontier, the heavy nodes of the fast mode,
-/// and the [`ENDS`]. With `before`, the communities of the iteration before (4).
-fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
-    let (nodes, wide) = (
-        u64::from(c.nodes),
-        table::wide(c.nodes.into(), c.entries) > 0,
-    );
-    let shared = if wide { 8 } else { 0 };
-    let (moving, refining) = if deterministic { (49, 80) } else { (29, 48) };
-    let merging = 32 + 2 * shared;
-    let per_node = (moving + shared)
-        .max(refining + shared)
-        .max(merging)
-        .max(44);
-    let pieces = if wide { pieces(c.entries) } else { 0 };
-    let heavy = if deterministic {
-        0
+/// Where a row can be too wide for a table, each step but the last also has the shared sums (8)
+/// and the [`pieces`] of the row, and the quotient graph's build has their places (8). So has
+/// local moving the sums and the pieces. Besides, each has the [`lists`] of a frontier and the
+/// [`ENDS`].
+pub(crate) fn steps(deterministic: bool, c: &Counts) -> [Bytes; 3] {
+    let nodes = u64::from(c.nodes);
+    let (shared, pieces) = if table::wide(nodes, c.entries) > 0 {
+        (8, pieces(c.entries))
     } else {
-        4 * nodes.min(1000)
+        (0, 0)
     };
-    Bytes::nodes(per_node + if before { 4 } else { 0 })
-        .and(buckets(nodes) + lists(nodes) + heavy + pieces + ENDS)
+    let each = lists(nodes) + ENDS;
+    let refining = if deterministic {
+        Bytes::nodes(40 + shared).and(rounds_bytes(nodes, c.entries) + pieces + each)
+    } else {
+        Bytes::nodes(48.max(40 + shared)).and(pieces + each)
+    };
+    [
+        refining,
+        Bytes::nodes(32 + 2 * shared).and(pieces + each),
+        Bytes::nodes(44).and(each),
+    ]
+}
+
+/// What a level of `c` nodes and entries holds at its peak: the most of its [`steps`].
+fn level_state(deterministic: bool, c: &Counts) -> Bytes {
+    let steps = steps(deterministic, c).into_iter();
+    steps.max_by_key(|step| step.of(c)).expect("three steps")
 }
 
 /// Whether the quotient graphs of a run take their weights in 4 bytes an entry.
@@ -241,7 +234,8 @@ fn narrow(c: &Counts) -> bool {
 /// - the strengths of level 0 (8 bytes a node), with weights its entries of positive
 ///   weight (4), and for the Constant Potts Model its node counts (8), held to the end;
 /// - the community of each node, which is the result (4);
-/// - the most that a level holds ([`level_state`]);
+/// - the most that a level holds ([`level_state`]), and beside it in a later iteration the
+///   communities of the one before (4);
 /// - the tables, one a worker and never fewer than 16 (`table::bytes_for`).
 ///
 /// What it holds besides is the quotient graph that a level reads and the one that it
@@ -267,14 +261,12 @@ fn work(args: &Args, c: &Counts) -> Work {
     let tables = table::bytes_for(c.nodes.into(), c.entries, c.workers);
     let narrow = narrow(c);
     let one = |nodes, entries| aggregate::bytes_for(nodes, entries, narrow, cpm);
+    let mut state = level_state(deterministic, c);
+    state.per_node += if iterations > 1 { 4 } else { 0 };
     let mut holders = vec![
         Holder::exact(STRENGTHS, Bytes::nodes(strengths), &[STRENGTHS]),
         Holder::exact(COMMUNITIES, Bytes::nodes(4), &["membership"]),
-        Holder::exact(
-            LEVEL_STATE,
-            level_state(deterministic, iterations > 1, c),
-            &[LEVEL_STATE],
-        ),
+        Holder::exact(LEVEL_STATE, state, &[LEVEL_STATE]),
         Holder::exact(TABLES, Bytes::fixed(tables), &[TABLES]),
         Holder::upper(
             QUOTIENTS,
@@ -410,7 +402,7 @@ fn leiden_in<S: Source>(
     };
     let room = Arc::new(Room::new(memory, held, QUOTIENTS, most + rounded(&counts)));
     let iterations = options.quality.iterations();
-    let state = |c: &Counts| level_state(args.get(REPEATABLE), iterations > 1, c).of(c);
+    let state = |c: &Counts| level_state(args.get(REPEATABLE), c).of(c);
     // The bytes of a quotient graph; none for the one that a last level does not make.
     let graph = |c: &Counts| match c.nodes {
         0 => 0,
@@ -418,7 +410,8 @@ fn leiden_in<S: Source>(
     };
     // While the first is built, level 0 holds its state. From then on the graph that a level
     // reads and the one that it builds are held beside the state of a level of the first's
-    // size, which that state has room for.
+    // size, which that state has room for. The communities of the iteration before have a value
+    // for each node of level 0 on every level, so they are in neither state.
     let both = |first: &Counts, second: u64| {
         (state(first) + graph(first) + second).saturating_sub(state(&counts))
     };
@@ -581,7 +574,6 @@ mod tests {
                 }
             };
             let held = run(Mode::Deterministic);
-            assert!(held("sub-rounds") <= buckets(nodes));
             assert!(held("wide row pieces") <= pieces(widen(targets.len())));
             // The fast mode takes every node at once: in its lists, and then in one.
             assert!(run(Mode::Fast)("frontier") <= 8 * nodes + lists(nodes) + ENDS);

@@ -6,12 +6,19 @@
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
 
 use everygraph_core::rng::{Purpose, draw};
+use everygraph_core::{Budget, InsufficientBudget, MemoryAccountant, MemoryKind};
 use everygraph_kernels::edge_map::{Raw, Settings};
+use everygraph_kernels::operation::Counts;
 
 use super::moving::{Gain, Move, commit, heavy};
+use super::schedule::{Block, blocks_bytes, most_nodes};
 use super::*;
+use crate::aggregate::{dense, quotient_with};
+use crate::entry::{pieces, steps};
+use crate::quality::tally;
 use crate::table::Tables;
 
 /// The heavy nodes of a star with `leaves` leaves, and of a cycle of `n` nodes.
@@ -131,7 +138,8 @@ fn random_lists(n: u32, seed: u64) -> (Vec<u64>, Vec<u32>) {
 /// The nodes with an entry of each block, and the draw of each block for `purpose`, from the
 /// module documentation: blocks of `2^b` entries cut from the prefix sums of `degree`. The
 /// draw counts by the number of the block of entries, or by its place among those with a
-/// node when it is `placed`.
+/// node when it is `placed`. A sub-round ends before the block, or the node where it is not
+/// `placed`, that would give it more nodes than [`most_nodes`].
 fn reference_rounds(
     degree: &[u64],
     seed: u64,
@@ -155,9 +163,26 @@ fn reference_rounds(
     for (place, (block, nodes)) in (0..).zip(blocks) {
         let counter = if placed { place } else { block as u32 };
         let r = draw(seed, purpose, [counter, 0, 0, 0]) >> (64 - rounds.ilog2());
-        round[r as usize].push(nodes);
+        if placed {
+            round[r as usize].push(nodes);
+        } else {
+            round[r as usize].extend(nodes.into_iter().map(|u| vec![u]));
+        }
     }
-    round
+    let most = most_nodes(alive.into()) as usize;
+    let mut cut: Vec<Vec<Vec<u32>>> = Vec::new();
+    for blocks in round {
+        let mut nodes = usize::MAX;
+        for block in blocks {
+            nodes = nodes.saturating_add(block.len());
+            if nodes > most {
+                cut.push(Vec::new());
+                nodes = block.len();
+            }
+            cut.last_mut().expect("one began").push(block);
+        }
+    }
+    cut
 }
 
 /// The refined communities of the reference: the one of each node, and of each its mass, its
@@ -256,7 +281,7 @@ fn refinement_against_a_reference(
         let schedule = Schedule::refining(g, &ranks, &memory, &ctx).unwrap();
         let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
         let refining = Refining::new(g, &memory, &st).unwrap();
-        let rcomm = refine(g, &memory, &st, refining, &schedule, &tables, &ctx).unwrap();
+        let rcomm = refine(g, &memory, &st, refining, schedule, &tables, &ctx).unwrap();
         let got: Vec<u32> = (0..plan.nodes())
             .filter_map(|v| plan.node(v))
             .map(|v| rcomm.load(v, Relaxed).get())
@@ -773,14 +798,26 @@ fn commit_holds_back_the_moves_that_lose_together() {
     }
 }
 
-/// The sub-rounds of local moving in the deterministic mode, as `(sub-round, node)`.
-fn moving_rounds(offsets: &[u64], targets: &[u32], weights: &[u64]) -> Vec<(usize, u32)> {
+/// The sub-rounds of the deterministic mode, of local moving or of refinement, as
+/// `(sub-round, node)`; and the most bytes that their schedule took.
+fn rounds_drawn(
+    offsets: &[u64],
+    targets: &[u32],
+    weights: &[u64],
+    seed: u64,
+    refining: bool,
+) -> (Vec<(usize, u32)>, u64) {
     let csr = Raw::new(offsets, targets).unwrap();
-    let memory = Memory::unlimited();
-    let options = Options::default();
-    EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+    let free = Memory::unlimited();
+    let budget = Arc::new(Budget::unlimited());
+    let memory = Memory::from(Arc::clone(&budget));
+    let options = Options {
+        seed,
+        ..Options::default()
+    };
+    let rounds = EdgeMap::with(&csr, &free, Settings::default(), |plan| {
         let w = Weights::Entries(weights);
-        let k = strengths(&plan, &memory, w, &options).unwrap();
+        let k = strengths(&plan, &free, w, &options).unwrap();
         let ctx = Ctx {
             options: &options,
             total: k.total,
@@ -791,76 +828,328 @@ fn moving_rounds(offsets: &[u64], targets: &[u32], weights: &[u64]) -> Vec<(usiz
         };
         let ranks = Ranks::new(k.of.whole());
         let g = LevelGraph::new(&plan, w, &k);
-        let Schedule::Rounds { ids, starts } = Schedule::moving(g, &ranks, &memory, &ctx).unwrap()
-        else {
-            unreachable!("the deterministic mode")
+        let schedule = if refining {
+            Schedule::refining(g, &ranks, &memory, &ctx)
+        } else {
+            Schedule::moving(g, &ranks, &memory, &ctx)
         };
-        starts
-            .windows(2)
-            .enumerate()
-            .flat_map(|(r, w)| ids.whole()[w[0]..w[1]].iter().map(move |&v| (r, v)))
-            .collect()
-    })
-}
-
-/// The memory that a vector takes to grow item by item to `len`: at the end, and at most,
-/// when it moves to a larger place.
-fn grown<T: Copy + Default>(len: usize) -> (usize, usize) {
-    let (mut v, mut most) = (Vec::new(), 0);
-    for _ in 0..len {
-        let before = v.capacity();
-        v.push(T::default());
-        if v.capacity() > before {
-            most = before + v.capacity();
-        }
-    }
-    (v.capacity() * size_of::<T>(), most * size_of::<T>())
-}
-
-/// The schedule of refinement reserves what its lists of the first nodes of the blocks take
-/// while they grow: one for each part of the graph, all at once, and then one of all blocks
-/// beside them. On cycles that a block more than a power of two makes the lists grow for.
-#[test]
-fn the_schedule_of_refinement_holds_the_lists_that_it_is_made_from() {
-    for (n, count) in [(16_385_u32, 129), (150_016, 147)] {
-        let pairs: Vec<_> = (0..n).map(|v| (v, (v + 1) % n, 1)).collect();
-        let (offsets, targets, _) = weighted_lists(n, &pairs);
-        let csr = Raw::new(&offsets, &targets).unwrap();
-        let budget = std::sync::Arc::new(everygraph_core::Budget::unlimited());
-        let memory = Memory::from(std::sync::Arc::clone(&budget));
-        let options = Options::default();
-        let firsts = EdgeMap::with(&csr, &Memory::unlimited(), Settings::default(), |plan| {
-            let k = strengths(&plan, &Memory::unlimited(), Weights::Unit, &options).unwrap();
-            let ctx = Ctx {
-                options: &options,
-                total: k.total,
-                coefficient: 1.0 / k.total as f64,
-                weight_scale: None,
-                level: 0,
-                iteration: 0,
-            };
-            let ranks = Ranks::new(k.of.whole());
-            let g = LevelGraph::new(&plan, Weights::Unit, &k);
-            match Schedule::refining(g, &ranks, &memory, &ctx).unwrap() {
-                Schedule::Blocks { firsts, .. } => firsts.iter().copied().collect::<Vec<u32>>(),
-                _ => unreachable!("the schedule of refinement"),
+        // The nodes of `at` of the schedule.
+        let (starts, nodes): (Vec<usize>, Vec<Vec<u32>>) = match schedule.unwrap() {
+            Schedule::Rounds { ids, starts } => (starts, ids.iter().map(|&v| vec![v]).collect()),
+            Schedule::Blocks { blocks, starts } => {
+                let alive = |b: &Block| b.nodes().filter(|&v| k.of[v as usize] > 0).collect();
+                (starts, blocks.iter().map(alive).collect())
             }
+            Schedule::Order { .. } => unreachable!("the deterministic mode"),
+        };
+        let rounds = starts.windows(2).enumerate();
+        let nodes = rounds.flat_map(|(r, of)| {
+            nodes[of[0]..of[1]]
+                .concat()
+                .into_iter()
+                .map(move |v| (r, v))
         });
-        assert_eq!(firsts.len(), count + 1, "the blocks, and the end");
-        let parts = firsts[..count].chunk_by(|a, b| a / (1 << 16) == b / (1 << 16));
-        let (held, growing) = parts
-            .map(|part| grown::<(u32, u32)>(part.len()))
-            .fold((0, 0), |sum, part| (sum.0 + part.0, sum.1 + part.1));
-        let need = growing.max(held + grown::<u32>(count + 1).1);
-        let purposes = budget.report().purposes;
-        let room = purposes.iter().find(|p| p.purpose == "schedule").unwrap();
-        let need = need as u64;
+        nodes.collect()
+    });
+    (rounds, budget.peak())
+}
+
+/// 163,000 pairs, then a clique of 1,400 nodes: five entries of six are the clique's, so nearly
+/// all of the nodes are in 20 of the 140 blocks, the most that a block can hold.
+fn crowded() -> (Vec<u64>, Vec<u32>) {
+    let pairs = (0..163_000).map(|i| (2 * i, 2 * i + 1, 1));
+    let clique = 326_000..327_400;
+    let clique = clique.flat_map(|u| (u + 1..327_400).map(move |v| (u, v, 1)));
+    let (offsets, targets, _) = weighted_lists(327_400, &pairs.chain(clique).collect::<Vec<_>>());
+    (offsets, targets)
+}
+
+/// Seeds that draw one of the four sub-rounds for 17 of the 20 blocks of pairs of
+/// [`crowded`], in refinement and in local moving: one seed in ten million does.
+const CROWDS_REFINEMENT: u64 = 2_338_417;
+const CROWDS_MOVING: u64 = 14_029_869;
+
+/// 300 separate pairs, each 1,000 nodes after the one before: the nodes between have no entry.
+fn apart() -> (Vec<u64>, Vec<u32>) {
+    let pairs = (0..300).map(|v| (1000 * v, 1000 * v + 1, 1));
+    let (offsets, targets, _) = weighted_lists(300_000, &pairs.collect::<Vec<_>>());
+    (offsets, targets)
+}
+
+/// Two hubs joined to each other and to both nodes of 36,000 pairs. At a resolution near 0 the
+/// fast mode moves all into one community and refines each node with the other of its pair: the
+/// rows of the hubs, still alone, have more communities than a table takes. After them come
+/// `alone` nodes without an entry.
+fn hubs_of_pairs(alone: u32) -> (Vec<u64>, Vec<u32>) {
+    let pairs = (1..=36_000).map(|p| (2 * p, 2 * p + 1));
+    let edges = pairs.flat_map(|(a, b)| [(a, b), (0, a), (1, a), (0, b), (1, b)]);
+    let edges = edges.chain([(0, 1)]).map(|(a, b)| (a, b, 1));
+    let (offsets, targets, _) = weighted_lists(72_002 + alone, &edges.collect::<Vec<_>>());
+    (offsets, targets)
+}
+
+/// Kills a sub-round that is not cut, one cut in the middle of a block, one cut for the nodes of
+/// all sub-rounds before it, and one cut for the nodes without an entry between its own.
+#[test]
+fn a_sub_round_that_drew_too_many_nodes_is_cut() {
+    let (offsets, targets) = crowded();
+    let ones: Vec<u64> = targets.iter().map(|_| 1).collect();
+    let most = most_nodes(327_400) as usize;
+    let sizes = |seed, refining| -> Vec<usize> {
+        let (rounds, _) = rounds_drawn(&offsets, &targets, &ones, seed, refining);
+        let rounds = rounds.chunk_by(|a, b| a.0 == b.0);
+        rounds.map(<[_]>::len).collect()
+    };
+    for (crowds, refining) in [(CROWDS_MOVING, false), (CROWDS_REFINEMENT, true)] {
+        let (cut, drawn) = (sizes(crowds, refining), sizes(0, refining));
+        assert_eq!((cut.len(), drawn.len()), (5, 4), "{cut:?}, {drawn:?}");
+        let largest = cut.iter().copied().max().unwrap();
+        // The blocks of the refinement are whole.
+        let whole = if refining { 1 << 14 } else { 0 };
+        assert!((most - whole..=most).contains(&largest), "{cut:?}");
+    }
+    let (offsets, targets) = apart();
+    let ones: Vec<u64> = targets.iter().map(|_| 1).collect();
+    for refining in [false, true] {
+        let (rounds, _) = rounds_drawn(&offsets, &targets, &ones, 0, refining);
+        assert_eq!(rounds.chunk_by(|a, b| a.0 == b.0).count(), 4);
+    }
+    let lists = crowded();
+    let met = refinement_against_a_reference(&lists, &refined_by(CROWDS_REFINEMENT, 1.0, false));
+    assert!(met.joins >= 163_000, "{met:?}");
+}
+
+/// The schedule of refinement holds what the plan has for its blocks, nearly all of it on a
+/// cycle whose entries make the most blocks. Kills a plan without the first nodes, which are
+/// there while the blocks are made.
+#[test]
+fn the_schedule_of_refinement_holds_what_its_plan_says() {
+    for (n, tight) in [
+        (16_383_u32, true),
+        (16_385, false),
+        (150_016, false),
+        (3, false),
+    ] {
+        let pairs: Vec<_> = (0..n).map(|v| (v, (v + 1) % n, 1)).collect();
+        let (offsets, targets, ones) = weighted_lists(n, &pairs);
+        let (_, held) = rounds_drawn(&offsets, &targets, &ones, 1, true);
+        let of_the_plan = blocks_bytes(n.into(), targets.len() as u64);
+        assert!(held <= of_the_plan, "{n}: {held} of {of_the_plan}");
         assert!(
-            need <= room.peak && room.peak < 2 * need,
-            "{n} nodes: {need} B in a room of {} B",
-            room.peak
+            !tight || held * 100 >= of_the_plan * 99,
+            "{n}: {held} of {of_the_plan}"
         );
     }
+}
+
+/// The memory of a level: what it holds besides its quotient graph, and the most since the last
+/// step.
+#[derive(Default)]
+struct Held(Mutex<(u64, u64)>);
+
+impl Held {
+    /// The arrays of a quotient graph, or their rows (`aggregate::bytes_for`).
+    const QUOTIENT: [&str; 8] = [
+        "quotient rows",
+        "quotient room",
+        "quotient offsets",
+        "quotient targets",
+        "quotient weights",
+        "strengths",
+        "positive entries",
+        "starting communities",
+    ];
+
+    /// The most that the step held which ends here.
+    fn step(&self) -> u64 {
+        let mut held = self.0.lock().unwrap();
+        let (now, most) = *held;
+        held.1 = now;
+        most
+    }
+}
+
+impl MemoryAccountant for Held {
+    fn try_reserve(
+        &self,
+        purpose: &'static str,
+        _: MemoryKind,
+        bytes: u64,
+    ) -> Result<(), InsufficientBudget> {
+        if !Self::QUOTIENT.contains(&purpose) {
+            let mut held = self.0.lock().unwrap();
+            held.0 += bytes;
+            held.1 = held.1.max(held.0);
+        }
+        Ok(())
+    }
+
+    fn release(&self, purpose: &'static str, _: MemoryKind, bytes: u64) {
+        if !Self::QUOTIENT.contains(&purpose) {
+            self.0.lock().unwrap().0 -= bytes;
+        }
+    }
+
+    fn available(&self) -> u64 {
+        u64::MAX
+    }
+}
+
+/// Each step of a level holds what the plan of a run has for it, and never more: nearly all of it
+/// on the graph that asks for the most. For local moving and refinement that is the seed that
+/// puts most nodes in one sub-round; for the build of the quotient graph, a row too wide for a
+/// table among nodes that nothing merges; for the last level, any graph. Also of nodes without
+/// an entry between the others, and of a few nodes that all drew one sub-round.
+/// Kills a plan without the nodes of a sub-round or without the blocks, one of an average
+/// sub-round, a fast mode that keeps its order while it refines, a build without the places of a
+/// wide row, and a last level without the smallest nodes of its parts.
+#[test]
+fn a_level_holds_what_its_plan_says_on_the_graph_that_asks_for_the_most() {
+    let pairs = (0..4).map(|i| (2 * i, 2 * i + 1, 1));
+    let (few_offsets, few_targets, _) = weighted_lists(8, &pairs.collect::<Vec<_>>());
+    let few = (few_offsets, few_targets);
+    // Of a list of one entry, each is a block.
+    let round = |seed, b| draw(seed, Purpose::LEIDEN_REFINE_ROUND, [b, 0, 0, 0]) >> 62;
+    let all_in_one = (0..).find(|&seed| (1..8).all(|b| round(seed, b) == round(seed, 0)));
+    let all_in_one = all_in_one.unwrap();
+    let cases = [
+        (crowded(), CROWDS_REFINEMENT),
+        (crowded(), CROWDS_MOVING),
+        (apart(), 1),
+        (few, all_in_one),
+        (random_lists(300, 1), 1),
+        (hubs_of_pairs(0), 1),
+        (hubs_of_pairs(1_000_000), 1),
+    ];
+    for ((offsets, targets), seed) in cases {
+        let csr = Raw::new(&offsets, &targets).unwrap();
+        let counts = Counts {
+            nodes: csr.nodes(),
+            entries: csr.entries(),
+            max_degree: 0,
+            directed: false,
+            in_lists: false,
+            weighted: false,
+            repeats: false,
+            workers: 1,
+        };
+        let (free, n) = (Memory::unlimited(), u64::from(counts.nodes));
+        for mode in [Mode::Deterministic, Mode::Fast] {
+            let options = Options {
+                mode,
+                seed,
+                resolution: 1e-5,
+                ..Options::default()
+            };
+            let held = Arc::new(Held::default());
+            let memory = Memory::from(Arc::clone(&held));
+            let of_the_steps = EdgeMap::with(&csr, &free, Settings::default(), |plan| {
+                let k = strengths(&plan, &free, Weights::Unit, &options).unwrap();
+                let ctx = Ctx {
+                    options: &options,
+                    total: k.total,
+                    coefficient: 1.0 / k.total as f64,
+                    weight_scale: None,
+                    level: 0,
+                    iteration: 0,
+                };
+                let ranks = Ranks::new(k.of.whole());
+                let g = LevelGraph::new(&plan, Weights::Unit, &k);
+                let tables = Tables::new(&free, plan.nodes(), csr.entries()).unwrap();
+                let schedule = Schedule::moving(g, &ranks, &memory, &ctx).unwrap();
+                let mut st = Moving::new(&plan, &memory, &k, &ranks, None, &ctx).unwrap();
+                local_move(g, &memory, &st, &schedule, &tables, &ctx, 0.1).unwrap();
+                st.end(&memory).unwrap();
+                let schedule = match schedule {
+                    Schedule::Rounds { .. } => {
+                        drop(schedule);
+                        Schedule::refining(g, &ranks, &memory, &ctx).unwrap()
+                    }
+                    order => order,
+                };
+                let refining = Refining::new(g, &memory, &st).unwrap();
+                let refined = refine(g, &memory, &st, refining, schedule, &tables, &ctx).unwrap();
+                let refining = held.step();
+
+                let comm = st.into_communities();
+                let d = dense(&plan, &memory, |v| refined.load(v, Relaxed).get()).unwrap();
+                drop(refined);
+                let (w, all) = (Weights::Unit, |_, _| Ok(()));
+                drop(quotient_with(&plan, &memory, w, d.parts(), &tables, true, &all).unwrap());
+                drop(d);
+                let merging = held.step();
+
+                let parts = split(g, &memory, &comm, ctx.unit()).unwrap();
+                drop(comm);
+                let d = dense(&plan, &memory, |v| parts.load(v, Relaxed).get()).unwrap();
+                drop(parts);
+                drop(tally(&plan, &memory, w, Some(&k), None, d.map.whole(), d.count).unwrap());
+                [refining, merging, held.step()]
+            });
+            // What the plan has for a row too wide for a table, where there is none. (Of the
+            // refinement: in the fast mode what asks for the most has none.)
+            let widest = offsets.windows(2).map(|of| of[1] - of[0]).max().unwrap();
+            let none = widest <= 1 << 15 && crate::table::wide(n, counts.entries) > 0;
+            let wide = match mode {
+                Mode::Deterministic if none => 8 * n + pieces(counts.entries),
+                _ => 0,
+            };
+            let most = steps(mode == Mode::Deterministic, &counts).map(|step| step.of(&counts));
+            let most = [most[0] - wide, most[1], most[2]];
+            let what = format!("{n} nodes, seed {seed}, {mode:?}: {of_the_steps:?} of {most:?}");
+            let nearly = |step: usize, of: u64| of_the_steps[step] * 100 >= most[step] * of;
+            assert!(
+                (0..3).all(|step| of_the_steps[step] <= most[step]),
+                "{what}"
+            );
+            if (seed, mode) == (CROWDS_REFINEMENT, Mode::Deterministic) {
+                assert!(nearly(0, 99), "{what}");
+            }
+            // One node in 30 joins another there, and the arrays per community are shorter.
+            assert!(nearly(1, 97) || n < 1_000_000, "{what}");
+            assert!(nearly(2, 99) || n < 1_000, "{what}");
+        }
+    }
+}
+
+/// The build of a quotient graph holds what the plan has for it where the pieces of a row are the
+/// most: 100 nodes joined to all others are one community, and each other node is alone. Kills
+/// a step without the pieces.
+#[test]
+fn the_build_of_a_quotient_graph_holds_the_pieces_of_its_row() {
+    let (n, hubs) = ((1_u32 << 15) + 1, 100);
+    let list = |v: u32| if v < hubs { 0..n } else { 0..hubs };
+    let targets: Vec<u32> = (0..n).flat_map(list).collect();
+    let mut offsets = vec![0];
+    offsets.extend((0..n).scan(0, |at, v| {
+        *at += u64::from(list(v).end);
+        Some(*at)
+    }));
+    let csr = Raw::new(&offsets, &targets).unwrap();
+    let counts = Counts {
+        nodes: n,
+        entries: csr.entries(),
+        max_degree: n,
+        directed: false,
+        in_lists: false,
+        weighted: false,
+        repeats: false,
+        workers: 1,
+    };
+    let (free, held) = (Memory::unlimited(), Arc::new(Held::default()));
+    let memory = Memory::from(Arc::clone(&held));
+    EdgeMap::with(&csr, &free, Settings::default(), |plan| {
+        let tables = Tables::new(&free, n, csr.entries()).unwrap();
+        // The communities of local moving are there too.
+        let _comm = plan.node_cells(&memory).unwrap();
+        let d = dense(&plan, &memory, |v| if v.get() < hubs { 0 } else { v.get() }).unwrap();
+        let (w, all) = (Weights::Unit, |_, _| Ok(()));
+        drop(quotient_with(&plan, &memory, w, d.parts(), &tables, true, &all).unwrap());
+    });
+    let (held, most) = (held.step(), steps(true, &counts)[1].of(&counts));
+    let what = format!("{held} of {most}, {} for pieces", pieces(counts.entries));
+    assert!(held <= most, "{what}");
+    assert!(held + pieces(counts.entries) > most, "{what}");
 }
 
 /// Entries of weight 0 are no edges: added between random pairs of a graph, and on
@@ -890,10 +1179,10 @@ fn zero_weights_change_no_block() {
             }
         }
         let padded = weighted_lists(n + 100, &pairs);
-        let a = moving_rounds(&base.0, &base.1, &base.2);
+        let a = rounds_drawn(&base.0, &base.1, &base.2, 0, false).0;
         assert_eq!(
             a,
-            moving_rounds(&padded.0, &padded.1, &padded.2),
+            rounds_drawn(&padded.0, &padded.1, &padded.2, 0, false).0,
             "{n} nodes"
         );
         let rounds: std::collections::BTreeSet<usize> = a.iter().map(|p| p.0).collect();

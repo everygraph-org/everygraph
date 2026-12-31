@@ -53,7 +53,6 @@ export async function graphFile(graph: Graph, shown: Iterable<number> = Array(gr
   const degrees = new Uint32Array(nodes);
   for (const [a, b] of links) for (const end of [a, b]) degrees[end]!++;
   const nameOf = (id: number): string => names.node?.(id) ?? String(id);
-  read.set("regions.partner", new Uint32Array(counts));
   const given = Array.from({ length: counts }, (_, id) => Buffer.from(names.groups?.[id] ?? ""));
   if (names.groups !== undefined) {
     let end = 0;

@@ -6,12 +6,13 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { EgmapError } from "../../src/format/bytes.ts";
-import { isTile, readDirectory, tileId } from "../../src/format/directory.ts";
+import { HEAD_BYTES, isTile, readDirectory, tileId } from "../../src/format/directory.ts";
 import { parseJson } from "../../src/format/json.ts";
 import { readMetadata } from "../../src/format/metadata.ts";
 import { checkTile, readTile } from "../../src/format/tile.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
+import { sealed } from "../made.ts";
 import { assertAgrees, assertDump, assertItems, assertRefused, CACHE, tried } from "./agrees.ts";
 import { assertSame, errorOf, expected, knownMetadata, mapFile, OUT, pastFiles, saidMetadata, saidTile, type Expected, type Items, type Said } from "./expected.ts";
 
@@ -66,12 +67,13 @@ test("maps, whole and damaged, are read as tools/egmap.py reads them, or refused
       await assertDump(undamaged.get(line.map)!.map, line.dump, line.map);
       continue;
     }
-    const { patch, error } = line;
+    const { patch, sealed: isSealed, error } = line;
     const at = `${line.map}${patch ? ` with ${patch[1]} at ${patch[0]}` : ""}`;
     let file = undamaged.get(line.map)?.file ?? (await mapFile(line.map));
     if (patch) {
       const [start, bytes] = [Number(patch[0]), Uint8Array.from(Buffer.from(patch[1], "base64"))];
       file = new Blob([file.slice(0, start), bytes, file.slice(start + bytes.length)]);
+      if (isSealed) file = new Blob([sealed(Buffer.from(await file.slice(0, HEAD_BYTES).arrayBuffer())), file.slice(HEAD_BYTES)]);
     }
     const map = await tried(() => openMap(file, CACHE));
     if (map instanceof EgmapError) {
@@ -102,7 +104,7 @@ test("a file that is no map, one that ends too early and one that breaks a rule 
     ["nothing", new Blob([]), "cut"], ["the first letters of a map", new Blob(["PMT"]), "cut"],
     ["another short file", new Blob(["PNG"]), "no-map"], ["another long one", new Blob(["PNG".repeat(9000)]), "no-map"],
     ["an older container", await without(7, "\x02"), "no-map"], ["a container of other tiles", await without(table, "NO TABLE"), "no-map"],
-    ["a rule of the header", await without(97, "\x01"), "broken"],
+    ["a changed byte of the header", await without(97, "\x01"), "broken"],
     ...[127, 1000, 16384, map.size - 1].map((size) => [`${size} bytes of it`, map.slice(0, size), "cut"] as const),
   ] as const) await assert.rejects(openMap(file, CACHE), { name: "EgmapError", wrong }, what);
   // A container of other tiles has other rules in its header too, and is no map before that.
