@@ -410,6 +410,9 @@ struct Named {
     needs: u64,
     /// Whether that budget is the exact smallest (`smallest_budget_bytes`).
     exact: bool,
+    /// What it names as enough, whatever the lists that it has not counted, once the identifiers
+    /// of its last type of node are read (`cause.at_most_bytes`).
+    enough: Option<u64>,
     /// The budget it names for all the threads asked, when it names one apart.
     all: Option<u64>,
     /// Whether the build was planned again with what holds whatever its identifiers, its
@@ -463,10 +466,12 @@ impl Named {
 /// The progress of a build that, each time the build's claim is lowered at a
 /// checkpoint, to what the last plan counts ahead, gives all the process's ledger has left
 /// to another call: the build then has only the plan of what it counted. A ledger without
-/// a limit holds every call. At the cut it also calls `at_cut` with what was counted.
+/// a limit holds every call. Once the identifiers of a set are read it also calls `at_read` with
+/// them, and at the cut `at_cut` with what was counted.
 struct Rival<'a> {
     checkpoint: &'a planner::Checkpoint<'a>,
     root: &'a Arc<Budget>,
+    at_read: &'a (dyn Fn(&everygraph_ingest::build::Identifiers<'_>) + Sync),
     at_cut: &'a (dyn Fn(&everygraph_ingest::build::Cut<'_>) + Sync),
     others: [OnceLock<Budget>; 2],
     /// The last set of the dictionary whose identifiers were read.
@@ -497,6 +502,7 @@ impl everygraph_ingest::build::Progress for Rival<'_> {
         read: &everygraph_ingest::build::Identifiers<'_>,
     ) -> Result<NonZeroUsize, InsufficientBudget> {
         self.set.store(read.set(), Ordering::Relaxed);
+        (self.at_read)(read);
         self.checkpoint.identifiers(read)
     }
 
@@ -530,7 +536,8 @@ struct How<'a> {
     /// Its budget; none where the system reports no memory figure, and it takes what it
     /// finds that it needs.
     budget: Option<u64>,
-    /// Called at the cut ([`Rival`]).
+    /// Called once the identifiers of a set are read, and at the cut ([`Rival`]).
+    at_read: &'a (dyn Fn(&everygraph_ingest::build::Identifiers<'_>) + Sync),
     at_cut: &'a (dyn Fn(&everygraph_ingest::build::Cut<'_>) + Sync),
     /// Whether its dictionary may fail on its budget once the identifiers are read, for they
     /// may be chosen against its hash: the build is then planned again
@@ -543,6 +550,7 @@ impl How<'_> {
         Self {
             host: host.into(),
             budget: Some(budget),
+            at_read: &|_| {},
             at_cut: &|_| {},
             replanning: false,
         }
@@ -604,6 +612,7 @@ fn measured(text: &[u8], block: usize, input: &BuildInput, how: &How<'_>) -> Ran
     let rival = Rival {
         checkpoint: &checkpoint,
         root: &root,
+        at_read: how.at_read,
         at_cut: how.at_cut,
         others: [OnceLock::new(), OnceLock::new()],
         set: AtomicUsize::new(0),
@@ -650,12 +659,14 @@ fn measured(text: &[u8], block: usize, input: &BuildInput, how: &How<'_>) -> Ran
             if exact {
                 assert_eq!(doc["smallest_budget_bytes"], needs);
             }
-            let all = refusal.ways_forward.get(1);
+            let mut ways = refusal.ways_forward.iter();
+            let all = ways.find(|w| matches!(w.note, WayNote::LeastForAll(_) | WayNote::ForAll(_)));
             let identifiers = checkpoint.identified().is_some_and(|p| !p.fits());
             Built::AtCut(Named {
                 identifiers,
                 needs,
                 exact,
+                enough: doc["cause"]["at_most_bytes"].as_u64(),
                 all: all.map(|w| w.needs_bytes.unwrap()),
                 replanned: checkpoint.replanned(),
                 transposed: checkpoint.transposed().is_some(),
@@ -1010,6 +1021,9 @@ struct Followed {
 /// admitted in, one byte below which it is refused before any work:
 /// - each budget that a refusal names is larger, and the build goes on there to a later
 ///   checkpoint; one byte below it, the same checkpoint names it again;
+/// - what is enough once the last identifiers are read, whatever the lists that are not counted
+///   yet, holds what the cut counted, and the build completes in it, or in what admits it and its
+///   types of node before the last where that is more;
 /// - at the last, or at the first where none refuses it, it completes, with the bytes of a
 ///   build with no limit, and in the plan of what it counted once another call holds the rest
 ///   of the process's ledger ([`Rival`]); and so it does at a larger one;
@@ -1045,12 +1059,20 @@ fn from_its_least(
         }
     };
     let planned = |budget| planner::build(input, &m, &request(budget, Force::default())).unwrap();
-    let mut budget = admitted_least(input, host);
+    let admitted = admitted_least(input, host);
+    let mut budget = admitted;
     prop_assert_eq!(ran(Some(budget - 1)).built, Built::Before);
     let (mut refused, mut all, mut named_for_all) = (Vec::new(), None, 0);
-    let mut last = None;
-    let (bytes, on, (keeps, counted)) = loop {
-        let counted = Mutex::default();
+    let (mut last, mut last_set) = (None, None);
+    // What the types before the last take: what is enough for the rest does not say it.
+    let mut before_the_last = admitted;
+    // Of a budget that nothing fits, whatever the build runs in.
+    let refused_at = |read: &everygraph_ingest::build::Identifiers<'_>| {
+        let refusal = planned(0).identified(read).refusal().cloned();
+        refusal.unwrap().shortfall.unwrap().at_most_bytes
+    };
+    let (bytes, on, (keeps, counted), enough) = loop {
+        let (counted, enough) = (Mutex::default(), Mutex::new(None));
         let at_cut = |cut: &everygraph_ingest::build::Cut<'_>| {
             let at = |b| planned(b).counted(cut);
             let first = at(budget)
@@ -1061,13 +1083,20 @@ fn from_its_least(
             let points = (0..=parts).map(|i| budget + span * i / parts);
             let points = points.chain([first - 1, first, first + 1]);
             let fits = points.filter(|&b| b >= budget);
-            let fits = fits.map(|b| (b, at(b).fits(), b >= first)).collect();
+            let fits = fits.map(|b| (b, at(b).fits(), b >= first));
+            let enough = enough.lock().unwrap().filter(|&enough| enough >= budget);
+            let enough = enough.map(|enough| (enough, at(enough).fits(), true));
+            let fits = fits.chain(enough).collect();
             let keeps = follow.mapped.then(|| keeps_rows_from(&at, first));
             let counts = follow.counted.then(|| least_of(0, first, |b| at(b).fits()));
             let of_plan = (keeps.unwrap_or_default(), counts.unwrap_or(first));
             *counted.lock().unwrap() = (fits, of_plan);
         };
+        let at_read = |read: &everygraph_ingest::build::Identifiers<'_>| {
+            *enough.lock().unwrap() = refused_at(read);
+        };
         let how = How {
+            at_read: &at_read,
             at_cut: &at_cut,
             replanning: follow.chosen,
             ..How::within(host, budget)
@@ -1077,10 +1106,11 @@ fn from_its_least(
         for (b, fits, expected) in fits {
             prop_assert_eq!(fits, expected, "the plan of what was counted, at {}", b);
         }
+        let enough = enough.into_inner().unwrap();
         let named = match ran_here.built {
             Built::Done(bytes) => {
                 all = all.or(ran_here.all_need);
-                break (bytes, ran_here.threads, of_plan);
+                break (bytes, ran_here.threads, of_plan, enough);
             }
             Built::AtCut(named) if named.needs > budget => named,
             other => return Err(TestCaseError::fail(format!("at {budget}: {other:?}"))),
@@ -1090,16 +1120,38 @@ fn from_its_least(
         last = at;
         if named.needs - 1 > budget {
             let below = ran(Some(named.needs - 1)).built;
-            let place = |n: &Named| (n.needs, n.set, n.at());
-            let again = matches!(&below, Built::AtCut(n) if place(n) == place(&named));
-            // Integers counted without their bitmap may name more than holds it.
+            let place = |n: &Named| (n.set, n.at());
+            // Integers counted without their bitmap may name more than holds it: a byte below, the
+            // build goes on past that count.
             let bitmap = named.identifiers && input.options.ids.kind != Some(KeyKind::Bytes);
+            let holds = match &below {
+                Built::Done(_) => bitmap,
+                Built::AtCut(n) if n.needs == named.needs => place(n) == place(&named),
+                Built::AtCut(n) => bitmap && place(n) > place(&named),
+                _ => false,
+            };
             prop_assert!(
-                again || bitmap && matches!(&below, Built::Done(_)),
+                holds,
                 "a byte below {:?}: {:.500}",
                 named,
                 format!("{below:?}")
             );
+        }
+        if named.identifiers {
+            let holds = enough.is_none_or(|enough| enough >= named.needs);
+            prop_assert!(
+                holds && named.enough == enough,
+                "{:?} of {:?}",
+                named,
+                enough
+            );
+            // Nothing is enough while a type of node is still to be read.
+            let known = last_set.is_none_or(|set| set == named.set);
+            prop_assert!(known, "{:?} after set {:?}", named, last_set);
+            last_set = enough.map(|_| named.set);
+            if enough.is_none() {
+                before_the_last = named.needs;
+            }
         }
         refused.push(named.at());
         budget = named.needs;
@@ -1110,9 +1162,12 @@ fn from_its_least(
         bytes == unlimited(text, block, input, cores),
         "the graph differs from the one built with no limit"
     );
-    let larger = keeps.iter().copied().chain([budget + follow.above]);
-    for larger in larger.filter(|&b| b > budget) {
-        prop_assert!(completes(larger)?.0 == bytes, "at {}", larger);
+    // What is called enough may be too little: then it is below the budget that completes. It is
+    // said only by the refusal of the last type of node, to a build that the others did not refuse.
+    let enough = enough.map(|enough| enough.max(before_the_last));
+    let others = keeps.iter().copied().chain([budget + follow.above]);
+    for other in others.chain(enough).filter(|&b| b != budget) {
+        prop_assert!(completes(other)?.0 == bytes, "at {}", other);
     }
     prop_assert_eq!(all.is_some(), on < cores, "{} threads at {}", on, budget);
     let all = all.unwrap_or(budget);
@@ -1587,7 +1642,25 @@ fn limit_cases() -> Vec<Row> {
         (false, false),
         Names::TypesOfRows(64),
     );
-    all.push(Row::case(of_types, &[1], &[Identifiers, Counted]));
+    all.push(Row::case(of_types, &[1], &[Counted]));
+    // Each of 8 types is refused for what its read found, and the last budget named holds them all:
+    // their bitmaps end in the middle of a container, which is reserved whole.
+    let in_the_middle = case(400_000, 100_000, MIB, (true, true), Names::TypesOfRows(8));
+    all.push(Row::case(in_the_middle, &[1], &[Identifiers; 8]));
+    // The first of 14 types is refused for more than what is enough from the last on, which refuses
+    // nothing: no refusal says that figure, and it is no promise.
+    let mut first_takes_most = Case {
+        cores: 5,
+        ..case(
+            75_594,
+            241_512,
+            52_166,
+            (true, true),
+            Names::TypesOfRows(14),
+        )
+    };
+    (first_takes_most.shape.weight, first_takes_most.shape.time) = (true, true);
+    all.push(Row::case(first_takes_most, &[5], &[Identifiers]));
     let sorted = || {
         let mut text = String::from("source_type source target_type target\n");
         for row in 0..80_000 {
@@ -1607,11 +1680,10 @@ fn limit_cases() -> Vec<Row> {
         }
         text.into_bytes()
     };
-    let refused = &[Identifiers, Identifiers, Identifiers, Counted];
     let row = Row::new(
         "in-lists counted last",
         (10_000, &[1]),
-        refused,
+        &[Counted],
         counted_last,
     );
     all.push(row.directed(Sum).without_in_adjacency());
@@ -1641,18 +1713,20 @@ fn limit_cases() -> Vec<Row> {
     }
     for (cores, rows, blocks) in [(&[1][..], 1_000, 1), (&[16], 5_000_000, 64)] {
         let on = (MIB, cores);
-        all.push(Row::new("path, guessed", on, &[Identifiers], path).guessed(rows, blocks));
-        all.push(Row::new("text, guessed", on, &[Identifiers], named).guessed(rows, blocks));
-        let hub = Row::new("hub, guessed", on, &[Identifiers, Counted], hub).directed(Events);
+        let path = Row::new("path, guessed", on, &[Identifiers, Counted], path);
+        all.push(path.guessed(rows, blocks));
+        all.push(Row::new("text, guessed", on, &[Counted], named).guessed(rows, blocks));
+        let hub = Row::new("hub, guessed", on, &[Counted], hub).directed(Events);
         all.push(hub.guessed(rows, blocks));
     }
 
     // Pairs collapsed or summed whose longest list decides at the first cut: refused there at
     // most, for the in-adjacency has short lists.
-    const IN_LISTS: &[At] = &[Identifiers, Transposed];
+    const IN_LISTS: &[At] = &[Identifiers, OutAdjacency, Transposed];
     let one_row = || b"1 2\n".to_vec();
     let repeated = || b"1 2\n".repeat(400_000);
     let one_source = move || rows(&mut (1..400_000).map(|i| (0, i)), "");
+    let one_target = move || rows(&mut (1..400_000).map(|i| (i, 0)), "");
     for duplicates in [Collapse, Sum] {
         let on = (MIB, &[1, 4, 16][..]);
         let of = |mut row: Row| {
@@ -1673,6 +1747,11 @@ fn limit_cases() -> Vec<Row> {
             one_source,
         )));
     }
+
+    // The in-list of one node is as long as the rows can make it: what is enough, named before that
+    // list is counted, holds it.
+    let one_target = Row::new("one target", (4_096, &[1]), IN_LISTS, one_target);
+    all.push(one_target.directed(Collapse).guessed(1_000, 1));
 
     // Pairs collapsed that all are distinct, on many nodes and in small blocks: the in-adjacency
     // decides, for it holds the index of the out-adjacency beside its own.
@@ -1711,7 +1790,14 @@ fn limit_cases() -> Vec<Row> {
             false,
             &[Identifiers],
         ),
-        (2_000, None, (1, 400_000), (4_096, &[8]), true, IN_LISTS),
+        (
+            2_000,
+            None,
+            (1, 400_000),
+            (4_096, &[8]),
+            true,
+            &[OutAdjacency, Transposed],
+        ),
     ] {
         let first = Case {
             names: pad.map_or(integers, |pad| Names::Text { long: 140_000, pad }),

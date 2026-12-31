@@ -316,6 +316,7 @@ impl<'a, D: ByteSource> Keys<'a, D> {
             .collect();
         let read = Identifiers {
             sets: &sets,
+            count: sets.len(),
             blocks: widen(self.fingerprints.blocks()),
             rows: self.counts.rows,
             loops: self.counts.loops,

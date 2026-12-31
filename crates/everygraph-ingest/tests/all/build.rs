@@ -1346,8 +1346,9 @@ fn planned_once_read(text: &str, graph: GraphOptions, samples: &[Sample]) -> Vec
             &self,
             read: &Identifiers<'_>,
         ) -> Result<NonZeroUsize, everygraph_core::InsufficientBudget> {
-            let plan = |sample| read.needs(sample, &self.options, 0);
-            *self.plans.lock().unwrap() = self.samples.iter().map(plan).collect();
+            // The last of them has all the types.
+            let plan = |sample| read.enough(sample, &self.options);
+            *self.plans.lock().unwrap() = self.samples.iter().filter_map(plan).collect();
             Ok(read.threads())
         }
     }

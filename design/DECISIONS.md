@@ -536,6 +536,11 @@ The words are in `docs/ux-contract.md` § 3, P-3 and P-5.
   copy and the identifiers are written with any budget. When an ingest stops at a later check, the
   way is the room that is missing, and not another directory, which has none of the work that is
   kept.
+- **An ingest that has read its identifiers is refused only for what it has counted.** What its sample
+  shows of the lists refuses nothing there, for it stopped work that fits. It names two budgets, as a
+  run with a count ahead does: first the one that is enough whatever the lists are, then the least to
+  go on with. While a type of node is still to be read, the least stands alone. The words are in
+  [`preview/refusals.md`](preview/refusals.md) R20.
 - **`reading` and `checking` count bytes, `identifiers` its identifiers.** Blocks are a size of the
   program, and one section of a file may be nine tenths of it: a count of sections stands still at
   4 % for most of the time.

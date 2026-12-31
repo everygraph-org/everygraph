@@ -422,3 +422,36 @@ Nothing was written.
 - Each is cut at 40 characters, as in the lines of an `ingest`. Still the first 20, in their order.
 - A name of more than 512 bytes names no column of a graph, which then has `column 2` for it. So has
   a refusal, and a way asks for it by its position: `--source 1 --target 2`.
+
+## R20. An ingest whose identifiers are read
+
+An ingest has read its input once and knows its nodes. The lists come after, and nobody has counted
+them. It was refused here for both, with the lists as its sample shows them, and one figure for each
+number of threads that was neither the least nor enough: a table of 700,000 names was refused in
+33.5 MB, where it completes. It is now refused for what it has counted alone, and names two figures,
+as a run does. Issue #1226.
+
+```text
+✗ Not enough memory to go on.
+
+  ingest needs at least 42.5 MB, now its identifiers are read. The size of the
+  largest lists is known only after them. The budget is 34.0 MB.
+
+  Ways forward:
+    --memory 84MB           enough, whatever the size of the largest lists
+    --memory 43MB           at least this;
+                            it may be refused again at the largest lists
+
+Nothing was written.
+```
+
+- The first is with one list as long as the rows can make it, so it can be well above what the graph
+  takes: this table completes in both.
+- With types of node it comes here once for each. While one is still to be read, nothing is known to
+  be enough, and the least alone is named: `at least this; it may be refused again at the next type
+  of node`. The sentence before says the same: `Those of the next type of node are read after them.`
+- Not the least for all the threads as a third way, as before the read: what more threads take is for
+  the lists that nobody has counted. The cut names it, and so does the last line of the ingest:
+  `ran on 1 of 4 threads: all 4 need 67.2 MB`.
+- Not a warning when it goes on between the two figures, as a run has: an ingest counts its lists
+  soon after, before it writes the graph, and a refusal there has their size.

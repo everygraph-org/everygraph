@@ -674,6 +674,52 @@ fn a_stray_key_is_an_invalid_row_of_the_kind_given_and_changes_no_other_node() {
     ));
 }
 
+/// A set says the bytes that are reserved for it, also where the largest of its integers is not the
+/// last that its bitmap has room for: that is reserved in whole containers. It kills a count of the
+/// words that the bitmap keeps, with which the plan of the next type of node counted too little.
+#[test]
+fn a_set_of_dense_integers_says_the_bytes_that_are_reserved_for_it() {
+    for last in [1_u64 << 16, 100_000, (2 << 16) - 1] {
+        let keys: Vec<In> = (0..=last).map(In::UInt).collect();
+        let budget = Budget::new(64 << 20);
+        let dict = build(
+            IdColumnType::UInt { bits: 64 },
+            &keys,
+            BuildOptions::default(),
+            &budget,
+            &MemoryScratch,
+        );
+        assert!(dict.sections().any(|(name, _)| name == "ids.dense"));
+        let reserved = budget.limit() - budget.available();
+        assert_eq!(dict.resident_bytes(), reserved, "0 to {last}");
+    }
+}
+
+/// The page tables of what a set maps are reserved with it, and are no part of what it holds in
+/// memory: the plan of a build that goes on from a kept dictionary counts them beside that.
+#[cfg(feature = "native")]
+#[test]
+fn a_set_says_the_page_tables_of_what_it_maps_apart() {
+    let keys: Vec<In> = (0..100_000_u64).map(In::UInt).collect();
+    let budget = Budget::new(64 << 20);
+    let mut dict = build(
+        IdColumnType::UInt { bits: 64 },
+        &keys,
+        BuildOptions::default(),
+        &budget,
+        &MemoryScratch,
+    );
+    let resident = dict.resident_bytes();
+    assert_eq!(dict.reserved_bytes(), resident);
+    let sections = dict.sections().map(|(_, section)| section.len()).sum();
+    let tables = everygraph_core::page_tables(sections);
+    assert!(tables > 0);
+    dict.map().unwrap();
+    assert_eq!(dict.resident_bytes(), resident);
+    assert_eq!(dict.reserved_bytes(), resident + tables);
+    assert_eq!(budget.limit() - budget.available(), resident + tables);
+}
+
 /// 309 unsigned keys drawn from 0..3·10^9 are not dense; under a
 /// 64 MiB budget they build through the hash function, with a small resident part.
 #[test]

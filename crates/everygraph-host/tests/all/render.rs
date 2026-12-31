@@ -1862,8 +1862,8 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         ),
         way(
             budget(Some(2_600_000), None),
-            json!({"kind": "least", "threads": 4}),
-            Some("largest_lists"),
+            json!({"kind": "at_least", "then": "the largest lists"}),
+            None,
         ),
         way(
             budget(Some(64), None),
@@ -1908,17 +1908,42 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         "ingest needs at least 2.5 GB for its out-adjacency, now counted exactly. The \
          in-adjacency is counted once that is written. The budget is 2.0 GB."
     );
+    // Once its identifiers are read, what is not known yet is what its way may be refused at: the
+    // largest lists, or the next type of node, while nothing is known to be enough.
     let mut identified = engine.clone();
     identified["cause"]["named"] = "identifiers".into();
-    let identified = message::refusal(
-        &identified,
-        message::PythonCall::Written("eg.read(\"e.txt\")"),
-    );
-    assert_eq!(
-        identified["why"],
-        "ingest needs at least 2.5 GB, now its identifiers are read. The size of the largest \
-         lists is known only after them. The budget is 2.0 GB."
-    );
+    for (enough, then) in [
+        (
+            json!(5_000_000_000_u64),
+            "The size of the largest lists is known only after them.",
+        ),
+        (
+            Value::Null,
+            "Those of the next type of node are read after them.",
+        ),
+    ] {
+        identified["cause"]["at_most_bytes"] = enough;
+        let document = message::refusal(
+            &identified,
+            message::PythonCall::Written("eg.read(\"e.txt\")"),
+        );
+        let needs = "needs at least 2.5 GB, now its identifiers are read";
+        assert_eq!(
+            document["why"],
+            format!("ingest {needs}. {then} The budget is 2.0 GB.")
+        );
+        let refused = message::Refused {
+            document: &document,
+            operation: "read",
+            graph: "e.txt",
+        };
+        let python = message::refused(Surface::Python, &refused);
+        assert_eq!(
+            python.headline,
+            format!("read() cannot go on: it {needs}; the budget is 2.0 GB.")
+        );
+        assert_eq!(python.why, [then]);
+    }
     // A refusal at a checkpoint that names the parts of what it needs counted nothing:
     // a read admitted again once its plain copy is written. Its words are those of a
     // refusal before any work.
@@ -2026,8 +2051,7 @@ fn the_words_of_a_refusal_come_from_its_cause() {
             [
                 "--memory 2.6MB",
                 "eg.read(\"e.txt\", memory=\"2.6MB\")",
-                "the least it needs (4 threads); the size of the largest lists is known only \
-                 after the identifiers",
+                "at least this; it may be refused again at the largest lists",
             ],
             [
                 "--memory 64B",
