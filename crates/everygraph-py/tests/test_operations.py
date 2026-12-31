@@ -277,7 +277,7 @@ def test_a_toy_operation_of_the_registry_becomes_a_method_with_no_code(small):
 NATIVE = {"NativeError", "Graph", "Table", "open", "operations", "process_budget", "read", "inspect",
           "machine_memory", "default_threads", "job_id",
           # The text of the renderer the command line shares.
-          "plan_text", "long", "phase_line", "running", "redrawn", "stop_text", "error_text", "disk_read", "made_text", "counted", "size", "format_of_file",
+          "plan_text", "needs_text", "long", "phase_line", "running", "redrawn", "stop_text", "error_text", "disk_read", "made_text", "counted", "size", "format_of_file",
           "weighted_by",
           "duration", "parse_size", "message", "unkept",
           "budget_above_machine", "budget_on_machine", "nearest", "are_node_types", "is_separator", "is_time_format"}
@@ -316,12 +316,12 @@ def test_the_crate_has_no_code_per_operation():
     word = re.compile(r"\b(" + "|".join(sorted(names)) + r")\b")
     found = []
     for path in sorted((CRATE / "src").rglob("*.rs")):
-        for i, line in enumerate(path.read_text().splitlines(), 1):
+        for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             found += [(path.name, i, m) for m in word.findall(line.split("//")[0])]
     for path in sorted([*PACKAGE.rglob("*.py"), *PACKAGE.rglob("*.pyi")]):
         if path.name == "_operations.pyi":
             continue
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         found += [(path.name, n.lineno, s) for n, s in _names(tree)
                   if any(w in names for w in re.split(r"\W+", s))]
     assert found == []
@@ -330,12 +330,12 @@ def test_the_crate_has_no_code_per_operation():
 def test_the_measures_of_top_are_those_of_the_docs(tmp_path):
     """`g.top` takes the columns that the registry gives it, which are those that
     `docs/api-sketch.md` lists, and each ranks the nodes by its values."""
-    sketch = (REPO / "docs" / "api-sketch.md").read_text()
+    sketch = (REPO / "docs" / "api-sketch.md").read_text(encoding="utf-8")
     literal = re.search(r"^Measure\s*= (Literal\[.*?\])", sketch, re.M | re.S).group(1)
     measures = ast.literal_eval(re.sub(r"#.*", "", literal).removeprefix("Literal"))
     assert set(_graph._MEASURES) == set(measures)
     path = tmp_path / "w.csv"
-    path.write_text("from,to,w\n0,1,2\n1,2,3\n0,1,1\n2,0,5\n2,3,4\n3,4,9\n")
+    path.write_text("from,to,w\n0,1,2\n1,2,3\n0,1,1\n2,0,5\n2,3,4\n3,4,9\n", encoding="utf-8")
     # Pairs that repeat and a weight: the graph of one kind or the other has each column.
     directed, undirected = (eg.read(path, weight="w", directed=d, progress=False) for d in (True, False))
     for by in measures:
@@ -367,7 +367,7 @@ def test_a_column_name_in_a_way_forward_does_not_control_the_terminal(tmp_path):
     """The name of a column comes from the graph file: the way forward writes it as a string
     of Python, with no control character, and that string is the name."""
     name = "my \x1b[31mcol\x07\\'s"
-    (tmp_path / "odd.csv").write_text(f"from,to,{name}\na,b,1\nb,c,2\n")
+    (tmp_path / "odd.csv").write_text(f"from,to,{name}\na,b,1\nb,c,2\n", encoding="utf-8")
     g = eg.read(tmp_path / "odd.csv", weight=name, progress=False)
     with pytest.raises(eg.Unsupported) as e:
         g.pagerank(weight="zzz")
@@ -380,7 +380,7 @@ def test_a_column_name_in_a_way_forward_does_not_control_the_terminal(tmp_path):
 def test_a_weight_column_that_cannot_be_used_is_refused_in_these_words(tmp_path):
     for value, holds in (("-3", "negative"), ("NaN", "NaN"), ("inf", "infinite")):
         path = tmp_path / f"{holds}.csv"
-        path.write_text(f"from,to,amount\na,b,1\nb,c,{value}\n")
+        path.write_text(f"from,to,amount\na,b,1\nb,c,{value}\n", encoding="utf-8")
         g = eg.read(path, weight="amount", progress=False)
         with pytest.raises(eg.InvalidInput) as e:
             g.pagerank()
@@ -388,7 +388,7 @@ def test_a_weight_column_that_cannot_be_used_is_refused_in_these_words(tmp_path)
             f"Cannot use amount as a weight: it has {holds} values. Ways forward: "
             "g.pagerank(weight=False) each pair weighs 1 Nothing was changed.")
     path = tmp_path / "good.csv"
-    path.write_text("from,to,amount\na,b,1\n")
+    path.write_text("from,to,amount\na,b,1\n", encoding="utf-8")
     with pytest.raises(eg.Unsupported) as e:
         eg.read(path, weight="amount", progress=False).pagerank(weight="amunt")
     assert " ".join(str(e.value).split()) == (

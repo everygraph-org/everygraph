@@ -200,7 +200,8 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
   platform does not report is absent from the plan, never written as 0. Nothing is timed
   and no kind of storage is named: a kind guessed from a device's name is often wrong.
 - **P-3** The plan block and the progress lines are printed, without being asked, exactly
-  when the operation is long (§ 1). A short operation prints only its result. Three things
+  when the operation is long (§ 1). A short operation prints only its result; `--progress plain`
+  asks for its progress lines, and then it prints them. Three things
   do not depend on length. An operation that reads a file always prints its headline and
   summary: that is where a guessed direction is stated. A plan is always given for
   `--dry-run`, `dry_run=True` and `explain`. A plan is always part of a refusal.
@@ -211,14 +212,67 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
   failure (§ 3.5):
   1. what the plan holds until its checkpoint fits the memory budget (P-22); when the
      scratch root is held in memory, the scratch counts too (P-18);
-  2. the scratch directory has room for the upper bound of the scratch estimate;
-  3. the output directory has room for the upper bound of the output estimate, and the
-     output can be created there.
+  2. the scratch directory has room for the scratch;
+  3. the output directory has room for the output, and the output can be created there.
 
-  Checks 2 and 3 are `planned #1022` for `ingest`, `export` and `compact`, which today check
-  only that the output can be created. An upper bound that is safe for text identifiers is far
-  above the truth, so an ingest will refuse before its read only when even the low estimate
-  does not fit, warn when the high one does not, and refuse with the exact figure at its cut.
+  **A refusal for the disk needs a certain least:** bytes that are written whatever the rest of the
+  input is, by the rows that were read, the fewest bytes that each file can have, and nothing for
+  what a buffer may hold. Every other figure is an estimate. Where that does not fit, the command
+  warns and goes on (`low-disk`, § 6.2), and stops if the disk fills. An estimate is the likely size
+  for an ingest, whose high end can be many times what it writes and is in the plan document alone,
+  and the upper one for a table. `run --out`, `export` and `compact` compare their file before the
+  work. An answer that is there is always written: the file of a `query`, that of a run which has
+  ended, and that of `Table.write` only warn. On a file system that compresses what it holds
+  (btrfs, ZFS, bcachefs, F2FS, or a directory of Windows that is set so) a file may take fewer
+  bytes than it has: there every check warns, and none refuses.
+
+  An ingest writes scratch and a graph file, and compares each with its own disk. On one disk it
+  compares one figure, the most that the two have at once, which is less than their sum: scratch is
+  given back while the graph grows. It checks three times, each time in the same way:
+  - before it reads its input, in a dry run too, by the rows of its sample;
+  - once the plain copy of a compressed input is written, by a sample of the copy;
+  - at its cut (P-22), where it has counted its rows and its identifiers, for what it still writes.
+
+  At the last two a disk with too little room ends the ingest with the headline `Not enough disk
+  space to go on.` and what is missing as the way, and its finished work is kept for the same
+  command (C-8). What a stopped run of the same job left on the disk counts as room for the files
+  that take its place, and one that kept its identifiers is checked at its cut alone. Where the
+  system does not say what is free, nothing is checked.
+
+  ```text
+  error: Not enough disk space for this step.
+
+    ingest writes at least 9.2 GB of scratch in /tmp, and 8.0 GB are free there.
+
+    Ways forward:
+      --temp-dir DIR          a directory on a disk with at least 9.2 GB free
+
+  Nothing was written.
+  ```
+
+  ```text
+  error: Not enough disk space to go on.
+
+    ingest still writes at least 8.1 GB of scratch in /tmp, and 3.0 GB are free
+    there.
+
+    Ways forward:
+      free at least 5.1 GB there
+                              to go on from here
+
+  Kept reading, identifiers in /tmp/.everygraph-31a0: once there is room, run
+  the same command again.
+  ```
+
+  Not `--temp-dir` at the second: another directory has none of the files that are kept. Both
+  files on one disk are one figure: `ingest writes at least 38.4 GB of scratch and friendster.eg
+  together, and 35.0 GB are free on their disk.` The way is another disk for one of them, where the
+  other then has room, else for the two: `--temp-dir DIR --out FILE`, `both on another disk, with at
+  least 38.4 GB free`.
+
+  A disk that fills during the work, or a quota that is used up, gives the same exception and
+  exit status, with the headline `Not enough disk space to go on.`: it is never an error of the
+  system. `needs_bytes` is then absent, for what was left to write is not known.
 
   An operation is never refused for the result that it would keep in its graph file.
   When the file cannot take it, for its disk or because it cannot be written, the run
@@ -363,7 +417,8 @@ boundary, never changes a result, and is listed in `measured.changes`.
 
 - **P-7** Every estimate is a triple, `value`, `low` and `high`, with a `basis`: `exact`
   (known: the three are equal), `sampled` (from a sample of the input) or `model` (counted
-  from the registry's formulas and the file's statistics). For peak memory `high` is a
+  from the registry's formulas and the file's statistics). The peak of a build that takes all of
+  its memory budget has the basis `budget`. For peak memory `high` is a
   bound: the memory ledger refuses any reservation past it, so a run never exceeds it. For
   a sampled quantity, `[low, high]` is the range that the sample allows; an actual outside
   it is a defect to file, not a failed run.
@@ -374,6 +429,7 @@ boundary, never changes a result, and is listed in `measured.changes`.
   | exact | the number | `1,830,402,118 rows` |
   | a count from a sample | `~` and three significant digits | `~1.83 B rows` |
   | a size | two significant digits | `peak 5.9 GB`, `61 GB scratch` |
+  | a peak that the run can pass | `about` and the size | `peak about 720 MB` |
   | passes, known or bounded | the number, or the bound | `2 passes`, `at most 101 passes` |
   | open-ended passes | the words of the operation | `a level at a time` |
 
@@ -438,7 +494,7 @@ transfers.csv · 240 GB · ~1.83 B rows
   machine   16 cores · 61 GB RAM (16 GB free) · 1.4 TB free on disk
   budget    8.0 GB memory (--memory)
   plan      build on disk — the graph is 4.6× the memory budget
-  needs     peak 8.0 GB · 61 GB scratch · result 9.3 GB
+  needs     peak 8.0 GB · about 61 GB scratch · result about 9.3 GB
 ```
 
 | Line | Content, in order | Variants |
@@ -451,11 +507,11 @@ transfers.csv · 240 GB · ~1.83 B rows
 | `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`, and one that is passed over for that says as what: `column 1 (it numbers the rows)`, `column 1 (it names the rows)`, `column 2 (it has no value)`. One that has an arrow in each value has it too, since the edges may be there: `column 3 (each value has ->)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`docs/spec/graph-semantics.md` § 2.2), neither end was asked for, and a column with a name is left |
 | `numbers` | how the numbers of the weight are written | only when a program does not write them so: `1.234,56 € is 1234.56 · € is left out` |
 | `comments` | `4 lines at the head, the first: ` and the start of that line, cut with `…` | only when lines at the head were passed over; a second line, `if they are rows: --no-comments`, when one of them has as many fields as the first row and no blank after its `#` or `%` |
-| `machine` | physical cores · memory installed (free) · free disk where the output goes | a figure that the platform does not report is left out, never shown as 0 |
+| `machine` | physical cores · memory installed (free) · free disk where the output goes | with the scratch on another disk, `1.4 TB free for scratch, 220 GB free for the output`. A figure that the platform does not report is left out, never shown as 0 |
 | `budget` | size `memory` (where it came from) | `(default)`, `(--memory)`, `(memory=)`, `(EVERYGRAPH_MEMORY)`, `(set when the graph was opened)`. A second line, aligned with the value: `more than the 16 GB free now: the system may swap` (P-17); `the smallest that fits: the system reports no memory figure`, for an ingest `what it is found to need: the system reports no memory figure`; `the 30 MB free now is less than the process's reserve` (P-11) |
 | `threads` | `12 of 16 · all 16 need 118 MB` | only when an ingest takes fewer than asked for (P-14) |
 | `plan` | regime `—` reason | § 3.2 |
-| `needs` | `peak` memory · scratch · `result` size; never a time (P-19) | `no scratch` when none; `result 1.7 GB in transfers.eg` when the graph file keeps the result; `result 1.7 GB, not kept` when it cannot (P-5) |
+| `needs` | `peak` memory · scratch · `result` size; never a time (P-19) | of a build `peak about 720 MB` where it takes less than its budget, as far as its sample shows, and always `about 61 GB scratch` and `result about 9.3 GB`; of a compressed input, which a plan does not read, with a second line, `a guess until the input is decompressed`, and once its plain copy is written the line again, with what a sample of that shows; `no scratch` when none; `result 1.7 GB in transfers.eg` when the graph file keeps the result; `result 1.7 GB, not kept` when it cannot (P-5) |
 
 In Python an option is spelled as an argument: `time_unit="ms"`, `source="NAME"`,
 `comments=False`. The label of the origin names where the budget came from, not the rule
@@ -600,7 +656,7 @@ transfers.csv · 240 GB · ~1.83 B rows
   machine   16 cores · 61 GB RAM (16 GB free) · 1.4 TB free on disk
   budget    8.0 GB memory (--memory)
   plan      build on disk — the graph is 4.6× the memory budget
-  needs     peak 8.0 GB · 61 GB scratch · result 9.3 GB
+  needs     peak 8.0 GB · about 61 GB scratch · result about 9.3 GB
 
   phases    reading → identifiers → building → checking
   result    transfers.eg
@@ -611,8 +667,11 @@ Dry run: nothing was written.
 
 The line is left out when the plan does not fit, for the command would be refused.
 In Python the last line reads `to run it: the same call without dry_run=True`. The `peak`
-of a build is its whole budget, for it has no bound before its cut (P-22); the peak of its
-largest stage is `planned #1022`.
+of a build is one of two figures. Where its largest stage, as the sample shows it, takes less than
+the budget, the line says that stage, `peak about 720 MB`: before its cut a build has no bound
+(P-22), so the run can pass it, but never the budget, which is the `high` of the estimate. Where
+the build takes all of its budget, the line says the budget, with no `about`. In the document
+`basis` says which of the two it is: `budget`, or else `sampled` or `model`.
 
 An operation on a graph has no summary block:
 
@@ -1134,7 +1193,8 @@ this contract (plan, error, event, stop, file) and for the result document of
         "path": {"type": "string"},
         "from": {"$ref": "#/$defs/origin"},
         "memory_backed": {"type": "boolean"},
-        "free_bytes": {"type": ["integer", "null"], "minimum": 0}
+        "free_bytes": {"type": ["integer", "null"], "minimum": 0},
+        "on_output_disk": {"type": "boolean"}
       }
     },
     "output": {
@@ -1194,7 +1254,7 @@ this contract (plan, error, event, stop, file) and for the result document of
         "value": {"type": "number", "minimum": 0},
         "low": {"type": "number", "minimum": 0},
         "high": {"type": "number", "minimum": 0},
-        "basis": {"enum": ["exact", "sampled", "model"]}
+        "basis": {"enum": ["exact", "sampled", "model", "budget"]}
       }
     },
     "input": {
@@ -1647,6 +1707,8 @@ What the keys say, where the name is not enough:
 - `output.unkept` is there when a run has a result that its graph file cannot take (P-5):
   `kind` is then `none`, `needs_bytes` the most that the file would grow by, and with
   `no_room`, `available_bytes` what its disk has for it, less an `--out` on the same disk.
+- `scratch.on_output_disk` says of an ingest that writes a file whether its scratch and that file
+  share the free bytes of one disk.
 - `measured` is null before a run (P-20). A key whose value the platform does not report is
   absent, never 0. `free_bytes` is null for a file system that does not say its size (a
   `tmpfs` without a limit): nothing is refused or left out for it.
@@ -1743,7 +1805,7 @@ output):
   "estimate": {
     "peak_memory_bytes": {
       "value": 8000000000, "low": 5300000000, "high": 8000000000,
-      "basis": "sampled"
+      "basis": "budget"
     },
     "scratch_bytes": {
       "value": 61000000000, "low": 52000000000, "high": 70000000000,
@@ -1756,7 +1818,7 @@ output):
   },
   "scratch": {
     "path": ".", "from": "default", "memory_backed": false,
-    "free_bytes": 1400000000000
+    "free_bytes": 1400000000000, "on_output_disk": true
   },
   "output": {
     "path": "transfers.eg", "kind": "graph", "free_bytes": 1400000000000
@@ -1836,10 +1898,10 @@ The `refusal` of § 3.5, inside a plan whose `fits` is `false`. It is the docume
 
 | Operation | Phases, in order | Counts while running | Detail when finished |
 |---|---|---|---|
-| `ingest`, `eg.read` | `reading` | bytes of input (blocks today; bytes are `planned #1022`) | `1,830,402,118 rows` |
-| | `identifiers` | distinct identifiers (today it begins and ends: `planned #1022`) | `212,418,907 identifiers` |
+| `ingest`, `eg.read` | `reading` | bytes of the input; of a compressed one its own bytes and those of its plain text, whose number is known once the plain copy is made | `1,830,402,118 rows` |
+| | `identifiers` | distinct identifiers. Their number is known once they are read, for the last type of node where there are more; it may be a few percent above the count at the end. Integers in a bitmap have no count | `212,418,907 identifiers` |
 | | `building` | parts | `2,048 parts` |
-| | `checking` | sections of the file (today it begins and ends: `planned #1022`) | `34 sections verified` |
+| | `checking` | bytes that it reads of the file, some of them twice: one of its sections may be most of it | `34 sections verified` |
 | `run NAME`, `g.NAME()` | one phase, named after the operation; before it, one for each set of lists that it reads and that neither the file nor the session holds, such as `transposing` | passes over the edges | one or two exact facts of the result: `76 iterations`, `largest core 2` |
 | `export`, `--out` | `writing` | rows | `212,418,907 rows` |
 | `compact` | `copying` | bytes | `9 sections` |
@@ -2039,7 +2101,7 @@ transfers.csv | 240 GB | ~1.83 B rows
   machine   16 cores | 61 GB RAM (16 GB free) | 1.4 TB free on disk
   budget    8.0 GB memory (--memory)
   plan      build on disk - the graph is 4.6x the memory budget
-  needs     peak 8.0 GB | 61 GB scratch | result 9.3 GB
+  needs     peak 8.0 GB | about 61 GB scratch | result about 9.3 GB
 
   reading      1,830,402,118 rows                 1 min 41 s
   identifiers  212,418,907 identifiers                  38 s
@@ -2083,8 +2145,9 @@ with `--events`, are `planned #247`.
   - The plan is the one that the run was admitted with, or the one that is refused: the
     event and `meta["plan"]` are one document.
   - A compressed input is admitted on the model's guess of its plain text, and that plan is
-    its `plan` event. The plan made again on the copy (P-22) has no event of its own; a
-    refusal there ends the events with `error`, and its `when` is `checkpoint`.
+    its `plan` event. The plan made again on the copy (P-22) has no event of its own, and
+    `progress=True` prints its `needs` line; a refusal there ends the events with `error`, and its
+    `when` is `checkpoint`.
   - A read that its graph file serves emits the plan of the build with every phase kept,
     each phase as `kept`, and its `result`.
   - An operation that fails before it has a plan (an argument that the engine refuses, an
@@ -2130,7 +2193,7 @@ and, by kind:
 | | `detail` | string or null | the finished detail of § 4.1, for final states |
 | | `peak_memory_bytes` | integer | peak so far in this phase |
 | | `bytes_read` | integer | only in a run that reads its graph file again (P-23), on Linux: the bytes that the process has read from the disk since the run said so |
-| `warning` | `code` | string | a stable identifier: `slow-gzip`, `read-only`, `old-scratch`, `read-again`, `memory-open`, `begins-again`, `row-numbers` (§ 6.2) |
+| `warning` | `code` | string | a stable identifier: `slow-gzip`, `read-only`, `low-disk`, `old-scratch`, `read-again`, `memory-open`, `begins-again`, `row-numbers` (§ 6.2) |
 | | `message` | string | the headline sentence |
 | | `why` | string or null | the consequence, with its numbers |
 | | `ways_forward` | array | ways, as in § 6.1 |
@@ -2231,7 +2294,7 @@ The same, as a schema. The stop object is defined here and used by the stop docu
         "event": {"const": "warning"},
         "code": {
           "enum": [
-            "slow-gzip", "read-only", "old-scratch",
+            "slow-gzip", "read-only", "low-disk", "old-scratch",
             "read-again", "memory-open", "begins-again", "row-numbers"
           ]
         },
@@ -2990,7 +3053,13 @@ Nothing was changed.
     },
     {
       "if": {"properties": {"error": {"const": "InsufficientDisk"}}},
-      "then": {"required": ["step", "needs_bytes", "available_bytes", "path"]}
+      "then": {
+        "required": ["step", "path"],
+        "anyOf": [
+          {"required": ["needs_bytes", "available_bytes"]},
+          {"required": ["when"]}
+        ]
+      }
     },
     {
       "if": {"properties": {"error": {"const": "InvalidInput"}}},
@@ -3266,7 +3335,7 @@ The headline of each kind of error, and its exception (the classes are in
 | Exception | Headline on the command line |
 |---|---|
 | `InsufficientBudget` | `Not enough memory for this step.`, or at a checkpoint `Not enough memory to go on.` |
-| `InsufficientDisk` | `Not enough disk space for this step.` |
+| `InsufficientDisk` | `Not enough disk space for this step.`, or once the work has begun `Not enough disk space to go on.` |
 | `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is not a Parquet file` (of one in a folder), `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `what separates its columns is inside brackets or quotes`, `its first line names 2 columns, and each row has 3 fields`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`, `a node has at least 2,147,483,647 rows of edges, and a graph holds at most 268,435,456 for one node`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has more than one column named x`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`). For a file of nodes: `ID, on line N of FILE, may be two nodes of GRAPH: ID and ID.` |
 | `InvalidExpression`: `planned #1037` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
@@ -3506,6 +3575,7 @@ Nothing was written.
 | Code in the `warning` event | When | Where |
 |---|---|---|
 | `read-only` | A result cannot be kept in the graph file, for its disk or because it cannot be written: said before the work when the plan knows it (P-5), else after it. The result is returned, and computed again next time. In Python it is a `RuntimeWarning`. | both |
+| `low-disk` | An output, or the scratch of an ingest, may take more than its disk has free: `rows.csv takes up to 12 GB, and 8.0 GB are free on its disk.` An ingest says what is likely: `ingest writes about 9.2 GB of scratch in /tmp, and 8.0 GB are free there.`, and once its work has begun `ingest still writes about …`. Then `The work starts, and stops if the disk fills.`, or `The work goes on, …` (P-5). | the command line's `run --out`, `query --out`, `export` and `compact`; an ingest on both; `Table.write` |
 | `old-scratch` | Another stopped run left scratch in the same place (R-10). | the command line's `ingest` |
 | `slow-gzip`: `planned #1112` | A gzip input is read on one core of several. | — |
 | `read-again` | The edges do not fit in the memory that is free beside a run on the memory map, so it reads the file again and again (P-23). Said before the work, or at a count that makes it so. | both |

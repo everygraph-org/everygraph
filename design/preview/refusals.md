@@ -400,3 +400,25 @@ Nothing was written.
 ```
 
 - Where both have it in the header the sentence is `Columns 1 and 4 have this name in the header.`
+
+## R19. A column that a wide table does not have
+
+A name of a column may have thousands of characters, and today a refusal prints 20 of them whole:
+81,940 characters for a table whose names have 4,097 each. Issue #1022:
+
+```text
+✗ Cannot read features.parquet: it has no column named user.
+
+  Its columns are: payer, payee,
+  mean_of_the_amounts_of_the_last_thirty_…,
+  mean_of_the_amounts_of_the_last_ninety_….
+
+  Ways forward:
+    name one of them, or give its position, from 1
+
+Nothing was written.
+```
+
+- Each is cut at 40 characters, as in the lines of an `ingest`. Still the first 20, in their order.
+- A name of more than 512 bytes names no column of a graph, which then has `column 2` for it. So has
+  a refusal, and a way asks for it by its position: `--source 1 --target 2`.

@@ -7,6 +7,7 @@
 //! existing file built from the same input with the same options is the cache and is
 //! opened; any other file in the way is never replaced unless `overwrite` says so (§ 2.7).
 
+use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,9 +17,12 @@ use everygraph_engine::planner::{self, Origin, RefusedAt, Request};
 use everygraph_engine::weights::Total;
 use everygraph_format::container::Provenance;
 use everygraph_host::build::{self, Asked, AskedRun, NotAdmitted, PrepareError, Prepared};
-use everygraph_host::message::{self, PythonCall};
+use everygraph_host::disks::{Disks, When};
+use everygraph_host::message::{self, Message, PythonCall};
 use everygraph_host::render::{self, Surface};
-use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Report, Sample, SelfLoops};
+use everygraph_ingest::build::{
+    BuildError, BuildPhase, Duplicates, Report, Room, Sample, SelfLoops,
+};
 use everygraph_ingest::ids;
 use everygraph_ingest::native::{
     self, Call, Held, Leftover, Output, ResumePoint, Spec, WriteError, Written,
@@ -29,7 +33,7 @@ use everygraph_ingest::text::{
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::error::{self, Fail, Failure};
+use crate::error::{self, Fail, Failure, unwritten};
 use crate::graph::{self, Graph, Opener, Shared};
 use crate::run::{Event, Events, run};
 
@@ -334,7 +338,7 @@ pub(crate) fn read<'py>(
     if let Some(made) = made {
         info.set_item("written", made.written)?;
         info.set_item("merged", made.report.merged)?;
-        info.set_item("spilled_bytes", made.report.spilled_bytes)?;
+        info.set_item("scratch_bytes", made.scratch_bytes)?;
         let (counts, dropped) = (PyDict::new(py), PyDict::new(py));
         for (key, value) in made.report.counts() {
             if let Some(key) = key.strip_prefix("counts.") {
@@ -505,6 +509,8 @@ struct Made {
     report: Report,
     /// What it wrote (`everygraph_ingest::native::written`).
     written: String,
+    /// The most bytes that its scratch held at once.
+    scratch_bytes: u64,
     /// What it dropped, and what it read otherwise than the input has it, in words
     /// (`everygraph_host::render::changes`).
     changes: (Vec<String>, Vec<String>),
@@ -586,6 +592,14 @@ fn make(
     // the read's place in the ledger while the plain copy is written; the build is then
     // admitted again, on the sample of the copy.
     let output = opened.target.clone();
+    let out = match &output {
+        Target::File(out) => Some(&**out),
+        Target::Memory => None,
+    };
+    let disks = Disks {
+        scratch: &root,
+        output: out,
+    };
     let target = match &output {
         Target::File(out) => Output::File(out),
         Target::Memory => Output::Memory,
@@ -597,9 +611,16 @@ fn make(
         build.send(input, &refused.plan, &target, None);
         crate::kernels::refused(&refused.refusal, build.asked())
     })?;
-    if let Target::File(out) = &output {
-        everygraph_io::can_create(out).map_err(|e| Fail::Os(e, out.display().to_string()))?;
+    if let Some(out) = out {
+        everygraph_io::can_create(out).map_err(|e| unwritten("ingest", out, e))?;
     }
+    build::can_scratch(&root).map_err(|e| unwritten("ingest", &root, e))?;
+    let checked = disks.check(&admitted.build.plan.room_on_disk(), When::Before(&spec));
+    let warnings = checked.map_err(|no_room| {
+        let refused = no_room.refusal("ingest", Some((build.asked(), "out")));
+        build.send_refused(input, &admitted.build.plan, &target, &refused);
+        error::document(&refused)
+    })?;
     let job = match native::Job::open(&root, &spec, events) {
         Ok(job) => job,
         Err(e) => {
@@ -610,7 +631,7 @@ fn make(
                 native::JobError::Busy(_) => {
                     Failure::new("EverygraphError").text("kind", "busy").into()
                 }
-                native::JobError::Io { path, error } => Fail::Os(error, path.display().to_string()),
+                native::JobError::Io { path, error } => unwritten("ingest", &path, error),
                 native::JobError::Stopped(kept) => {
                     *left.lock().unwrap_or_else(PoisonError::into_inner) = Some(kept);
                     stopped()
@@ -620,6 +641,7 @@ fn make(
     };
     let kept = &job.found().kept;
     build.send(input, &admitted.build.plan, &target, Some(job.found()));
+    events.warn(&warnings);
     // A run that continues a stopped one is served the phases it kept (G-17).
     for phase in kept {
         events.send(Event::Kept(phase.name()));
@@ -630,9 +652,15 @@ fn make(
     }
     while input.compressed() {
         admitted = build.copy(&job, input, admitted, &opening.memory)?;
+        let room = admitted.build.plan.room_on_disk();
+        (build.room(&disks, &room, When::Copied(&spec)))
+            .map_err(|e| build.end(&job, WriteError::Build(e.into())))?;
+        let document = build.document(input, &admitted.build.plan, &target, Some(job.found()));
+        events.send(Event::Needs(document.to_string()));
     }
-    let (written, report) = build.write(&job, input, admitted, target)?;
+    let (written, report) = build.write(&job, input, admitted, target, &disks)?;
     let phases = native::written(&job.wrote(), report.edges).to_string();
+    let scratch_bytes = job.most_scratch();
     drop(job);
     // The reader gives back what it holds before the graph is opened.
     let changes = render::changes(&report, input.reader.layout(), &ask.read, Surface::Python);
@@ -649,6 +677,7 @@ fn make(
         .flatten();
     let made = Made {
         written: phases,
+        scratch_bytes,
         changes: changes(weights.as_ref()),
         report,
     };
@@ -822,16 +851,49 @@ impl Build<'_> {
         target: &Output<'_>,
         found: Option<&ResumePoint>,
     ) {
+        self.tell(input, &self.document(input, plan, target, found));
+    }
+
+    /// [`send`](Self::send) of a plan that is `refused` for its disks.
+    fn send_refused(
+        &self,
+        input: &Prepared,
+        plan: &planner::BuildPlan,
+        target: &Output<'_>,
+        refused: &Message,
+    ) {
+        let mut document = self.document(input, plan, target, None);
+        document["fits"] = false.into();
+        document["refusal"] = refused.document();
+        self.tell(input, &document);
+    }
+
+    /// Sends the plan `document` of the build of `input`, and the warning of how its table was
+    /// read.
+    fn tell(&self, input: &Prepared, document: &serde_json::Value) {
+        self.events.send(Event::Plan(document.to_string()));
+        self.events.warn(input.reading.warning().as_slice());
+    }
+
+    /// Whether `disks` have room for the files of the build, which take `room`, once its work has
+    /// begun; warns where they may not.
+    fn room(&self, disks: &Disks<'_>, room: &Room, when: When<'_>) -> io::Result<()> {
+        self.events.warn(&disks.check(room, when)?);
+        Ok(())
+    }
+
+    /// The plan document that [`send`](Self::send) sends, after the summary of the input.
+    fn document(
+        &self,
+        input: &Prepared,
+        plan: &planner::BuildPlan,
+        target: &Output<'_>,
+        found: Option<&ResumePoint>,
+    ) -> serde_json::Value {
         self.summary.send(found);
         let kept = found.map_or(&[][..], |f| &f.kept);
         let site = self.site(input, target, kept);
-        let document =
-            everygraph_host::document::build(plan, &site, &input.reading, &self.ask.again);
-        self.events.send(Event::Plan(document.to_string()));
-        if let Some(warning) = input.reading.warning() {
-            let (document, text) = crate::text::warning(&warning);
-            self.events.send(Event::Warning(document, text));
-        }
+        everygraph_host::document::build(plan, &site, &input.reading, &self.ask.again)
     }
 
     /// What the plan document says of `input`, the scratch and `target`
@@ -867,17 +929,20 @@ impl Build<'_> {
             output_storage: output
                 .map(build::directory)
                 .and_then(everygraph_io::storage),
+            one_disk: output
+                .is_some_and(|out| everygraph_io::same_disk(self.root, build::directory(out))),
         }
     }
 
     /// Builds the graph of the plain text of `input` into `target` as `admitted` plans it,
-    /// in `job`. A file takes its name only if the call was not stopped.
+    /// in `job`, on `disks`. A file takes its name only if the call was not stopped.
     fn write(
         &self,
         job: &native::Job,
         input: &Prepared,
         admitted: Admitted<'_>,
         target: Output<'_>,
+        disks: &Disks<'_>,
     ) -> Result<(Written, Report), Fail> {
         let build::Admitted { plan, budget } = &admitted.build;
         let memory = Memory::from(Arc::clone(budget));
@@ -888,7 +953,8 @@ impl Build<'_> {
             ..Provenance::default()
         };
         let keep = || !self.events.stopped();
-        let checkpoint = planner::Checkpoint::new(plan, budget, self.events);
+        let room = |room: &Room| self.room(disks, room, When::Counted);
+        let checkpoint = planner::Checkpoint::new(plan, budget, self.events).with_disks(&room);
         let built = input.write(plan, &memory, job, target, provenance, &checkpoint, &keep);
         // The result compares the build's peak with what the build counted, not with the
         // budget it was admitted in (P-9).

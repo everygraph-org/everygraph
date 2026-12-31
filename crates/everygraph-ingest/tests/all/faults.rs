@@ -502,14 +502,11 @@ fn a_build_refused_at_its_cut_leaves_no_trace() {
     struct Refuse(std::sync::atomic::AtomicU32);
 
     impl Progress for Refuse {
-        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
             self.0
                 .store(cut.nodes(), std::sync::atomic::Ordering::Relaxed);
-            Err(InsufficientBudget::new(
-                "ingest",
-                cut.available() + 1,
-                cut.available(),
-            ))
+            let refused = InsufficientBudget::new("ingest", cut.available() + 1, cut.available());
+            Err(refused.into())
         }
     }
 

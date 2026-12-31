@@ -22,7 +22,7 @@ use super::types::{Found, Sets};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
 use crate::ids::{
     Batches, Buf, Collected, DictionaryError, IdColumnType, InvalidKeys, Key, KeyKind, KeySource,
-    Keys, Named,
+    Keys, Named, PASSES,
 };
 #[cfg(doc)]
 use crate::table::BlockSizes;
@@ -43,6 +43,8 @@ pub(super) struct TableKeys<'r, E: EdgeTable> {
     rows: AtomicU64,
     /// The rows from an identifier to itself.
     loops: AtomicU64,
+    /// The distinct keys that passes of their dictionaries are done with, one for each pass.
+    passed: AtomicU64,
     /// The threads the build goes on with.
     threads: AtomicUsize,
     read: Columns,
@@ -73,6 +75,7 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
             first_reads: AtomicUsize::new(0),
             rows: AtomicU64::new(0),
             loops: AtomicU64::new(0),
+            passed: AtomicU64::new(0),
             threads: AtomicUsize::new(threads.get()),
             read: table.columns(),
             kinds: OnceLock::new(),
@@ -233,7 +236,17 @@ impl<E: EdgeTable> KeySource for SetKeys<'_, '_, E> {
             threads: keys.threads(),
         };
         keys.go_on_with(keys.progress.identifiers(&read)?);
+        // Of more than one set, all are known once the last is read.
+        if self.before.len() + 1 == self.sets.count() {
+            (keys.progress).begin(BuildPhase::Identifiers, Some(read.nodes()));
+        }
         Ok(())
+    }
+
+    fn passed(&self, keys: u64) {
+        let before = self.keys.passed.fetch_add(keys, Ordering::Relaxed);
+        let whole = (before + keys) / PASSES - before / PASSES;
+        self.keys.progress.advance(BuildPhase::Identifiers, whole);
     }
 
     fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
@@ -370,7 +383,7 @@ impl<E: EdgeTable> TableKeys<'_, E> {
             };
             self.loops.fetch_add(loops, Ordering::Relaxed);
             let total = self.rows.fetch_add(rows, Ordering::Relaxed) + rows;
-            self.progress.advance(BuildPhase::Reading, 1);
+            (self.progress).advance(BuildPhase::Reading, self.table.bytes_of(chunk));
             if self.first_reads.fetch_add(1, Ordering::Relaxed) + 1 == self.blocks {
                 self.progress.end(BuildPhase::Reading, total);
                 self.progress.begin(BuildPhase::Identifiers, None);

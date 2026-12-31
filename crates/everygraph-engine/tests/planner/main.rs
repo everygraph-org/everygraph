@@ -37,7 +37,7 @@
 )]
 
 use std::alloc::Global;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -91,6 +91,7 @@ mod bits;
 mod builds;
 mod checkpoints;
 mod choices;
+mod disk;
 mod documents;
 mod faults;
 mod own;
@@ -1375,6 +1376,56 @@ fn path(n: u32) -> Stored {
         if v + 1 < n {
             targets.push(v + 1);
         }
+        offsets.push(targets.len() as u64);
+    }
+    Stored::new(offsets, targets, false)
+}
+
+/// A square grid of `side` nodes a side: like a road graph, of low degree, with a
+/// diameter that grows with its nodes' root.
+fn grid(side: u32) -> Stored {
+    let mut offsets = vec![0];
+    let mut targets = Vec::new();
+    for v in 0..side * side {
+        let (row, col) = (v / side, v % side);
+        targets.extend((row > 0).then(|| v - side));
+        targets.extend((col > 0).then(|| v - 1));
+        targets.extend((col + 1 < side).then(|| v + 1));
+        targets.extend((row + 1 < side).then(|| v + side));
+        offsets.push(targets.len() as u64);
+    }
+    Stored::new(offsets, targets, false)
+}
+
+/// Planted communities: `blocks` blocks of `size` nodes, about `inside` seeded edges a
+/// node within its block and one to anywhere, both ways in sorted lists.
+fn planted(blocks: u32, size: u32, inside: u32, seed: u64) -> Stored {
+    let n = blocks * size;
+    let mut x = seed;
+    let mut next = |below: u32| {
+        x = x
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (x >> 33) as u32 % below
+    };
+    let mut lists = vec![Vec::new(); n as usize];
+    for u in 0..n {
+        let block = u / size * size;
+        for _ in 0..inside / 2 {
+            let v = block + next(size);
+            lists[u as usize].push(v);
+            lists[v as usize].push(u);
+        }
+        let v = next(n);
+        lists[u as usize].push(v);
+        lists[v as usize].push(u);
+    }
+    let mut offsets = vec![0];
+    let mut targets = Vec::new();
+    for mut l in lists {
+        l.sort_unstable();
+        l.dedup();
+        targets.extend(l);
         offsets.push(targets.len() as u64);
     }
     Stored::new(offsets, targets, false)

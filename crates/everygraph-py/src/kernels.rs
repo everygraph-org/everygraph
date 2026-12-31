@@ -36,7 +36,7 @@ use crate::error::{self, Failure};
 use crate::graph::{self, Shared};
 use crate::run::{Calculating, Event, Events};
 use crate::source::Bytes;
-use crate::{table, text};
+use crate::table;
 
 /// What a call returns: its columns in order, its rows when they are not one per node,
 /// the facts its kernel measured with the detail of its phase line, and what the
@@ -226,10 +226,7 @@ pub(crate) fn execute(
             }));
         },
         counted: &|was, now| {
-            for warning in at_counts.say(was, now) {
-                let (document, text) = text::warning(&warning);
-                events.send(Event::Warning(document, text));
-            }
+            events.warn(&at_counts.say(was, now));
         },
         clock: Some(clock),
         watch: events.watch(),

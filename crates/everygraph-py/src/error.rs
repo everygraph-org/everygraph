@@ -12,7 +12,7 @@ use std::sync::Arc;
 use everygraph_core::{InsufficientBudget, MemoryError, ReadError};
 use everygraph_format::container::ContainerError;
 use everygraph_host::build::{Asked, unread};
-use everygraph_host::message::{self, Message};
+use everygraph_host::message::{self, Message, Written};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::graph::OpenError;
 use everygraph_ingest::ids::DictionaryError;
@@ -179,6 +179,15 @@ fn system(e: std::io::Error) -> std::io::Error {
     e
 }
 
+/// The error of the system on `path`, which `step` writes: the refusal of its disk when that is
+/// full.
+pub(crate) fn unwritten(step: &str, path: &Path, e: std::io::Error) -> Fail {
+    match message::disk_full(step, Written::File(path), &e) {
+        Some(full) => document(&full),
+        None => Fail::Os(e, path.display().to_string()),
+    }
+}
+
 /// The error `message` of the catalogue, whose document both surfaces have as it is.
 pub(crate) fn document(message: &Message) -> Fail {
     Failure::new(message.class)
@@ -195,7 +204,7 @@ pub(crate) fn write(
     e: WriteError,
 ) -> Fail {
     match e {
-        WriteError::Io { path, error } => Fail::Os(error, path.display().to_string()),
+        WriteError::Io { path, error } => unwritten("ingest", &path, error),
         WriteError::Build(e) => build(asked, budget_bytes, Some(scratch), e),
         WriteError::Withdrawn => Failure::new("EverygraphError")
             .text("message", "Stopped.")
@@ -231,8 +240,13 @@ pub(crate) fn build(
         .into(),
         BuildError::Memory(e) => memory(e, budget_bytes).text("operation", "ingest").into(),
         BuildError::Scratch(e) | BuildError::ScratchRead(e) => {
-            let folder = scratch.map(|(folder, _)| folder.display().to_string());
-            Fail::Os(e, folder.unwrap_or_else(|| "the scratch files".into()))
+            let folder = scratch.map(|(folder, _)| folder);
+            let full = folder.and_then(|at| message::disk_full("ingest", Written::Scratch(at), &e));
+            match (full, folder) {
+                (Some(full), _) => document(&full),
+                (None, Some(folder)) => Fail::Os(e, folder.display().to_string()),
+                (None, None) => Fail::Os(e, "the scratch files".into()),
+            }
         }
         BuildError::Format(e) => Failure::new("CorruptFile").text("why", e).into(),
         BuildError::Container(e) => Failure::new("CorruptFile").text("why", e).into(),

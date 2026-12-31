@@ -160,6 +160,25 @@ impl KeyTable {
         (held, held + entries / 2 * entry + arena / 2)
     }
 
+    /// How many of `keys` keys of `key_bytes` bytes in all a table has once `room` bytes do not
+    /// let it grow; all of them where it does not come to that.
+    pub(crate) fn full_at(keys: u64, key_bytes: u64, room: u64) -> u64 {
+        let bytes = |held: u64| {
+            let of_keys = u128::from(key_bytes) * u128::from(held) / u128::from(keys.max(1));
+            Self::bytes_for(held, u64::try_from(of_keys).unwrap_or(u64::MAX)).1
+        };
+        let (mut held, mut full) = (0, keys + 1);
+        while full - held > 1 {
+            let more = held.midpoint(full);
+            if bytes(more) <= room {
+                held = more;
+            } else {
+                full = more;
+            }
+        }
+        held
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -489,6 +508,10 @@ mod tests {
             }
         }
         assert!(inserted > 1000 && inserted < 100_000, "{inserted}");
+        // A plan counts as many before.
+        let ahead = KeyTable::full_at(100_000, 800_000, 200_000);
+        assert_eq!(ahead, widen(inserted));
+        assert_eq!(KeyTable::full_at(1000, 8000, 200_000), 1000);
         assert!(r.reserved() <= 200_000);
         // A key the full table holds is found there, not refused.
         let key = 1_u64.to_le_bytes();

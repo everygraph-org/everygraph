@@ -76,8 +76,8 @@ pub use columns::TYPE_COLUMNS;
 use columns::{FromRow, Layouts, Out, Tagged};
 use lists::{BeforeCut, Context, Names, Written, fill_lists, write_lists};
 pub use needs::{
-    BuildNeed, BuildNeeds, BuildStage, Cut, ITEMS, Identifiers, MappedRows, Sample, SampledIds,
-    needs, resident_bytes,
+    BuildNeed, BuildNeeds, BuildStage, Cut, Files, ITEMS, Identifiers, MappedRows, Room, Sample,
+    SampledIds, files, needs, resident_bytes,
 };
 pub use options::{
     BuildOptions, DirectedFrom, Duplicates, GraphOptions, SelfLoops, infer_direction, parameters,
@@ -392,9 +392,9 @@ where
         ids::check_stored(ids.column(), options.ids.kind)?;
     }
     progress.admit()?;
-    progress.begin(BuildPhase::Reading, Some(widen(blocks)));
+    progress.begin(BuildPhase::Reading, Some(table.input_bytes()));
     table.hold_in(memory)?;
-    let fingerprints = rows::Fingerprints::new(memory, blocks, table.holds().scratch)?;
+    let fingerprints = rows::Fingerprints::new(memory, blocks, table.holds().scratch())?;
     // Made at the start of each read of the dictionary, which takes what the budget
     // has left, and given back at its end.
     let in_flight = InFlight::new(table, memory, options.threads.get(), blocks, 0);
@@ -578,7 +578,6 @@ where
         },
         mut regime,
         buckets,
-        mut spilled_bytes,
         resources,
     } = out;
     let cx = Context { resources, ..cx };
@@ -587,7 +586,6 @@ where
     let in_lists = if in_adjacency {
         let (transposed, in_lists) = transpose::transpose_into(&mut writer, &columns, &cx)?;
         threads = transposed.threads;
-        spilled_bytes += transposed.spilled_bytes;
         made += transposed.buckets;
         if !transposed.in_memory {
             regime = Regime::OnDisk;
@@ -640,7 +638,6 @@ where
         in_adjacency,
         regime,
         buckets,
-        spilled_bytes,
         remarks: keys.counts.remarks,
     };
     let mut parameters = parameters(&graph, read);
@@ -749,7 +746,6 @@ struct OutLists {
     written: Written,
     regime: Regime,
     buckets: usize,
-    spilled_bytes: u64,
     /// What the build goes on with.
     resources: Resources,
 }
@@ -790,6 +786,7 @@ where
         digests,
         scratch: input.fingerprints.scratch(),
         dictionary,
+        sections: input.dictionary.sections().map(|(_, s)| s.len()).sum(),
         tallies: needs::tallies_bytes(
             widen(input.fingerprints.blocks()),
             widen(threads.min(input.fingerprints.blocks())),
@@ -820,7 +817,7 @@ where
     let layouts = Layouts::of_outputs(columns, needs::most_rows(input.rows));
     let filled = fill_lists(&mut rows, nodes, ends, layouts, &before, cx)?;
     drop(rows);
-    let (pass, isolates, spilled_bytes) = (filled.pass, filled.isolates, filled.spilled_bytes);
+    let (pass, isolates) = (filled.pass, filled.isolates);
     let (regime, buckets) = (filled.layout().regime(), filled.layout().buckets());
     let resources = filled.resources;
     let mut writer = Writer::create(sink)?.within(memory);
@@ -835,7 +832,6 @@ where
             written,
             regime,
             buckets,
-            spilled_bytes,
             resources,
         },
     ))

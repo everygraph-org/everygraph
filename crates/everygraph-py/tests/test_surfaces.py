@@ -144,7 +144,7 @@ def plans_of_both(tmp_path: pathlib.Path, edges: str, directed: bool,
     surfaces, as (name, words, keywords, plan); and how a call runs, for each surface."""
     weighted = edges is WEIGHTED
     given = "g.csv" if weighted else "g.txt"
-    (tmp_path / given).write_text(edges)
+    (tmp_path / given).write_text(edges, encoding="utf-8")
     built = command(tmp_path, "ingest", given, "--directed" if directed else "--undirected",
                     *(["--weight", "w"] if weighted else []))
     assert built.returncode == 0, built.stderr.decode()
@@ -222,8 +222,8 @@ QUESTIONS = [
 @pytest.mark.filterwarnings("ignore::everygraph.TruncatedWarning")
 def test_a_question_has_the_same_answer_on_both_surfaces(tmp_path, directed, edges):
     given = "g.csv" if edges is WEIGHTED else "g.txt"
-    (tmp_path / given).write_text(edges)
-    (tmp_path / "nodes.txt").write_text("c\na\n")
+    (tmp_path / given).write_text(edges, encoding="utf-8")
+    (tmp_path / "nodes.txt").write_text("c\na\n", encoding="utf-8")
     built = command(tmp_path, "ingest", given, "--directed" if directed else "--undirected",
                     *(["--weight", "w"] if edges is WEIGHTED else []))
     assert built.returncode == 0, built.stderr.decode()
@@ -249,7 +249,8 @@ def test_a_question_has_the_same_answer_on_both_surfaces(tmp_path, directed, edg
 def test_a_table_writes_the_file_that_run_writes(tmp_path, directed):
     """`Table.write` of each call of each operation, in each format, on names that a format has
     to quote: byte for byte the file of `run --out`."""
-    (tmp_path / "g.csv").write_text('from,to,w\n"a, b",a,1.5\na,c,2\nc,"a, b",0.25\nd,"\u00e9 ""q""",3\nh,h,1\n')
+    (tmp_path / "g.csv").write_text('from,to,w\n"a, b",a,1.5\na,c,2\nc,"a, b",0.25\nd,"\u00e9 ""q""",3\nh,h,1\n',
+                                    encoding="utf-8")
     built = command(tmp_path, "ingest", "g.csv", "--weight", "w", "--directed" if directed else "--undirected")
     assert built.returncode == 0, built.stderr.decode()
     g = eg.open(tmp_path / "g.eg")
@@ -297,7 +298,7 @@ def test_each_error_is_the_same_error_on_both_surfaces(tmp_path):
     same class, the same particular keys and the same ways forward on both surfaces, from
     the one catalogue (`docs/api-sketch.md` § 2.7; `InvalidInput`, exit status 3, for a
     column that the input lacks or that cannot weigh)."""
-    (tmp_path / "w.csv").write_text("a,b,w\na,b,1\nb,c,-2\n")
+    (tmp_path / "w.csv").write_text("a,b,w\na,b,1\nb,c,-2\n", encoding="utf-8")
     built = command(tmp_path, "ingest", "w.csv", "--weight", "w")
     assert built.returncode == 0, built.stderr.decode()
     g = eg.open(tmp_path / "w.eg")
@@ -371,7 +372,8 @@ def test_each_error_about_a_file_has_its_path_on_both_surfaces(tmp_path, monkeyp
             call()
         error = raised.value
         assert document["path"] == path, words
-        assert (error.path, isinstance(error, ValueError)) == (path, False), words
+        # Python has the path as `pathlib` writes it: with `\\` on Windows.
+        assert (pathlib.Path(error.path), isinstance(error, ValueError)) == (pathlib.Path(path), False), words
         if isinstance(error, eg.EverygraphError):
             assert (document["error"], error.to_dict()["path"]) == (kind.__name__, path)
     # A graph in memory is no file, and options that no file can satisfy are a wrong argument.
@@ -643,7 +645,7 @@ def test_every_way_forward_reads_the_same_edges(tmp_path, monkeypatch, name):
         by_command = pa.table(eg.open("g.eg").degrees())
         pathlib.Path("g.eg").unlink()
         assert pa.table(eg.read(file, **then, progress=False).degrees()).equals(by_command)
-        rows = pathlib.Path(file).read_text().splitlines()
+        rows = pathlib.Path(file).read_text(encoding="utf-8").splitlines()
         mark = then.get("separator", "[ ,:]")
         rows = [re.split(mark, row) for line, row in enumerate(rows, 1) if line > then.get("skip_lines", 0)
                 and not (then.get("skip_invalid") and (line in invalid or LONG in row))]
@@ -657,11 +659,11 @@ def test_a_way_forward_of_a_call_with_its_arguments_replaces_the_one_it_changes(
     """A graph in the way of a call that says `out=`, and a budget too small in one that says
     `memory=`: each argument is once in the call that the way writes, and that call works."""
     monkeypatch.chdir(tmp_path)
-    for name, row in (("other", "7 8\n"), ("an \"it, (is)\"", "1 2\n")):
-        pathlib.Path(name).write_text(row)
+    file = "an 'it, (is)'" if os.name == "nt" else 'an "it, (is)"'  # no name on Windows has a `"`
+    for name, row in (("other", "7 8\n"), (file, "1 2\n")):
+        pathlib.Path(name).write_text(row, encoding="utf-8")
     asked = {"out": "g.eg", "memory": "1GB", "threads": 1}
     eg.read("other", **asked, progress=False)
-    file = "an \"it, (is)\""
     for error, asked, options_of_ways in (
         (eg.OutputExists, asked, ["--out FILE", "--overwrite"]),
         (eg.InsufficientBudget, asked | {"memory": "1MB", "out": "h.eg"}, ["--memory"]),
@@ -683,7 +685,7 @@ def test_two_columns_of_one_name_make_two_graphs(tmp_path, monkeypatch):
     """The key of a build has the positions of its columns: a read of the second column named `b`
     is not answered with the graph of the first."""
     monkeypatch.chdir(tmp_path)
-    pathlib.Path("t.csv").write_text("a,b,b\n1,2,3\n")
+    pathlib.Path("t.csv").write_text("a,b,b\n1,2,3\n", encoding="utf-8")
     nodes = lambda g: sorted(pa.table(g.nodes())["node"].to_pylist())  # noqa: E731
     for overwrite in ([], ["--overwrite"]):
         first, second = (command(tmp_path, "ingest", "t.csv", f"--target={n}", *overwrite) for n in (2, 3))
@@ -776,7 +778,7 @@ def test_a_long_operation_prints_the_same_plan_block_on_both_surfaces(tmp_path, 
     passes over the edges) prints its plan block, then its phase line, on both surfaces;
     a short one prints neither (P-3). The free figures, read at two moments, are left
     out."""
-    (tmp_path / "g.txt").write_text(EDGES)
+    (tmp_path / "g.txt").write_text(EDGES, encoding="utf-8")
     assert command(tmp_path, "ingest", "g.txt").returncode == 0
     for copy in ("py.eg", "short.eg"):
         shutil.copy(tmp_path / "g.eg", tmp_path / copy)
@@ -806,8 +808,8 @@ def test_a_result_of_a_replaced_file_is_not_kept_in_the_one_that_replaced_it(tmp
     pairs and other counts of their rows, which is another graph: Python ranks the rows that
     it holds, and says that it could not keep the result; the ranks of the new file are its
     own, on both surfaces."""
-    (tmp_path / "old.csv").write_text("a,b\n" * 4 + "b,c\n")
-    (tmp_path / "new.csv").write_text("a,b\nb,c\n")
+    (tmp_path / "old.csv").write_text("a,b\n" * 4 + "b,c\n", encoding="utf-8")
+    (tmp_path / "new.csv").write_text("a,b\nb,c\n", encoding="utf-8")
     ingest = ("--undirected", "--duplicates", "sum", "--out", "g.eg")
     assert command(tmp_path, "ingest", "old.csv", *ingest).returncode == 0
     held = eg.open(tmp_path / "g.eg")
@@ -840,7 +842,7 @@ def test_a_column_of_uuids_is_shown_and_exported_as_text(tmp_path):
     assert [row["node"] for row in reached if row["distance"] == 0] == [str(ids[0])]
     exported = command(tmp_path, "export", "u.eg", "--out", "back.csv")
     assert exported.returncode == 0, exported.stderr.decode()
-    rows = (tmp_path / "back.csv").read_text().splitlines()
+    rows = (tmp_path / "back.csv").read_text(encoding="utf-8").splitlines()
     assert rows[1:] == [f"{a},{b}" for a, b in zip(ids, ids[1:])]
 
 
@@ -863,7 +865,7 @@ def test_an_edge_list_of_networkx_gives_its_edges(tmp_path, nodes, attributes):
         eg.read(tmp_path / name, out=tmp_path / f"{name}.eg", directed=True, progress=False, **asked)
         out = command(tmp_path, "export", f"{name}.eg", "--out", f"{name}.edges.csv")
         assert out.returncode == 0, out.stderr
-        return sorted(csv.reader((tmp_path / f"{name}.edges.csv").open(newline="")))[:-1]
+        return sorted(csv.reader((tmp_path / f"{name}.edges.csv").open(newline="", encoding="utf-8")))[:-1]
 
     expected = sorted([str(source), str(target)] for source, target in written.edges())
     nx.write_edgelist(written, tmp_path / "blanks")

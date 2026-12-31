@@ -1979,6 +1979,15 @@ fn a_dictionary_whose_long_keys_come_first_builds_in_its_least() {
     }
 }
 
+/// The buffers of the buckets that the keys are sent to are given back before those of the next
+/// pass are taken: with many keys either are more than what one bucket or one unit takes beside
+/// them. It fails when the buffers of the next pass are made first.
+#[test]
+fn a_dictionary_of_many_keys_builds_in_its_least() {
+    let keys = (0..800_000).map(|i| text(format!("{i:0>40}"))).collect();
+    assert_eq!(builds_in_its_least(keys), Ok(()));
+}
+
 /// The lists of the hash function, which grow with its parts (one for about 2^15
 /// keys), are inside its reservation at their capacity: the parts, the start of each
 /// part's slots, and each part's pilots and remap. Lists grown by doubling would have
@@ -2240,7 +2249,7 @@ fn a_build_that_goes_on_with_fewer_threads_holds_the_runs_of_those_alone() {
     assert_eq!(source.reads.load(Ordering::Relaxed), 8);
     // For the dictionary, once its keys are read.
     let aside = scratch.held.lock().unwrap().last_aside;
-    let planned = source.told.first().stored_again(1).building;
+    let planned = source.told.first().stored_again(1).in_memory();
     assert!(aside <= planned, "{aside} B set aside, {planned} B planned");
 }
 
@@ -2930,7 +2939,7 @@ proptest! {
 #[cfg(feature = "native")]
 #[test]
 fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
-    use crate::native::in_memory::InMemory;
+    use crate::native::metered::Metered;
     use everygraph_core::{Memory, par};
 
     let drawn = |i: u64| splitmix(i) % 60_000;
@@ -2958,12 +2967,12 @@ fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
         let options = of_kind(KeyKind::Bytes);
         for threads in [1, 2, 4, 8] {
             let files = Stored::ahead(&lengths, None, (reads, threads));
-            let planned = files.building + least.collecting.max(least.building);
+            let planned = files.in_memory() + least.collecting.max(least.building);
             for percent in [100, 101, 102, 105, 125] {
                 let budget = planned * percent / 100;
                 let ledger = Arc::new(Budget::new(budget));
                 let memory = Memory::from(Arc::clone(&ledger));
-                let scratch = InMemory::new(&MemoryScratch, Some(&memory));
+                let scratch = Metered::new(&MemoryScratch, Some(&memory));
                 let on = std::num::NonZeroUsize::new(usize::try_from(threads).unwrap()).unwrap();
                 let built = par::with_threads(on, || {
                     build_set(&source, &options, &*ledger, &scratch)
@@ -2987,7 +2996,7 @@ fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
 #[cfg(feature = "native")]
 #[test]
 fn a_worker_without_room_for_its_next_run_goes_on_with_one_returned() {
-    use crate::native::in_memory::InMemory;
+    use crate::native::metered::Metered;
     use everygraph_core::Memory;
     use std::sync::mpsc::channel;
 
@@ -2996,7 +3005,7 @@ fn a_worker_without_room_for_its_next_run_goes_on_with_one_returned() {
     for alone in [false, true] {
         let budget = Arc::new(Budget::new(64 << 20));
         let memory = Memory::from(Arc::clone(&budget));
-        let scratch = InMemory::new(&MemoryScratch, Some(&memory));
+        let scratch = Metered::new(&MemoryScratch, Some(&memory));
         let options = of_kind(KeyKind::Bytes);
         let mut collector = Collector::new(
             IdColumnType::Utf8,
@@ -3042,7 +3051,7 @@ fn a_worker_without_room_for_its_next_run_goes_on_with_one_returned() {
             continue;
         }
         added.unwrap();
-        let built = collector.finish().unwrap().build().unwrap();
+        let built = collector.finish().unwrap().build(&|_| ()).unwrap();
         assert_eq!(built.len(), 42_000);
     }
 }

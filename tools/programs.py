@@ -32,6 +32,8 @@ import tarfile
 import time
 import zipfile
 
+from check_wheel import LICENCES
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # The platform as wheels name it: the end of the archive's name, the machine that builds
@@ -93,8 +95,7 @@ def pack(wheels: pathlib.Path, out: pathlib.Path, platforms: list[str]) -> None:
             licences = [n for n in names if re.search(r"\.dist-info/licenses/.", n)]
             files = {f"{folder}/{n.rpartition('/')[2]}": archive.read(n) for n in [program, *sorted(licences)]}
         files[f"{folder}/README.md"] = (ROOT / "README.md").read_bytes()
-        expected = {"LICENSE-APACHE", "LICENSE-MIT", "LICENSES-CRATES.txt", "LICENSES-RUST-LIBRARY.html"}
-        if missing := expected - {n.rpartition("/")[2] for n in files}:
+        if missing := LICENCES - {n.rpartition("/")[2] for n in files}:
             sys.exit(f"FAILED: {wheel.name} has no {', '.join(sorted(missing))}")
         if platform.startswith("win"):
             name, content = f"{folder}.zip", zipped(files, when)

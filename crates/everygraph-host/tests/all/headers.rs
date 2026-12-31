@@ -21,6 +21,8 @@
 //! A second test has no model of a program and none of a maker: it puts columns without a name
 //! into any table whose columns have a name each, and the source of truth is the read of that
 //! table.
+//!
+//! A third has a table of many columns, whose names are longer than anyone types.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -1130,6 +1132,61 @@ fn a_column_without_a_name_that_has_a_late_value_has_a_way_that_reads_the_table(
                 }
                 Outcome::Refused(e) => panic!("{names}: {call}: {e}"),
             }
+        }
+    }
+}
+
+/// The refusal of a column that a table of 30 does not have shows the first 20 names, 40 characters
+/// of each, and how many more there are; or it says that what was asked for is two columns. A way
+/// asks for a column by its name where that is no longer than the graph takes, 512 bytes, and by
+/// its position from there on, and gives the graph in both. It fails when a name is shown whole,
+/// when the others are not counted, and when the position is asked for a byte too early or too
+/// late.
+#[test]
+fn a_refusal_of_a_wide_table_shows_the_start_of_the_first_names() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("headers-wide");
+    fs::create_dir_all(&dir).unwrap();
+    let table = |file: &str, second: usize, first_field: &str| {
+        let long = ["x".repeat(513), "y".repeat(second)];
+        let short = (2..30).map(|i| format!("n{i}"));
+        let names: Vec<String> = long.into_iter().chain(short).collect();
+        let row = format!("{first_field},2{}\n", ",7".repeat(28));
+        let path = dir.join(file);
+        fs::write(&path, format!("{}\n{}", names.join(","), row.repeat(12))).unwrap();
+        Asked {
+            path,
+            ..Asked::default()
+        }
+    };
+    let refused = |asked: &Asked| match read(asked) {
+        Outcome::Refused(e) => invalid_input(&e, asked, BUDGET).unwrap(),
+        Outcome::Graph { .. } => panic!("a graph"),
+    };
+
+    let mut asked = table("asked.csv", 512, "1");
+    asked.text.source = Some("nope".to_owned());
+    let start = |of: &str| format!("{}…", of.repeat(39));
+    let short: Vec<_> = (2..20).map(|i| format!("n{i}")).collect();
+    let shown = [start("x"), start("y"), short.join(", ")].join(", ");
+    let why = format!("The header has: {shown}, and 10 more.");
+    assert_eq!(refused(&asked).why, [why]);
+    asked.text.source = Some("n2 + n29".to_owned());
+    let headline = refused(&asked).headline;
+    assert!(
+        headline.contains("n2 + n29 are more than one column"),
+        "{headline}"
+    );
+
+    // Fractions are seldom nodes: the ways say the ends.
+    for (second, named) in [(512, "y".repeat(512)), (513, "2".to_owned())] {
+        let asked = table("ends.csv", second, "0.5");
+        let ways = refused(&asked).ways.into_iter().map(|way| way.command);
+        let calls: Vec<_> = ways.filter(|way| way.starts_with("--source")).collect();
+        let call = format!("--source 1 --target {named}");
+        assert!(calls.contains(&call), "{second}: {calls:?}");
+        for call in &calls {
+            let given = read(&with(&asked, call).unwrap());
+            assert!(matches!(given, Outcome::Graph { .. }), "{call}");
         }
     }
 }

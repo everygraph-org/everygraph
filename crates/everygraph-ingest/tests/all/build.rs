@@ -582,7 +582,7 @@ fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
         assert!(header > 300_000 && budget.used() == header, "{name}");
         let sample = Sample::within(&reader, &memory, &Silent).unwrap();
         let sample = sample.unwrap_or_else(|| {
-            let none = |_: &[u8]| Ok(());
+            let none = |_: &[u8], _| Ok(());
             (reader.decompress_into::<TextError>(&memory, false, none)).unwrap();
             Sample::new(&reader, 1, 1)
         });
@@ -873,7 +873,6 @@ fn digest_on(threads: usize) -> u64 {
                 };
                 let (in_memory, report) = large.bytes(&text).unwrap();
                 assert_eq!(report.regime, Regime::InMemory);
-                assert_eq!(report.spilled_bytes, 0);
                 // Per option: under "sum" the in-adjacency carries the `edges` column,
                 // so its items are larger.
                 let budget = spilling_budget(&large, &text);
@@ -884,7 +883,6 @@ fn digest_on(threads: usize) -> u64 {
                 };
                 let (spilled, report) = run.bytes(&text).unwrap();
                 assert_eq!(report.regime, Regime::OnDisk, "{graph:?}");
-                assert!(report.spilled_bytes > 0);
                 assert!(
                     in_memory == spilled,
                     "{graph:?}: the budget changed the bytes"
@@ -1547,7 +1545,7 @@ fn a_build_goes_on_with_the_threads_its_checkpoints_leave() {
             Ok(NonZeroUsize::new(3).unwrap())
         }
 
-        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
             assert_eq!(cut.resources().threads.get(), 3);
             let threads = NonZeroUsize::new(2).unwrap();
             let left = Resources {
@@ -1836,9 +1834,8 @@ fn planned(sample: &Sample, options: &BuildOptions, budget: u64) -> (u64, u64, u
 }
 
 /// The needs follow the build's rules: more threads need a larger least, and a budget
-/// at which the needs spill half the items does spill, no less than they say,
-/// undirected and directed, with events and with pairs collapsed. The in-adjacency
-/// doubles the entries written, and only when it is written.
+/// at which the needs spill half the items does spill, undirected and directed, with events
+/// and with pairs collapsed.
 #[test]
 fn the_needs_spill_no_sooner_than_the_build() {
     let block = 1 << 16;
@@ -1864,18 +1861,6 @@ fn the_needs_spill_no_sooner_than_the_build() {
         duplicates,
         ..GraphOptions::default()
     };
-    let mut without = options(directed(Duplicates::Events), 1);
-    without.in_adjacency = false;
-    let with = needs(
-        &sample,
-        &options(directed(Duplicates::Events), 1),
-        1 << 30,
-        Rounding::NONE,
-    );
-    assert_eq!(
-        with.entries,
-        2 * needs(&sample, &without, 1 << 30, Rounding::NONE).entries
-    );
     let twice = input(800_000);
     let graphs = [
         undirected,
@@ -1908,11 +1893,6 @@ fn the_needs_spill_no_sooner_than_the_build() {
                     match run.bytes(text) {
                         Ok((_, report)) => {
                             assert_eq!(report.regime, Regime::OnDisk, "{graph:?}, budget {budget}");
-                            assert!(
-                                report.spilled_bytes >= scratch,
-                                "{graph:?}, budget {budget}: {} < {scratch}",
-                                report.spilled_bytes,
-                            );
                             checked += 1;
                         }
                         Err(BuildError::Budget(_)) => {}
@@ -2295,12 +2275,53 @@ fn the_sample_of_one_block_counts_its_identifiers() {
     assert!(identifiers(&long) > identifiers(&short) + 50_000 * 290);
 }
 
+/// What a plan says of the identifiers of an input is near what the input has, and not below it,
+/// where the rows are together by one end, as programs write them: the papers of a table have two
+/// authors each, one after the other, and the text of a graph has each edge once, by its smaller
+/// end. The source of truth is the identifiers that the text was made of. It fails when how often
+/// the first part sees each (Chao's estimate) is taken for all of them, when each part is taken to
+/// bring as many as the first, or when integers reach no further than the largest of the parts
+/// sampled, or past the last part.
+#[test]
+fn the_identifiers_said_of_an_input_are_near_those_that_it_has() {
+    const ROWS: u64 = 400_000;
+    let likely = |row: &dyn Fn(u64) -> String| {
+        let text: String = (0..ROWS).map(row).collect();
+        let options = Run::new(GraphOptions::default()).text_options();
+        let options = TextOptions {
+            ids: IdType::Auto,
+            ..options
+        };
+        let reader =
+            open_with_chunk(MemorySource::new(text.as_bytes()), &options, 1 << 18).unwrap();
+        let sample = Sample::within(&reader, &Memory::unlimited(), &Silent);
+        let sample = sample.unwrap().unwrap();
+        (sample.nodes(), sample.likely().nodes())
+    };
+    let any = |i: u64, of: u64| (i.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) % of;
+    let (papers, authors) = (ROWS / 2, ROWS / 8);
+    let (seen, said) = likely(&|i| format!("a{}\tp{}\n", any(i, authors), i / 2));
+    let truth = papers + authors;
+    assert!(seen < truth, "{seen}");
+    assert!((truth..2 * truth).contains(&said), "{said} of {truth}");
+
+    // Neighbours that are near, and any of them.
+    let each = 40;
+    let near = likely(&|i| format!("{}\t{}\n", i / each, i / each + 1 + i % each)).1;
+    let far = likely(&|i| format!("{}\t{}\n", i / each, any(i, ROWS / each))).1;
+    for (said, truth) in [(near, ROWS / each + each), (far, ROWS / each)] {
+        assert!(
+            (truth * 9 / 10..=truth * 11 / 10).contains(&said),
+            "{said} of {truth}"
+        );
+    }
+}
+
 /// The cut counts the in-lists of a directed graph that gets its in-adjacency, and of no
 /// other graph: the least of its plan is the same for an undirected graph with and
-/// without the option, and larger for a directed graph with it than without. Its plan
-/// counts an entry for each item the build stores, twice with the in-adjacency; and the
-/// build tells its identifiers once they are read, once, as many as its nodes, with a
-/// plan from there that counts the rows and the identifiers read, whatever the sample.
+/// without the option, and larger for a directed graph with it than without. The build tells its
+/// identifiers once they are read, once, as many as its nodes, with a plan from there that counts
+/// the rows and the identifiers read, whatever the sample.
 #[test]
 fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone() {
     struct Seen {
@@ -2308,7 +2329,7 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
         samples: [Sample; 2],
         options: BuildOptions,
         identifiers: std::sync::Mutex<Vec<(u64, bool)>>,
-        cut: std::sync::OnceLock<(u64, u64)>,
+        cut: std::sync::OnceLock<u64>,
     }
 
     impl Progress for Seen {
@@ -2329,14 +2350,11 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
             Ok(read.threads())
         }
 
-        fn checkpoint(
-            &self,
-            cut: &Cut<'_>,
-        ) -> Result<(Resources, MappedRows), everygraph_core::InsufficientBudget> {
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
             let needs = cut.needs(2, 1 << 30, MappedRows::GiveBack);
             let stage = |s: &BuildStage| s.needs.iter().map(|n| n.least).sum::<u64>();
             let least = needs.stages.iter().map(stage).max().unwrap_or(0);
-            let _ = self.cut.set((least, needs.entries));
+            let _ = self.cut.set(least);
             Ok((cut.resources(), MappedRows::GiveBack))
         }
     }
@@ -2373,14 +2391,9 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
             .build_into(MemorySource::new(&text[..]), sink, &seen)
             .unwrap();
         let stored = read_back(&sink.into_inner());
-        let events =
-            |lists: &Vec<Vec<(u32, u64)>>| lists.iter().flatten().map(|e| e.1).sum::<u64>();
-        let stored_events = events(&stored.lists) + stored.in_lists.as_ref().map_or(0, events);
-        let (least, entries) = seen.cut.into_inner().unwrap();
-        assert_eq!(entries, stored_events, "{directed} {in_adjacency}");
         let nodes = u64::try_from(stored.keys.len()).unwrap();
         assert_eq!(seen.identifiers.into_inner().unwrap(), [(nodes, true)]);
-        least
+        seen.cut.into_inner().unwrap()
     };
     assert_eq!(least(false, true), least(false, false));
     assert!(least(true, true) > least(true, false));
@@ -2404,10 +2417,7 @@ fn the_cut_counts_what_the_ledger_held_before_it() {
     }
 
     impl Progress for AtCut {
-        fn checkpoint(
-            &self,
-            cut: &Cut<'_>,
-        ) -> Result<(Resources, MappedRows), everygraph_core::InsufficientBudget> {
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
             let needs = cut.needs(self.threads, self.budget.limit(), MappedRows::GiveBack);
             let first = &needs.stages[0].needs;
             let counted = first.iter().map(|n| n.least).sum();

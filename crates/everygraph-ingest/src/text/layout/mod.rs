@@ -41,6 +41,7 @@ mod ways;
 
 use super::format::Format;
 use super::head::Head;
+use super::names::name_bytes;
 use super::parse::{EXCERPT, each_field};
 use super::tuning::Tuning;
 use super::{FirstLine, Header, LEAST_ROWS, TextError, TextOptions, widen};
@@ -66,6 +67,8 @@ pub(super) use settled::Settled;
 pub(super) struct Held<'h> {
     reserve: &'h mut dyn FnMut(u64) -> Result<(), TextError>,
     bytes: u64,
+    /// The bytes of a page, as the allocator of the budget has them.
+    page: u64,
 }
 
 impl std::fmt::Debug for Held<'_> {
@@ -77,9 +80,13 @@ impl std::fmt::Debug for Held<'_> {
 }
 
 impl<'h> Held<'h> {
-    /// `reserve` changes what is reserved to so many bytes in all.
-    pub(super) fn new(reserve: &'h mut dyn FnMut(u64) -> Result<(), TextError>) -> Self {
-        Self { reserve, bytes: 0 }
+    /// `reserve` changes what is reserved to so many bytes in all, in pages of `page` bytes.
+    pub(super) fn new(reserve: &'h mut dyn FnMut(u64) -> Result<(), TextError>, page: u64) -> Self {
+        Self {
+            reserve,
+            bytes: 0,
+            page,
+        }
     }
 
     fn bytes(&self) -> u64 {
@@ -398,8 +405,8 @@ fn what_first_is(
     First { is_header, known }
 }
 
-/// The names of the header `line`, once what they hold at the most is reserved: a
-/// `String` each and its text, up to 3 bytes for each byte read (a byte that is not
+/// The names of the header `line`, once what they hold at the most is reserved: what
+/// each [takes](name_bytes), of up to 3 bytes for each byte read (a byte that is not
 /// UTF-8 becomes U+FFFD); and while one is made, its bytes with `""` as `"`, in a list up
 /// to twice as long, and its text read as UTF-8, in a `String` up to twice as long, before
 /// it is cut to its length. The list has room for so many `more`.
@@ -414,12 +421,11 @@ fn names(
     let _ = each_field(line, mark, |field| {
         let len = field.value(line).len();
         count += 1;
-        bytes += len;
+        bytes += name_bytes(3 * len, held.page);
         longest = longest.max(len);
     });
-    held.take(widen(
-        (count + more) * size_of::<String>() + 3 * bytes + 12 * longest,
-    ))?;
+    let more_names = widen(more) * name_bytes(0, held.page);
+    held.take(bytes + more_names + widen(12 * longest))?;
     let mut names = Vec::with_capacity(count + more);
     let _ = each_field(line, mark, |field| {
         // A name goes in one line of the summary.

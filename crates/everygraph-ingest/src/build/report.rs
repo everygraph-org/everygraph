@@ -75,8 +75,6 @@ pub struct Report {
     pub regime: Regime,
     /// Buckets the items were cut into.
     pub buckets: usize,
-    /// Bytes written to spill files.
-    pub spilled_bytes: u64,
     /// What there is to say of the rows read.
     pub remarks: Remarks,
 }

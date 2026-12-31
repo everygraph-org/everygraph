@@ -50,7 +50,7 @@ def test_the_types_are_those_of_the_columns_of_their_names(tmp_path, form):
     if form == "parquet":
         pq.write_table(pa.table(dict(zip(header.split(","), map(list, zip(*ratings)), strict=True))), path)
     else:
-        path.write_text(f"{header}\n" + "".join(f"{f},{u},{r}\n" for f, u, r in ratings))
+        path.write_text(f"{header}\n" + "".join(f"{f},{u},{r}\n" for f, u, r in ratings), encoding="utf-8")
 
     def nodes(*types, **ends):
         g = eg.read(path, node_types=types, progress=False, **ends)
@@ -77,7 +77,8 @@ def test_the_groups_of_a_header_of_neo4j_admin_are_types(tmp_path, form):
         if form == "parquet":
             pq.write_table(pa.table(table), path)
         else:
-            path.write_text("\n".join(",".join(map(str, row)) for row in [table, *zip(*table.values(), strict=True)]))
+            rows = [table, *zip(*table.values(), strict=True)]
+            path.write_text("\n".join(",".join(map(str, row)) for row in rows), encoding="utf-8")
         return path
 
     # The two groups may have two kinds of identifier.

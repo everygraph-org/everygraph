@@ -50,7 +50,7 @@ fn a_compressed_input_decompresses_to_its_text() {
     .unwrap();
     let mut plain = Vec::new();
     let copied: Result<(), TextError> =
-        reader.decompress_into(&Memory::unlimited(), false, |piece| {
+        reader.decompress_into(&Memory::unlimited(), false, |piece, _| {
             plain.extend_from_slice(piece);
             Ok(())
         });

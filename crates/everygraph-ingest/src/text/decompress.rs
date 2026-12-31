@@ -5,6 +5,7 @@
 use std::alloc::Allocator;
 use std::io::{self, Read};
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{ByteSource, Memory, MemoryKind, ReadError, Reservation, index, par};
 use flate2::read::MultiGzDecoder;
@@ -42,6 +43,35 @@ pub(super) fn detect(source: &impl ByteSource) -> Result<Compression, ReadError>
     } else {
         Compression::None
     })
+}
+
+/// A source that counts the bytes read of it.
+pub(super) struct Counted<'a, S> {
+    source: &'a S,
+    read: AtomicU64,
+}
+
+impl<'a, S> Counted<'a, S> {
+    pub(super) const fn new(source: &'a S) -> Self {
+        let read = AtomicU64::new(0);
+        Self { source, read }
+    }
+
+    /// The bytes read since this was asked last.
+    pub(super) fn taken(&self) -> u64 {
+        self.read.swap(0, Ordering::Relaxed)
+    }
+}
+
+impl<S: ByteSource> ByteSource for Counted<'_, S> {
+    fn len(&self) -> u64 {
+        self.source.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.read.fetch_add(widen(buf.len()), Ordering::Relaxed);
+        self.source.read_at(offset, buf)
+    }
 }
 
 /// The decompressed bytes of a source, and what reading them holds.

@@ -177,7 +177,9 @@ fn a_compressed_input_holds_its_header_and_its_copy_in_the_budget_admitted() {
         let names = input.reader.holds().header;
         assert!(names > 10_000);
         assert_eq!(admitted.budget.used(), names + copy);
-        assert_eq!(input.reader.holds().scratch, in_memory.then_some(copy));
+        let holds = input.reader.holds();
+        assert_eq!(holds.copy, plain.len() as u64);
+        assert_eq!(holds.in_memory, in_memory);
         input.reader.release();
         assert_eq!(admitted.budget.used(), 0);
         assert!(job.fail(false).scratch.is_none());

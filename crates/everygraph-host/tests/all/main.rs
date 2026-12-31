@@ -6,6 +6,7 @@
 mod build;
 mod counts;
 mod damage;
+mod disks;
 mod explain;
 mod graph;
 mod headers;

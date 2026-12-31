@@ -384,7 +384,7 @@ impl Detector {
 }
 
 /// The most bytes of the text of a hexadecimal or UUID identifier: 128 digits after `0x`.
-pub(super) const LONGEST_ADDRESS: usize = 130;
+pub(crate) const LONGEST_ADDRESS: usize = 130;
 
 /// The forms, hexadecimal or UUID, that are in lowercase in a dictionary of text, among keys of
 /// other forms: those that every key of a column of the input has. A key of such a form is an

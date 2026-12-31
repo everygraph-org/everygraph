@@ -32,7 +32,7 @@ Both exploratory, com-livejournal.
 ## Consequences
 
 - Every operation on one node has a form for many nodes.
-- The tests run on a free-threaded Python too (`.github/workflows/wheels.yml`).
+- The tests run on a free-threaded Python too, and on macOS and Windows (`.github/workflows/wheels.yml`).
 
 ## What would change it
 

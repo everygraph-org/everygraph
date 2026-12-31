@@ -141,6 +141,20 @@ impl EdgeTable for Arrays {
         )
     }
 
+    fn input_bytes(&self) -> u64 {
+        self.node_rows() + widen(self.source.len())
+    }
+
+    fn bytes_of(&self, block: usize) -> u64 {
+        let blocks = self.node_blocks();
+        let (rows, first) = if block < blocks {
+            (self.nodes.as_ref().map_or(0, Ids::len), block)
+        } else {
+            (self.source.len(), block - blocks)
+        };
+        widen(self.block.min(rows - first * self.block))
+    }
+
     fn tallies(&self, blocks: usize) -> Tallies<Rows> {
         Tallies::new(blocks, 0)
     }

@@ -15,12 +15,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use everygraph_core::{ByteSink, ByteSource, ReadError, WriteError};
-use everygraph_format::container::{ContainerError, Entry, RESULTS, compact};
+use everygraph_core::{ByteSink, ByteSource, ReadError, Sure, WriteError};
+use everygraph_format::container::{Container, ContainerError, Entry, RESULTS, compact};
 use everygraph_format::verify::Lost;
 use everygraph_host::render::MadeReport;
-use everygraph_io::FileSink;
-use serde_json::json;
+use everygraph_io::{FileSink, MmapSource};
+use serde_json::{Value, json};
 
 use crate::args::{Common, Progress};
 use crate::failure::{self, Failure};
@@ -157,122 +157,214 @@ fn written(path: &Path, may: &str, more: Vec<(String, String)>) -> Failure {
 }
 
 fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
-    let drop_results = args.drop_results;
     let started = Instant::now();
-    // `--out FILE` is in place.
-    let out = common.out.as_ref().filter(|out| {
+    let out = elsewhere(path, common)?;
+    everygraph_host::no_file(path).map_err(|e| failure::io("read", path, &e).on_existing_file())?;
+    // Held until the copy has replaced the file: no other writer commits meanwhile.
+    let held = match out {
+        None => Some(hold(path)?),
+        Some(_) => None,
+    };
+    let (_, file) = graph::map(path)?;
+    let unsettled = unsettled(path, args.drop_lost, held.as_ref())?;
+    let kept = Kept::of(&file, args.drop_results).map_err(|e| graph::container_error(path, &e))?;
+    let destination = out.unwrap_or(path);
+    // What it copies is counted: no part of it is an estimate.
+    let bytes = (Sure::counted(kept.bytes), kept.bytes);
+    failure::room("compact", destination, bytes).map_err(|refused| match out {
+        Some(_) => refused,
+        None => refused.on_existing_file(),
+    })?;
+    let before = file.source().len();
+    let bytes = copy(file, (path, destination), &kept, common)?;
+    drop(held);
+    let made = Made {
+        path,
+        destination,
+        kept,
+        bytes,
+        reclaimed: before.saturating_sub(bytes),
+        seconds: started.elapsed().as_secs_f64(),
+    };
+    progress::made(destination, made.report(unsettled));
+    if common.json {
+        output::document(&made.document()).map_err(|failure| failure.written(destination))?;
+    }
+    Ok(0)
+}
+
+/// The file of `--out`, which can be created and has nothing in its way; `None` when the copy of
+/// `path` replaces it, also where `--out` names it again.
+fn elsewhere<'a>(path: &Path, common: &'a Common) -> Result<Option<&'a Path>, Failure> {
+    let out = common.out.as_deref().filter(|out| {
         let real = |p: &Path| std::fs::canonicalize(p).ok();
         real(out).is_none() || real(out) != real(path)
     });
     if let Some(out) = out {
         failure::over_input(path, out)?;
-        failure::can_create(out)?;
+        failure::can_create("compact", out)?;
         if out.exists() && !common.overwrite {
             return Err(failure::output_exists(out, failure::is_graph(out)));
         }
     }
-    everygraph_host::no_file(path).map_err(|e| failure::io("read", path, &e).on_existing_file())?;
-    let busy = |e: io::Error| {
+    Ok(out)
+}
+
+/// The file at `path`, to which no other program writes.
+fn hold(path: &Path) -> Result<FileSink, Failure> {
+    FileSink::open(path).map_err(|e| {
         if e.kind() == io::ErrorKind::ResourceBusy {
             written(path, "is", Vec::new())
         } else {
-            failure::io("write", path, &e).on_existing_file()
+            failure::unwritten("compact", path, &e).on_existing_file()
         }
-    };
-    // Held until the copy has replaced the file: no other writer commits meanwhile.
-    let held = match out {
-        None => Some(FileSink::open(path).map_err(busy)?),
-        Some(_) => None,
-    };
-    let (_, file) = graph::map(path)?;
-    let newest = match args.drop_lost {
-        true => Newest::Whole,
-        false => graph::newest(path, held.as_ref())?,
-    };
-    match &newest {
-        Newest::Lost(lost) => return Err(refused(path, lost)),
-        // In place, the copy would remove what the other program writes.
+    })
+}
+
+/// Whether another program may be writing to the file at `path`, whose copy then has not what it
+/// writes. Refused when the file lost its newest commit, or when the copy would replace the file,
+/// which is `held`, before that program is done; not looked at with `drop_lost`.
+fn unsettled(path: &Path, drop_lost: bool, held: Option<&FileSink>) -> Result<bool, Failure> {
+    if drop_lost {
+        return Ok(false);
+    }
+    match graph::newest(path, held)? {
+        Newest::Lost(lost) => Err(refused(path, &lost)),
         Newest::Unsettled if held.is_some() => {
             let left = "copy what the file reads as now, if no program writes it";
             let more = vec![("--drop-lost".into(), left.into())];
-            return Err(written(path, "may be", more));
+            Err(written(path, "may be", more))
         }
-        Newest::Unsettled | Newest::Whole => {}
+        newest => Ok(newest == Newest::Unsettled),
     }
-    let destination = out.cloned().unwrap_or_else(|| path.to_path_buf());
-    let partial = everygraph_io::partial(&destination);
-    let sink = FileSink::create(&partial).map_err(|e| failure::io("write", &partial, &e))?;
+}
+
+/// What a copy has of its file.
+struct Kept {
+    sections: u64,
+    /// The bytes of its sections.
+    bytes: u64,
+    /// The results that it leaves out, where it was asked to.
+    left_out: Option<u64>,
+}
+
+impl Kept {
+    /// Of `file`, `without_results` or whole.
+    fn of<S: ByteSource>(
+        file: &Container<S>,
+        without_results: bool,
+    ) -> Result<Self, ContainerError> {
+        let left_out = match without_results {
+            true => Some(file.results()?.len() as u64),
+            false => None,
+        };
+        let mut kept = Self {
+            sections: 0,
+            bytes: 0,
+            left_out,
+        };
+        for entry in file.entries() {
+            if kept.has(entry) {
+                kept.sections += 1;
+                kept.bytes += entry.len;
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Whether the copy has the section `entry`.
+    fn has(&self, entry: &Entry) -> bool {
+        self.left_out.is_none() || !entry.name.starts_with(RESULTS)
+    }
+}
+
+/// Writes what is `kept` of `file`, which is at `path`, to `destination`, and returns its bytes.
+fn copy(
+    file: Container<MmapSource>,
+    (path, destination): (&Path, &Path),
+    kept: &Kept,
+    common: &Common,
+) -> Result<u64, Failure> {
+    let partial = everygraph_io::partial(destination);
+    let unwritten = |at: &Path, e: &io::Error| failure::unwritten("compact", at, e);
+    let sink = FileSink::create(&partial).map_err(|e| unwritten(&partial, &e))?;
     let mut guard = Partial(Some(partial.clone()));
-    let results = if drop_results {
-        let results = file
-            .results()
-            .map_err(|e| graph::container_error(path, &e))?;
-        results.len() as u64
-    } else {
-        0
-    };
-    let keep = |e: &Entry| !(drop_results && e.name.starts_with(RESULTS));
-    let kept = || file.entries().iter().filter(|e| keep(e));
-    let (copied, sections) = (kept().map(|e| e.len).sum(), kept().count() as u64);
-    let lines = Lines::of_bytes(crate::render::stderr().progress(common.plain()), copied);
-    lines.start(Phase::told("copying", "bytes", Some(copied)));
+    let lines = Lines::of_bytes(common, kept.bytes);
+    lines.start(Phase::told("copying", "bytes", Some(kept.bytes)));
     let sink = Copied {
         sink,
         lines: &lines,
     };
-    let sink = compact(&file, sink, keep).map_err(|e| match e {
-        ContainerError::Write(e) => failure::io("write", &partial, &io::Error::other(e)),
+    let sink = compact(&file, sink, |entry| kept.has(entry)).map_err(|e| match e {
+        ContainerError::Write(e) => unwritten(&partial, &io::Error::other(e)),
         e => graph::container_error(path, &e),
     })?;
     let bytes = sink.len();
+    // Both are closed before the copy takes the name of its file.
     drop(sink);
-    let before = file.source().len();
     drop(file);
-    everygraph_io::persist(&partial, &destination)
-        .map_err(|e| failure::io("write", &destination, &e))?;
+    everygraph_io::persist(&partial, destination).map_err(|e| unwritten(destination, &e))?;
     guard.0 = None;
-    drop(held);
-    let reclaimed = before.saturating_sub(bytes);
-    lines.done("copying", &counted(sections, "section", "sections"));
+    lines.done("copying", &counted(kept.sections, "section", "sections"));
+    Ok(bytes)
+}
 
-    let seconds = started.elapsed().as_secs_f64();
-    let mut facts = vec![
-        size(bytes),
-        if drop_results {
-            let left_out = counted(results, "result", "results");
-            format!("the graph alone: {left_out} left out")
-        } else {
-            format!("{} reclaimed", size(reclaimed))
-        },
-    ];
-    if newest == Newest::Unsettled {
-        facts.push("without what another program may be writing".to_owned());
+/// The copy once it is made.
+struct Made<'a> {
+    path: &'a Path,
+    destination: &'a Path,
+    kept: Kept,
+    bytes: u64,
+    /// How many fewer than its file has.
+    reclaimed: u64,
+    seconds: f64,
+}
+
+impl Made<'_> {
+    /// What the result block says of it; `unsettled` when another program may be writing to its
+    /// file.
+    fn report(&self, unsettled: bool) -> MadeReport {
+        let what = match self.kept.left_out {
+            Some(results) => {
+                let left_out = counted(results, "result", "results");
+                format!("the graph alone: {left_out} left out")
+            }
+            None => format!("{} reclaimed", size(self.reclaimed)),
+        };
+        let mut facts = vec![size(self.bytes), what];
+        if unsettled {
+            facts.push("without what another program may be writing".to_owned());
+        }
+        MadeReport {
+            facts,
+            seconds: self.seconds,
+            ..MadeReport::default()
+        }
     }
-    let made = MadeReport {
-        facts,
-        seconds,
-        ..MadeReport::default()
-    };
-    progress::made(&destination, made);
-    if common.json {
+
+    /// The file document.
+    fn document(&self) -> Value {
         let job = native::job_id(&[
             "compact",
-            &native::canonical(path).display().to_string(),
-            &native::canonical(&destination).display().to_string(),
+            &native::canonical(self.path).display().to_string(),
+            &native::canonical(self.destination).display().to_string(),
         ]);
-        let doc = json!({
+        let made = self.destination.display().to_string();
+        let dropped = match self.kept.left_out {
+            Some(results) => json!({"results": results}),
+            None => json!({}),
+        };
+        json!({
             "schema": 1,
             "job": job,
             "operation": "compact",
-            "made": {"path": destination.display().to_string(), "kind": "graph", "bytes": bytes},
-            "counts": {"sections": sections, "reclaimed_bytes": reclaimed},
-            "dropped": if drop_results { json!({"results": results}) } else { json!({}) },
+            "made": {"path": made, "kind": "graph", "bytes": self.bytes},
+            "counts": {"sections": self.kept.sections, "reclaimed_bytes": self.reclaimed},
+            "dropped": dropped,
             "kept": [],
-            "elapsed_seconds": seconds,
-        });
-        output::document(&doc).map_err(|failure| failure.written(&destination))?;
+            "elapsed_seconds": self.seconds,
+        })
     }
-    Ok(0)
 }
 
 #[cfg(test)]

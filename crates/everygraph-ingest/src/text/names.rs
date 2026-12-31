@@ -6,12 +6,26 @@
 
 use std::fmt;
 
+use everygraph_core::widen;
 use everygraph_format::columns::MAX_NAME_BYTES;
 
 use super::options::{Layout, has_no_name};
 
 /// The first names of a table that a refusal keeps.
 const FIRST: usize = 20;
+
+/// What a name of `len` bytes takes in a list of names: from a page on, a block is whole pages of
+/// `page` bytes (`everygraph_io::Heap`); a smaller one has the allocator's own count beside it, and
+/// is of 32 bytes at the least, a multiple of 16 (glibc, whose blocks are the largest).
+pub(crate) fn name_bytes(len: usize, page: u64) -> u64 {
+    let len = widen(len);
+    let held = if len < page {
+        (len + 8).next_multiple_of(16).max(32)
+    } else {
+        len.next_multiple_of(page)
+    };
+    held + widen(size_of::<String>())
+}
 
 /// The names of some columns of a table, by their places.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -11,12 +11,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use everygraph_core::{Memory, MemorySource};
-use everygraph_format::container::{Input, Provenance};
+use everygraph_format::container::{Container, Input, Provenance};
 
 use everygraph_core::ByteSource;
 use everygraph_ingest::build::{
     self, BuildError, BuildOptions, Checked, GraphOptions, Report, Silent,
 };
+use everygraph_ingest::hooks::open_with_chunk;
 use everygraph_ingest::ids::Scratch;
 use everygraph_ingest::native::*;
 use everygraph_ingest::parquet::{Dataset, ParquetOptions, ParquetTable};
@@ -164,7 +165,7 @@ fn a_build_counts_the_page_tables_of_the_dictionary_it_maps() {
             Ok(self.options.threads)
         }
 
-        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
             self.take(&cut.needs(1, u64::MAX, MappedRows::GiveBack));
             *self.files.lock().unwrap() = std::fs::read_dir(self.job)
                 .unwrap()
@@ -412,6 +413,144 @@ fn the_provenance_finishes_once_the_last_section_is_written() {
         .read_provenance(PROVENANCE)
         .expect("a provenance");
     assert_eq!((untimed.started, untimed.finished), (None, None));
+}
+
+/// Each phase of a build is told how much it has to do before the work, and comes to the end of
+/// it (`docs/ux-contract.md` § 4.1, G-21): `reading` in the bytes of the input, and of the plain
+/// copy of a compressed one, which the copy counts too; `identifiers` in its nodes, about;
+/// `checking` in the bytes that it reads of the file. The sources of truth are the lengths of the
+/// input and of the file, and the nodes of the graph. It fails when a phase begins with no total or
+/// a part of its work is not counted, when a block counts as one, when the copy of a kept run is
+/// left out, and when what is read twice is counted once, so that the phase passes its end.
+#[test]
+fn each_phase_of_a_build_counts_to_its_end() {
+    use std::sync::Mutex;
+
+    use everygraph_ingest::build::{
+        BuildPhase, IN_EVENTS, IN_INDEX, OUT_EVENTS, OUT_INDEX, Progress,
+    };
+
+    /// Its total, and what each of its events says was done.
+    type Told = (Option<u64>, Vec<u64>);
+    /// What each phase told.
+    #[derive(Default)]
+    struct Counts(Mutex<BTreeMap<&'static str, Told>>);
+    impl Progress for Counts {
+        fn begin(&self, phase: BuildPhase, total: Option<u64>) {
+            let mut counts = self.0.lock().unwrap();
+            counts.entry(phase.name()).or_default().0 = total;
+        }
+
+        fn advance(&self, phase: BuildPhase, done: u64) {
+            let mut counts = self.0.lock().unwrap();
+            counts.entry(phase.name()).or_default().1.push(done);
+        }
+    }
+
+    let dir = dir("counts");
+    let names: String = (0..40_000)
+        .map(|i| format!("name-{i} other-{}\n", i / 2))
+        .collect();
+    let polars = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/parquet/polars-zstd.parquet");
+    let packed = crate::support::gzip(names.as_bytes());
+    let [text, copied] = [names.len(), packed.len() + names.len()];
+    let (memory, out) = (Memory::unlimited(), dir.path().join("g.eg"));
+    let build = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+    for (name, bytes, input) in [
+        ("names.txt", names.clone().into_bytes(), Some(text)),
+        ("names.txt.gz", packed.clone(), Some(copied)),
+        // The copy is there, of a run that made it and stopped.
+        ("kept.txt.gz", packed, Some(copied)),
+        ("rows.parquet", std::fs::read(polars).unwrap(), None),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        let source = Disk.open(&path).unwrap();
+        let open = |source| open_with_chunk(source, &TextOptions::default(), 1 << 16).unwrap();
+        let job = Job::open(dir.path(), &spec(name), &Silent).unwrap();
+        let counts = Counts::default();
+        let (scratch, about) = (job.scratch(), Provenance::default());
+        let output = Output::File(&out);
+        let (_, report, checked) = if name.ends_with(".parquet") {
+            let table = ParquetTable::open(vec![source], &ParquetOptions::default(), &memory);
+            let table = table.unwrap();
+            write(
+                &table,
+                &build,
+                &memory,
+                scratch,
+                &job,
+                output,
+                about,
+                &counts,
+                &|| true,
+            )
+        } else {
+            let mut reader = open(source);
+            if name.starts_with("kept") {
+                job.plain_copy(&reader, &memory, &Silent).unwrap();
+            }
+            if name.ends_with(".gz") {
+                let Copied::Whole(copy) = job.plain_copy(&reader, &memory, &counts).unwrap() else {
+                    panic!("on a disk");
+                };
+                reader.read_copy(copy);
+            }
+            write(
+                &reader,
+                &build,
+                &memory,
+                scratch,
+                &job,
+                output,
+                about,
+                &counts,
+                &|| true,
+            )
+        }
+        .unwrap();
+        let counts = counts.0.into_inner().unwrap();
+        let done = |phase: &str| {
+            let (total, done) = &counts[phase];
+            (
+                total.expect("a total"),
+                done.iter().sum::<u64>(),
+                done.len(),
+            )
+        };
+        let input = input.unwrap_or(bytes.len()) as u64;
+        assert_eq!(done("reading").0, input, "{name}");
+        // The head of a text is read as the file is opened, and a row group has its share of a
+        // file, rounded down.
+        assert!(
+            done("reading").1.abs_diff(input) <= 64,
+            "{name}: {:?}",
+            done("reading")
+        );
+        assert_eq!(done("reading").2 > 10, name != "rows.parquet", "{name}");
+        let (found, passed, parts) = done("identifiers");
+        // The read counts them in a sketch, which gives no fewer.
+        assert!(
+            (report.nodes..=report.nodes * 11 / 10).contains(&found),
+            "{name}: {found}"
+        );
+        // Integers have a bitmap, which is their dictionary as it is.
+        let hashed = name != "rows.parquet";
+        assert_eq!(passed, if hashed { report.nodes } else { 0 }, "{name}");
+        assert_eq!(parts > 1, hashed, "{name}");
+        // Each section is read for its hash, and an index and its events again to be parsed.
+        let file = Container::open(MemorySource::new(std::fs::read(&out).unwrap())).unwrap();
+        let parsed = [OUT_INDEX, OUT_EVENTS, IN_INDEX, IN_EVENTS].map(|name| file.get(name));
+        let parsed: u64 = parsed.iter().flatten().map(|entry| entry.len).sum();
+        let (total, read, reads) = done("checking");
+        assert_eq!(total, file.source().len() + parsed, "{name}");
+        // Before a section there may be up to a page of nothing.
+        let least = total - 4096 * checked.sections as u64;
+        assert!(
+            (least..=total).contains(&read) && reads > 10,
+            "{name}: {read} of {total}"
+        );
+    }
 }
 
 #[test]

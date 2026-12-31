@@ -16,7 +16,8 @@
 //! - [`keep`]: a result committed to its file, under the identity of the graph it was
 //!   computed on.
 //! - [`build`]: the build of a text edge list, in the steps both surfaces call in their
-//!   own order; [`budget`]: the budget where the user gave none.
+//!   own order; [`disks`]: whether its files have room; [`budget`]: the budget where the user
+//!   gave none.
 //! - [`reading`]: how a table was read where its file may say otherwise, which its graph says
 //!   too.
 //! - [`table`]: a table written to a file, for `--out` and Python's `Table.write`.
@@ -30,6 +31,7 @@
 
 pub mod budget;
 pub mod build;
+pub mod disks;
 pub mod document;
 pub mod explain;
 pub mod message;

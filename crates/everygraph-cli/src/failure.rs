@@ -13,14 +13,16 @@ use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_engine::planner::Refusal;
 use everygraph_format::container::Container;
 use everygraph_host::build::{Asked, unread};
+use everygraph_host::disks::check_file;
 use everygraph_host::message::{
-    self, Call, Counted, LastLine, Message, PythonCall, Shortfall, Warning, Way,
+    self, Call, Counted, LastLine, Message, NoRoom, PythonCall, Shortfall, Warning, Way, Written,
 };
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::text::TextError;
 use everygraph_io::FileSource;
+use everygraph_io::table::FileSize;
 use serde_json::Value;
 
 use crate::machine::Limits;
@@ -260,15 +262,48 @@ pub(crate) fn io(verb: &str, path: &Path, e: &io::Error) -> Failure {
     failure
 }
 
-/// Checks, before the work, that the output `path` can be created
+/// An operating-system error on `path`, which `step` writes: the refusal of its disk when that is
+/// full.
+pub(crate) fn unwritten(step: &str, path: &Path, e: &io::Error) -> Failure {
+    disk_full(step, Written::File(path), e).unwrap_or_else(|| io("write", path, e))
+}
+
+/// The refusal of a disk that filled while `step` wrote `what`, when `e` says that it did.
+fn disk_full(step: &str, what: Written<'_>, e: &io::Error) -> Option<Failure> {
+    let mut failure = Failure::of_class(message::disk_full(step, what, e)?);
+    failure.0.full = true;
+    Some(failure)
+}
+
+/// The refusal of `step` before its work, whose files have `no_room` on their disk (P-5). `asked`
+/// is the same call in Python, where it has one, with the argument that names its file.
+pub(crate) fn refused_room(
+    step: &str,
+    asked: Option<(PythonCall<'_>, &str)>,
+    no_room: &NoRoom,
+) -> Failure {
+    let mut failure = Failure::of_class(no_room.refusal(step, asked));
+    failure.0.full = true;
+    failure
+}
+
+/// Checks, before the work, that the disk of the output `out` of `step` has room for it: it takes
+/// from the least to the most of `bytes`. A disk that may not have says so.
+pub(crate) fn room(step: &str, out: &Path, bytes: FileSize) -> Result<(), Failure> {
+    let low = check_file(step, out, bytes).map_err(|e| refused_room(step, None, &e))?;
+    low.iter().for_each(warning);
+    Ok(())
+}
+
+/// Checks, before the work, that the output `path` of `step` can be created
 /// ([`everygraph_io::can_create`]).
-pub(crate) fn can_create(path: &Path) -> Result<(), Failure> {
-    everygraph_io::can_create(path).map_err(|e| io("write", path, &e))
+pub(crate) fn can_create(step: &str, path: &Path) -> Result<(), Failure> {
+    everygraph_io::can_create(path).map_err(|e| unwritten(step, path, &e))
 }
 
 /// [`can_create`] of a result, and that no file is in its way without `overwrite`.
-pub(crate) fn can_write(path: &Path, overwrite: bool) -> Result<(), Failure> {
-    can_create(path)?;
+pub(crate) fn can_write(step: &str, path: &Path, overwrite: bool) -> Result<(), Failure> {
+    can_create(step, path)?;
     if path.exists() && !overwrite {
         let message = message::result_exists(&path.display().to_string(), &Call::default());
         return Err(Failure::of(message, FAILED));
@@ -336,8 +371,13 @@ pub(crate) fn build(
     }
 }
 
-/// An operating-system error on the files of `scratch`, whose folder the document names.
+/// An operating-system error on the files of `scratch`, whose folder the document names: the
+/// refusal of its disk when that is full.
 fn io_of_scratch(verb: &str, scratch: Option<(&Path, bool)>, e: &io::Error) -> Failure {
+    let full = scratch.and_then(|(at, _)| disk_full("ingest", Written::Scratch(at), e));
+    if let Some(full) = full {
+        return full;
+    }
     let failure = io(verb, Path::new("the scratch files"), e);
     match scratch {
         Some((folder, _)) => failure.key("path", folder.display().to_string()),

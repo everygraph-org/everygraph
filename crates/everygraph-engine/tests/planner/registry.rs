@@ -761,40 +761,6 @@ fn the_estimate_is_monotone_in_the_budget() {
     }
 }
 
-/// Planted communities: `blocks` blocks of `size` nodes, about `inside` seeded edges a
-/// node within its block and one to anywhere, both ways in sorted lists.
-fn planted(blocks: u32, size: u32, inside: u32, seed: u64) -> Stored {
-    let n = blocks * size;
-    let mut x = seed;
-    let mut next = |below: u32| {
-        x = x
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (x >> 33) as u32 % below
-    };
-    let mut lists = vec![Vec::new(); n as usize];
-    for u in 0..n {
-        let block = u / size * size;
-        for _ in 0..inside / 2 {
-            let v = block + next(size);
-            lists[u as usize].push(v);
-            lists[v as usize].push(u);
-        }
-        let v = next(n);
-        lists[u as usize].push(v);
-        lists[v as usize].push(u);
-    }
-    let mut offsets = vec![0];
-    let mut targets = Vec::new();
-    for mut l in lists {
-        l.sort_unstable();
-        l.dedup();
-        targets.extend(l);
-        offsets.push(targets.len() as u64);
-    }
-    Stored::new(offsets, targets, false)
-}
-
 /// Leiden's plan counts the quotient graph of every level beyond 0: on planted
 /// communities and on a dense random graph, whose quotient graphs hold most of its
 /// state, three levels or more each build one; a run in a budget of its plan's peak,

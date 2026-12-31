@@ -337,6 +337,11 @@ pub trait EdgeTable: Sync {
         0
     }
 
+    /// The rows of edges that it declares, where it does: it has no more that are valid.
+    fn rows(&self) -> Option<u64> {
+        None
+    }
+
     /// The position of the first row of block `block`: that of a row increases along the
     /// table, and is below 2^63.
     fn first_row(&self, block: usize) -> u64;
@@ -370,6 +375,13 @@ pub trait EdgeTable: Sync {
     /// are of all the edges: the part and the whole, in a measure that the rows follow. A text
     /// gives the bytes of the whole block: none has more than `SAMPLED_ROWS`.
     fn share(&self, block: usize, rows: u64) -> (u64, u64);
+
+    /// The bytes that a build reads for its dictionary: those of the input, and of the plain copy
+    /// of a compressed one.
+    fn input_bytes(&self) -> u64;
+
+    /// About as many of them as block `block` has.
+    fn bytes_of(&self, block: usize) -> u64;
 
     /// What makes it ready to be read, and the least that this holds beside
     /// [`holds`](Self::holds), before a block is read.
