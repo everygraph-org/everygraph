@@ -3507,7 +3507,7 @@ Nothing was written.
   |---|---|
   | Any row that is not valid | `--skip-invalid`, which leaves the invalid rows out and counts them (G-12). It is not a way where the call has it, where fewer than 1 row in 10 is valid, nor in a file without a header whose rows differ in length: what is left would be another graph. Where no row is valid the file is refused with it too. |
   | An end that is `NA`, `null` or another word for no value | `--ids string`: `read them as text: NA is then a node`; and `--skip-invalid`, however many they are, where a row is left |
-  | A file without a header whose rows differ in length | `or, if each line is a node and its neighbours: write one edge in each row` |
+  | A file without a header whose rows differ in length | `or, if each line is a node and its neighbours: write one edge in each row`, also after the option of a table that starts below a first line of figures |
   | A type of node that is missing, or that cannot be a name | `--no-types`: `one set: a name that two types have is then one node` |
   | Every invalid row has an identifier that starts with a zero | `--ids string`: the file is right, and its column is not of integers |
   | Negative integers | `--ids int64` |

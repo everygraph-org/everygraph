@@ -1189,10 +1189,7 @@ impl<'a> Read<'a> {
         });
         let has_table = !table.is_empty();
         ways.splice(0..0, table);
-        // A first line that surely is a row may stand above a table, or be a node and its neighbours.
-        let is_row = (self.layout.as_ref())
-            .is_some_and(|layout| layout.header.is_none() && layout.first_line == FirstLine::Sure);
-        if neighbours(summary) && (is_row || !has_table) {
+        if self.neighbours(summary, has_table) {
             ways.push(Way::phrase(&format!("or, {NEIGHBOURS}"), ""));
         } else if !has_table {
             ways.extend(self.other_reading(summary));
@@ -1357,17 +1354,28 @@ impl<'a> Read<'a> {
         ways
     }
 
+    /// Whether each line of the text may be a node and its neighbours: where it `has_table` below its
+    /// first line, only if this surely is a row.
+    fn neighbours(&self, summary: &Summary, has_table: bool) -> bool {
+        let is_row =
+            |layout: &Layout| layout.header.is_none() && layout.first_line == FirstLine::Sure;
+        let other_length = |p: &Problem| matches!(p.kind, ProblemKind::FieldsNotFirst { .. });
+        summary.problems.iter().any(other_length)
+            && (!has_table || self.layout.as_ref().is_some_and(is_row))
+    }
+
     /// A file that is no table of edges, `e`, by its `first` rows.
     fn no_table(&self, e: &TextError, first: &Summary) -> Message {
         let mut why = self.shown(&first.problems[..first.problems.len().min(1)]);
         why.pop();
         let table = self.others(Failed::First);
-        let mut ways = vec![Way::phrase(AS_CSV, "")];
-        if !table.is_empty() {
-            ways = table;
-        } else if neighbours(first) {
-            ways = vec![Way::phrase(NEIGHBOURS, "")];
-        } else {
+        let has_table = !table.is_empty();
+        let mut ways = table;
+        if self.neighbours(first, has_table) {
+            let or = if has_table { "or, " } else { "" };
+            ways.push(Way::phrase(&format!("{or}{NEIGHBOURS}"), ""));
+        } else if !has_table {
+            ways.push(Way::phrase(AS_CSV, ""));
             ways.extend(self.other_reading(first));
         }
         self.rows(self.cannot(e).why(why).ways(ways), first)
@@ -1651,12 +1659,6 @@ fn or(ways: Vec<Way>, else_one: Way) -> Vec<Way> {
 const NEIGHBOURS: &str = "if each line is a node and its neighbours: write one edge in each row";
 
 const AS_CSV: &str = "write the table as CSV, one edge in each row";
-
-/// Whether each line of the text may be a node and its neighbours.
-fn neighbours(summary: &Summary) -> bool {
-    let other_length = |p: &Problem| matches!(p.kind, ProblemKind::FieldsNotFirst { .. });
-    summary.problems.iter().any(other_length)
-}
 
 /// The way that leaves out options, as the command and as Python write them.
 fn leave_out(command: &str, python: &str) -> Way {
