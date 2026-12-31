@@ -43,8 +43,8 @@ KEPT = {
     # The views, which none reaches yet, and the planner's rule for their form.
     "with_events": "#1037", "build_directed": "#1037", "pair_values": "#1037",
     "multiplicity": "#1037", "event_sums": "#1037", "view_form": "#1037",
-    # The map file: the figures of a selection in Python, and the refusal of another graph.
-    "main_measure": "#1039", "is_of": "#74",
+    # The map file: the figures of a selection in Python.
+    "main_measure": "#1039",
     # The tests and the benchmark of the map read every tile with it.
     "for_each_tile": "the tests of the map",
     # A breadth-first search from many sources, which gets its entry in the registry.

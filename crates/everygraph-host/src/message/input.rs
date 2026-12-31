@@ -191,7 +191,19 @@ pub fn not_opened(path: &str, e: &ContainerError) -> Option<Message> {
 /// input that it was built from.
 fn of_another_version(path: &str, file: FormatVersion, reads: FormatVersion) -> Message {
     let again = Way::phrase("build it again", "from your data, with everygraph ingest");
-    let (writer, ways) = if file.is_before(reads) {
+    let formats = (&file as &dyn Display, &reads as &dyn Display);
+    other_version(path, file.is_before(reads), formats, again)
+}
+
+/// The file at `path` that another version of Everygraph wrote, an earlier one if `before`: the
+/// format that it has and the one that this version reads, and the way to build it again.
+pub(super) fn other_version(
+    path: &str,
+    before: bool,
+    (file, reads): (&dyn Display, &dyn Display),
+    again: Way,
+) -> Message {
+    let (writer, ways) = if before {
         ("an earlier", vec![again])
     } else {
         let update = Way::phrase("update", "Everygraph, to the version that wrote the file");

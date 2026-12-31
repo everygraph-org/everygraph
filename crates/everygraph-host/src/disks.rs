@@ -11,7 +11,7 @@ use everygraph_ingest::native::{self, Spec};
 use everygraph_io::table::FileSize;
 
 use crate::build::directory;
-use crate::message::{Estimate, NoRoom, Places, Shortage, Warning};
+use crate::message::{self, Estimate, NoRoom, Places, Shortage, Warning};
 
 /// Where a build writes: the folder of its scratch, and its graph file.
 #[derive(Clone, Copy, Debug)]
@@ -101,6 +101,20 @@ pub fn check_file(
 #[must_use]
 pub fn may_fill(step: &str, path: &Path, most: u64, still: bool) -> Option<Warning> {
     Some(short_of_file(path, most)?.warning(step, Estimate::UpTo, still))
+}
+
+/// The warning that the disk of the folder `at` may have no room for the scratch that `step` is about
+/// to write there: `most` bytes at the most.
+pub(crate) fn scratch_may_fill(step: &str, at: &Path, most: u64) -> Option<Warning> {
+    let short = short(Places::Scratch(at.to_path_buf()), at, most)?;
+    Some(short.warning(step, Estimate::UpTo, false))
+}
+
+/// The warning that the disk of the file at `path` may have no room for the bytes that a map adds to
+/// it: about `most` at the most.
+pub(crate) fn may_not_grow(path: &Path, most: u64) -> Option<Warning> {
+    let free = everygraph_io::storage(directory(path))?.free_bytes?;
+    (most > free).then(|| message::may_not_grow(path, most, free))
 }
 
 /// What `files`, of so many `bytes`, lack on the disk of the folder `at`; `None` where they fit, or

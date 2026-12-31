@@ -199,7 +199,7 @@ differs() { touched "$@" || ! touched .; }
 # and of a map file on the fuzz corpora; the tests of the tools.
 canary_changed() { [ "$mode" = full ] || differs rust-toolchain.toml tools/lints.toml; }
 viewer_changed() {
-  [ "$mode" = full ] || differs viewer design/system crates/everygraph-map docs/spec/egmap.md tools/egmap.py
+  [ "$mode" = full ] || differs viewer design/system crates/everygraph-map crates/everygraph-host/src/phases crates/everygraph-host/src/serve docs/spec/egmap.md tools/egmap.py
 }
 corpora_changed() {
   [ "$mode" = full ] || differs crates/everygraph-map crates/everygraph-format crates/everygraph-io/examples \

@@ -126,6 +126,10 @@ tests hold the reader to `tools/egmap.py`, item by item, on the fixtures of
 (`viewer/tests/unit/expected.py`). A failed browser test leaves its trace in
 `viewer/out/browser/`: `cd viewer && npx playwright show-trace FILE`.
 
+The page that `everygraph open` serves is `crates/everygraph-host/src/serve/viewer.html`, built from
+`viewer/` and `design/system/` and kept in the repository, so that `cargo build` needs no Node. A
+change of either writes it again with `viewer/check.sh page`; `viewer/check.sh` fails on another one.
+
 ## Fuzzing
 
 The targets are in the `fuzz/` package of their crate, outside the workspace

@@ -704,6 +704,7 @@ fn every_rendering_keeps_its_rules() {
         ],
         merged: 3,
         file: Some("transfers.eg".to_owned()),
+        map_of: Some("transfers.eg".to_owned()),
         kept_in: Some("payments.eg".to_owned()),
         read_again: Some("everygraph ingest transfers.csv --undirected".to_owned()),
     };
@@ -989,7 +990,7 @@ fn a_suggested_command_is_read_by_a_shell_as_it_was_meant() {
                 vec![],
             ),
             (one(&overrun.ways), "verify", vec!["--deep".to_owned()]),
-            (next.trim_end().to_owned(), "info", vec![]),
+            (next.trim_end().to_owned(), "map", vec![]),
             (command("compact", file, &[]), "compact", vec![]),
             (read.command(), "ingest", asked),
         ] {

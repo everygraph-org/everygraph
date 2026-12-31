@@ -7,8 +7,10 @@ checked by `cargo deny check` against `deny.toml`. A wheel and a program to down
 (`LICENSES-CRATES.txt` and, for Rust's standard library, `LICENSES-RUST-LIBRARY.html`). A wheel for
 musl Linux also holds a copy of `libgcc_s` of GCC, with its licence (`LICENSES-LIBGCC.txt`).
 
-None of these files is part of a crate, so none of them ends up in a build of the
-engine.
+The fonts below are in one file of a crate too: the page that shows a map
+(`crates/everygraph-host/src/serve/viewer.html`, and `viewer/dist/viewer.html`) has Inter and JetBrains
+Mono in itself, with the texts of their licence. So the command and the wheel carry them too. No other
+of these files ends up in a build of the engine.
 
 ## The licence of libgcc
 

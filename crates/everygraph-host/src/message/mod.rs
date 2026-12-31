@@ -11,14 +11,15 @@ use serde_json::{Map, Value, json};
 mod disk;
 mod engine;
 mod input;
+mod map;
 mod memory;
 mod plan;
 mod query;
 mod tables;
 mod warning;
 
-pub(crate) use disk::will_not_keep;
 pub use disk::{Estimate, NoRoom, Places, Shortage, Written, disk_full};
+pub(crate) use disk::{may_not_grow, will_not_keep};
 pub use engine::{
     PlainCopy, PythonCall, Refused, because, call_error, cannot, opening, refusal, refused,
     refused_call, refused_document, refused_read, threads_note, unsupported,
@@ -28,6 +29,11 @@ pub use input::{
     no_format, no_node_type, no_order, nodes_of_text, not_converged, not_opened, one_text_column,
     output_exists, over_input, result_exists, several_in_file, several_nodes, tolerance,
     two_names_in_file, unkept, unknown_in_file, unknown_node, unreadable,
+};
+pub(crate) use map::phases_unkept;
+pub use map::{
+    map_halted, map_is_current, map_kept, map_not_read, more_than_a_line, no_map, no_map_there,
+    older_map, serving,
 };
 pub use memory::{
     Counted, Shortfall, budget, budget_above_machine, memory_note, not_given, overrun, process,

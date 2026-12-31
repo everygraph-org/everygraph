@@ -274,8 +274,9 @@ pub fn run(
 }
 
 /// `systemd-run`, ready to start a scope of `memory_max` bytes with no swap; the
-/// command to run in it comes after the options the caller adds ([`command`]).
-fn scope(memory_max: u64) -> Command {
+/// command to run in it comes after the options that the caller adds.
+#[must_use]
+pub fn scope(memory_max: u64) -> Command {
     let mut scope = Command::new("systemd-run");
     scope
         .args(["--user", "--scope", "--quiet", "--collect"])
@@ -299,6 +300,7 @@ fn command(exe: &Path, test: &str) -> Vec<std::ffi::OsString> {
 /// # Panics
 ///
 /// If `systemd-run` cannot be started: [`required`] checks that it works.
+#[must_use]
 pub fn scoped(test: &str, memory_max: u64, env: &[(&str, &str)]) -> std::process::Output {
     let exe = std::env::current_exe().expect("the test binary");
     scope(memory_max)

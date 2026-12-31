@@ -105,6 +105,9 @@ impl Reached<'_> {
     /// often that is the edges.
     #[must_use]
     pub fn detail(&self, style: Style) -> String {
+        if self.unit.is_empty() {
+            return String::new();
+        }
         let rate = self.rate().map(|r| {
             if self.unit == "bytes" {
                 format!("{}/s", rough_size(whole(r)))

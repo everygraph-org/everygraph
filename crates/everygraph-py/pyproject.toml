@@ -10,7 +10,8 @@ name = "everygraph"
 description = "Analyse graphs of any size on your own computer, inside the memory you give it."
 readme = "README.md"
 requires-python = ">=3.10"
-license = "Apache-2.0 OR MIT"
+# The page that shows a map has two fonts in itself, under OFL-1.1 (`THIRD-PARTY-NOTICES.md`).
+license = "(Apache-2.0 OR MIT) AND OFL-1.1"
 dynamic = ["version"]
 dependencies = []
 classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: 3"]
