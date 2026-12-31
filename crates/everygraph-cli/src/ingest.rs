@@ -25,7 +25,7 @@ use everygraph_host::disks::{Disks, When};
 use everygraph_host::message::{self, Message, NoRoom, PythonCall};
 use everygraph_host::reading::weight_document;
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
-use everygraph_host::text::python_string;
+use everygraph_host::text::{count, python_string};
 use everygraph_ingest::build::{
     BuildError, BuildPhase, Duplicates, Progress, Report, Room, SelfLoops, Silent,
 };
@@ -41,7 +41,7 @@ use everygraph_kernels::result::RunFacts;
 use serde_json::{Map, Value, json};
 
 use clap::ArgAction;
-use clap::builder::{PossibleValuesParser, TypedValueParser};
+use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 
 use crate::args::{Common, Threads};
 use crate::failure::{self, EXIT_STATUSES, Failure};
@@ -111,7 +111,7 @@ pub(crate) struct Args {
         .map(|s| Decimal::named(&s).expect("each value names a mark")))]
     decimal: Option<Decimal>,
     #[arg(long, value_name = "VALUE", allow_negative_numbers = true,
-        value_parser = missing)]
+        value_parser = NonEmptyStringValueParser::new())]
     missing: Vec<String>,
     #[arg(long)]
     no_comments: bool,
@@ -183,11 +183,23 @@ impl Args {
             let what = "--time-format is of dates and --time-unit of numbers: give one of them.";
             return Err(failure::usage(what.to_owned(), "ingest"));
         }
+        if !self.missing().fits() {
+            let what = format!(
+                "--missing takes words of {} bytes in all at the most.",
+                count(Missing::MOST_BYTES as u64)
+            );
+            return Err(failure::usage(what, "ingest"));
+        }
         if self.decimal.is_some() && self.weight.is_none() {
             let what = "--decimal is the mark in the numbers of a weight: name it with --weight.";
             return Err(failure::usage(what.to_owned(), "ingest"));
         }
         Ok(())
+    }
+
+    /// The values for a cell that has none.
+    fn missing(&self) -> Missing {
+        self.missing.iter().cloned().collect()
     }
 
     /// The read that they ask for.
@@ -209,7 +221,7 @@ impl Args {
                 delimiter: self.separator.unwrap_or_default(),
                 decimal: self.decimal,
                 ids: self.ids,
-                missing: self.missing.iter().cloned().collect(),
+                missing: self.missing(),
                 node_types: self.node_types.clone(),
                 types: (self.source_type.clone().zip(self.target_type.clone())).map(Into::into),
                 one_set: self.no_types,
@@ -242,12 +254,6 @@ impl Args {
 /// The separator that `--separator` names.
 fn separator(name: &str) -> Result<Delimiter, String> {
     Delimiter::named(name).ok_or_else(|| "one mark, such as ;, or the word tab or space".to_owned())
-}
-
-/// A value that `--missing` gives.
-fn missing(value: &str) -> Result<String, String> {
-    (Missing::takes(value).then(|| value.to_owned()))
-        .ok_or_else(|| "a word of 1 to 512 bytes, such as NA".to_owned())
 }
 
 /// The two names that `--node-types` gives.

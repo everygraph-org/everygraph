@@ -280,7 +280,7 @@ def test_a_word_for_no_value_is_a_node_among_codes_and_the_summary_has_the_optio
         counts = {key: n for key, n in g._info["counts"].items() if key.startswith("missing")}
         assert counts == {"missing_cells.NA": 1, "missing_cells.Na": 0}
         assert eg.read(file, missing=("Na", "NA", "Na"), **ask, progress=False)._info["cached"]
-    for wrong in ("", 9, ["NA", ""], ["NA", 9], b"NA", "x" * 513):
+    for wrong in ("", 9, ["NA", ""], ["NA", 9], b"NA"):
         with pytest.raises(ValueError, match="missing takes the word of a cell that has no value"):
             eg.read(path, missing=wrong)
 

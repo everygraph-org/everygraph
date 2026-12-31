@@ -710,7 +710,6 @@ fn an_existing_file_is_replaced_only_when_asked() {
         (&["--missing", "NA", "--missing", "-"], 1),
         (&["--missing", "--missing", "NA"], 2),
         (&["--missing="], 2),
-        (&["--missing", &"x".repeat(513)], 2),
     ] {
         let out = run(
             &dir,

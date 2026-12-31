@@ -517,7 +517,7 @@ types of node, the weight, the time and the identifiers of a table of nodes. Its
 The cells of each value are counted, and the end of the ingest says how many, also where there is none: a
 value may have a wrong letter. The values are one of the parameters of the graph, each once and in one
 order: the same call, also with its values in another order, opens the file that it made, and one with
-other values does not.
+other values does not. They have 1,024 bytes in all at the most: a call with more is refused before the read.
 
 The columns of the two ends, and that of a table of nodes, have one type: else 1 and `1`
 would be two nodes, or one. The caller cannot ask for another. A UUID column, of 16 bytes, is

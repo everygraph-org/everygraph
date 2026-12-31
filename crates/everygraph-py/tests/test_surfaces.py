@@ -691,6 +691,24 @@ def test_a_way_forward_of_a_call_with_its_arguments_replaces_the_one_it_changes(
             pathlib.Path(then["out"]).unlink(missing_ok=then["out"] == "FILE")
 
 
+def test_missing_values_that_no_graph_can_keep_are_refused_before_the_read(tmp_path):
+    """The most values that are taken, each as short as it can be, are kept by the graph; with one
+    more the call is refused, also of a file that is not there."""
+    words = [chr(n) for n in range(1, 128)] + [chr(n) for n in range(128, 128 + 448)]
+    assert len("".join(words).encode()) == 1023
+    (tmp_path / "t.csv").write_text("from,to\nanna,bruno\ncarla,dario\n", encoding="utf-8")
+    most = [f"--missing={word}" for word in words]
+    done = command(tmp_path, "ingest", "t.csv", *most)
+    assert done.returncode == 0, done.stderr[-500:]
+    counts = eg.read(tmp_path / "t.csv", missing=words, out=tmp_path / "p.eg", progress=False)._info["counts"]
+    assert len([key for key in counts if key.startswith("missing_cells.")]) == len(words)
+    done = command(tmp_path, "ingest", "no.csv", *most, "--missing=NA")
+    assert done.returncode == 2 and b"--missing takes words of 1,024 bytes in all at the most." in done.stderr
+    for many in ([*words, "NA"], "x" * 1025):
+        with pytest.raises(ValueError, match="missing= takes words of 1,024 bytes in all at the most"):
+            eg.read(tmp_path / "no.csv", missing=many)
+
+
 def test_two_columns_of_one_name_make_two_graphs(tmp_path, monkeypatch):
     """The key of a build has the positions of its columns: a read of the second column named `b`
     is not answered with the graph of the first."""

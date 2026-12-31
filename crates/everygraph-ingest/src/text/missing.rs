@@ -46,10 +46,14 @@ impl<T: Into<String>> FromIterator<T> for Missing {
 }
 
 impl Missing {
-    /// Whether `text` may be one of them: it is not empty, and short enough for a graph to keep.
+    /// The most bytes of all the values together. The record of a graph has 64 KiB, and keeps each
+    /// value twice and its count: there is room for the most values that these bytes can be.
+    pub const MOST_BYTES: usize = 1024;
+
+    /// Whether a graph can keep them: a build would else fail at its end.
     #[must_use]
-    pub const fn takes(text: &str) -> bool {
-        matches!(text.len(), 1..=512)
+    pub fn fits(&self) -> bool {
+        self.0.iter().map(String::len).sum::<usize>() <= Self::MOST_BYTES
     }
 
     /// The values: a place in what follows is one of them.
