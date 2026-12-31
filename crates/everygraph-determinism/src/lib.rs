@@ -548,15 +548,20 @@ pub fn operation(call: &Call) -> String {
     }
 }
 
-/// The hashes of the output of every call of [`calls`] that runs on `lanes`; a call that
-/// reads the pairs' weights gets `weights`, as the engine gives it their events.
+/// The hashes of the output of every call of [`calls`] that runs on `lanes`, but those of the
+/// operation `but`; a call that reads the pairs' weights gets `weights`, as the engine gives it
+/// their events.
 fn registry<S: Dispatched>(
     lanes: &KernelInput<'_, '_, '_, S>,
     weights: Option<&NodeArray<f64>>,
+    but: Option<&str>,
     memory: &Memory,
 ) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for call in calls() {
+        if but == Some(call.name()) {
+            continue;
+        }
         let weighted = call
             .needs(lanes.directed)
             .is_ok_and(|n| n.reads(Representation::Events));
@@ -575,13 +580,14 @@ fn registry<S: Dispatched>(
 
 /// The hashes of the output of every call of [`calls`] on the undirected lists `source`,
 /// with the per-entry `weights` for a call that reads them (a call that cannot run on
-/// them, as strong components, is left out), then of weighted eigenvector centrality and
-/// SSSP from node 0, which have no entry yet.
+/// them, as strong components, is left out, and so are those of the operation `but`), then of
+/// weighted eigenvector centrality and SSSP from node 0, which have no entry yet.
 #[must_use]
 pub fn kernels<S: Dispatched>(
     source: &S,
     settings: Settings,
     weights: &[f64],
+    but: Option<&str>,
 ) -> Vec<(String, String)> {
     let memory = Memory::unlimited();
     let w = NodeArray::try_from_fn(&memory, "weights", weights.len(), |i| weights[i]).unwrap();
@@ -590,7 +596,7 @@ pub fn kernels<S: Dispatched>(
             return Vec::new();
         }
         let lanes = KernelInput::out(&plan, false).with_settings(settings);
-        let mut out = registry(&lanes, Some(&w), &memory);
+        let mut out = registry(&lanes, Some(&w), but, &memory);
         let weights = Weights::check(weights).unwrap();
         let g = pagerank::PullLists {
             lists: &plan,
@@ -633,7 +639,7 @@ pub fn directed_kernels<S: Dispatched>(
             inn: Some(&inn),
             ..KernelInput::out(&out, true).with_settings(settings)
         };
-        registry(&lanes, None, &memory)
+        registry(&lanes, None, None, &memory)
     })
     .unwrap()
 }

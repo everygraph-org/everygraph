@@ -13,7 +13,7 @@
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod support;
@@ -422,6 +422,41 @@ fn results_do_not_depend_on_the_thread_count() {
             assert!(doubled.iter().zip(&values).all(|(d, v)| *d == 2.0 * v));
         });
     }
+}
+
+/// The levels of a split do not hold the locals of its tasks: a thread that waits for one half
+/// of a split runs tasks of others on the same stack, and with some tens of KiB at each level
+/// it would overflow. So the task that starts deepest in a split of 1,024 is less than the
+/// locals of one task below the only task of a split of one. In a test build the compiler
+/// inlines the tasks of `for_each_range` and `for_each_range_mut` alone; the other two forms
+/// run theirs by the same function. Named `full_size`, which Miri skips: it gives a local
+/// any address.
+#[test]
+fn the_locals_of_a_task_are_not_in_every_level_of_a_split_full_size() {
+    const LOCALS: usize = 1 << 16;
+    let deepest = AtomicUsize::new(usize::MAX);
+    let task = || {
+        let locals = std::hint::black_box([0_u8; LOCALS]);
+        deepest.fetch_min((&raw const locals).addr(), Ordering::Relaxed);
+    };
+    let run = |form: usize, tasks: usize| {
+        let mut data = vec![0_u8; tasks];
+        let offsets: Vec<usize> = (0..=tasks).collect();
+        match form {
+            0 => for_each_range(tasks, grain(1), |_| task()),
+            1 => drop(map_ranges(tasks, grain(1), |_| task())),
+            2 => for_each_chunk_mut(&mut data, grain(1), |_, _| task()),
+            _ => for_each_range_mut(&mut data[..], &offsets, grain(1), |_, _: &mut [u8]| task()),
+        }
+        deepest.swap(usize::MAX, Ordering::Relaxed)
+    };
+    with_threads(grain(1), || {
+        for form in 0..4 {
+            let (one, many) = (run(form, 1), run(form, 1 << 10));
+            assert!(one - many < LOCALS, "form {form}: {} bytes", one - many);
+        }
+    })
+    .unwrap();
 }
 
 /// Chunks are handed out one at a time: while one of two threads works on a long chunk,

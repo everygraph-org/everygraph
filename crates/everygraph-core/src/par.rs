@@ -254,6 +254,18 @@ fn check() {
     }
 }
 
+/// Runs `f`, one task of a split, unless the call was asked to stop.
+///
+/// Never inlined: a split is a recursion, and a thread that waits for one half of it runs
+/// other tasks on the same stack. With `f` inlined, every level would hold the locals of a
+/// task, and the buffers of some would overflow the stack of a thread. What `f` returns is
+/// still held at each level: a large result goes on the heap.
+#[inline(never)]
+fn task<R>(f: impl FnOnce() -> R) -> R {
+    check();
+    f()
+}
+
 /// The call has read `entries` more entries of its lists: counted in its [`Watch`], if it
 /// has one, which it then obeys as it does before a chunk.
 pub fn advance(entries: u64) {
@@ -355,10 +367,7 @@ where
     F: Fn(Range<usize>) + Send + Sync,
 {
     let chunks = chunk_count(len, grain);
-    let call = |chunk| {
-        check();
-        f(chunk_range(chunk, len, grain));
-    };
+    let call = |chunk| task(|| f(chunk_range(chunk, len, grain)));
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
@@ -385,10 +394,7 @@ where
     F: Fn(Range<usize>) -> T + Send + Sync,
 {
     let chunks = chunk_count(len, grain);
-    let call = |chunk| {
-        check();
-        f(chunk_range(chunk, len, grain))
-    };
+    let call = |chunk| task(|| f(chunk_range(chunk, len, grain)));
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
@@ -412,10 +418,7 @@ where
     T: Send,
     F: Fn(usize, &mut [T]) + Send + Sync,
 {
-    let call = |(chunk, slice): (usize, &mut [T])| {
-        check();
-        f(chunk * grain.get(), slice);
-    };
+    let call = |(chunk, slice): (usize, &mut [T])| task(|| f(chunk * grain.get(), slice));
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
@@ -565,21 +568,21 @@ pub(crate) fn ranges_mut<D, O, F>(
         .checked_mul(grain)
         .filter(|&boundary| boundary < end);
     let Some(boundary) = boundary else {
-        check();
-        let mut rest = data;
-        let mut at = start;
-        for k in 0..ranges {
-            let next = offset_at(offsets, k + 1);
-            let len = next
-                .checked_sub(at)
-                .filter(|&len| len <= rest.rows())
-                .unwrap_or_else(|| bad_offset(first + k + 1, next));
-            let (range, tail) = std::mem::take(&mut rest).split_rows(len);
-            f(first + k, range);
-            rest = tail;
-            at = next;
-        }
-        return;
+        return task(|| {
+            let mut rest = data;
+            let mut at = start;
+            for k in 0..ranges {
+                let next = offset_at(offsets, k + 1);
+                let len = next
+                    .checked_sub(at)
+                    .filter(|&len| len <= rest.rows())
+                    .unwrap_or_else(|| bad_offset(first + k + 1, next));
+                let (range, tail) = std::mem::take(&mut rest).split_rows(len);
+                f(first + k, range);
+                rest = tail;
+                at = next;
+            }
+        });
     };
     let mid = boundary + (end - 1 - boundary) / grain / 2 * grain;
     let at = offset_at(offsets, mid - first);
