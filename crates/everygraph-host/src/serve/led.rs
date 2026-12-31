@@ -34,7 +34,11 @@ impl Led {
             return None;
         }
         // This process, as the table of the sockets has it.
-        let user = owner(address, SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0).into())?;
+        owner(address, SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0).into()).and_then(Self::numbered)
+    }
+
+    /// The user of the number `user`, where that is of one user.
+    fn numbered(user: u32) -> Option<Self> {
         (user != UNMAPPED).then_some(Self::User(user))
     }
 
@@ -80,4 +84,18 @@ fn written(end: SocketAddr, before: &str) -> String {
         let _ = write!(text, "{address:08X}:{:04X}", end.port());
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All users without a number have the same one: it says of none that he is ours.
+    #[test]
+    fn who_has_no_number_is_nobody() {
+        assert_eq!(Led::numbered(UNMAPPED), None);
+        for user in [0, 1000, UNMAPPED + 1] {
+            assert_eq!(Led::numbered(user), Some(Led::User(user)));
+        }
+    }
 }

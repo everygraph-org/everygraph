@@ -648,4 +648,25 @@ mod tests {
         takes_nothing.write_all(all.as_bytes()).unwrap();
         ends(connection);
     }
+
+    /// The time of a head is its own: a connection that is used goes on past it.
+    #[test]
+    fn each_head_of_a_connection_has_its_time() {
+        let limit = Duration::from_secs(2);
+        let server = server();
+        let (mut client, connection) = connect(&server);
+        let asks = thread::spawn(move || {
+            for ends in ["", "Connection: close\r\n"] {
+                thread::sleep(limit * 6 / 10);
+                let head = format!("HEAD / HTTP/1.1\r\nHost: localhost\r\n{ends}\r\n");
+                client.write_all(head.as_bytes()).unwrap();
+            }
+            let mut said = String::new();
+            client.read_to_string(&mut said).unwrap();
+            said
+        });
+        converse(&connection, &server.map, limit).unwrap();
+        drop(connection);
+        assert_eq!(asks.join().unwrap().matches("HTTP/1.1 404 ").count(), 2);
+    }
 }

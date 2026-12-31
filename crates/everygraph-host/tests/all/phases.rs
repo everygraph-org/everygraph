@@ -87,7 +87,7 @@ fn rows(groups: u32, size: u32, degree: u32, row: impl Fn(u32, u32) -> String) -
     text
 }
 
-/// The rows of a graph of 20,000 nodes and so many edges, between any two (xorshift).
+/// The rows of `edges` edges, each between any two of `nodes` nodes (xorshift).
 fn random(nodes: u64, edges: u32) -> String {
     let mut x = 1_u64;
     let mut node = || {
