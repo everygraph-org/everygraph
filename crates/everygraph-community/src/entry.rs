@@ -184,7 +184,9 @@ const ENDS: u64 = 128;
 ///   fast mode the schedule (4) beside a frontier as it is cut (8), and then a frontier (4);
 /// - the quotient graph's build: the communities of local moving and of refinement (8),
 ///   the members (4), and for each refined community where its members start, the entries
-///   before it and its number of keys (20);
+///   before it and its number of keys (20). The buckets that put the members in order
+///   (`par::scatter`) have no term: they are given back before the last two of these arrays
+///   are made;
 /// - the last level: the communities of local moving, the connected parts of them and of the
 ///   graph, and what each part is worth (`level::split`, 44); then the communities and their
 ///   table (`quality::tally`, 40).

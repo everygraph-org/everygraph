@@ -1112,6 +1112,46 @@ fn a_level_holds_what_its_plan_says_on_the_graph_that_asks_for_the_most() {
     }
 }
 
+/// The build of a quotient graph holds what the plan has for it where the pieces of a row are the
+/// most: 100 nodes joined to all others are one community, and each other node is alone. Kills
+/// a step without the pieces.
+#[test]
+fn the_build_of_a_quotient_graph_holds_the_pieces_of_its_row() {
+    let (n, hubs) = ((1_u32 << 15) + 1, 100);
+    let list = |v: u32| if v < hubs { 0..n } else { 0..hubs };
+    let targets: Vec<u32> = (0..n).flat_map(list).collect();
+    let mut offsets = vec![0];
+    offsets.extend((0..n).scan(0, |at, v| {
+        *at += u64::from(list(v).end);
+        Some(*at)
+    }));
+    let csr = Raw::new(&offsets, &targets).unwrap();
+    let counts = Counts {
+        nodes: n,
+        entries: csr.entries(),
+        max_degree: n,
+        directed: false,
+        in_lists: false,
+        weighted: false,
+        repeats: false,
+        workers: 1,
+    };
+    let (free, held) = (Memory::unlimited(), Arc::new(Held::default()));
+    let memory = Memory::from(Arc::clone(&held));
+    EdgeMap::with(&csr, &free, Settings::default(), |plan| {
+        let tables = Tables::new(&free, n, csr.entries()).unwrap();
+        // The communities of local moving are there too.
+        let _comm = plan.node_cells(&memory).unwrap();
+        let d = dense(&plan, &memory, |v| if v.get() < hubs { 0 } else { v.get() }).unwrap();
+        let (w, all) = (Weights::Unit, |_, _| Ok(()));
+        drop(quotient_with(&plan, &memory, w, d.parts(), &tables, true, &all).unwrap());
+    });
+    let (held, most) = (held.step(), steps(true, &counts)[1].of(&counts));
+    let what = format!("{held} of {most}, {} for pieces", pieces(counts.entries));
+    assert!(held <= most, "{what}");
+    assert!(held + pieces(counts.entries) > most, "{what}");
+}
+
 /// Entries of weight 0 are no edges: added between random pairs of a graph, and on
 /// nodes that have no other entry, they leave every block and sub-round of local moving
 /// as they were.
