@@ -319,8 +319,9 @@ pub(super) fn past_title(
     Ok(Some(of_question(title, tables)))
 }
 
-/// The tables below the first `lines`, by the `delimiter` where it must be asked for: one where what is there says whether its first line names the
-/// columns, else those with this line as their header, and those with it as an edge.
+/// The tables below the first `lines`, by the `delimiter` where it must be asked for: one where what is
+/// there says whether its first line names the columns, else those with this line as their header, and
+/// those with it as an edge.
 fn from_line(
     text: &Text<'_>,
     options: &TextOptions,
