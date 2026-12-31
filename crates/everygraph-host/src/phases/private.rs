@@ -2,7 +2,7 @@
 
 //! Who reads the files of a map: they have what the graph has, and tell it to nobody else.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io;
 use std::path::Path;
 
@@ -25,14 +25,14 @@ pub(super) fn read_as(graph: &Path, map: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, chown};
-        let graph = fs::metadata(graph)?;
+        let graph = std::fs::metadata(graph)?;
         // Another group is not the one that reads the graph.
         let group = match chown(map, None, Some(graph.gid())) {
             Ok(()) => 0o070,
             Err(_) => 0,
         };
         let mode = graph.mode() & (0o707 | group);
-        fs::set_permissions(map, fs::Permissions::from_mode(mode))?;
+        std::fs::set_permissions(map, std::fs::Permissions::from_mode(mode))?;
     }
     #[cfg(not(unix))]
     let _ = (graph, map);

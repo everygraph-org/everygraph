@@ -7,14 +7,12 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::fs::File;
 use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use everygraph_core::{Budget, Memory, MemorySource, par};
 use everygraph_engine::planner::{self, Change, Origin};
@@ -87,6 +85,20 @@ fn rows(groups: u32, size: u32, degree: u32, row: impl Fn(u32, u32) -> String) -
         text += &row(v, (v + size + v % 7) % (groups * size));
     }
     text
+}
+
+/// The rows of a graph of 20,000 nodes and so many edges, between any two (xorshift).
+fn random(edges: u32) -> String {
+    let mut x = 1_u64;
+    let mut node = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % 20_000
+    };
+    (0..edges)
+        .map(|_| format!("n{},n{}\n", node(), node()))
+        .collect()
 }
 
 /// Follows a map: says what it was told, and stops at the start of a phase as a kill does.
@@ -473,7 +485,7 @@ fn a_file_that_cannot_be_written_has_a_map_and_stays_as_it_is() {
     graph(&path, &text, directed);
     let clean = std::fs::read(&path).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
-    if File::options().append(true).open(&path).is_ok() {
+    if std::fs::File::options().append(true).open(&path).is_ok() {
         // As root, which no permission stops.
         return;
     }
@@ -580,6 +592,7 @@ fn an_unfinished_map_is_of_one_run_and_is_not_left() {
 #[cfg(unix)]
 #[test]
 fn a_map_is_read_by_who_reads_its_graph() {
+    use std::fs::File;
     use std::os::unix::fs::PermissionsExt as _;
     let dir = directory("modes");
     let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
@@ -609,14 +622,17 @@ fn a_map_is_read_by_who_reads_its_graph() {
         let _ = std::fs::remove_file(&out);
         std::fs::write(&path, &clean).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(readers)).unwrap();
-        let (ended, seen) = (AtomicBool::new(false), Mutex::new(BTreeSet::new()));
+        let (ended, seen) = (
+            std::sync::atomic::AtomicBool::new(false),
+            Mutex::new(BTreeSet::new()),
+        );
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 while !ended.load(Ordering::Relaxed) {
                     let modes = unfinished.iter().enumerate();
                     let modes = modes.filter_map(|(at, path)| Some((at, mode(path)?)));
                     seen.lock().unwrap().extend(modes);
-                    std::thread::sleep(Duration::from_micros(200));
+                    std::thread::sleep(std::time::Duration::from_micros(200));
                 }
             });
             let made = catch_unwind(AssertUnwindSafe(|| whole(&within, &Told::default())));
@@ -646,6 +662,7 @@ fn a_map_is_read_by_who_reads_its_graph() {
 #[cfg(unix)]
 #[test]
 fn a_map_that_did_not_end_says_what_the_file_keeps() {
+    use std::fs::File;
     use std::os::unix::fs::PermissionsExt as _;
     let dir = directory("not ended");
     let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
@@ -684,15 +701,8 @@ fn a_map_that_did_not_end_says_what_the_file_keeps() {
 fn a_phase_without_a_plan_falls_to_the_threads_that_fit() {
     let dir = directory("threads");
     let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
-    let (mut x, mut text) = (1_u64, "a,b\n".to_owned());
     // Without any structure: its groups have the most links.
-    for _ in 0..100_000 {
-        let mut next = || {
-            (x ^= x << 13, x ^= x >> 7, x ^= x << 17);
-            x % 20_000
-        };
-        let _ = writeln!(text, "n{},n{}", next(), next());
-    }
+    let text = format!("a,b\n{}", random(100_000));
     graph(&path, &text, false);
     // The file with the communities, and with the tree that is not counted.
     let before = [true, false].map(|is_tree| {
@@ -742,15 +752,6 @@ fn a_phase_without_a_plan_falls_to_the_threads_that_fit() {
 fn a_plan_says_the_most_that_the_file_grows_by() {
     let dir = directory("grows");
     let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
-    let mut x = 1_u64;
-    let mut next = |below: u64| {
-        (x ^= x << 13, x ^= x >> 7, x ^= x << 17);
-        x % below
-    };
-    let mut random = |edges: u32| -> String {
-        let ends = (0..edges).map(|_| (next(20_000), next(20_000)));
-        ends.map(|(u, v)| format!("n{u},n{v}\n")).collect()
-    };
     let path_of: String = (0..20_000).map(|v| format!("n{v},n{}\n", v + 1)).collect();
     let pairs: String = (0..20_000)
         .map(|v| format!("n{},n{}\n", 2 * v, 2 * v + 1))

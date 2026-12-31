@@ -92,12 +92,11 @@ fn goes_on(mut program: Child) -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     #[test]
-    #[cfg(unix)]
     fn the_browser_that_is_chosen_has_its_arguments_and_the_address_in_its_place() {
         for (browser, with) in [
             ("", &[][..]),

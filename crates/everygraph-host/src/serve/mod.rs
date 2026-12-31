@@ -541,6 +541,7 @@ mod tests {
     }
 
     /// All that the server says to `request`, the last of its connection.
+    #[cfg(target_os = "linux")]
     fn said(server: &Server, path: &str) -> String {
         let (mut client, connection) = connect(server);
         let head = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
