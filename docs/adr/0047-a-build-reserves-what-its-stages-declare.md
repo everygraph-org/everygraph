@@ -161,12 +161,12 @@ rows, on 1 to 8 threads, on hosts that round blocks to pages of 4 KiB and on hos
   | 3 | the index, the bucket directory, the buffers of the lists, the dictionary and the digests: counted in later passes than the last that holds them | the check of the terms that are never held. **Nobody knew it** |
   | 4 | the write buffers of two passes of the dictionary | on **one key of 9 bytes** |
 
-- **The bitmap makes a wrong budget in `dev`,** which nobody had seen. 300,000 rows of integers over
-  100,000 nodes and 23 types, blocks of 1 MiB, one thread, on `d1ed2086d` with no change: the build
-  is refused in the middle at the 26,431,994 bytes that its own refusal named, 51,254 short. So it
-  is with 1,000,000 rows, at 30,529,958. A caller of the library meets it. Four tables of this kind
-  completed on the command line, which does not say that it cannot happen there. The room of a pass
-  shows the same term on tables of at most 4,000 rows.
+- **The bitmap makes a wrong budget in `dev`,** which nobody had seen. 400,000 rows of integers over
+  100,000 nodes and 8 types, blocks of 1 MiB, one thread, on `d1ed2086d` with no change: the build
+  is refused in the middle at the 26,273,761 bytes that its own refusal named, 15,046 short. So it
+  is with four more of seven such inputs, the worst 150,308 bytes short. A caller of the library
+  meets it. Eight tables of this kind completed on the command line, which does not say that it
+  cannot happen there. The room of a pass shows the same term on tables of at most 4,000 rows.
 - **The fourth kind is the strongest argument.** On one key it is 65,536 bytes that no row of that
   pass has. On 2,500,000 rows with 5,000,000 names of 100 characters, on one thread, an ingest is
   refused at the 50,742,444 bytes that its own refusal named, and then asks for 1,046,363,216. No
