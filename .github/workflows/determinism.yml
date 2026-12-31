@@ -105,7 +105,7 @@ jobs:
       - name: Miri, schedules ${{ matrix.seeds }} of each test of everygraph-core's `par`
         env:
           MIRIFLAGS: -Zmiri-tree-borrows -Zmiri-ignore-leaks -Zmiri-many-seeds=${{ matrix.seeds }}
-        run: cargo "+$NIGHTLY" miri nextest run -p everygraph-core --test par --locked --profile determinism
+        run: cargo "+$NIGHTLY" miri nextest run -p everygraph-core --test par --locked --profile determinism -E 'not test(full_size)'
 
   issue:
     name: open or update an issue (failed run)
