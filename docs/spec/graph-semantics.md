@@ -248,7 +248,8 @@ is left out by a mark that a program or the text itself writes, never because an
 one form alone, where of two answers one is much more common and the other is seldom, the table is read
 by the common one, with a warning that has the command of the other (`row-numbers`, `docs/ux-contract.md`
 § 6.2): the numbered rows below. In every other the table is refused, with an option for each answer that
-is left. The option says the columns by their names where each has one, else by their positions, and keeps
+is left. The option says each column by its name, or by its position where the name is of two columns, is a
+number or is longer than 512 bytes; and all by their positions where one of them has no name. It keeps
 what the names say of the weight, the time and the direction. **An option is tried on the first lines
 before it is offered: the file read with it is that table, and leaves nothing open.** A pair of names of § 2.2, or the columns that the caller asks for, decide
 before all of this: `,source,target,amount` has its two ends whatever its first column holds.

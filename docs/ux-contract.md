@@ -3525,8 +3525,8 @@ Nothing was written.
   - **What is true of the file is the note:** `if column 1 numbers or names the rows`, `if line 1 names
     the columns`, `if line 2 is an edge`, `its table starts on line 4`, what the first value is
     (`1.500 is 1500`), or the columns by a separator (`3 columns: name | city | amount`). A note names
-    each column in question that the table counts on, by its name where each has one: `if columns 1 and 2
-    have no nodes`, `if score has no nodes`. Where the names of the columns lie in two ways, it says
+    each column in question that the table counts on, as the option
+    calls it, by its name or by its position: `if columns 1 and 2 have no nodes`, `if score has no nodes`. Where the names of the columns lie in two ways, it says
     both: `if the first field of each row is its name and column 3 has no nodes`.
   - **Four at most, and how many more there are.** The table with most of the names is the first, and that
     of the first two columns the second. The last way is `name the two columns of an edge with

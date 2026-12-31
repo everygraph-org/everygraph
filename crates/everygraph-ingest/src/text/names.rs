@@ -49,20 +49,19 @@ impl ColumnNames {
         Self(at.into_iter().filter_map(name).collect())
     }
 
-    /// Those of the columns at the places `at`, where each has a name; else none, so that a refusal
-    /// calls them all by their places.
+    /// Those of the columns at the places `at`; none where one of these has a blank name or is past
+    /// the last name, so that a refusal calls them all by their places.
     pub(crate) fn of_all<'n>(
         names: impl Iterator<Item = &'n str> + Clone,
         mut at: Vec<usize>,
     ) -> Self {
         at.sort_unstable();
         at.dedup();
-        let count = at.len();
-        let found = Self::of(names, at);
-        if found.0.len() == count {
-            found
-        } else {
+        let is_blank = |&at: &usize| names.clone().nth(at).is_none_or(has_no_name);
+        if at.iter().any(is_blank) {
             Self::default()
+        } else {
+            Self::of(names, at)
         }
     }
 
