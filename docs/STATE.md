@@ -32,14 +32,18 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   is told.
 - **A red run, or a wrong result in `dev`, is still repaired at once.** `main` reaches `dev` before the pause.
 - **Then a pause of the development,** which the monitor session prepares with the owner: the state of the code, the
-  tests, the tools, the documents, the plan and the method. It is not begun, and the plan is not written again
-  for it, before their word. Tell the monitor session when only the last pull request is left.
-- **The baseline comes first in the pause:** on one commit where `dev` and `main` are the same and green, on a quiet host.
-  The monitor session has read the list of its runs (`scratch/window/base/RUNS.md`) and agrees; it wants only the numbers
-  that change, before the first one. The scripts are beside it; the jobs that were in the queue are in
-  `scratch/longrun/after-the-pause`. While times are measured nobody compiles, tests or reads, and a fault that is found
-  is a bug box, not a repair: the commit stays.
-- **The reading of the pause** has its guide: `scratch/monitor-newuser/pausa/READING.md`.
+  tests, the tools, the documents, the plan and the method. The plan is not written again for it, and no code is, before
+  their word. Tell the monitor session when only the last pull request is left.
+- **The reading of the pause has begun** (31 December), beside the last lanes. Its guide is
+  `scratch/monitor-newuser/pausa/READING.md`; the brief of the readers and their pages are in `scratch/window/reading/`, on a
+  fixed tree (`scratch/reading-tree`, 93993b23c). Readers run nothing and change nothing. Part 0 is alone and first; the
+  monitor session reads its page before the others are compared with it. Then at most four at once: 6, 7, 10, 8, 18, 17,
+  19, 21 and 22; the parts that an open lane touches (1 to 5, 9, 11 to 16) after it is in; 20, and 23 last.
+- **The baseline** (parts 0, 1 and 2 of `scratch/window/base/RUNS.md`, whose scripts are beside it) runs on one commit where
+  `dev` and `main` are the same and green. The monitor session wants only the numbers that change, before the first run.
+  In the runs of time nobody compiles or tests; readers stay on the cores 0-7 and 16-23, and stop when the rounds of a run
+  differ more than on a quiet host. A fault that is found is a bug box, not a repair: the commit stays. Its part 3 is left
+  out: it stays written in #1134 and #455, with the jobs of `scratch/longrun/after-the-pause`.
 - **Nothing provisional** (the owner's word, `CLAUDE.md` § 4): what a pull request adds or changes has its final
   form and no known defect or weakness when it enters.
 - **No limit on the length of a function,** by a lint or by a list (the owner's word). `CONTRIBUTING.md` has the
@@ -52,8 +56,8 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 
 - **`dev` is green** on every system at 50c7f6e22 (its two red checks are repaired), and `main` is there.
 - **The named budget** (#1226) is in (#1256): an ingest completes in the budget that a refusal names.
-- **#1248** (the layout of a text in one form, `text/layout/`) is in its fix round: an option is printed only when it was
-  tried on the lines read and loses no valid row. Its commits are in its worktree; #1256 goes under it.
+- **#1248** (the layout of a text in one form, `text/layout/`) is approved. One last repair is in work, of what the check
+  found on its lines: one search for the start of a table. Then it enters.
 - **The last theme** (no wrong result with nothing said) is on the branch `839-every-column-of-the-table-reaches`, on top of
   #1248, in local commits: what does not need the files of #1250 is done. The words for a weight that is rounded still say
   "above 2^53", so the branch does not go out before they change.
@@ -75,7 +79,8 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   (#1217, #1230). Now only bugs and what #722 needs.
 - **#455 is closed** (#1246): the memory of a level is planned by its largest sub-round (51 bytes a node for 89 on
   com-livejournal). #1209 can start after the pause.
-- **The mutants** of the last diff run in the queue (#621).
+- **The mutants** of the last diff are stopped, and the queue is empty: 11,501 were too many for one run. What they found
+  in the engine is in `scratch/window/reading/input-9-mutants.log` (#621).
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.
