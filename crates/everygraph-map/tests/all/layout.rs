@@ -912,7 +912,12 @@ fn a_damaged_tree_is_refused() {
         let bytes = damaged(&m, "nodes", |nodes| nodes[x] = 0_u32.to_le_bytes());
         refused(bytes, "a region without nodes");
     }
-    let bytes = damaged(&m, "volume", |volume| volume[1] = 0_u64.to_le_bytes());
+    let none = 0_u64.to_le_bytes();
+    let bytes = damaged(&m, "volume", |volume| volume[1] = none);
+    refused(bytes, "an internal weight above half its volume");
+    let bytes = damaged(&m, "internal", |internal| internal[1] = none);
+    let hollow = Mapped { bytes, ..m.again() };
+    let bytes = damaged(&hollow, "volume", |volume| volume[1] = none);
     refused(bytes, "a pair of a region whose volume is 0");
     // The first child of region 2 becomes the last of region 1.
     let moved = first(2);

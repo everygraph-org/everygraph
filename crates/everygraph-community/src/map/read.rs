@@ -20,7 +20,7 @@ use super::store::{
 };
 use crate::array::{Whole, array};
 use crate::hierarchy::read::{
-    adjacency_bytes, column, in_memory, typed, weight_scale, with_adjacency,
+    adjacency_bytes, column, in_memory, inside_its_volume, typed, weight_scale, with_adjacency,
 };
 use crate::hierarchy::{HierarchyError, StoredWeights};
 use crate::quality::CommunityTable;
@@ -188,15 +188,18 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
     ///
     /// # Errors
     ///
-    /// As [`parents`](Self::parents).
+    /// [`HierarchyError::Invalid`] for a row whose internal weight is above half its volume; as
+    /// [`parents`](Self::parents).
     pub fn table(&self, memory: &Memory) -> Result<CommunityTable, HierarchyError> {
-        Ok(CommunityTable {
+        let table = CommunityTable {
             nodes: column(self.file, &self.root, memory, NODES)?,
             internal: column(self.file, &self.root, memory, INTERNAL)?,
             volume: column(self.file, &self.root, memory, VOLUME)?,
             skew: None,
             weight_scale: self.weight_scale,
-        })
+        };
+        inside_its_volume(&table)?;
+        Ok(table)
     }
 
     /// Calls `f` with every region in order and its counts, read through small buffers: what a

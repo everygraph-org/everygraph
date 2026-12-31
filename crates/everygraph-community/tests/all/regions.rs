@@ -610,7 +610,7 @@ fn by_hand(bytes: &[u8], key: &ResultKey, parents: &[u32], leaf: &[u32]) -> Vec<
     p.kind[0] = 0;
     p.membership = leaf.to_vec();
     p.nodes = vec![1; r];
-    (p.internal, p.volume) = (vec![1; r], vec![1; r]);
+    (p.internal, p.volume) = (vec![1; r], vec![2; r]);
     let ordered = |a: usize, b: usize| a != b && a > 0 && b > 0 && parents[a] == parents[b];
     p.siblings = (0..r)
         .flat_map(|a| (0..r).map(move |b| (a, b)))
