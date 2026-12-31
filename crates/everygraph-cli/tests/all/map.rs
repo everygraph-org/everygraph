@@ -14,7 +14,7 @@ use everygraph_map::egmap::{MapReader, Metadata};
 use serde_json::json;
 
 use crate::commands::{PAGE, golden, masked};
-use crate::support::{dir, document, quoted, run, run_with, schema, stderr, stdout};
+use crate::support::{dir, document, run, run_with, schema, stderr, stdout};
 
 /// The rows of `groups` groups of `size` nodes, each with links to its own group and one to the next.
 fn rows(groups: u32, size: u32) -> String {
@@ -66,10 +66,7 @@ fn golden_transcripts_of_a_map() {
         let _ = write!(
             md,
             "\n```console\n$ everygraph {}\n{}\n$ echo $?\n{}\n```\n",
-            args.iter()
-                .map(|arg| quoted(arg))
-                .collect::<Vec<_>>()
-                .join(" "),
+            args.join(" "),
             shown.join("\n"),
             out.status.code().unwrap()
         );
@@ -79,7 +76,7 @@ fn golden_transcripts_of_a_map() {
     session(&["map", "pay.eg", "--memory", "1GB", "--dry-run"], 0);
     session(&["map", "pay.eg", "--memory", "1GB"], 0);
     session(&["map", "pay.eg"], 0);
-    session(&["map", "pay.eg", "--name", "Who pays whom"], 0);
+    session(&["map", "pay.eg", "--name", "Payments"], 0);
     session(&["map", "pay.eg", "--no-weight", "--memory", "1MB"], 4);
     let other = ["map", "pay.eg", "--no-weight", "--memory", "1GB"];
     assert_eq!(run(&dir, &other).status.code(), Some(0));
@@ -87,11 +84,38 @@ fn golden_transcripts_of_a_map() {
     session(&["map", "links.eg"], 1);
     session(&["map", "links.eg", "--memory", "1GB", "--overwrite"], 0);
     session(&["map", "empty.eg", "--memory", "1GB"], 0);
-    session(&["map", "pay.eg", "--name", "one\ntwo"], 2);
     session(&["map", "pay.csv"], 5);
     session(&["open", "pay.csv"], 5);
-    session(&["open", "none.eg"], 1);
     golden("map.md", &md);
+}
+
+/// The refusals whose words are not the same on each system: what a shell quotes, and what the system
+/// says of a file that is not there.
+#[test]
+fn a_name_of_two_lines_and_a_map_that_is_not_there_are_refused() {
+    let dir = dir("map", "refused");
+    ingested(&dir, "pay", &rows(4, 10), &[]);
+    for (args, status, said, way) in [
+        (
+            &["map", "pay.eg", "--name", "one\ntwo"][..],
+            2,
+            "error: --name has more than one line.\n",
+            "    --description TEXT      for a longer text; it is one line too\n",
+        ),
+        (
+            &["open", "none.eg"],
+            1,
+            "error: Cannot read none.eg: ",
+            "    check the path, and that the file can be read\n",
+        ),
+    ] {
+        let out = run(&dir, args);
+        let shown = stderr(&out);
+        assert_eq!(out.status.code(), Some(status), "{shown}");
+        assert!(shown.starts_with(said) && shown.contains(way), "{shown}");
+        assert!(shown.ends_with("\nNothing was changed.\n"), "{shown}");
+        assert_eq!(stdout(&out), "");
+    }
 }
 
 /// The line of a plan that holds the figures of the machine.

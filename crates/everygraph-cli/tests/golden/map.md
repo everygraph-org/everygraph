@@ -70,7 +70,7 @@ $ echo $?
 ```
 
 ```console
-$ everygraph map pay.eg --name 'Who pays whom'
+$ everygraph map pay.eg --name Payments
 pay.eg | 496 kB | 360 nodes | 2,160 edges
 
   groups    by amount: each pair counts the sum of amount
@@ -181,18 +181,6 @@ $ echo $?
 ```
 
 ```console
-$ everygraph map pay.eg --name $'one\x0atwo'
-error: --name has more than one line.
-
-  Ways forward:
-    --description TEXT      for a longer text; it is one line too
-
-Nothing was changed.
-$ echo $?
-2
-```
-
-```console
 $ everygraph map pay.csv
 error: pay.csv is not a graph file.
 
@@ -214,16 +202,4 @@ error: pay.csv is not a graph file or a map.
 Nothing was changed.
 $ echo $?
 5
-```
-
-```console
-$ everygraph open none.eg
-error: Cannot read none.eg: No such file or directory.
-
-  Ways forward:
-    check the path, and that the file can be read
-
-Nothing was changed.
-$ echo $?
-1
 ```
