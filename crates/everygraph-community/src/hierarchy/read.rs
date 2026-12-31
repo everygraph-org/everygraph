@@ -203,14 +203,7 @@ impl<'f, S: ByteSource> Hierarchy<'f, S> {
                 .transpose()?,
             weight_scale: self.weight_scale,
         };
-        if table
-            .internal
-            .iter()
-            .zip(table.volume.iter())
-            .any(|(&l, &s)| l.checked_mul(2).is_none_or(|l| l > s))
-        {
-            return Err(invalid("an internal weight above half its volume"));
-        }
+        inside_its_volume(&table)?;
         if let Some(skew) = &table.skew
             && skew
                 .iter()
@@ -585,6 +578,16 @@ pub(crate) fn with_adjacency<S: ByteSource + Sync, R>(
     events.check()?;
     let events = Some(&events);
     f(&lists, StoredWeights { events, beyond })
+}
+
+/// Checks that each row of a `table` that was read has a volume of twice its internal weight or
+/// more, as [`CommunityTable::cut`] needs.
+pub(crate) fn inside_its_volume(table: &CommunityTable) -> Result<(), HierarchyError> {
+    let mut rows = table.internal.iter().zip(table.volume.iter());
+    if rows.any(|(&l, &s)| l.checked_mul(2).is_none_or(|l| l > s)) {
+        return Err(invalid("an internal weight above half its volume"));
+    }
+    Ok(())
 }
 
 fn invalid(what: &str) -> HierarchyError {

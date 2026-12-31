@@ -56,6 +56,7 @@ mod entry;
 pub mod hierarchy;
 mod leiden;
 mod level;
+mod levels;
 pub mod map;
 mod quality;
 #[cfg(test)]
@@ -72,6 +73,7 @@ pub use leiden::{Arms, STEPS};
 pub use leiden::{
     Communities, LevelStats, Mode, Objective, Options, Quality, leiden, leiden_weighted,
 };
+pub use levels::Levels;
 pub use quality::{CommunityTable, modularity, table, weighted_table};
 pub use weights::EdgeWeights;
 

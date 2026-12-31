@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 
-use everygraph_core::{ByteSink, Memory, MemoryKind, NodeArray, par};
+use everygraph_core::{ByteSink, Memory, MemoryKind, NodeArray, par, widen};
 use everygraph_format::adjacency::{
     ListWriter, encode_events, events_section_bytes, list_bytes_bound,
 };
@@ -21,24 +21,108 @@ use super::{
     WEIGHT, WEIGHT_SCALE, beyond, directed, part,
 };
 use crate::Communities;
-use crate::aggregate::{DenseRef, Quotient, quotient};
+use crate::aggregate::{DenseRef, Quotient, ix, quotient};
 use crate::array::{GRAIN, Whole, array};
 use crate::level::{Strengths, Weights};
+use crate::levels::Levels;
 use crate::quality::{CommunityTable, skewed, tally};
 use crate::weights::{EdgeWeights, Scaled, scaled};
 
-/// Entries of a quotient encoded at a time, about: the window's buffers hold about 30
-/// bytes per entry.
+/// The most entries of a quotient graph that are encoded at a time, but for a longer row.
 const WINDOW: u64 = 1 << 21;
+/// The most parts that a window is encoded in, and the fewest entries that make another one.
+const PIECES: u64 = 64;
+const PIECE: u64 = 1 << 12;
 
-/// One level, finest first: the map from the level below and its numbering.
-struct Level<'c> {
-    parts: DenseRef<'c>,
+/// The entries of a quotient graph of `nodes` nodes and `entries` entries that are encoded at a
+/// time: a 16th of them, from 2^14 to [`WINDOW`], and never less than a row can have.
+pub(crate) fn window_of(nodes: u64, entries: u64) -> u64 {
+    let part = (entries / 16).clamp(1 << 14, WINDOW);
+    entries.min(part.max(nodes))
+}
+
+/// The parts of a window of `entries` entries.
+fn pieces(entries: u64) -> u64 {
+    PIECES.min(1 + entries / PIECE)
+}
+
+/// The most that the buffers of a window of `entries` entries hold: of each entry its events (8),
+/// its bytes, and while its row is sorted its neighbour and its weight (16). The bytes of the parts
+/// are rounded each on its own.
+fn window_bytes(entries: u64) -> u64 {
+    24 * entries + list_bytes_bound(entries) + 8 * pieces(entries)
+}
+
+/// The most that [`write_quotient`] holds for a quotient graph of `nodes` nodes and `entries`
+/// entries whose weights add up to `total` at the most: the lines of its index; the list of its
+/// weights, and its bytes; and a window with the lines of each of its parts. The index is made of
+/// its lines after the last window, and takes less than that.
+pub(crate) fn writing_bytes(nodes: u32, entries: u64, total: u64) -> u64 {
+    let window = window_of(nodes.into(), entries);
+    let index = ListWriter::bytes_for(nodes, entries);
+    let lines = ListWriter::bytes_for(nodes, window);
+    let lines = lines + pieces(window) * ListWriter::bytes_for(1, 0);
+    // Of fewer entries or a smaller total the two parts of the list can round to a word more.
+    let events = events_section_bytes(entries, total.saturating_add(entries));
+    let events = events.map_or(u64::MAX / 4, |bytes| bytes + 16);
+    index + 2 * events + window_bytes(window) + lines
+}
+
+/// One level: the community of each community of the level below, and its numbering.
+struct Level {
+    map: NodeArray<u32>,
     /// Input nodes in each community.
     size: NodeArray<u32>,
     /// The community of each new id, and the new id of each community.
     old_of: NodeArray<u32>,
     new_of: NodeArray<u32>,
+}
+
+impl Level {
+    /// Level `at` of `levels`, whose communities of the level below have `below` input nodes; one
+    /// each where that is the graph. They are numbered by decreasing node count, then by smallest
+    /// node: as `levels` numbers them, so the old number breaks ties.
+    fn new(
+        levels: &Levels,
+        at: usize,
+        below: Option<&[u32]>,
+        memory: &Memory,
+    ) -> Result<Self, Error> {
+        let map = levels.map(at, memory)?;
+        let count = levels.groups(at) as usize;
+        let mut size = array(memory, "community nodes", count, |_| 0_u32)?;
+        let sizes = AtomicU32::from_mut_slice(size.whole_mut());
+        let of = map.whole();
+        par::for_each_range(of.len(), GRAIN, |r| {
+            for x in r {
+                let s = below.map_or(1, |b| b[x]);
+                sizes[of[x] as usize].fetch_add(s, Relaxed);
+            }
+        });
+        let mut old_of = array(memory, "community order", count, |c| {
+            u32::try_from(c).expect("a community")
+        })?;
+        old_of
+            .whole_mut()
+            .sort_unstable_by_key(|&c| (Reverse(size[c as usize]), c));
+        let mut new_of = array(memory, "community numbers", count, |_| 0_u32)?;
+        for (r, &c) in par::watched(old_of.iter().enumerate()) {
+            new_of[c as usize] = u32::try_from(r).expect("a community");
+        }
+        Ok(Self {
+            map,
+            size,
+            old_of,
+            new_of,
+        })
+    }
+
+    fn parts(&self) -> DenseRef<'_> {
+        DenseRef {
+            map: self.map.whole(),
+            count: u32::try_from(self.size.len()).expect("communities"),
+        }
+    }
 }
 
 /// Stores the hierarchy of `communities`, found on `source` (the graph of the file the
@@ -69,8 +153,8 @@ pub fn store<G: Source, K: ByteSink>(
     communities: &Communities,
 ) -> Result<(), HierarchyError> {
     found_with(None, communities)?;
-    let maps = levels_of(communities);
-    store_levels(writer, key, about, source, memory, settings, &maps)
+    let levels = &communities.levels;
+    store_levels(writer, key, about, source, memory, settings, levels)
 }
 
 /// Whether `communities` were found with weights of this scale.
@@ -97,23 +181,37 @@ pub fn store_weighted<G: Source, K: ByteSink>(
     writer: &mut Writer<K>,
     key: &ResultKey,
     about: &Provenance,
-    (source, weights): (&G, EdgeWeights<'_>),
+    graph: (&G, EdgeWeights<'_>),
     memory: &Memory,
+    settings: Settings,
+    communities: &Communities,
+) -> Result<(), HierarchyError> {
+    let memory = (memory, memory);
+    store_in(writer, key, about, graph, memory, settings, communities)
+}
+
+/// [`store_weighted`], whose arrays are in `memory` and the buffers of its readers in `outer`.
+pub(crate) fn store_in<G: Source, K: ByteSink>(
+    writer: &mut Writer<K>,
+    key: &ResultKey,
+    about: &Provenance,
+    (source, weights): (&G, EdgeWeights<'_>),
+    (memory, outer): (&Memory, &Memory),
     settings: Settings,
     communities: &Communities,
 ) -> Result<(), HierarchyError> {
     let w = scaled(source, weights)?;
     found_with(w.scale, communities)?;
     let about = weighed(writer, key, about, &w)?;
-    let maps = levels_of(communities);
     let run = StoreInput {
         source,
         w: w.w,
         memory,
+        outer,
         settings,
-        window: WINDOW,
+        window: window_of,
     };
-    store_with(writer, key, &about, &run, &maps)
+    store_with(writer, key, &about, &run, &communities.levels)
 }
 
 /// `about`, the record of the result of `key` made with the weights `w` of the graph of
@@ -151,15 +249,13 @@ pub(crate) fn weighed<K: ByteSink>(
     Ok(about)
 }
 
-/// [`store`] for any nested partitions: `maps[0]` is the community of each node of
-/// `source` at the finest level, and each next map the community of each community of
-/// the level before, every one numbered by smallest node (each value at most one more
-/// than the largest before it). So `maps.last()` is the partition, level 1.
+/// [`store`] for any nested partitions of the nodes of `source`. The last of `levels` is the
+/// partition, level 1.
 ///
 /// # Errors
 ///
-/// As [`store`]; [`HierarchyError::Invalid`] for no map; [`HierarchyError::Argument`] for a
-/// `key` that names a weight.
+/// As [`store`]; [`HierarchyError::Invalid`] for no level, and for those of another graph;
+/// [`HierarchyError::Argument`] for a `key` that names a weight.
 pub fn store_levels<G: Source, K: ByteSink>(
     writer: &mut Writer<K>,
     key: &ResultKey,
@@ -167,7 +263,7 @@ pub fn store_levels<G: Source, K: ByteSink>(
     source: &G,
     memory: &Memory,
     settings: Settings,
-    maps: &[&[u32]],
+    levels: &Levels,
 ) -> Result<(), HierarchyError> {
     let w = scaled(source, EdgeWeights::Unit)?;
     let about = &weighed(writer, key, about, &w)?;
@@ -175,20 +271,25 @@ pub fn store_levels<G: Source, K: ByteSink>(
         source,
         w: w.w,
         memory,
+        outer: memory,
         settings,
-        window: WINDOW,
+        window: window_of,
     };
-    store_with(writer, key, about, &run, maps)
+    store_with(writer, key, about, &run, levels)
 }
 
 /// The graph a hierarchy is stored from, and how.
 pub(crate) struct StoreInput<'a, G> {
     pub(crate) source: &'a G,
     pub(crate) w: Weights<'a>,
+    /// What its arrays are taken from.
     pub(crate) memory: &'a Memory,
+    /// What the buffers of its readers are taken from.
+    pub(crate) outer: &'a Memory,
     pub(crate) settings: Settings,
-    /// Entries of a quotient encoded at a time, about.
-    pub(crate) window: u64,
+    /// The entries encoded at a time of a quotient graph of so many nodes and entries, but for a
+    /// longer row.
+    pub(crate) window: fn(u64, u64) -> u64,
 }
 
 /// [`store_levels`] with the encoding window of `run`.
@@ -197,54 +298,60 @@ pub(crate) fn store_with<G: Source, K: ByteSink>(
     key: &ResultKey,
     about: &Provenance,
     run: &StoreInput<'_, G>,
-    maps: &[&[u32]],
+    levels: &Levels,
 ) -> Result<(), HierarchyError> {
-    let n = run.source.nodes();
-    if maps.is_empty() {
+    if levels.is_empty() {
         return Err(HierarchyError::Invalid("communities: no level".into()));
     }
-    let levels = numbered(run.memory, &chain(n, maps)?)?;
-    let written = write_levels(writer, key, about, run, &levels);
+    let finest = Level::new(levels, 0, None, run.memory)?;
+    if finest.map.len() != run.source.nodes() as usize {
+        return Err(HierarchyError::Invalid(
+            "communities: a level is not one value per node of the level below".into(),
+        ));
+    }
+    let written = write_levels(writer, key, about, run, levels, finest);
     if written.is_err() {
         writer.poison();
     }
     written
 }
 
-/// Every level, from the finest.
+/// Every level, from the finest, `at`: two at a time are in memory.
 fn write_levels<G: Source, K: ByteSink>(
     writer: &mut Writer<K>,
     key: &ResultKey,
     about: &Provenance,
     run: &StoreInput<'_, G>,
-    levels: &[Level<'_>],
+    levels: &Levels,
+    mut at: Level,
 ) -> Result<(), HierarchyError> {
     let (n, memory, settings) = (run.source.nodes(), run.memory, run.settings);
     let top = u32::try_from(levels.len())
         .map_err(|_| HierarchyError::Invalid("communities: too many levels".into()))?;
     writer.add_result(key, about, &[u64::from(top), u64::from(n)])?;
-    let first = &levels[0];
     writer.add_result_part(
         key,
         MEMBERSHIP,
-        first.parts.map.iter().map(|&c| first.new_of[c as usize]),
+        at.map.iter().map(|&c| at.new_of[c as usize]),
     )?;
     let mut below: Option<(Quotient, Option<Strengths>)> = None;
     let mut total = None;
-    for ((j, at), level) in levels.iter().enumerate().zip((1..=top).rev()) {
-        let (q, mut k, mut table) = match &below {
-            None => EdgeMap::with(run.source, memory, settings, |plan| {
+    for (above, level) in (1..).zip((1..=top).rev()) {
+        let (q, k, mut table) = match &below {
+            None => EdgeMap::with(run.source, run.outer, settings, |plan| {
                 let k = skewed(&plan, memory, run.w)?;
-                aggregate(&plan, memory, run.w, k.as_ref(), at.parts)
+                aggregate(&plan, memory, run.w, k.as_ref(), at.parts())
             }),
             Some((b, k)) => {
                 let csr = b.csr()?;
-                EdgeMap::with(&csr, memory, settings, |plan| {
-                    aggregate(&plan, memory, b.weights(), k.as_ref(), at.parts)
+                EdgeMap::with(&csr, run.outer, settings, |plan| {
+                    aggregate(&plan, memory, b.weights(), k.as_ref(), at.parts())
                 })
             }
         }?;
         drop(below.take());
+        // Only a level that has skews needs the strengths of its graph.
+        let k = table.skew.is_some().then_some(k);
         let volume: u64 = table.volume.iter().sum();
         let finest = *total.get_or_insert(volume);
         if finest != volume {
@@ -252,86 +359,18 @@ fn write_levels<G: Source, K: ByteSink>(
                 "conservation: level {level} has volume {volume}, the finest {finest}"
             )));
         }
-        write_level(writer, key, level, at, levels.get(j + 1), &table)?;
-        write_quotient(writer, key, run, level, &q, at, &table)?;
+        let up = (above < levels.len())
+            .then(|| Level::new(levels, above, Some(at.size.whole()), memory))
+            .transpose()?;
+        write_level(writer, key, level, &at, up.as_ref(), &table)?;
+        write_quotient(writer, key, run, level, &q, &at, &table)?;
         // The skews of this level's communities are those of the next one's nodes.
-        k.skew = table.skew.take();
-        let k = k.skew.is_some().then_some(k);
-        below = Some((q, k));
+        let skew = table.skew.take();
+        below = Some((q, k.map(|k| Strengths { skew, ..k })));
+        let Some(up) = up else { break };
+        at = up;
     }
     Ok(())
-}
-
-/// The levels of `c`, finest first: the membership alone on a graph without an edge, where
-/// a run makes none.
-fn levels_of(c: &Communities) -> Vec<&[u32]> {
-    if c.levels.is_empty() {
-        vec![c.membership.whole()]
-    } else {
-        c.levels.iter().map(Whole::whole).collect()
-    }
-}
-
-/// The maps of the levels, finest first, checked: each a partition of the level below
-/// numbered by smallest node.
-fn chain<'c>(n: u32, maps: &[&'c [u32]]) -> Result<Vec<DenseRef<'c>>, HierarchyError> {
-    let mut len = n as usize;
-    let mut out = Vec::new();
-    for &map in maps {
-        if map.len() != len {
-            return Err(HierarchyError::Invalid(
-                "communities: a level is not one value per node of the level below".into(),
-            ));
-        }
-        let mut next = 0_u32;
-        for &x in par::watched(map) {
-            if x > next {
-                return Err(HierarchyError::Invalid(
-                    "communities: a level is not numbered by smallest node".into(),
-                ));
-            }
-            next = next.max(x + 1);
-        }
-        out.push(DenseRef { map, count: next });
-        len = next as usize;
-    }
-    Ok(out)
-}
-
-/// The node counts and the numbering of every level: by decreasing node count, then by
-/// smallest node. Numbering by smallest node orders the communities of a level as their
-/// smallest input nodes, so the old number breaks ties.
-fn numbered<'c>(memory: &Memory, maps: &[DenseRef<'c>]) -> Result<Vec<Level<'c>>, HierarchyError> {
-    let mut levels: Vec<Level<'c>> = Vec::new();
-    for &parts in maps {
-        let count = parts.count as usize;
-        let mut size = array(memory, "community nodes", count, |_| 0_u32)?;
-        let sizes = AtomicU32::from_mut_slice(size.whole_mut());
-        let below = levels.last().map(|l| l.size.whole());
-        par::for_each_range(parts.map.len(), GRAIN, |r| {
-            for x in r {
-                let s = below.map_or(1, |b| b[x]);
-                sizes[parts.map[x] as usize].fetch_add(s, Relaxed);
-            }
-        });
-        let mut old_of = array(memory, "community order", count, |c| {
-            u32::try_from(c).expect("a community")
-        })?;
-        old_of
-            .whole_mut()
-            .sort_unstable_by_key(|&c| (Reverse(size[c as usize]), c));
-        let mut new_of = array(memory, "community numbers", count, |_| 0_u32)?;
-        for (r, &c) in par::watched(old_of.iter().enumerate()) {
-            new_of[c as usize] = u32::try_from(r).expect("a community");
-        }
-        levels.push(Level {
-            parts,
-            size,
-            old_of,
-            new_of,
-        });
-    }
-    Ok(levels)
 }
 
 /// The quotient graph of `parts` and its table, checked against each other: the
@@ -366,8 +405,8 @@ fn write_level<K: ByteSink>(
     writer: &mut Writer<K>,
     key: &ResultKey,
     level: u32,
-    at: &Level<'_>,
-    up: Option<&Level<'_>>,
+    at: &Level,
+    up: Option<&Level>,
     table: &CommunityTable,
 ) -> Result<(), HierarchyError> {
     let old = |r: &u32| *r as usize;
@@ -397,9 +436,7 @@ fn write_level<K: ByteSink>(
         writer.add_result_part(
             key,
             &part(level, PARENT),
-            at.old_of
-                .iter()
-                .map(|r| up.new_of[up.parts.map[old(r)] as usize]),
+            at.old_of.iter().map(|r| up.new_of[up.map[old(r)] as usize]),
         )?;
     }
     Ok(())
@@ -414,21 +451,31 @@ struct Piece {
     events: Vec<u64>,
 }
 
+/// An empty vector with room for `len` elements, which the window has reserved: it never grows.
+fn sized<T: Default>(len: u64) -> Vec<T> {
+    let mut out: Vec<T> = (0..ix(len)).map(|_| T::default()).collect();
+    out.clear();
+    out
+}
+
 /// Rows `rows` of the quotient in the new numbering, each sorted by neighbour. An entry has
-/// `beyond` events more than its weight.
+/// `beyond` events more than its weight. No buffer of it grows ([`window_bytes`]).
 fn encode(
     memory: &Memory,
     (q, beyond): (&Quotient, u64),
-    at: &Level<'_>,
+    at: &Level,
     rows: std::ops::Range<usize>,
 ) -> Result<Piece, HierarchyError> {
-    let first = u32::try_from(rows.start).expect("a community");
+    let id = |r: usize| u32::try_from(r).expect("a community");
+    let degrees = rows.clone().map(|r| q.degree(at.old_of[r]));
+    let (entries, longest) = degrees.fold((0, 0), |(sum, most), d| (sum + d, d.max(most)));
     let mut piece = Piece {
-        lists: ListWriter::new(memory, first)?,
-        data: Vec::new(),
-        events: Vec::new(),
+        lists: ListWriter::new(memory, id(rows.start))?,
+        data: sized(list_bytes_bound(entries)),
+        events: sized(entries),
     };
-    let mut row = Vec::new();
+    (piece.lists).reserve(id(rows.len()), entries)?;
+    let mut row = sized(longest);
     for r in rows {
         let c = at.old_of[r] as usize;
         row.clear();
@@ -452,29 +499,27 @@ fn write_quotient<G, K: ByteSink>(
     run: &StoreInput<'_, G>,
     level: u32,
     q: &Quotient,
-    at: &Level<'_>,
+    at: &Level,
     table: &CommunityTable,
 ) -> Result<(), HierarchyError> {
-    let (memory, window) = (run.memory, run.window);
-    let count = at.parts.count;
-    let entries = q.targets.len() as u64;
+    let memory = run.memory;
+    let count = at.parts().count;
+    let entries = widen(q.targets.len());
+    let window = (run.window)(count.into(), entries);
     let beyond = beyond(key.parameters());
     let weight = table.volume.iter().sum::<u64>() - table.internal.iter().sum::<u64>();
     let events = weight + beyond * entries;
     let mut lists = ListWriter::new(memory, 0)?;
-    lists.reserve(count, 0)?;
+    lists.reserve(count, entries)?;
     let mut data = writer.begin_result_part(
         key,
         &part(level, &format!("{QUOTIENT}.data")),
         Kind::RESULT_ADJACENCY_DATA,
     )?;
-    let degree = |r: usize| {
-        let c = at.old_of[r] as usize;
-        q.offsets[c + 1] - q.offsets[c]
-    };
+    let degree = |r: usize| q.degree(at.old_of[r]);
     let mut failed = None;
     let mut next = 0_usize;
-    let mut pending = Vec::new().into_iter();
+    let mut pending = Vec::new().into_iter().flatten();
     // Pays for the window's buffers until its events have been taken.
     let mut held = None;
     let weights = std::iter::from_fn(|| {
@@ -487,19 +532,19 @@ fn write_quotient<G, K: ByteSink>(
             }
             let start = next;
             let mut size = 0;
-            while next < count as usize && (next == start || size < window) {
+            while next < count as usize && (next == start || size + degree(next) <= window) {
                 size += degree(next);
                 next += 1;
             }
-            let bytes = size * (16 + 8) + list_bytes_bound(size);
             drop(held.take());
-            let mut step = || -> Result<Vec<u64>, HierarchyError> {
+            let mut step = || -> Result<Vec<Vec<u64>>, HierarchyError> {
                 held = Some(
                     memory
-                        .reserve("quotient window", MemoryKind::Anonymous, bytes)
+                        .reserve("quotient window", MemoryKind::Anonymous, window_bytes(size))
                         .map_err(Error::from)?,
                 );
-                let grain = NonZeroUsize::new((next - start).div_ceil(64)).expect("a row");
+                let grain = (next - start).div_ceil(ix(pieces(size)));
+                let grain = NonZeroUsize::new(grain).expect("a row");
                 let pieces = par::map_ranges(next - start, grain, |r| {
                     encode(memory, (q, beyond), at, start + r.start..start + r.end)
                 });
@@ -509,12 +554,12 @@ fn write_quotient<G, K: ByteSink>(
                     lists.append(piece.lists, &piece.data, |bytes| {
                         data.write(bytes).map_err(HierarchyError::from)
                     })?;
-                    out.extend(piece.events);
+                    out.push(piece.events);
                 }
                 Ok(out)
             };
             match step() {
-                Ok(w) => pending = w.into_iter(),
+                Ok(w) => pending = w.into_iter().flatten(),
                 Err(e) => failed = Some(e),
             }
         }
@@ -560,4 +605,77 @@ fn write_quotient<G, K: ByteSink>(
         section.finish()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use everygraph_core::{Budget, MemorySource};
+    use everygraph_kernels::edge_map::Raw;
+
+    use super::*;
+    use crate::Options;
+    use crate::recorded::cliques;
+
+    /// Kills a window that is always the whole graph, and one that a row does not fit in.
+    #[test]
+    fn a_window_is_a_part_of_a_large_graph() {
+        let of = [
+            (1_000, 1 << 10),
+            (1_000, 1 << 20),
+            (100_000, 1 << 20),
+            (1_000, 1 << 30),
+        ];
+        let windows = of.map(|(nodes, entries)| window_of(nodes, entries));
+        assert_eq!(windows, [1 << 10, 1 << 16, 100_000, 1 << 21]);
+    }
+
+    /// The writing of a quotient graph takes what [`writing_bytes`] says, and no less than nine
+    /// tenths of it: on one with many entries, where most is held in a window, and on one with many
+    /// nodes and one pair, where it is in lines of the index. Kills a term that is missing, one
+    /// that is counted twice, and a window that is not the one of the plan.
+    #[test]
+    fn the_writing_of_a_quotient_graph_takes_what_its_plan_says() {
+        let free = Memory::unlimited();
+        let mut one_pair: Vec<u32> = (0..200_000).map(|_| 1).collect();
+        one_pair[0] = 2;
+        for (offsets, targets) in [cliques(&[700, 600], 2, 5), cliques(&one_pair, 0, 5)] {
+            let csr = Raw::new(&offsets, &targets).unwrap();
+            let (n, entries) = (csr.nodes(), csr.entries());
+            // They add up to nearly 2^62, which the plan takes for any weights.
+            let weights: Vec<f64> = targets.iter().map(|_| 1.99).collect();
+            let w = scaled(&csr, EdgeWeights::Pairs(&weights)).unwrap().w;
+            let mut levels = Levels::new(n, &free).unwrap();
+            let alone: Vec<u32> = (0..n).collect();
+            levels.push(&alone).unwrap();
+            let at = Level::new(&levels, 0, None, &free).unwrap();
+            let settings = Settings::default();
+            let made = EdgeMap::with(&csr, &free, settings, |plan| {
+                aggregate(&plan, &free, w, None, at.parts())
+            });
+            let (q, _, table) = made.unwrap();
+
+            let mut writer = Writer::create(MemorySource::new(Vec::new())).unwrap();
+            let graph = writer.graph_identity().unwrap();
+            let key = super::super::key(graph, &Options::default()).unwrap();
+            let about = Provenance::default();
+            writer.add_result(&key, &about, &[1_u64, n.into()]).unwrap();
+            let budget = Arc::new(Budget::unlimited());
+            let run = StoreInput {
+                source: &csr,
+                w,
+                memory: &Memory::from(Arc::clone(&budget)),
+                outer: &free,
+                settings,
+                window: window_of,
+            };
+            write_quotient(&mut writer, &key, &run, 1, &q, &at, &table).unwrap();
+            let (held, most) = (budget.peak(), writing_bytes(n, entries, 1 << 62));
+            assert!(
+                held <= most && held * 10 >= most * 9,
+                "{n} nodes: {held} of {most}"
+            );
+        }
+    }
 }

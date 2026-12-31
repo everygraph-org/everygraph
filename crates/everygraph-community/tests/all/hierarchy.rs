@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
 use everygraph_community::hierarchy::{self, Hierarchy, HierarchyError, store, store_levels};
-use everygraph_community::{Communities, Options, leiden};
+use everygraph_community::{Communities, Levels, Options, leiden};
 use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemorySource, par};
 use everygraph_fixtures::encoded;
 use everygraph_fixtures::file;
@@ -40,7 +40,7 @@ use everygraph_format::container::{
 };
 use everygraph_format::verify::{Depth, Report, verify};
 use everygraph_io::faults::{FaultPlan, Faulty};
-use everygraph_kernels::edge_map::{Raw, Settings, Source};
+use everygraph_kernels::edge_map::{Error, Raw, Settings, Source};
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::kernel::Output;
 use everygraph_oracle::projection::Projection;
@@ -352,7 +352,7 @@ fn a_level_stored_alone_from_the_graph_is_the_same_level() {
             &lists.csr(),
             &memory,
             Settings::default(),
-            &[&m],
+            &Levels::of(n, &[&m], &memory).unwrap(),
         )
         .unwrap();
         alone.push(k);
@@ -458,19 +458,26 @@ fn communities_that_are_not_nested_partitions_are_refused() {
         vec![&[1_u32, 0, 0, 1][..]],
         vec![&[0, 0, 1][..]],
         vec![&[0, 0, 1, 1][..], &[0, 1, 1][..]],
+        // Those of a graph of 5 nodes.
+        vec![&[0, 0, 1, 1, 2][..]],
         vec![],
     ] {
-        let e = store_levels(
-            &mut w,
-            &key,
-            &about(),
-            &lists.csr(),
-            &memory,
-            Settings::default(),
-            &maps,
-        );
+        let nodes = if maps.first().is_some_and(|m| m.len() == 5) {
+            5
+        } else {
+            4
+        };
+        let e = Levels::of(nodes, &maps, &memory)
+            .map_err(HierarchyError::from)
+            .and_then(|levels| {
+                let (csr, settings) = (lists.csr(), Settings::default());
+                store_levels(&mut w, &key, &about(), &csr, &memory, settings, &levels)
+            });
         assert!(
-            matches!(e, Err(hierarchy::HierarchyError::Invalid(_))),
+            matches!(
+                e,
+                Err(HierarchyError::Invalid(_) | HierarchyError::Graph(Error::Invalid(_)))
+            ),
             "{maps:?}"
         );
     }

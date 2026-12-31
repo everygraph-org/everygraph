@@ -309,8 +309,8 @@ fn objective_values_equal_the_oracle_on_graphs_with_loops() {
 /// bits.
 fn outcome(c: &Communities) -> (Vec<Vec<u32>>, Vec<u32>, u32, u64, u64) {
     (
-        c.levels
-            .iter()
+        (0..c.levels.len())
+            .map(|l| c.levels.map(l, &Memory::unlimited()).unwrap())
             .map(|l| l.iter().copied().collect::<Vec<_>>())
             .collect(),
         c.membership.iter().copied().collect::<Vec<_>>(),

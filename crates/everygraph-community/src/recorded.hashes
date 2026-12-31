@@ -1,16 +1,16 @@
-1256 rows of a release build	059bb3517967d55f
-0000-empty-u-s0	default	81d23fd7003c2305
-0000-empty-u-s0	one iteration	81d23fd7003c2305
-0000-empty-u-s0	weighted	81d23fd7003c2305
-0000-empty-u-s0	weighted cpm	81d23fd7003c2305
-0001-isolates-u-s1	default	e5da673c90210b44
-0001-isolates-u-s1	one iteration	e5da673c90210b44
-0001-isolates-u-s1	weighted	e5da673c90210b44
-0001-isolates-u-s1	weighted cpm	e5da673c90210b44
-0002-isolates-u-s2	default	88cd3d9dc8d3f086
-0002-isolates-u-s2	one iteration	88cd3d9dc8d3f086
-0002-isolates-u-s2	weighted	88cd3d9dc8d3f086
-0002-isolates-u-s2	weighted cpm	88cd3d9dc8d3f086
+1256 rows of a release build	9d083b6250e8387f
+0000-empty-u-s0	default	0c8210784d8af5a5
+0000-empty-u-s0	one iteration	0c8210784d8af5a5
+0000-empty-u-s0	weighted	0c8210784d8af5a5
+0000-empty-u-s0	weighted cpm	0c8210784d8af5a5
+0001-isolates-u-s1	default	41c7793ba3b56cc4
+0001-isolates-u-s1	one iteration	41c7793ba3b56cc4
+0001-isolates-u-s1	weighted	41c7793ba3b56cc4
+0001-isolates-u-s1	weighted cpm	41c7793ba3b56cc4
+0002-isolates-u-s2	default	b0c276a468dd20c7
+0002-isolates-u-s2	one iteration	b0c276a468dd20c7
+0002-isolates-u-s2	weighted	b0c276a468dd20c7
+0002-isolates-u-s2	weighted cpm	b0c276a468dd20c7
 0003-single_edge-u-s3	default	75fd25ffaf493b87
 0003-single_edge-u-s3	one iteration	75fd25ffaf493b87
 0003-single_edge-u-s3	weighted	10fdec62577fdec8
@@ -19,10 +19,10 @@
 0004-single_edge-u-s4	one iteration	75fd25ffaf493b87
 0004-single_edge-u-s4	weighted	10fdec62577fdec8
 0004-single_edge-u-s4	weighted cpm	d4ff5263599a532c
-0005-isolates-u-s5	default	e5da673c90210b44
-0005-isolates-u-s5	one iteration	e5da673c90210b44
-0005-isolates-u-s5	weighted	e5da673c90210b44
-0005-isolates-u-s5	weighted cpm	e5da673c90210b44
+0005-isolates-u-s5	default	41c7793ba3b56cc4
+0005-isolates-u-s5	one iteration	41c7793ba3b56cc4
+0005-isolates-u-s5	weighted	41c7793ba3b56cc4
+0005-isolates-u-s5	weighted cpm	41c7793ba3b56cc4
 0006-isolates-u-s6	default	94cc88dfde9f7c67
 0006-isolates-u-s6	one iteration	94cc88dfde9f7c67
 0006-isolates-u-s6	weighted	9ff2d6fc6d5d9123
@@ -79,10 +79,10 @@
 0019-clique-u-s107	one iteration	001ea90831c7bc56
 0019-clique-u-s107	weighted	6b60c41b55b5c1ed
 0019-clique-u-s107	weighted cpm	4dfc434077097bc9
-0020-grid-u-s108	default	e5da673c90210b44
-0020-grid-u-s108	one iteration	e5da673c90210b44
-0020-grid-u-s108	weighted	e5da673c90210b44
-0020-grid-u-s108	weighted cpm	e5da673c90210b44
+0020-grid-u-s108	default	41c7793ba3b56cc4
+0020-grid-u-s108	one iteration	41c7793ba3b56cc4
+0020-grid-u-s108	weighted	41c7793ba3b56cc4
+0020-grid-u-s108	weighted cpm	41c7793ba3b56cc4
 0021-grid-u-s109	default	8ecb9856884e9e66
 0021-grid-u-s109	one iteration	d4c813aa72d9888b
 0021-grid-u-s109	weighted	1cdbcb59630c4e74
@@ -135,18 +135,18 @@
 0033-block_aligned-u-s207	one iteration	d2058f1ff87b47f7
 0033-block_aligned-u-s207	weighted	53d475cdfe3c4e16
 0033-block_aligned-u-s207	weighted cpm	500f26e4a269de15
-0034-empty-d-s0	default	81d23fd7003c2305
-0034-empty-d-s0	one iteration	81d23fd7003c2305
-0034-empty-d-s0	weighted	81d23fd7003c2305
-0034-empty-d-s0	weighted cpm	81d23fd7003c2305
-0035-isolates-d-s1	default	e5da673c90210b44
-0035-isolates-d-s1	one iteration	e5da673c90210b44
-0035-isolates-d-s1	weighted	e5da673c90210b44
-0035-isolates-d-s1	weighted cpm	e5da673c90210b44
-0036-isolates-d-s2	default	88cd3d9dc8d3f086
-0036-isolates-d-s2	one iteration	88cd3d9dc8d3f086
-0036-isolates-d-s2	weighted	88cd3d9dc8d3f086
-0036-isolates-d-s2	weighted cpm	88cd3d9dc8d3f086
+0034-empty-d-s0	default	0c8210784d8af5a5
+0034-empty-d-s0	one iteration	0c8210784d8af5a5
+0034-empty-d-s0	weighted	0c8210784d8af5a5
+0034-empty-d-s0	weighted cpm	0c8210784d8af5a5
+0035-isolates-d-s1	default	41c7793ba3b56cc4
+0035-isolates-d-s1	one iteration	41c7793ba3b56cc4
+0035-isolates-d-s1	weighted	41c7793ba3b56cc4
+0035-isolates-d-s1	weighted cpm	41c7793ba3b56cc4
+0036-isolates-d-s2	default	b0c276a468dd20c7
+0036-isolates-d-s2	one iteration	b0c276a468dd20c7
+0036-isolates-d-s2	weighted	b0c276a468dd20c7
+0036-isolates-d-s2	weighted cpm	b0c276a468dd20c7
 0037-single_edge-d-s3	default	75fd25ffaf493b87
 0037-single_edge-d-s3	one iteration	75fd25ffaf493b87
 0037-single_edge-d-s3	weighted	10fdec62577fdec8
@@ -155,10 +155,10 @@
 0038-single_edge-d-s4	one iteration	75fd25ffaf493b87
 0038-single_edge-d-s4	weighted	10fdec62577fdec8
 0038-single_edge-d-s4	weighted cpm	d4ff5263599a532c
-0039-isolates-d-s5	default	e5da673c90210b44
-0039-isolates-d-s5	one iteration	e5da673c90210b44
-0039-isolates-d-s5	weighted	e5da673c90210b44
-0039-isolates-d-s5	weighted cpm	e5da673c90210b44
+0039-isolates-d-s5	default	41c7793ba3b56cc4
+0039-isolates-d-s5	one iteration	41c7793ba3b56cc4
+0039-isolates-d-s5	weighted	41c7793ba3b56cc4
+0039-isolates-d-s5	weighted cpm	41c7793ba3b56cc4
 0040-isolates-d-s6	default	94cc88dfde9f7c67
 0040-isolates-d-s6	one iteration	94cc88dfde9f7c67
 0040-isolates-d-s6	weighted	9ff2d6fc6d5d9123
@@ -215,10 +215,10 @@
 0053-clique-d-s107	one iteration	001ea90831c7bc56
 0053-clique-d-s107	weighted	6b60c41b55b5c1ed
 0053-clique-d-s107	weighted cpm	4dfc434077097bc9
-0054-grid-d-s108	default	e5da673c90210b44
-0054-grid-d-s108	one iteration	e5da673c90210b44
-0054-grid-d-s108	weighted	e5da673c90210b44
-0054-grid-d-s108	weighted cpm	e5da673c90210b44
+0054-grid-d-s108	default	41c7793ba3b56cc4
+0054-grid-d-s108	one iteration	41c7793ba3b56cc4
+0054-grid-d-s108	weighted	41c7793ba3b56cc4
+0054-grid-d-s108	weighted cpm	41c7793ba3b56cc4
 0055-grid-d-s109	default	8ecb9856884e9e66
 0055-grid-d-s109	one iteration	d4c813aa72d9888b
 0055-grid-d-s109	weighted	1cdbcb59630c4e74
@@ -299,10 +299,10 @@
 0074-planted-d-s1006	one iteration	332312c509e175e5
 0074-planted-d-s1006	weighted	a551da51f4291d10
 0074-planted-d-s1006	weighted cpm	a521c451ad06a070
-0075-gnm-u-s1007	default	3648ef9e690ab909
-0075-gnm-u-s1007	one iteration	3648ef9e690ab909
-0075-gnm-u-s1007	weighted	3648ef9e690ab909
-0075-gnm-u-s1007	weighted cpm	3648ef9e690ab909
+0075-gnm-u-s1007	default	641898f86268f229
+0075-gnm-u-s1007	one iteration	641898f86268f229
+0075-gnm-u-s1007	weighted	641898f86268f229
+0075-gnm-u-s1007	weighted cpm	641898f86268f229
 0076-planted-u-s1008	default	2d08e7de4b14b0b0
 0076-planted-u-s1008	one iteration	28ce676066818e36
 0076-planted-u-s1008	weighted	5707d7cd1684ff5b
