@@ -47,6 +47,7 @@ use everygraph_core::{Memory, MemorySource, le};
 use everygraph_map::egmap::{EgmapError, Element, LayoutKind, MapReader, RegionKind, Tile};
 use serde_json::{Value, json};
 use support::fixtures;
+use support::found::found;
 use support::labels::{Label, Rect, Says, boxed, name, pixels, short};
 use support::tree::drawn_from;
 
@@ -180,13 +181,6 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
     let names = (0..info.regions)
         .map(|i| reader.region_name(i as u32))
         .collect::<Result<Vec<_>, _>>()?;
-    let found = reader.search().map(|mut search| {
-        let names = search.names(0..info.nodes)?;
-        let type_of = |node| metadata.type_of(node).map(|t| &t.name);
-        let names = names.into_iter();
-        let names = names.map(|n| json!([n.text, n.node, type_of(n.node)]));
-        Ok::<_, EgmapError>(names.collect::<Vec<_>>())
-    });
     Ok(json!({
         "info": {"nodes": info.nodes, "regions": info.regions, "edges": info.edges, "summary": info.summary},
         "zooms": [0, reader.max_zoom()],
@@ -197,7 +191,7 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
         "names": names,
         "sections": sections,
         "arrays": arrays,
-        "search": found.transpose()?,
+        "search": found(&reader).transpose()?,
         "tiles": tiles,
         "absent": absent,
         "rows": [report.whole_rows, report.part_rows],
