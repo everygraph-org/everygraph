@@ -244,6 +244,20 @@ pub(crate) fn reason(e: &dyn std::fmt::Display) -> String {
     reason.trim_end_matches('.').to_owned()
 }
 
+/// The refusal of the file at `path`, to which another program writes, or `may` write; with the
+/// `more` ways than to wait for it.
+pub(crate) fn busy(path: &Path, may: &str, more: Vec<(String, String)>) -> Failure {
+    let wait = "run the same command again once it has finished";
+    Failure::new(
+        "EverygraphError",
+        format!("Another program {may} writing {}.", path.display()),
+        FAILED,
+    )
+    .about(path)
+    .ways([vec![(wait.into(), String::new())], more].concat())
+    .on_existing_file()
+}
+
 /// An operating-system error on `path`; `verb` is `read` or `write`.
 pub(crate) fn io(verb: &str, path: &Path, e: &io::Error) -> Failure {
     let way = if verb == "read" {

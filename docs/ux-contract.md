@@ -307,7 +307,7 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
 | `operation`, `parameters`, `call` | What was asked, with every default resolved; the call and the command that reproduce it. | — |
 | `input` | For an operation that reads a file: path, size, format, compression, rows. | headline |
 | `graph` | For an operation on a graph: path, size, nodes, edges, direction. Also `hints`: the counts that only a kept result gives, each with the result that it came from, else `null`: the nodes of the largest component and their share, and the levels of a breadth-first search (a search cut by `max_hops` gives none). | headline; `known` |
-| `map` | For `map`, what is of the map and of no phase: the phase that the rest of the document plans (`planned`), the phases that the file has (`kept`) and those `to_run`, whether the graph's file can keep them (`can_keep`), and the `weight` that a pair counts, with `groups`, its words. Where no phase to run has a plan, `planned` is `null` and the document has only `graph` and `map`: each later phase is checked when it starts. | `groups`; `needs` |
+| `map` | For `map`, what is of the map and of no phase: the phase that the rest of the document plans (`planned`), the phases that the file has (`kept`) and those `to_run`, whether the graph's file can keep them (`can_keep`), about how many bytes it grows by for them at the most (`grows_bytes`: what a graph without any structure takes; 0 where it cannot keep them), and the `weight` that a pair counts, with `groups`, its words. Where no phase to run has a plan, `planned` is `null` and the document has only `graph` and `map`: each later phase is checked when it starts. | `groups`; `needs` |
 | `detected` | What was understood from the input: of a text, whether its first line is a header, and how that is known (the caller, its words, a guess), and the warning `row-numbers` of § 6.2 (`header.note`); the kind of identifier; the decimal mark and the currency sign of the weight; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; the two types of node of the two columns, the two columns that give the types of each row, or whether two that may be are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `header`, `ids`, `edges`, `nodes`, `columns`, `numbers`, `comments` |
 | `machine` | Physical cores and hardware threads; memory installed and free, and a container limit if there is one; free disk. | `machine` |
 | `budget` | The memory budget and where it came from (the argument, the environment, the default); threads. | `budget`, `threads` |
@@ -1138,13 +1138,14 @@ this contract (plan, error, event, stop, file) and for the result document of
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "planned", "kept", "to_run", "can_keep", "weight", "groups"
+        "planned", "kept", "to_run", "can_keep", "grows_bytes", "weight", "groups"
       ],
       "properties": {
         "planned": {"type": ["string", "null"]},
         "kept": {"type": "array", "items": {"type": "string"}},
         "to_run": {"type": "array", "items": {"type": "string"}},
         "can_keep": {"type": "boolean"},
+        "grows_bytes": {"type": "integer", "minimum": 0},
         "weight": {"type": "string"},
         "groups": {"type": "string"}
       }
@@ -2440,7 +2441,8 @@ The same, as a schema. The stop object is defined here and used by the stop docu
           "required": ["python", "command"],
           "properties": {
             "python": {"type": "string"},
-            "command": {"type": "string"}
+            "command": {"type": "string"},
+            "without": {"type": "string"}
           }
         },
         "discard": {"type": "array", "items": {"type": "string"}}
@@ -2790,7 +2792,7 @@ Stopped at your request, during building.
 | `kept` | The whole plain copy of a compressed input, as `the plain copy`, and the finished phases; then the size and place of the scratch that holds them. `nothing` when there is neither. |
 | `dropped` | The interrupted phase, how far it was when that is known, and always the words `that phase starts again from its beginning`. `nothing` when the stop came once the result was kept. |
 | `written` | What exists of the output: `nothing: there is no NAME.eg yet`, or for an operation on a graph `nothing: NAME.eg is unchanged`. When the stop came once the result was kept, what the file kept: the same call is then served from it. When finished phases were committed to the graph file, their names: `communities, hierarchy kept in NAME.eg; no NAME.egmap yet`. |
-| `continue:` | `run the same command again`; in Python `run the same call again`. |
+| `continue:` | `run the same command again`; in Python `run the same call again`. After a `map --recompute` that kept a phase, `run the same command without --recompute`: with it, what ended would be made once more. The document then has the option in `resume` as `without`, and its `command` leaves it out. |
 | `discard:` | What can be deleted to throw the kept work away: `delete the directory .everygraph-7c1e`, and `and NAME.eg.partial` when there is one. It names what to delete and not a shell command, so it is right on every platform. A path is relative when it is inside the working directory. Left out when no scratch and no `.partial` file was kept. |
 
 A single-phase operation uses the same block:

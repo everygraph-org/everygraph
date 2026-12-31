@@ -107,6 +107,42 @@ fn aligned(line: &str) -> String {
     }
 }
 
+/// While another program makes the map, or writes to the graph's file, the way on is to wait for it,
+/// and the refusal names the file that the person knows. A smaller budget after `--recompute` says to
+/// leave that out. Each leaves the files as they were.
+#[test]
+fn a_map_says_what_to_do_about_what_stops_it() {
+    let dir = dir("map", "stops");
+    ingested(&dir, "pay", &rows(4, 10), &[]);
+    let refused = |args: &[&str], status| {
+        let out = run(&dir, &[&["map", "pay.eg"], args].concat());
+        assert_eq!(out.status.code(), Some(status), "{}", stderr(&out));
+        stderr(&out)
+    };
+    let wait = "run the same command again once it has finished\n";
+    for (held, file) in [("pay.egmap.partial", "pay.egmap"), ("pay.eg", "pay.eg")] {
+        let other = everygraph_io::FileSink::open(dir.join(held));
+        let other = other.or_else(|_| everygraph_io::FileSink::create(dir.join(held)));
+        let said = refused(&["--memory", "1GB"], 1);
+        assert!(
+            said.contains(&format!("Another program is writing {file}.\n")),
+            "{said}"
+        );
+        assert!(said.contains(wait) && !said.contains("partial"), "{said}");
+        drop(other.unwrap());
+    }
+    assert_eq!(run(&dir, &["map", "pay.eg"]).status.code(), Some(0));
+    // Enough for the first three phases, and not for the last.
+    let said = refused(&["--recompute", "--memory", "22MB"], 4);
+    let last = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let way = "Kept communities, hierarchy, layout in pay.eg: run the same command without \
+               --recompute and with more memory.";
+    assert!(
+        last.contains("Not enough memory to go on.") && last.ends_with(way),
+        "{said}"
+    );
+}
+
 /// The options that say what a map is, in the file, as two of its readers read them (the third, that
 /// of the viewer: `viewer/tests/browser/command.spec.ts`). Without them, the names of the files; and
 /// a map that is there keeps those that it has.
@@ -163,7 +199,10 @@ fn a_map_says_its_name_and_its_source() {
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
         let plan = document(&out);
         schema::check("plan", &plan).unwrap();
-        plan["map"].clone()
+        let mut map = plan["map"].clone();
+        let grows = map.as_object_mut().unwrap().remove("grows_bytes").unwrap();
+        assert_eq!(grows == 0, map["planned"].is_null(), "{grows}");
+        map
     };
     let phases = ["communities", "hierarchy", "layout", "tiles"];
     let mut plan = json!({
@@ -285,6 +324,20 @@ mod signals {
         let kept = stop["stopped"]["kept"].as_array().unwrap().clone();
         // The next phases are short: the signal may find one of them ended.
         assert!(kept.len() < 4 && kept[0] == "communities", "{stop}");
+
+        // To run each phase again would make a third time what ended: the way on leaves that out.
+        let mut other = Running::new(&cut, &[&args[..], &["--recompute"]].concat(), &[]);
+        other.until("  communities ");
+        other.signal("-INT");
+        let (_, block, out) = other.end();
+        let without = "continue:  run the same command without --recompute\n";
+        assert!(block.contains(without), "{block}");
+        let stop: serde_json::Value = serde_json::from_str(&out).unwrap();
+        schema::check("stop", &stop).unwrap();
+        let resume = &stop["stopped"]["resume"];
+        assert_eq!(resume["without"], "--recompute");
+        let command = resume["command"].as_str().unwrap();
+        assert!(!command.contains("--recompute"), "{command}");
 
         // In a file that cannot be written nothing more is kept, whatever ends.
         let graph = cut.join("g.eg");

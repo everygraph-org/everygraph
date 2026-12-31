@@ -11,7 +11,7 @@ use everygraph_engine::run::Call;
 use everygraph_format::container::{Container, ResultKey};
 use everygraph_io::{FileSource, MmapSource};
 use everygraph_kernels::operation::{Entry, Value};
-use everygraph_map::egmap::{MapReader, Metadata, Weight};
+use everygraph_map::egmap::{MapReader, Metadata, Source, Weight};
 use everygraph_map::layout::{self, StoredLayout};
 
 use super::{Asked, Phase, engine};
@@ -209,11 +209,54 @@ pub(super) fn there(path: &Path) -> Option<MapReader<FileSource>> {
     MapReader::open(FileSource::open(path).ok()?).ok()
 }
 
-/// Whether `map` is what a map of `keys` would be, but for its texts.
-pub(super) fn is_current(map: &Metadata, keys: &Keys) -> bool {
-    let source = &map.source;
-    source.is_of(keys.tree.graph().as_bytes()) == Some(true)
-        && source.weight == Some(keys.by.shown())
+/// Whether a map of `source` is what one of the whole graph whose identity is `graph` would be, with
+/// pairs that count `weight`, but for its texts.
+pub(super) fn is_current(source: &Source, graph: &[u8; 32], weight: &Weight) -> bool {
+    source.is_of(graph) == Some(true)
+        && source.weight.as_ref() == Some(weight)
         && source.engine == engine()
         && source.view.is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use everygraph_map::egmap::{LayoutKind, Origin, Step};
+
+    use super::*;
+
+    /// A map of another graph, of a part of this one, by another weight or of another version of the
+    /// engine, whose choices may differ, is built again.
+    #[test]
+    fn a_map_is_current_where_the_same_engine_would_make_the_same_one() {
+        let (graph, weight) = ([7; 32], Weight::Pairs);
+        let source = Source {
+            graph: Some(graph),
+            nodes: 3,
+            edges: 2,
+            directed: false,
+            view: None,
+            hierarchy: Origin::Result {
+                operation: "map".into(),
+                column: None,
+                key: None,
+            },
+            weight: Some(weight.clone()),
+            layout: LayoutKind::NestedDiscs,
+            engine: engine(),
+            seed: 0,
+        };
+        assert!(is_current(&source, &graph, &weight));
+        let others: [fn(&mut Source); 5] = [
+            |of| of.graph = Some([8; 32]),
+            |of| of.graph = None,
+            |of| of.weight = Some(Weight::Events),
+            |of| of.engine = "everygraph 0.0.0-before".into(),
+            |of| of.view = Some(vec![Step::Edges("amount > 9".into())]),
+        ];
+        for (at, change) in others.into_iter().enumerate() {
+            let mut other = source.clone();
+            change(&mut other);
+            assert!(!is_current(&other, &graph, &weight), "{at}");
+        }
+    }
 }

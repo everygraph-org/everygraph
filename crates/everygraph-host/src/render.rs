@@ -828,7 +828,14 @@ fn needs_text(out: &mut String, doc: &Value, style: Style) {
         let _ = writeln!(out, "            a guess until the input is decompressed");
     }
     if phase.is_some() {
-        out.push_str("            each later phase is checked when it starts\n");
+        if let Some(grows @ 1..) = doc["map"]["grows_bytes"].as_u64() {
+            let file = base_name(doc["graph"]["path"].as_str().unwrap_or_default());
+            let grows = rough_size(grows);
+            let _ = writeln!(out, "            {file} grows by up to about {grows}");
+        }
+        out.push_str(
+            "            each later phase is checked when it starts, and may need scratch\n",
+        );
     }
 }
 
@@ -872,8 +879,12 @@ fn stop_text(out: &mut String, stopped: &Value, written: &str, surface: Surface,
         .as_f64()
         .map_or_else(String::new, |f| format!(" at {}%", (f * 100.0).floor()));
     let again = match surface {
-        Surface::Command => "run the same command again",
-        Surface::Python => "run the same call again",
+        Surface::Command => "run the same command",
+        Surface::Python => "run the same call",
+    };
+    let again = match stopped["resume"]["without"].as_str() {
+        None => format!("{again} again"),
+        Some(option) => format!("{again} without {option}"),
     };
     // A stop that came while the phase kept its result dropped nothing.
     let dropped = if stopped["dropped"].as_array().is_some_and(Vec::is_empty) {

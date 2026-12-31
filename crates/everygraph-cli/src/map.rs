@@ -4,7 +4,7 @@
 //! `everygraph_host::phases`. What it says is in `design/preview/map.md`, M8 to M11.
 
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, ErrorKind::ResourceBusy, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -40,7 +40,8 @@ by communities, and each group has its place. The map has every identifier of
 the graph.
 
 What each phase makes is kept in the graph's file: after a stop the same
-command goes on from there. A map of the graph as it is now is not built again.
+command goes on from there. The file grows by them, often to several times
+its size. A map of the graph as it is now is not built again.
 
 Options
   --name TEXT           the name of the map (default: that of the graph's file)
@@ -48,7 +49,8 @@ Options
   --credit TEXT         where the data is from (default: the name of the file
                         that was read)
   --no-weight           group by the links alone, whatever the weight column
-  --recompute           run each phase again, also one that is kept
+  --recompute           run each phase again, also one that is kept: the graph's
+                        file grows as much again, until everygraph compact
   --memory SIZE         the memory budget, for example 8GB
   --threads N           the most threads to use
   --dry-run             print the plan, then stop
@@ -151,7 +153,8 @@ fn execute(args: &Args, machine: &Machine) -> Result<u8, Failure> {
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
     let graph = args.graph.display().to_string();
-    let made = match ended.map_err(|halted| failed(halted, &args.graph, limits))? {
+    let failed = |halted| failed(halted, args, limits);
+    let made = match ended.map_err(failed)? {
         Ended::Planned => {
             let document = planned.expect("a map that ends with its plan has one");
             dry_run(&document, &out, args.json)?;
@@ -241,10 +244,11 @@ fn job(graph: &Path) -> String {
     native::job_id(&["map", &graph, &stop::typed()])
 }
 
-/// Why the map of the graph file at `path` was not made within `limits`.
-fn failed(halted: Halted, path: &Path, limits: Limits) -> Failure {
+/// Why the map that `args` ask for was not made within `limits`.
+fn failed(halted: Halted, args: &Args, limits: Limits) -> Failure {
+    let path = &*args.graph;
     let graph = path.display().to_string();
-    let left = message::map_kept(&halted, &graph, Surface::Command);
+    let left = message::map_kept(&halted, &graph, Surface::Command, args.recompute);
     let failure = match message::map_halted(&halted, &graph, limits.1, &call()) {
         Some(message) => Failure::of_class(message),
         None => match halted.why {
@@ -257,6 +261,9 @@ fn failed(halted: Halted, path: &Path, limits: Limits) -> Failure {
                     .call([])
                     .expect("each parameter has a default");
                 run::kernel_failure(e, &call, path, limits)
+            }
+            Why::File(file, e) if e.kind() == ResourceBusy => {
+                failure::busy(&file, "is", Vec::new())
             }
             Why::File(file, e) => failure::io("write", &file, &e),
             Why::Broken(e) => failure::corrupt(path, &e),
@@ -279,9 +286,21 @@ struct At {
     /// What the graph's file has, and whether what ends is put there.
     kept: Vec<Phase>,
     keeps: bool,
+    /// The files that it is made in, once no other map has them.
+    files: Vec<PathBuf>,
     /// The file of the phase is being written: a stop waits for it.
     writes: bool,
     now: Option<SharedNow>,
+}
+
+impl At {
+    /// What a stop does here.
+    fn stops(&self) -> stop::Act {
+        match self.writes {
+            true => stop::Act::Wait,
+            false => stop::Act::End,
+        }
+    }
 }
 
 /// What the command shows of the map that it makes.
@@ -326,29 +345,34 @@ impl<'a> Shown<'a> {
     fn watch(&self) -> Result<stop::Watch, Failure> {
         let at = Arc::clone(&self.at);
         let (graph, out) = (self.args.graph.clone(), self.out.to_path_buf());
-        let json = self.args.json;
+        let (again, json) = (self.args.recompute, self.args.json);
         let watch = stop::Watch::start(move |reason| {
             let at = lock(&at);
-            if at.writes {
-                return stop::Act::Wait;
+            let act = at.stops();
+            if act == stop::Act::End {
+                stopped(&at, reason, (&graph, &out), (again, json));
             }
-            stopped(&at, reason, (&graph, &out), json);
-            stop::Act::End
+            act
         });
         watch.map_err(|e| failure::internal(&format!("Cannot handle signals: {e}.")))
     }
 }
 
-/// Prints the stop block of a map that is `at` a phase, stopped for `reason`, and with `json` the
-/// stop document.
-fn stopped(at: &At, reason: stop::Reason, (graph, out): (&Path, &Path), json: bool) {
+/// Prints the stop block of a map that is `at` a phase, which it ran `again` or not, stopped for
+/// `reason`; with `json`, the stop document too.
+fn stopped(
+    at: &At,
+    reason: stop::Reason,
+    (graph, out): (&Path, &Path),
+    (again, json): (bool, bool),
+) {
     let running = at.now.as_ref().and_then(progress::running);
     let phase = at.phase.map_or("opening", Phase::name);
     let (during, fraction) = running.unwrap_or((phase, None));
     // The files that the map was written in are of no use to the next one.
-    let left: Vec<_> = (phases::unfinished(out).into_iter())
+    let left: Vec<_> = (at.files.iter())
         .filter(|file| file.exists() && fs::remove_file(file).is_err())
-        .map(|file| everygraph_host::build::shown(&file))
+        .map(|file| everygraph_host::build::shown(file))
         .collect();
     let kept: Vec<_> = at.kept.iter().map(|phase| phase.name()).collect();
     let [name, map] = [graph, out].map(progress::file_name);
@@ -361,7 +385,14 @@ fn stopped(at: &At, reason: stop::Reason, (graph, out): (&Path, &Path), json: bo
         [] => format!("nothing: {name} is unchanged; {whole}"),
         kept => format!("{} kept in {name}; {whole}", kept.join(", ")),
     };
-    let command = stop::typed();
+    let mut typed = stop::arguments();
+    // What ended is made: the option would make it a third time.
+    let without = (again && !kept.is_empty()).then_some("--recompute");
+    typed.retain(|word| Some(&**word) != without);
+    let mut resume = json!({"python": call().0, "command": stop::command(&typed)});
+    if let Some(without) = without {
+        resume["without"] = without.into();
+    }
     let written = (!kept.is_empty()).then(|| everygraph_host::build::shown(graph));
     let stopped = json!({
         "reason": reason.name(),
@@ -372,7 +403,7 @@ fn stopped(at: &At, reason: stop::Reason, (graph, out): (&Path, &Path), json: bo
         "scratch": null,
         "partial": left.first(),
         "written": written.iter().collect::<Vec<_>>(),
-        "resume": {"python": call().0, "command": command},
+        "resume": resume,
         "discard": left,
     });
     let job = job(graph);
@@ -427,8 +458,12 @@ impl Follow for Shown<'_> {
         }
     }
 
-    fn writes(&self) {
-        lock(&self.at).writes = true;
+    fn holds(&self, files: [PathBuf; 3]) {
+        lock(&self.at).files = files.into();
+    }
+
+    fn writes(&self, now: bool) {
+        lock(&self.at).writes = now;
     }
 
     fn ends(&self, found: Found, kept: bool) {
@@ -455,5 +490,99 @@ impl Follow for Shown<'_> {
 
     fn watch(&self) -> &Arc<par::Watch> {
         &self.read
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::args::{Command, parse};
+
+    /// What a stop does at each write of a real map, and at the counts, between two of the same phase.
+    struct Stops<'a>(Shown<'a>, Mutex<Vec<(Phase, stop::Act)>>);
+
+    impl Stops<'_> {
+        fn look(&self) {
+            let at = lock(&self.0.at);
+            let phase = at.phase.expect("a phase writes");
+            lock(&self.1).push((phase, at.stops()));
+        }
+    }
+
+    impl Follow for Stops<'_> {
+        fn planned(&self, planned: &Planned<'_>) -> bool {
+            self.0.planned(planned)
+        }
+
+        fn begins(&self, phase: Phase) {
+            self.0.begins(phase);
+            self.look();
+        }
+
+        fn holds(&self, files: [PathBuf; 3]) {
+            self.0.holds(files);
+        }
+
+        fn writes(&self, now: bool) {
+            self.0.writes(now);
+            self.look();
+        }
+
+        fn ends(&self, found: Found, kept: bool) {
+            self.look();
+            self.0.ends(found, kept);
+        }
+
+        fn watch(&self) -> &Arc<par::Watch> {
+            &self.0.read
+        }
+    }
+
+    /// A stop waits from the moment that a phase begins to write until the command says that the file
+    /// has it, and at no other time: not while the groups of a tree that is whole are counted, which
+    /// takes minutes in a large graph.
+    #[test]
+    fn a_stop_waits_for_a_write_and_for_nothing_else() {
+        use stop::Act::{End, Wait};
+        let edges = std::env::current_exe().unwrap();
+        let edges = edges.with_file_name("a-stop-waits.txt");
+        fs::write(&edges, "a b\nb c\n").unwrap();
+        let graph = edges.with_extension("eg");
+        let command = |name: &str, path: &Path, more: &[&str]| {
+            let mut line = vec![name.into(), path.into()];
+            line.extend(more.iter().map(Into::into));
+            parse(&line).ok().unwrap().ok().unwrap()
+        };
+        let Command::Ingest(ingest) = command("ingest", &edges, &["--overwrite"]) else {
+            panic!("not an ingest")
+        };
+        assert_eq!(crate::ingest::main(&ingest), 0);
+        let Command::Map(args) = command("map", &graph, &[]) else {
+            panic!("not a map")
+        };
+        let out = map_of(&graph);
+        let _ = fs::remove_file(&out);
+        let asked = Asked {
+            graph: &graph,
+            out: &out,
+            no_weight: false,
+            again: false,
+            memory: None,
+            threads: None,
+            texts: Texts::default(),
+        };
+        let root = Arc::new(everygraph_core::Budget::new(1 << 32));
+        let machine = everygraph_host::machine(None);
+        let stops = Stops(Shown::new(&args, &out), Mutex::default());
+        phases::make(&asked, (&root, &machine), &stops).unwrap();
+        let of = |phase| {
+            let all = lock(&stops.1);
+            let of = all.iter().filter(|(at, _)| *at == phase);
+            of.map(|&(_, act)| act).collect::<Vec<_>>()
+        };
+        for phase in [Phase::Communities, Phase::Layout, Phase::Tiles] {
+            assert_eq!(of(phase), [End, Wait, Wait], "{phase:?}");
+        }
+        assert_eq!(of(Phase::Hierarchy), [End, Wait, End, Wait, Wait]);
     }
 }

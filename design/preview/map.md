@@ -178,7 +178,8 @@ com-youtube.eg · 43.1 MB · 1,134,890 nodes · 2,987,624 edges
   budget    47.2 GB memory (default)
   plan      in memory — the graph fits the memory budget
   needs     peak 350 MB for communities · no scratch
-            each later phase is checked when it starts
+            com-youtube.eg grows by up to about 300 MB
+            each later phase is checked when it starts, and may need scratch
 
   communities  ████████████████  5,440 · modularity 0.732                  4 s
   hierarchy    ████████████████  6 levels · 95,488 groups                  6 s
@@ -196,6 +197,10 @@ com-youtube.eg · 43.1 MB · 1,134,890 nodes · 2,987,624 edges
 - **`needs` names the phase that it speaks of.** One figure for the four would be a false one until
   each phase declares its memory (#1034). Then the line is `needs     peak 350 MB · no scratch`, and
   the second line goes.
+- **The file of the graph grows by what the phases keep,** and the plan says by how much at the most:
+  what a graph without any structure takes, whose groups have links to all others. This one grows by
+  55 MB. How many links the groups have is known once they are found, so there is no closer figure
+  before the work. A disk with less room is a warning, before the work and again before the scratch.
 - `6 levels`, not `6 zoom levels`: they are the levels of the groups. This map has zooms 0 to 10.
 - The line `share it:` comes with the option that it names (#75).
 - **After an ingest the hint is** `next: everygraph map com-youtube.eg`, in place of `info`: the map
@@ -227,9 +232,24 @@ com-youtube.egmap is up to date with com-youtube.eg: nothing was built.
   open it:   everygraph open com-youtube.eg
 ```
 
-- Not a refusal with `--overwrite`: the map is made from the graph, so an older one is replaced. A
-  file of that name that is no map of this graph is refused as any other output is.
-- `--recompute` runs the four phases again.
+- Not a refusal with `--overwrite`: a map is made from its graph, so an older one is replaced. A file
+  of that name that is no map is refused as any other output is.
+- **A map of another graph is replaced too,** and the end says so in a line: `q.eg` and `q.graph` both
+  have `q.egmap`. A map of this graph before it changed looks the same, so the line says what is sure:
+
+```text
+✓ q.egmap · 83.6 MB · 33 s
+  it took the place of the map "q.graph", which was of other data
+  open it:   everygraph open q.eg
+```
+
+- `--recompute` runs the four phases again, and the file grows as much again: what is replaced stays in
+  it until `everygraph compact`. After a stop or a refusal the way on leaves the option out, for what
+  ended is made: `run the same command without --recompute`.
+- **Who reads the graph reads its map:** the map has the mode of the graph's file, and what is
+  unfinished is for the user alone.
+- **A second map of the graph while the first is made** is refused before its work, `Another program is
+  writing com-youtube.egmap.`, with the way `run the same command again once it has finished`.
 
 **`--json`** gives the file document (`docs/ux-contract.md` § 4.7):
 
@@ -302,14 +322,14 @@ figures are those of the layout of com-youtube on 1 thread; the budget is an exa
 
   Ways forward:
     --memory 120MB          the smallest budget that works for layout;
-                            tiles may need more
+                            a later phase may need more
 
 Kept communities, hierarchy in com-youtube.eg: run the same command again with
 more memory.
 ```
 
-A phase that declares nothing yet (`hierarchy`, `tiles`: #1034) was stopped by its budget, and says
-what it held. The figures are examples:
+`hierarchy` declares nothing yet (#1034): it is stopped by its budget, on 1 thread, and says what it
+held. The figures are examples:
 
 ```text
 ✗ Not enough memory to go on.
@@ -327,7 +347,10 @@ Kept communities in com-youtube.eg: run the same command again with more memory.
   with its `phases` and `path`, the graph's file; `smallest_budget_bytes` is null where the words
   are `at least`. In Python the ways are `g.map(memory="310MB")`.
 - Not a map with fewer levels, or without its links, as a way: it would be another map, and nobody
-  asked for it. Not `--threads 1`: the planner lowers the threads by itself.
+  asked for it. Not `--threads 1`: each phase lowers the threads by itself. `hierarchy` finds out as it
+  works that they are too many, and starts again on half of them.
+- Where no phase is kept the headline is `Not enough memory for this step.`: there is nothing to go on
+  from.
 
 **The disk** refuses a phase when it is full, with the words that every file has. What `tiles`
 writes is not counted before, so a disk that may be too small for its scratch is a warning:

@@ -27,6 +27,34 @@ pub struct Planned<'a> {
     pub graph: &'a GraphFacts,
     /// Whether its file can keep the phases.
     pub can_keep: bool,
+    /// The bytes that those which run add to it, about and at the most.
+    pub grows: u64,
+}
+
+/// The bytes that the phases which `keeps` has not add to the file of `graph`: what those of graphs
+/// without any structure took, whose groups have links to all others. A graph of the world takes less,
+/// often a quarter: how many links its groups have is known once they are found.
+pub(super) fn grows(graph: &GraphFacts, keeps: &[Phase]) -> u64 {
+    /// The most that the sections of a phase stand apart.
+    const APART: u64 = 128 << 10;
+    let nodes = u64::from(graph.nodes);
+    let pairs = if graph.directed {
+        graph.entries
+    } else {
+        graph.entries / 2
+    };
+    let of = |phase| match phase {
+        // 4 B a node, and the levels: 66 B a pair in a random graph of 5 pairs a node.
+        Phase::Communities => APART + 32 * nodes + 64 * pairs,
+        // Of a graph of pairs alone, which has the most groups; three counts at the most.
+        Phase::Hierarchy => APART + 48 * nodes,
+        Phase::Layout => APART + 18 * nodes,
+        Phase::Tiles => 0,
+    };
+    let runs = Phase::ALL
+        .into_iter()
+        .filter(|phase| !keeps.contains(phase));
+    runs.map(of).sum()
 }
 
 impl Planned<'_> {
@@ -60,6 +88,7 @@ impl Planned<'_> {
             "kept": names(self.keeps),
             "to_run": names(&runs),
             "can_keep": self.can_keep,
+            "grows_bytes": if self.can_keep { self.grows } else { 0 },
             "weight": word(self.weight),
             "groups": groups(self.weight, self.no_weight),
         });
@@ -122,6 +151,7 @@ impl Made {
             counts: None,
             kept: Phase::ALL.to_vec(),
             left_out: Vec::new(),
+            replaced: None,
         }
     }
 
@@ -161,8 +191,8 @@ impl Made {
         })
     }
 
-    /// What is said below the map, a line each: that it has no node to show, and what it was asked
-    /// for and has not.
+    /// What is said below the map, a line each: that it has no node to show, what it took the place
+    /// of, and what it was asked for and has not.
     #[must_use]
     pub fn notes(&self) -> Vec<String> {
         let empty = "it has no node to show: it says \"This graph has no nodes.\"";
@@ -179,6 +209,10 @@ impl Made {
             };
             format!("without {what}: {}", left.why)
         });
-        empty.into_iter().chain(left_out).collect()
+        let replaced = self.replaced.iter().map(|name| {
+            let name = printable(name);
+            format!("it took the place of the map \"{name}\", which was of other data")
+        });
+        empty.into_iter().chain(replaced).chain(left_out).collect()
     }
 }

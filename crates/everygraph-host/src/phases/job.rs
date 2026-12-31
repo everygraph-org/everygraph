@@ -29,8 +29,10 @@ use everygraph_map::layout;
 
 use super::kept::SHAPE;
 use super::keys::{Keys, Said};
-use super::{Asked, Follow, Found, LINKS, Phase, Short, Why, engine};
-use crate::disks::may_fill;
+use super::private::{private, read_as};
+use super::{Asked, Follow, Found, Held, LINKS, Phase, Short, Why, engine};
+use crate::build::directory;
+use crate::disks::scratch_may_fill;
 use crate::message::{Written, disk_full};
 use crate::table::Partial;
 use crate::{DataParts, FileError, GraphFile, Opens, PlanError};
@@ -162,7 +164,7 @@ impl Job<'_> {
         given.min(self.root.limit())
     }
 
-    fn workers(&self) -> usize {
+    pub(super) fn workers(&self) -> usize {
         let most = self.asked.threads.map(|(threads, _)| threads);
         most.unwrap_or(self.machine.cores).get()
     }
@@ -176,7 +178,7 @@ impl Job<'_> {
 
     /// Commits what `writer` was given.
     fn commit(&self, mut writer: Writer<FileSink>) -> Result<(), Fault> {
-        self.follow.writes();
+        self.follow.writes(true);
         Ok(par::in_call(|| writer.commit().map(drop))??)
     }
 
@@ -247,7 +249,7 @@ impl Job<'_> {
         }
         let request = Request {
             room: Some(self.budget()),
-            ..self.request()
+            ..self.request(self.workers())
         };
         let recorded = Recorded::of(container).unwrap_or_default();
         let ahead = (&recorded, &opens.opening(container));
@@ -285,12 +287,30 @@ impl Job<'_> {
         calls.into_iter().find(|phase| !kept.contains(phase))
     }
 
-    fn request(&self) -> Request {
+    /// What a call on `workers` threads at the most is asked for with.
+    pub(super) fn request(&self, workers: usize) -> Request {
+        let fewer = NonZeroUsize::new(workers).filter(|_| workers < self.workers());
         Request {
             memory: self.asked.memory,
-            threads: self.asked.threads,
+            threads: (fewer.map(|fewer| (fewer, Origin::Default))).or(self.asked.threads),
             keep: planner::Keep::Apart,
             ..Request::default()
+        }
+    }
+
+    /// What `make` makes on the most threads, or on fewer where the ledger refuses it: each takes
+    /// more, and a step without a bound finds that out as it works. It is told the threads that it
+    /// may have, and says how many it had.
+    pub(super) fn on_fewer<T>(
+        &self,
+        make: impl Fn(&mut usize) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        let mut workers = self.workers();
+        loop {
+            match make(&mut workers) {
+                Err(Fault::Ledger(_)) if workers > 1 => workers /= 2,
+                made => return made,
+            }
         }
     }
 
@@ -299,6 +319,7 @@ impl Job<'_> {
         &self,
         opened: &Opened,
         call: &Call,
+        request: Request,
         then: impl FnOnce(&DataParts<'_, MmapSource>, &Plan, Session) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         let mut parts = DataParts::of(&opened.file, None, call).map_err(unopened)?;
@@ -306,13 +327,7 @@ impl Job<'_> {
         let parts = parts.one_call(&opened.budget);
         let session = Session::new();
         let own = opened.budget.used() + session.ledger_bytes();
-        let plan = parts.plan(
-            call,
-            &session,
-            self.request(),
-            (self.root, own),
-            self.machine,
-        );
+        let plan = parts.plan(call, &session, request, (self.root, own), self.machine);
         let plan = plan.map_err(|e| match e {
             PlanError::Run(e) => Why::Run(e),
             PlanError::Refused(refused) => Why::Refused(refused),
@@ -321,12 +336,19 @@ impl Job<'_> {
     }
 
     /// Runs a phase that reads what a call of `entry` reads: the communities, or the tree of the
-    /// partition that the file keeps, and commits what it made.
-    pub(super) fn call(&self, phase: Phase) -> Result<Option<hierarchy::Kept>, Fault> {
+    /// partition that the file keeps, and commits what it made. It takes `workers` threads at the
+    /// most, and says there how many it took.
+    pub(super) fn call(
+        &self,
+        phase: Phase,
+        workers: &mut usize,
+    ) -> Result<Option<hierarchy::Kept>, Fault> {
         let opened = self.open()?;
         let keys = &opened.keys;
         let call = keys.by.call(entry(phase));
-        self.planned(&opened, &call, |parts, plan, mut session| {
+        let request = self.request(*workers);
+        self.planned(&opened, &call, request, |parts, plan, mut session| {
+            *workers = plan.threads().get();
             let grant = plan.admit(self.root, &mut session).map_err(|plan| {
                 let refused = plan.refusal().expect("a plan that was not admitted");
                 Why::Refused(Box::new(refused.clone()))
@@ -334,16 +356,12 @@ impl Job<'_> {
             let held = grant.memory();
             let file = opened.container();
             let weight = keys.by.weight().map(|weight| weight.input(file));
-            let partition = match phase {
-                Phase::Communities => None,
-                _ => Some(opened.communities()?.membership(1, &held)?),
-            };
             let kernel = Kept {
                 writer: Mutex::new(self.writer(&held)?),
                 keys,
                 inputs: weight.transpose()?.flatten().into_iter().collect(),
                 started: everygraph_io::now_ns(),
-                partition,
+                partition: partition(&opened, phase, &held)?,
             };
             let follow = run::Follow {
                 stop: None,
@@ -385,23 +403,20 @@ impl Job<'_> {
         }
         let tree = opened.tree()?;
         let started = everygraph_io::now_ns();
-        // What it needs is known before it counts, and a thread more needs more.
-        let count = |workers: usize| {
-            let memory = self.beside(&opened, workers);
+        // The tree is whole in the file: a stop loses this alone.
+        self.follow.writes(false);
+        self.on_fewer(|workers| {
+            let memory = self.beside(&opened, *workers);
             let mut writer = self.writer(&memory)?;
             for (of, key) in &missing {
-                let made = with_threads(workers, || {
+                let made = with_threads(*workers, || {
                     let settings = Settings::default();
                     measure::measure(file, &tree, of, &memory, settings)
                 })??;
                 measure::store(&mut writer, key, &record(started, &[]), &made)?;
             }
             self.commit(writer)
-        };
-        match count(self.workers()) {
-            Err(Fault::Ledger(_)) if self.workers() > 1 => count(1),
-            counted => counted,
-        }
+        })
     }
 
     /// Lays out the tree.
@@ -437,8 +452,8 @@ impl Job<'_> {
         self.commit(writer)
     }
 
-    /// Writes the map file, which takes its name once it is whole.
-    pub(super) fn write(&self, texts: &Said) -> Result<Vec<LeftOut>, Fault> {
+    /// Writes the map file in what is `held` of it, which takes its name once it is whole.
+    pub(super) fn write(&self, texts: &Said, mut held: Held) -> Result<Vec<LeftOut>, Fault> {
         let opened = self.open()?;
         let keys = &opened.keys;
         let graph = opened.file.graph();
@@ -482,28 +497,28 @@ impl Job<'_> {
         let (plan, memory, workers) = self.fitting(&opened, |memory, workers| {
             Ok(builder::Plan::new(&request, memory, workers)?)
         })?;
-        let created = |path: &Path| {
-            let sink = FileSink::create(path).map_err(|e| Why::File(path.to_path_buf(), e))?;
-            Ok::<_, Why>((sink, Partial(Some(path.to_path_buf()))))
-        };
         let partial = everygraph_io::partial(self.asked.out);
         let links = beside(&partial, LINKS);
-        if let Some(warning) = may_fill(Phase::Tiles.name(), &links, plan.scratch, false) {
-            self.follow.warns(&warning);
-        }
-        let (mut sink, mut guard) = created(&partial)?;
+        let low = scratch_may_fill(Phase::Tiles.name(), directory(&links), plan.scratch);
+        low.iter().for_each(|warning| self.follow.warns(warning));
         let mut links = match plan.scratch {
             0 => None,
-            _ => Some(created(&links)?),
+            _ => {
+                let sink = private(&links).and_then(|()| FileSink::create(&links));
+                let sink = sink.map_err(|e| Why::File(links.clone(), e))?;
+                Some((sink, Partial(Some(links))))
+            }
         };
         let scratch = links.as_mut().map(|(sink, _)| sink);
         let left_out = with_threads(workers, || {
-            builder::build(&request, &memory, &plan, &mut sink, scratch)
+            builder::build(&request, &memory, &plan, &mut held.0, scratch)
         })??;
-        self.follow.writes();
+        self.follow.writes(true);
+        let (sink, mut guard) = held;
         drop(sink);
         let out = self.asked.out;
-        everygraph_io::persist(&partial, out).map_err(|e| Why::File(out.to_path_buf(), e))?;
+        (read_as(self.asked.graph, &partial).and_then(|()| everygraph_io::persist(&partial, out)))
+            .map_err(|e| Why::File(out.to_path_buf(), e))?;
         guard.0 = None;
         Ok(left_out)
     }
@@ -581,6 +596,19 @@ fn levels_and_groups(
     Ok((most, tree.regions() - 1))
 }
 
+/// The communities that the tree of `phase` is made of, held in `memory`: none for the phase that
+/// finds them.
+fn partition(
+    opened: &Opened,
+    phase: Phase,
+    memory: &Memory,
+) -> Result<Option<NodeArray<u32>>, Fault> {
+    Ok(match phase {
+        Phase::Communities => None,
+        _ => Some(opened.communities()?.membership(1, memory)?),
+    })
+}
+
 /// What another program took from the file between two phases.
 const NONE_KEPT: &str = "what an earlier phase of the map made is no longer in the file";
 
@@ -652,5 +680,62 @@ impl Kernel<Result<Option<hierarchy::Kept>, HierarchyError>> for Kept<'_> {
             Err(HierarchyError::Graph(e)) => Err(e),
             made => Ok(made),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use everygraph_format::container::Kind;
+
+    use super::super::{Planned, Texts};
+    use super::*;
+
+    #[derive(Default)]
+    struct Quiet(Arc<par::Watch>);
+
+    impl Follow for Quiet {
+        fn planned(&self, _: &Planned<'_>) -> bool {
+            true
+        }
+
+        fn ends(&self, _: Found, _: bool) {}
+
+        fn watch(&self) -> &Arc<par::Watch> {
+            &self.0
+        }
+    }
+
+    /// The communities that a tree is made of, and what is written to the graph's file, are held in
+    /// the memory of the phase: where that is nothing, both are refused.
+    #[test]
+    fn what_a_phase_reads_and_writes_is_in_its_memory() {
+        let graph = std::env::current_exe().unwrap();
+        let graph = graph.with_file_name("the-memory-of-a-phase.eg");
+        let bytes = everygraph_fixtures::file::undirected(&[0, 1, 2], &[1, 0]);
+        std::fs::write(&graph, bytes.into_sink().into_inner()).unwrap();
+        let asked = Asked {
+            graph: &graph,
+            out: &graph.with_extension("egmap"),
+            no_weight: false,
+            again: false,
+            memory: None,
+            threads: None,
+            texts: Texts::default(),
+        };
+        let job = Job {
+            asked: &asked,
+            machine: &crate::machine(None),
+            root: &Arc::new(Budget::new(1 << 32)),
+            follow: &Quiet::default(),
+            file: graph.clone(),
+        };
+        job.call(Phase::Communities, &mut 1).unwrap();
+        let opened = job.open().unwrap();
+        let nothing = Memory::from(Arc::new(Budget::new(0)));
+        let read = partition(&opened, Phase::Hierarchy, &nothing);
+        assert!(matches!(read, Err(Fault::Ledger(_))));
+        let mut writer = job.writer(&nothing).unwrap();
+        let wrote = writer.add_section("results/x", Kind::RESULT, b"x", None);
+        assert!(matches!(wrote, Err(ContainerError::Memory(_))));
     }
 }

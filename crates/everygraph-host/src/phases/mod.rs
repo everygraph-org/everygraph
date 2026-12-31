@@ -10,13 +10,18 @@
 //! - **Each phase opens the file again** and holds the memory of its own work, no more: what the
 //!   phase before held is free.
 //! - **A phase that does not fit is refused before it works,** in the budget that the whole map was
-//!   given. The hierarchy has no bound yet (#1034): what it is refused is known when it is asked for.
+//!   given. The hierarchy has no bound yet (#1034): what it is refused is known when it is asked for,
+//!   and it then runs again on fewer threads, each of which takes more.
+//! - **The unfinished map is held from the first phase to the last,** so no other run makes it
+//!   meanwhile. Only the user reads what is unfinished, and who reads the graph reads its map.
 
 mod job;
 mod kept;
 mod keys;
+mod private;
 mod shown;
 
+use std::cell::RefCell;
 use std::fs::File;
 use std::io;
 use std::num::NonZeroUsize;
@@ -28,17 +33,21 @@ use everygraph_core::{Budget, par};
 use everygraph_engine::planner::{self, Machine, Origin, Plan, Refusal};
 use everygraph_engine::run::RunError;
 use everygraph_ingest::ids::DictionaryError;
-use everygraph_io::FileSource;
+use everygraph_io::{FileSink, FileSource};
 use everygraph_map::builder::LeftOut;
 use everygraph_map::egmap::{EgmapError, MapReader, Metadata};
 
+use crate::build::directory;
+use crate::disks::{may_not_grow, scratch_may_fill};
 use crate::message::{Message, Warning, phases_unkept};
 use crate::table::Partial;
 use crate::{FileError, MapError};
 use job::{Fault, Job, beside, entry};
 pub use kept::{KeptMap, kept_maps, version};
 use keys::{Said, is_current, there};
+use private::private;
 pub use shown::Planned;
+use shown::grows;
 
 /// The engine, as a file names what wrote it.
 pub(crate) fn engine() -> String {
@@ -61,10 +70,9 @@ pub fn is_in_the_way(path: &Path) -> bool {
         })
 }
 
-/// The files that a map at `out` is made in, which one that was stopped leaves: they are of no use to
-/// the next.
-#[must_use]
-pub fn unfinished(out: &Path) -> [PathBuf; 3] {
+/// The files that a map at `out` is made in, that of the map itself the last. One that was killed
+/// leaves them, and they are of no use to the next.
+fn unfinished(out: &Path) -> [PathBuf; 3] {
     let partial = everygraph_io::partial(out);
     [beside(&partial, LINKS), beside(&partial, COPY), partial]
 }
@@ -178,8 +186,11 @@ pub trait Follow: Sync {
     /// The call of a phase goes on with another plan, after a count.
     fn counted(&self, _was: &Plan, _now: &Plan) {}
 
-    /// What the phase made is written from here on, until the next call.
-    fn writes(&self) {}
+    /// These files are of this map alone from here on, and of no use without it.
+    fn holds(&self, _: [PathBuf; 3]) {}
+
+    /// Whether what a phase made is being written, from here on: it is whole or not there.
+    fn writes(&self, _: bool) {}
 
     /// A phase ended, or what it made was `kept` in the graph's file already.
     fn ends(&self, found: Found, kept: bool);
@@ -217,6 +228,9 @@ pub struct Made {
     pub kept: Vec<Phase>,
     /// What it was asked for and has not.
     pub left_out: Vec<LeftOut>,
+    /// The name of the map that it took the place of, where that was of other data: of another
+    /// graph, or of this one as it was.
+    pub replaced: Option<String>,
 }
 
 /// Why a map was not made.
@@ -270,6 +284,9 @@ pub struct Short {
     pub budget: u64,
 }
 
+/// The unfinished map, which no other run writes, and what removes it.
+type Held = (FileSink, Partial);
+
 /// Makes the map that is `asked` for, or what is missing of it, on `machine`, within `root`, the
 /// ledger of the process; followed by `follow`.
 ///
@@ -307,18 +324,25 @@ impl Job<'_> {
     /// The phases that the file does not keep, each told to `at` as it begins and put in `kept` once
     /// the file has it.
     fn all(&mut self, at: &mut Option<Phase>, kept: &mut Vec<Phase>) -> Result<Ended, Fault> {
-        let (texts, current, keeps) = {
+        let (texts, current, keeps, replaced, adds) = {
             let opened = self.open()?;
             let (file, keys) = (opened.container(), &opened.keys);
             let there = there(self.asked.out);
-            let there = there.filter(|map| is_current(map.metadata(), keys));
+            let (graph, weight) = (file.graph_identity()?, keys.by.shown());
+            let replaced = (there.as_ref().map(MapReader::metadata))
+                .filter(|map| map.source.is_of(graph.as_bytes()) != Some(true))
+                .map(|map| map.name.clone());
+            let there =
+                there.filter(|map| is_current(&map.metadata().source, graph.as_bytes(), &weight));
             let texts = Said::of(self.asked, there.as_ref().map(MapReader::metadata), file);
             let current = there.filter(|map| texts.are_of(map.metadata()));
             let keeps = match self.asked.again {
                 true => Vec::new(),
                 false => keys.kept(file)?,
             };
-            (texts, current.filter(|_| !self.asked.again), keeps)
+            let current = current.filter(|_| !self.asked.again);
+            let adds = grows(opened.facts(), &keeps);
+            (texts, current, keeps, replaced, adds)
         };
         if let Some(map) = current {
             return Ok(Ended::Current(self.made(&map)));
@@ -328,7 +352,8 @@ impl Job<'_> {
         if !self.shown(kept)? {
             return Ok(Ended::Planned);
         }
-        let _copy = self.writable()?;
+        let held = RefCell::new(Some(self.hold()?));
+        let _copy = self.writable(adds)?;
         let had = kept.clone();
         let mut ran = |job: &Self, phase: Phase, work: &dyn Fn() -> Result<Found, Fault>| {
             let was = had.contains(&phase);
@@ -348,14 +373,14 @@ impl Job<'_> {
             if has(Phase::Communities) {
                 return self.communities();
             }
-            let kept = self.call(Phase::Communities)?;
+            let kept = self.call(Phase::Communities, &mut self.workers())?;
             let kept = kept.expect("the communities of a run that finds them");
             Ok(Found::Communities(kept.count, kept.modularity))
         })?;
         let tree = ran(self, Phase::Hierarchy, &|| {
             if !has(Phase::Hierarchy) {
                 if self.asked.again || !self.has_tree()? {
-                    self.call(Phase::Hierarchy)?;
+                    self.on_fewer(|workers| self.call(Phase::Hierarchy, workers))?;
                 }
                 self.count()?;
             }
@@ -367,9 +392,10 @@ impl Job<'_> {
             }
             Ok(Found::Layout)
         })?;
-        let written = std::cell::RefCell::new(None);
+        let written = RefCell::new(None);
         ran(self, Phase::Tiles, &|| {
-            let left_out = self.write(&texts)?;
+            let held = held.take().expect("the map is held until it is written");
+            let left_out = self.write(&texts, held)?;
             let source = FileSource::open(self.asked.out);
             let source = source.map_err(|e| Why::File(self.asked.out.to_path_buf(), e))?;
             let map = MapReader::open(source).map_err(Why::Map)?;
@@ -388,6 +414,7 @@ impl Job<'_> {
             counts,
             kept: had,
             left_out,
+            replaced,
             ..self.made(&map)
         }))
     }
@@ -408,13 +435,15 @@ impl Job<'_> {
                 no_weight: self.asked.no_weight,
                 graph: opened.facts(),
                 can_keep: !crate::read_only(&self.file),
+                grows: grows(opened.facts(), keeps),
             })
         };
         let Some(phase) = Job::next(keeps) else {
             return Ok(shown(None));
         };
         let call = opened.keys.by.call(entry(phase));
-        self.planned(&opened, &call, |_, plan, _| match plan.refusal() {
+        let request = self.request(self.workers());
+        self.planned(&opened, &call, request, |_, plan, _| match plan.refusal() {
             Some(refused) => Err(Why::Refused(Box::new(refused.clone())).into()),
             None => Ok(shown(Some(plan))),
         })
@@ -434,19 +463,49 @@ impl Job<'_> {
         Ok(opened.has_tree()?)
     }
 
+    /// Takes the file that the map is written in, for all of its phases, and removes what a map that
+    /// was killed left beside it.
+    fn hold(&self) -> Result<Held, Fault> {
+        let files = unfinished(self.asked.out);
+        let [links, copy, partial] = &files;
+        let held = private(partial).and_then(|()| FileSink::create(partial));
+        // It is the map that a person asked for.
+        let held = held.map_err(|e| Why::File(self.asked.out.to_path_buf(), e))?;
+        let held = (held, Partial(Some(partial.clone())));
+        for left in [links, copy] {
+            match std::fs::remove_file(left) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    return Err(Why::File(left.clone(), e).into());
+                }
+                _ => {}
+            }
+        }
+        self.follow.holds(files);
+        Ok(held)
+    }
+
     /// Where the graph's file cannot be written, the phases go to a copy of it beside the map, which
-    /// is removed once the map is made.
-    fn writable(&mut self) -> Result<Option<Partial>, Fault> {
+    /// is removed once the map is made. Its disk may have no room for the bytes that they `add`.
+    fn writable(&mut self, add: u64) -> Result<Option<Partial>, Fault> {
+        let warns = |low: Option<_>| low.iter().for_each(|low| self.follow.warns(low));
         if !crate::read_only(&self.file) {
+            warns(may_not_grow(&self.file, add));
             return Ok(None);
         }
         let graph = self.asked.graph.display().to_string();
         self.follow.warns(&phases_unkept(&graph));
         let copy = beside(&everygraph_io::partial(self.asked.out), COPY);
+        let bytes = std::fs::metadata(&self.file).map_or(0, |file| file.len());
+        warns(scratch_may_fill(
+            "map",
+            directory(&copy),
+            bytes.saturating_add(add),
+        ));
         let guard = Partial(Some(copy.clone()));
+        // Not `fs::copy`, which copies who can read and write it.
         let copied = File::open(&self.file).and_then(|mut from| {
-            // Not `fs::copy`, which copies that it cannot be written.
-            io::copy(&mut from, &mut File::create(&copy)?)
+            private(&copy)?;
+            io::copy(&mut from, &mut File::options().write(true).open(&copy)?)
         });
         copied.map_err(|e| Why::File(copy.clone(), e))?;
         self.file = copy;

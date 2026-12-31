@@ -5,11 +5,16 @@
 //! weighs and where it comes from; and it stays in its budget, or names one in which it does. The
 //! source of truth is the map file, read again and verified, and the graph's own rows.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::fs::File;
+use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use everygraph_core::{Budget, Memory, MemorySource, par};
 use everygraph_engine::planner::{self, Change, Origin};
@@ -86,22 +91,46 @@ fn rows(groups: u32, size: u32, degree: u32, row: impl Fn(u32, u32) -> String) -
 
 /// Follows a map: says what it was told, and stops at the start of a phase as a kill does.
 #[derive(Default)]
-struct Told {
+struct Told<'a> {
     stop: Option<Phase>,
     dry: bool,
+    /// Whether it stops once the tree is in the file, and what is counted in it is not.
+    stops_at_counts: bool,
+    /// What the test does as a phase begins.
+    does: Option<&'a (dyn Fn(Phase) + Sync)>,
     ended: Mutex<Vec<(Found, bool)>>,
     warned: Mutex<Vec<&'static str>>,
+    /// The phase that runs, and those that read the lists of the graph.
+    at: Mutex<Option<Phase>>,
+    read: Mutex<Vec<Phase>>,
+    /// What the plan says that the graph's file grows by.
+    grows: AtomicU64,
     watch: Arc<par::Watch>,
 }
 
-impl Follow for Told {
+impl Follow for Told<'_> {
     fn planned(&self, planned: &Planned<'_>) -> bool {
+        self.grows.store(planned.grows, Ordering::Relaxed);
         assert_eq!(planned.plan.is_some(), planned.keeps.len() < 2);
         !self.dry
     }
 
     fn begins(&self, phase: Phase) {
         assert_ne!(self.stop, Some(phase), "stopped here");
+        *self.at.lock().unwrap() = Some(phase);
+        if let Some(does) = self.does {
+            does(phase);
+        }
+    }
+
+    fn writes(&self, now: bool) {
+        assert!(now || !self.stops_at_counts, "stopped here");
+    }
+
+    fn reads(&self, _: &planner::Phase, _: u64) {
+        let mut read = self.read.lock().unwrap();
+        read.extend(*self.at.lock().unwrap());
+        read.dedup();
     }
 
     fn ends(&self, found: Found, kept: bool) {
@@ -129,9 +158,8 @@ fn asked<'a>(graph: &'a Path, out: &'a Path) -> Asked<'a> {
     }
 }
 
-/// The map that is `asked` for, in the budget that it says or a large one, and the most that its
-/// ledger held.
-fn run(asked: &Asked<'_>, told: &Told) -> (Result<Ended, Halted>, u64) {
+/// The map that is `asked` for, in the budget that it says or a large one.
+fn run(asked: &Asked<'_>, told: &Told<'_>) -> Result<Ended, Halted> {
     let budget = asked.memory.map_or(1 << 32, |(budget, _)| budget);
     let root = match planner::process_ledger(budget, PAGES) {
         Ok(root) => root,
@@ -141,11 +169,11 @@ fn run(asked: &Asked<'_>, told: &Told) -> (Result<Ended, Halted>, u64) {
     let machine = everygraph_host::machine(Some(asked.graph));
     let made = make(asked, (&root, &machine), told);
     assert!(root.peak() <= budget.max(1), "{} in {budget}", root.peak());
-    (made, root.peak())
+    made
 }
 
-fn whole(asked: &Asked<'_>, told: &Told) -> Made {
-    match run(asked, told).0 {
+fn whole(asked: &Asked<'_>, told: &Told<'_>) -> Made {
+    match run(asked, told) {
         Ok(Ended::Made(made)) => made,
         other => panic!("{other:?}"),
     }
@@ -267,7 +295,7 @@ fn a_map_goes_on_from_the_phases_that_ended_and_is_the_same() {
                 "{what}: {phase:?}"
             );
         }
-        let Ok(Ended::Current(there)) = run(&asked(&first, &out), &Told::default()).0 else {
+        let Ok(Ended::Current(there)) = run(&asked(&first, &out), &Told::default()) else {
             panic!("{what}: made again");
         };
         assert_eq!(there.metadata, says, "{what}");
@@ -282,7 +310,7 @@ fn a_map_goes_on_from_the_phases_that_ended_and_is_the_same() {
         let renamed = whole(&named, &Told::default());
         assert_eq!(renamed.kept, Phase::ALL[..3], "{what}");
         // Without the texts, those of the map stay.
-        let Ok(Ended::Current(there)) = run(&asked(&first, &out), &Told::default()).0 else {
+        let Ok(Ended::Current(there)) = run(&asked(&first, &out), &Told::default()) else {
             panic!("{what}: the texts of the map were lost");
         };
         let texts = [&there.metadata.name, &there.metadata.attribution];
@@ -355,10 +383,7 @@ fn a_map_stays_in_its_budget_and_each_refusal_names_a_larger_one() {
         dry: true,
         ..Told::default()
     };
-    assert!(matches!(
-        run(&asked(&path, &out), &dry).0,
-        Ok(Ended::Planned)
-    ));
+    assert!(matches!(run(&asked(&path, &out), &dry), Ok(Ended::Planned)));
     assert!(std::fs::read(&path).unwrap() == clean && !out.exists());
     whole(&asked(&path, &out), &Told::default());
     let expected = std::fs::read(&out).unwrap();
@@ -373,12 +398,13 @@ fn a_map_stays_in_its_budget_and_each_refusal_names_a_larger_one() {
         let ran = catch_unwind(AssertUnwindSafe(|| run(&asked(&path, &out), &stopped)));
         assert!(ran.is_err(), "{phase:?}");
         let (mut budget, mut kept, mut turns) = (1, before, 0);
+        let mut exact = BTreeSet::new();
         let made = loop {
             let within = Asked {
                 memory: Some((budget, Origin::Argument)),
                 ..asked(&path, &out)
             };
-            let halted = match run(&within, &Told::default()).0 {
+            let halted = match run(&within, &Told::default()) {
                 Ok(Ended::Made(made)) => break made,
                 Ok(other) => panic!("{other:?}"),
                 Err(halted) => halted,
@@ -386,6 +412,14 @@ fn a_map_stays_in_its_budget_and_each_refusal_names_a_larger_one() {
             let had = halted.phase.is_none() || halted.kept.len() >= kept;
             assert!(!out.exists() && had, "{halted:?}");
             kept = kept.max(halted.kept.len());
+            // The last two say the smallest that they work in, and do.
+            let is_exact = matches!(&halted.why, Why::Short(short) if short.exact);
+            let later = halted.phase >= Some(Phase::Layout);
+            assert_eq!(is_exact, later, "{halted:?}");
+            assert!(
+                !later || exact.insert(halted.phase),
+                "{refused:?} {halted:?}"
+            );
             let named = named(&halted.why, budget);
             assert!(named > budget, "{named} after {budget}: {:?}", halted.why);
             refused.push((halted.phase, budget, named));
@@ -439,7 +473,7 @@ fn a_file_that_cannot_be_written_has_a_map_and_stays_as_it_is() {
     graph(&path, &text, directed);
     let clean = std::fs::read(&path).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
-    if std::fs::File::options().append(true).open(&path).is_ok() {
+    if File::options().append(true).open(&path).is_ok() {
         // As root, which no permission stops.
         return;
     }
@@ -455,7 +489,339 @@ fn a_file_that_cannot_be_written_has_a_map_and_stays_as_it_is() {
         "{hierarchy:?}"
     );
     assert!(matches!(
-        run(&asked(&path, &out), &Told::default()).0,
+        run(&asked(&path, &out), &Told::default()),
         Ok(Ended::Current(_))
     ));
+}
+
+/// A map of another graph, or of this one before it changed, is made again, though its texts are the
+/// same and the graph's file keeps all phases; and what is made says which map it took the place of.
+/// What says so of the rest is in `phases::keys`.
+#[test]
+fn a_map_of_another_graph_is_made_again() {
+    let dir = directory("another");
+    let (path, other) = (dir.join("g.eg"), dir.join("q.eg"));
+    let (out, others) = (dir.join("g.egmap"), dir.join("q.egmap"));
+    let (_, text, directed, _) = graphs().swap_remove(0);
+    graph(&path, &text, directed);
+    graph(&other, &format!("{text}n1,n2\nn1,n3\n"), directed);
+    let made = whole(&asked(&path, &out), &Told::default());
+    assert_eq!(made.replaced, None);
+    let expected = std::fs::read(&out).unwrap();
+    whole(&asked(&other, &others), &Told::default());
+    std::fs::rename(&others, &out).unwrap();
+    let made = whole(&asked(&path, &out), &Told::default());
+    assert_eq!(made.replaced.as_deref(), Some("q.eg"));
+    assert!(made.notes()[0].contains("\"q.eg\""), "{:?}", made.notes());
+    assert!(std::fs::read(&out).unwrap() == expected);
+}
+
+/// Asked to run each phase again, it runs each: also the tree, which a map that was stopped leaves
+/// without its counts, and which the next then takes as it is.
+#[test]
+fn a_phase_that_is_kept_runs_again_where_that_is_asked_for() {
+    let dir = directory("again");
+    let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
+    let (_, text, directed, _) = graphs().swap_remove(0);
+    graph(&path, &text, directed);
+    let read = |again| {
+        let _ = std::fs::remove_file(&out);
+        let told = Told::default();
+        let asked = Asked {
+            again,
+            ..asked(&path, &out)
+        };
+        whole(&asked, &told);
+        told.read.into_inner().unwrap()
+    };
+    let both = [Phase::Communities, Phase::Hierarchy];
+    assert_eq!(read(false), both);
+    assert_eq!(read(false), []);
+    assert_eq!(read(true), both);
+}
+
+/// What a killed run left beside the map is gone before the work, and so is the unfinished map of a
+/// run that ends. A second map at the same place is refused while the first runs, which does not see
+/// it; and only its user reads what is unfinished.
+#[test]
+fn an_unfinished_map_is_of_one_run_and_is_not_left() {
+    let dir = directory("one run");
+    let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
+    let left = [
+        "g.egmap.partial",
+        "g.egmap.partial.eg",
+        "g.egmap.partial.links",
+    ];
+    let (_, text, directed, _) = graphs().swap_remove(0);
+    graph(&path, &text, directed);
+    for name in left {
+        std::fs::write(dir.join(name), "of a run that was killed").unwrap();
+    }
+    let does = |phase| {
+        assert_eq!(files(&dir), ["g.eg", left[0]], "{phase:?}");
+        let second = run(&asked(&path, &out), &Told::default()).unwrap_err();
+        let Why::File(of, e) = second.why else {
+            panic!("{second:?}")
+        };
+        assert_eq!((of, e.kind()), (out.clone(), ErrorKind::ResourceBusy));
+        assert_eq!(second.kept, Phase::ALL[..phase as usize]);
+    };
+    let told = Told {
+        does: Some(&does),
+        ..Told::default()
+    };
+    whole(&asked(&path, &out), &told);
+    assert_eq!(files(&dir), ["g.eg", "g.egmap"]);
+    read(&out);
+}
+
+/// Who cannot read the graph cannot read its map, nor what the map is made in: those have the mode of
+/// their user alone, and the map has that of the graph.
+#[cfg(unix)]
+#[test]
+fn a_map_is_read_by_who_reads_its_graph() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = directory("modes");
+    let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
+    let row = |u: u32, v: u32| format!("name-{u},name-{v}\n");
+    graph(&path, &format!("a,b\n{}", rows(400, 100, 5, row)), false);
+    whole(&asked(&path, &out), &Told::default());
+    let clean = std::fs::read(&path).unwrap();
+    let mode = |path: &Path| Some(std::fs::metadata(path).ok()?.permissions().mode() & 0o777);
+    // The last phase alone, in the least budget: the names and the links go through the scratch.
+    let mut within = asked(&path, &out);
+    let is_enough = |budget: &u64| {
+        let _ = std::fs::remove_file(&out);
+        let within = Asked {
+            memory: Some((*budget, Origin::Argument)),
+            ..within
+        };
+        run(&within, &Told::default()).is_ok()
+    };
+    let least = (17..)
+        .map(|megabytes| megabytes * 1_000_000)
+        .find(is_enough);
+    within.memory = least.map(|budget| (budget, Origin::Argument));
+    let unfinished = ["", ".eg", ".links"].map(|end| dir.join(format!("g.egmap.partial{end}")));
+    let mut all = BTreeSet::new();
+    for readers in [0o600, 0o640, 0o444, 0o400] {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&out);
+        std::fs::write(&path, &clean).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(readers)).unwrap();
+        let (ended, seen) = (AtomicBool::new(false), Mutex::new(BTreeSet::new()));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !ended.load(Ordering::Relaxed) {
+                    let modes = unfinished.iter().enumerate();
+                    let modes = modes.filter_map(|(at, path)| Some((at, mode(path)?)));
+                    seen.lock().unwrap().extend(modes);
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            });
+            let made = catch_unwind(AssertUnwindSafe(|| whole(&within, &Told::default())));
+            ended.store(true, Ordering::Relaxed);
+            made.unwrap();
+        });
+        assert_eq!(mode(&out), Some(readers));
+        let mut seen = seen.into_inner().unwrap();
+        // The map is whole for a moment before it takes its name.
+        seen.remove(&(0, readers));
+        assert!(seen.iter().all(|&(_, mode)| mode == 0o600), "{seen:?}");
+        all.extend(seen.into_iter().map(|(at, _)| at));
+    }
+    // Root writes to every file, and so makes no copy.
+    let is_root = File::options().append(true).open(&path).is_ok();
+    assert_eq!(
+        all,
+        if is_root {
+            [0, 2].into()
+        } else {
+            [0, 1, 2].into()
+        }
+    );
+}
+
+/// A map that did not end says which phases the file keeps: none, where it cannot be written.
+#[cfg(unix)]
+#[test]
+fn a_map_that_did_not_end_says_what_the_file_keeps() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = directory("not ended");
+    let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
+    let (_, text, directed, _) = graphs().swap_remove(0);
+    graph(&path, &text, directed);
+    // The map cannot take the name of a directory that has a file.
+    let does = |phase| {
+        if phase == Phase::Tiles {
+            std::fs::create_dir(&out).unwrap();
+            std::fs::write(out.join("a"), "b").unwrap();
+        }
+    };
+    let kept = |mode| {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let told = Told {
+            does: Some(&does),
+            ..Told::default()
+        };
+        let halted = run(&asked(&path, &out), &told).unwrap_err();
+        assert_eq!(halted.phase, Some(Phase::Tiles), "{halted:?}");
+        std::fs::remove_dir_all(&out).unwrap();
+        assert_eq!(files(&dir), ["g.eg"]);
+        halted.kept
+    };
+    if File::options().append(true).open(&path).is_ok() {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let is_root = File::options().append(true).open(&path).is_ok();
+        assert!(is_root || kept(0o444).is_empty());
+    }
+    assert_eq!(kept(0o644), Phase::ALL[..3]);
+}
+
+/// The tree, and what is counted in it, have no plan of all that they hold: in a budget that is
+/// enough on one thread they end on however many were asked for, and the map is the same.
+#[test]
+fn a_phase_without_a_plan_falls_to_the_threads_that_fit() {
+    let dir = directory("threads");
+    let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
+    let (mut x, mut text) = (1_u64, "a,b\n".to_owned());
+    // Without any structure: its groups have the most links.
+    for _ in 0..100_000 {
+        let mut next = || {
+            (x ^= x << 13, x ^= x >> 7, x ^= x << 17);
+            x % 20_000
+        };
+        let _ = writeln!(text, "n{},n{}", next(), next());
+    }
+    graph(&path, &text, false);
+    // The file with the communities, and with the tree that is not counted.
+    let before = [true, false].map(|is_tree| {
+        let stopped = Told {
+            stop: is_tree.then_some(Phase::Hierarchy),
+            stops_at_counts: !is_tree,
+            ..Told::default()
+        };
+        let ran = catch_unwind(AssertUnwindSafe(|| run(&asked(&path, &out), &stopped)));
+        assert!(ran.is_err());
+        std::fs::read(&path).unwrap()
+    });
+    for file in &before {
+        let ends = |budget, threads| {
+            std::fs::write(&path, file).unwrap();
+            let asked = Asked {
+                memory: Some((budget, Origin::Argument)),
+                threads: NonZeroUsize::new(threads).map(|threads| (threads, Origin::Argument)),
+                ..asked(&path, &out)
+            };
+            // The layout is not of this test.
+            let told = Told {
+                stop: Some(Phase::Layout),
+                ..Told::default()
+            };
+            catch_unwind(AssertUnwindSafe(|| run(&asked, &told)))
+        };
+        // The least budget on one thread, within the last step.
+        let (mut no, mut yes) = (1, 1 << 30);
+        while yes - no > 50_000 {
+            let middle = u64::midpoint(no, yes);
+            match ends(middle, 1) {
+                Err(_) => yes = middle,
+                Ok(_) => no = middle,
+            }
+        }
+        for threads in [2, 16] {
+            let ended = ends(yes, threads);
+            assert!(ended.is_err(), "{threads} threads in {yes}: {ended:?}");
+        }
+    }
+}
+
+/// The graph's file does not grow by more than the plan says, also for a graph without any structure,
+/// whose groups have links to all others; and by nothing once it keeps the phases.
+#[test]
+fn a_plan_says_the_most_that_the_file_grows_by() {
+    let dir = directory("grows");
+    let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
+    let mut x = 1_u64;
+    let mut next = |below: u64| {
+        (x ^= x << 13, x ^= x >> 7, x ^= x << 17);
+        x % below
+    };
+    let mut random = |edges: u32| -> String {
+        let ends = (0..edges).map(|_| (next(20_000), next(20_000)));
+        ends.map(|(u, v)| format!("n{u},n{v}\n")).collect()
+    };
+    let path_of: String = (0..20_000).map(|v| format!("n{v},n{}\n", v + 1)).collect();
+    let pairs: String = (0..20_000)
+        .map(|v| format!("n{},n{}\n", 2 * v, 2 * v + 1))
+        .collect();
+    for (what, rows) in [
+        ("sparse", random(30_000)),
+        ("random", random(100_000)),
+        ("path", path_of),
+        ("pairs", pairs),
+        ("small", "n1,n2\n".into()),
+    ] {
+        for directed in [false, true] {
+            graph(&path, &format!("a,b\n{rows}"), directed);
+            let _ = std::fs::remove_file(&out);
+            let before = std::fs::metadata(&path).unwrap().len();
+            for keeps in [false, true] {
+                let told = Told::default();
+                let asked = Asked {
+                    again: false,
+                    texts: Texts {
+                        name: keeps.then_some("Another"),
+                        ..Texts::default()
+                    },
+                    ..asked(&path, &out)
+                };
+                whole(&asked, &told);
+                let grew = std::fs::metadata(&path).unwrap().len() - before;
+                let said = told.grows.into_inner();
+                assert!(keeps || grew <= said, "{what}: {grew} of {said}");
+                assert!(!keeps || said == 0, "{what}: {said}");
+            }
+        }
+    }
+}
+
+/// A disk that may be too small is told before the work that fills it, and again for the scratch of
+/// the last phase, which is known then; and one that fills leaves nothing of the map on it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_that_may_be_too_small_is_told_before_it_is_full() {
+    const TEST: &str = "phases::a_disk_that_may_be_too_small_is_told_before_it_is_full";
+    let Some(disk) = everygraph_oracle::scratch::small_disk(env!("CARGO_TARGET_TMPDIR"), TEST)
+    else {
+        return;
+    };
+    let dir = directory("disk");
+    let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
+    let row = |u: u32, v: u32| format!("name-{u},name-{v}\n");
+    graph(&path, &format!("a,b\n{}", rows(400, 100, 5, row)), false);
+    whole(&asked(&path, &out), &Told::default());
+    // The graph has room, and the map goes to the small disk, in the least budget that has scratch.
+    let there = disk.path().join("g.egmap");
+    let mut budgets = (17..).map(|megabytes| megabytes * 1_000_000);
+    let (told, halted) = budgets
+        .find_map(|budget| {
+            let told = Told::default();
+            let within = Asked {
+                memory: Some((budget, Origin::Argument)),
+                ..asked(&path, &there)
+            };
+            let halted = run(&within, &told).unwrap_err();
+            (!matches!(halted.why, Why::Short(_) | Why::Refused(_))).then_some((told, halted))
+        })
+        .unwrap();
+    assert!(matches!(halted.why, Why::Full(_)), "{halted:?}");
+    assert_eq!(*told.warned.lock().unwrap(), ["low-disk"]);
+    assert_eq!(files(disk.path()), [""; 0]);
+    // A graph on it: its file has no room to grow.
+    let there = disk.path().join("p.eg");
+    graph(&there, "a,b\nn1,n2\n", false);
+    let told = Told::default();
+    whole(&asked(&there, &there.with_extension("egmap")), &told);
+    assert_eq!(*told.warned.lock().unwrap(), ["low-disk"]);
 }

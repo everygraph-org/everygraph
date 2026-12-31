@@ -17,8 +17,8 @@ mod plan;
 mod query;
 mod warning;
 
-pub(crate) use disk::will_not_keep;
 pub use disk::{Estimate, NoRoom, Places, Shortage, Written, disk_full};
+pub(crate) use disk::{may_not_grow, will_not_keep};
 pub use engine::{
     PlainCopy, PythonCall, Refused, because, call_error, cannot, opening, refusal, refused,
     refused_call, refused_document, refused_read, threads_note, unsupported,

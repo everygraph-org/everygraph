@@ -26,7 +26,8 @@ pay.eg | 160 kB | 360 nodes | 2,160 edges
   budget    1.0 GB memory (--memory)
   plan      in memory - the graph fits the memory budget
   needs     peak 19 MB for communities | no scratch
-            each later phase is checked when it starts
+            pay.eg grows by up to about 540 kB
+            each later phase is checked when it starts, and may need scratch
 
   phases    communities -> hierarchy -> layout -> tiles
   result    pay.egmap; communities, hierarchy, layout kept in pay.eg
@@ -46,7 +47,8 @@ pay.eg | 160 kB | 360 nodes | 2,160 edges
   budget    1.0 GB memory (--memory)
   plan      in memory - the graph fits the memory budget
   needs     peak 19 MB for communities | no scratch
-            each later phase is checked when it starts
+            pay.eg grows by up to about 540 kB
+            each later phase is checked when it starts, and may need scratch
 
   communities  12 | modularity 0.869                <time>
   hierarchy    1 level | 12 groups                  <time>
@@ -140,7 +142,8 @@ links.eg | 61.4 kB | 3 nodes | 3 edges
   budget    1.0 GB memory (--memory)
   plan      in memory - the graph fits the memory budget
   needs     peak 19 MB for communities | no scratch
-            each later phase is checked when it starts
+            links.eg grows by up to about 390 kB
+            each later phase is checked when it starts, and may need scratch
 
   communities  1 | modularity 0.000                 <time>
   hierarchy    1 level | 1 group                    <time>
@@ -162,7 +165,8 @@ empty.eg | 36.9 kB | 0 nodes | 0 edges
   budget    1.0 GB memory (--memory)
   plan      in memory - the graph fits the memory budget
   needs     peak 19 MB for communities | no scratch
-            each later phase is checked when it starts
+            empty.eg grows by up to about 390 kB
+            each later phase is checked when it starts, and may need scratch
 
   communities  0                                    <time>
   hierarchy    0 levels                             <time>

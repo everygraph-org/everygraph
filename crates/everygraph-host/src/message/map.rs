@@ -39,7 +39,7 @@ pub fn map_halted(
 ) -> Option<Message> {
     let message = match &halted.why {
         Why::Refused(r) => refused_call(r, halted, graph, call),
-        Why::Short(short) => too_short(short, halted.phase, machine, call),
+        Why::Short(short) => too_short(short, halted, machine, call),
         Why::Full(message) => {
             let mut message = (**message).clone();
             // Where a map and its graph are has no option.
@@ -83,10 +83,14 @@ fn refused_call(r: &Refusal, halted: &Halted, graph: &str, call: &Call) -> Messa
     message
 }
 
+/// The headlines of a map that goes on from a phase that was kept, and of one that has none.
 const TO_GO_ON: &str = "Not enough memory to go on.";
+const FOR_THIS_STEP: &str = "Not enough memory for this step.";
 
-/// A `phase` that counted what it needs, or was stopped by the ledger where it cannot count it.
-fn too_short(short: &Short, phase: Option<Phase>, machine: Option<u64>, call: &Call) -> Message {
+/// The phase of `halted` that counted what it needs, or was stopped by the ledger where it cannot
+/// count it.
+fn too_short(short: &Short, halted: &Halted, machine: Option<u64>, call: &Call) -> Message {
+    let (phase, kept) = (halted.phase, !halted.kept.is_empty());
     let subject = phase.map_or_else(|| "the map".to_owned(), subject);
     let (needs, budget) = apart(short.needs, short.budget);
     let (needs, note) = if short.exact {
@@ -109,7 +113,8 @@ fn too_short(short: &Short, phase: Option<Phase>, machine: Option<u64>, call: &C
         false => for_a_step(short.needs),
     };
     let way = budget_way(short.needs, budgets, machine, (call, &note));
-    Message::new("InsufficientBudget", TO_GO_ON)
+    let headline = if kept { TO_GO_ON } else { FOR_THIS_STEP };
+    Message::new("InsufficientBudget", headline)
         .why(vec![format!("{subject} {needs}. The budget is {budget}.")])
         .ways(vec![way])
         .key("needs_bytes", short.needs)
@@ -119,19 +124,28 @@ fn too_short(short: &Short, phase: Option<Phase>, machine: Option<u64>, call: &C
 }
 
 /// The last line of a map that did not end (C-8): the phases that `graph` keeps, and how to go on
-/// from them on `surface`; `None` where it keeps none.
+/// from them on `surface`; `None` where it keeps none. A map that `recomputed` its phases goes on
+/// without that, or it would make those that ended a third time.
 #[must_use]
-pub fn map_kept(halted: &Halted, graph: &str, surface: Surface) -> Option<String> {
+pub fn map_kept(
+    halted: &Halted,
+    graph: &str,
+    surface: Surface,
+    recomputed: bool,
+) -> Option<String> {
     if halted.kept.is_empty() {
         return None;
     }
     let kept: Vec<&str> = halted.kept.iter().map(|phase| phase.name()).collect();
-    let again = match surface {
-        Surface::Command => "run the same command again",
-        Surface::Python => "make the same call again",
+    let again = match (surface, recomputed) {
+        (Surface::Command, false) => "run the same command again",
+        (Surface::Command, true) => "run the same command without --recompute",
+        (Surface::Python, false) => "make the same call again",
+        (Surface::Python, true) => "make the same call without recompute=True",
     };
+    let and = if recomputed { " and" } else { "" };
     let then = match &halted.why {
-        Why::Refused(_) | Why::Short(_) => format!("{again} with more memory"),
+        Why::Refused(_) | Why::Short(_) => format!("{again}{and} with more memory"),
         Why::Full(_) => format!("once there is room, {again}"),
         _ => again.to_owned(),
     };
