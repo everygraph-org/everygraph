@@ -386,6 +386,8 @@ impl Table<'_> {
             counts_on: vec![Claim::of_nodes(&one.with, &one.without, |at| {
                 has_no_name(self.names().nth(at).unwrap_or_default())
             })],
+            leaves_out: None,
+            asks_form: false,
         };
         let question = match (found.too_many, sign) {
             (Some(columns), _) => Question::TooMany(columns),

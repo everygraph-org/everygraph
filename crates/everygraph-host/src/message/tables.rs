@@ -4,13 +4,15 @@
 //! one, and what is true of the file then. The reader of the file finds them, each with the call that
 //! it tried ([`everygraph_ingest::text::Reading`]).
 
-use everygraph_ingest::text::{self as file, Claim, ColumnNames, Edit, NoEnd, Open, Question};
+use everygraph_ingest::text::{
+    self as file, Claim, ColumnNames, Delimiter, Edit, NoEnd, Open, Question,
+};
 
 use super::{Way, input};
 use crate::build::{Asked, column_option, text_option, types_option};
 use crate::reading::{direction_option, header_option};
 use crate::render::Surface;
-use crate::text::{WIDTH, counted, cut, printable};
+use crate::text::{WIDTH, count, counted, cut, printable};
 
 /// An option as Python takes it, and as the command does.
 type Written = (String, String);
@@ -39,6 +41,7 @@ pub(super) fn options(asked: &Asked, call: &file::Call) -> Vec<Written> {
         (call.comments == Some(false))
             .then(|| ("comments=False".to_owned(), "--no-comments".to_owned())),
         (call.ids).map(|ids| text_option("ids", ids.name())),
+        (call.skip_invalid).then(|| ("skip_invalid=True".to_owned(), "--skip-invalid".to_owned())),
         directed.map(|is| both(direction_option, is).into()),
     ]
     .into_iter()
@@ -143,10 +146,28 @@ pub(super) fn of_open(asked: &Asked, open: &Open, is_text: bool) -> Vec<Way> {
         .collect()
 }
 
-/// What is true of the file where the table `reading` is the right one. What the file says by itself
-/// is no condition.
+/// What is true of the file where the table `reading` is the right one, and what its call leaves out or
+/// asks then. What the file says by itself is no condition.
 fn condition(reading: &file::Reading, names: &ColumnNames) -> String {
-    match &reading.counts_on[..] {
+    let left_out = reading.leaves_out.map(left_out);
+    let form = (reading.asks_form).then(|| "the form of its numbers or times is asked then".into());
+    let counts_on = Some(claims(&reading.counts_on, names)).filter(|claims| !claims.is_empty());
+    let all: Vec<String> = counts_on.into_iter().chain(left_out).chain(form).collect();
+    all.join("; ")
+}
+
+/// What a call leaves out that passes over the first rows that are not valid, of so many that are and
+/// that are not.
+pub(super) fn left_out([valid, invalid]: [u64; 2]) -> String {
+    let are = if invalid == 1 { "is" } else { "are" };
+    let rows = counted(valid + invalid, "row", "rows");
+    let what = count(invalid);
+    format!("{what} of the first {rows} {are} not valid, and left out")
+}
+
+/// The claims `counts_on` of a file whose columns have these `names`.
+fn claims(counts_on: &[Claim], names: &ColumnNames) -> String {
+    match counts_on {
         [] => String::new(),
         [one @ (Claim::Columns(..) | Claim::StartsAt(_))] => said(one, names),
         all => {
@@ -178,14 +199,17 @@ fn said(claim: &Claim, names: &ColumnNames) -> String {
                 [] => columns,
                 _ => {
                     let named = format!("{columns}: {}", names.join(" | "));
-                    cut(&printable(&named), WIDTH - 30)
+                    cut(&printable(&named), WIDTH - 31)
                 }
             }
         }
+        Claim::Mark(Delimiter::Whitespace) => "blanks separate its columns".into(),
         Claim::Mark(mark) => {
             format!("{} separates its columns", mark.name().unwrap_or_default())
         }
         Claim::StartsAt(line) => format!("its table starts on line {line}"),
+        Claim::TitleAbove(2) => "line 1 is a title".into(),
+        Claim::TitleAbove(line) => format!("the lines above line {line} are a title"),
         Claim::IsHeader(line) => format!("line {line} names the columns"),
         Claim::IsEdge(line) => format!("line {line} is an edge"),
     }

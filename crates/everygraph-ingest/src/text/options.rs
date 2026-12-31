@@ -8,7 +8,7 @@ use everygraph_format::columns::MAX_NAME_BYTES;
 
 use super::header::say_direction;
 use super::integer_of;
-use super::layout::{Reading, RowNames};
+use super::layout::{Call, Reading, RowNames};
 use super::missing::{Codes, Missing};
 use super::number::{Decimal, Numbers};
 use super::time_format::TimeFormat;
@@ -290,7 +290,7 @@ impl fmt::Display for Compression {
 
 /// Options of [`TextReader::open_within`]. The default detects everything and refuses
 /// invalid rows.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextOptions {
     /// How fields are separated.
     pub delimiter: Delimiter,
@@ -441,6 +441,9 @@ pub struct Layout {
     pub first_line: FirstLine,
     /// The start of the first row of a text without a header, its fields with `, ` between them.
     pub first_row: Option<String>,
+    /// The line, from 1, that draws a rule under the names of the columns or above them, `----- -----`,
+    /// where there is one, and how many are above: no such line is a row then, wherever it is.
+    pub rules: Option<(u64, u64)>,
     /// The fields that every row has: those of the header, else of the first row.
     pub columns: usize,
     /// Position of the source column.
@@ -469,6 +472,9 @@ pub struct Layout {
     /// line has one name fewer than each row has fields, and the first column was taken for the
     /// [numbers of the rows](RowNames::Numbers), but the last one may lack its name.
     pub other: Option<Box<Reading>>,
+    /// Where nothing says what the first line is ([`FirstLine::Guessed`]), the call that takes it for
+    /// the other, with the same ends; `None` where that gives no graph.
+    pub if_first: Option<Box<Call>>,
     /// The first column but the ends whose every value has an arrow in it, `anna -> bruno`, and the
     /// arrow: the edges may be there.
     pub arrow: Option<(usize, String)>,

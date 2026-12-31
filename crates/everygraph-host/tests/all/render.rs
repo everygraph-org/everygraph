@@ -545,7 +545,8 @@ fn open(name: &str) -> Vec<Open> {
         vec![Claim::TitleOrNoName, nodes(&[], &[1])],
         vec![Claim::Columns(vec![column(); 40], 40)],
         vec![Claim::StartsAt(12)],
-        vec![Claim::IsHeader(1)],
+        vec![Claim::TitleAbove(2)],
+        vec![Claim::TitleAbove(4), Claim::IsHeader(4)],
         vec![Claim::IsEdge(2)],
         Vec::new(),
     ];
@@ -560,14 +561,16 @@ fn open(name: &str) -> Vec<Open> {
         types: Some(["1".to_owned(), "2".to_owned()]),
         node_types: Some([column(), "it's".to_owned()]),
         ids: Some(IdType::String),
+        skip_invalid: true,
         directed: Some(true),
     };
-    let readings: Vec<Reading> = claims
-        .into_iter()
-        .map(|counts_on| Reading {
+    let readings: Vec<Reading> = (claims.into_iter().enumerate())
+        .map(|(at, counts_on)| Reading {
             call: call.clone(),
             ends: [0, 2],
             counts_on,
+            leaves_out: [None, Some([4, 1]), Some([98, 2])][at % 3],
+            asks_form: at % 2 == 1,
         })
         .collect();
     let edits = [

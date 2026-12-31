@@ -258,6 +258,13 @@ def test_a_word_for_no_value_is_a_node_among_codes_and_the_summary_has_the_optio
     with pytest.raises(eg.EverygraphError, match="2 lines are not valid rows"):
         eg.read(write_edges(tmp_path / "g.csv", [(1, "x"), (2, "x")], header="from,to"), missing="x",
                 skip_invalid=True, progress=False)
+    # There the refusal has no way that leaves rows out, in a call that has it already or not.
+    file = tmp_path / "g.parquet"
+    pq.write_table(pa.table({"from": ["a", "b"], "to": pa.array([None, None], pa.string())}), file)
+    for ask in ({}, {"skip_invalid": True}):
+        with pytest.raises(eg.EverygraphError, match="2 rows are not valid") as e:
+            eg.read(file, **ask, progress=False)
+        assert "skip_invalid" not in str(e.value)
     # A wrong letter is seen; and the same call opens the file, where another value is another graph.
     for name, file in (("csv", path), ("parquet", tmp_path / "f.parquet")):
         if name == "parquet":

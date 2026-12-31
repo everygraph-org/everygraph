@@ -1822,7 +1822,9 @@ always makes: `.csv` (a header, RFC 4180 quotes, an empty field for a null), `.j
 of objects, one for each row; `null` also for a number that is not finite), `.parquet`, and
 `.arrow`, also `.feather` and `.ipc`. Another extension is a usage error, before any work.
 Identifiers are integers when the graph has integers, else text. A CSV field is quoted also when
-it is empty, or starts or ends with a blank: else ` x` and `x` would come back as one node.
+it is empty, or starts or ends with a blank: else ` x` and `x` would come back as one node. So is one
+that has neither a letter nor a digit: a line of such fields would come back as a rule (§ 2.3 of
+`docs/spec/graph-semantics.md`).
 
 Only in Python, because they need a session: the node sets that are not a node or the top
 hubs (`c[i]`, a selection, the result of `khop`), `c.of`, `m.highlight`, `m.selection`,

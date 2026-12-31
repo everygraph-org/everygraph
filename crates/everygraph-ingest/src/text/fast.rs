@@ -5,9 +5,9 @@
 //! [`FastRow`] reads a row in one pass over its bytes, with no search for the end of its line
 //! first. It takes a row only where the general parser (module `parse`) gives the same values
 //! and has nothing to say of them, and it refuses every other: a field that starts with a
-//! quote, an identifier that starts with a zero, a word for no value,
-//! a weight that a float does not hold, a wrong number of fields, and any value that is not valid. The general parser then reads that line,
-//! so what a row of text means, and what is said of it, is written there alone.
+//! quote, an identifier that starts with a zero, a word for no value, a weight that a float does
+//! not hold, a wrong number of fields, and any value that is not valid. The general parser then
+//! reads that line, so what a row of text means, and what is said of it, is written there alone.
 
 use std::ops::Range;
 

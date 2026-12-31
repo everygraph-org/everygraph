@@ -3,13 +3,13 @@
 //! A call tried on the bytes that are there, as an opening with it would settle them.
 
 use super::mark::named;
-use super::reading::Call;
+use super::reading::{Call, Claim, Reading};
 use super::settled::Settled;
 use super::value::is_word;
-use super::{Held, Tell, Text, Verdict, settle};
+use super::{Held, Tell, Text, Verdict, may_be_table, settle};
 use crate::text::head::Head;
 use crate::text::parse::lines_of;
-use crate::text::{Delimiter, IdType, TextError, TextOptions, widen};
+use crate::text::{Delimiter, FirstLine, IdType, OnInvalid, TextError, TextOptions, widen};
 
 /// What an opening must settle for a call to be right.
 #[derive(Clone, Copy, Debug)]
@@ -36,16 +36,129 @@ impl Expected {
     }
 }
 
+/// A call that a refusal or a note may offer, and what it gives.
+#[derive(Debug)]
+pub(super) struct Offer {
+    pub(super) call: Call,
+    pub(super) then: Settled,
+    /// The first rows that have the form of the table, and those that have not ([`Settled::check`]).
+    pub(super) rows: [u64; 2],
+    /// [`Reading::leaves_out`].
+    pub(super) leaves_out: Option<[u64; 2]>,
+    /// Whether the first line that the call passes over has the form of a row, and whether one after
+    /// it has.
+    pub(super) passes_rows: [bool; 2],
+}
+
+/// What `call` gives beside the options `given`, `then` being what an opening with it settles: the one
+/// place that says whether a call is offered. It is one only where it changes what was asked, and by
+/// the lines that are there
+///
+/// - an edge is read. Where the ends have only words for none, these are nodes: the call asks for
+///   text;
+/// - no row is refused: the call leaves out those that are not valid, and says how many;
+/// - the lines that it passes over have no row, but the first, which may be a title of that form, or
+///   above a line that surely has the names.
+pub(super) fn offer(
+    text: &Text<'_>,
+    given: &TextOptions,
+    mut call: Call,
+    mut then: Settled,
+    held: &mut Held<'_>,
+) -> Result<Option<Offer>, TextError> {
+    let mut options = call.on(given);
+    let mut rows = then.check(&text.below(&options), &options, held)?;
+    if then.has_no_value() && options.ids != IdType::String {
+        call.ids = Some(IdType::String);
+        let has_header = then.layout.header.is_some();
+        let mut as_text = tried(text, &call.on(given), held)?;
+        if (as_text.as_ref()).is_some_and(|then| then.layout.header.is_some() != has_header) {
+            call.header = Some(has_header);
+            as_text = tried(text, &call.on(given), held)?;
+        }
+        let Some(as_text) = as_text else {
+            return Ok(None);
+        };
+        then = as_text;
+        options = call.on(given);
+        rows = then.check(&text.below(&options), &options, held)?;
+    }
+    let [valid, invalid] = then.first_rows;
+    if invalid > 0 {
+        call.skip_invalid = given.on_invalid == OnInvalid::Refuse;
+        options = call.on(given);
+    }
+    if valid == 0 || options == *given {
+        return Ok(None);
+    }
+    // An opening refuses what may be no table, and where it leaves out rows a title.
+    let is_guess = then.layout.first_line == FirstLine::Guessed;
+    let may_be_title = rows[1] > 2 && !is_table(rows) && (is_guess || then.may_be_title(rows));
+    if may_be_title || !may_be_table(then.with_words()) {
+        return Ok(None);
+    }
+    let below = text.below(&options);
+    let passed = &text.sample[..text.sample.len() - below.sample.len()];
+    let first = super::records(passed, true, None, 1, text.tuning);
+    let (above, others) = passed.split_at(first.first().map_or(0, |first| first.end));
+    let passes_rows = [
+        then.has_a_row(above, &below, &options, held)?,
+        then.has_a_row(others, &below, &options, held)?,
+    ];
+    let layout = &then.layout;
+    // By the name of a column that the call has the line of that name is a header.
+    let has_name = |end: &String| end.parse::<usize>().is_err();
+    let is_sure = layout.header.is_some()
+        && layout.first_line == FirstLine::Sure
+        && !call.ends.iter().flatten().any(has_name);
+    if passes_rows[1] && !is_sure {
+        return Ok(None);
+    }
+    Ok(Some(Offer {
+        call,
+        rows,
+        leaves_out: (invalid > 0).then_some([valid, invalid]),
+        passes_rows,
+        then,
+    }))
+}
+
+impl Offer {
+    /// The table that it gives, which is the right one where the text is what `counts_on` says.
+    pub(super) fn reading(&self, counts_on: Vec<Claim>) -> Reading {
+        let layout = &self.then.layout;
+        Reading {
+            call: self.call.clone(),
+            ends: [layout.source, layout.target],
+            counts_on,
+            leaves_out: self.leaves_out,
+            asks_form: self.then.fault.is_some(),
+        }
+    }
+}
+
+/// What `call` gives, tried on the lines that are there.
+pub(super) fn offered(
+    text: &Text<'_>,
+    given: &TextOptions,
+    call: Call,
+    held: &mut Held<'_>,
+) -> Result<Option<Offer>, TextError> {
+    match tried(text, &call.on(given), held)? {
+        Some(then) => offer(text, given, call, then, held),
+        None => Ok(None),
+    }
+}
+
 /// `call` with what it must say so that `text` is what is `wanted`: nothing more where that is
-/// enough, else whether there is a header, else the mark, else that a `#` starts a row. Where no row
-/// has a value at both ends, their words for none are nodes: it asks for text.
+/// enough, else whether there is a header, else the mark, else that a `#` starts a row.
 pub(super) fn pinned(
     text: &Text<'_>,
-    options: &TextOptions,
+    given: &TextOptions,
     mut call: Call,
     wanted: Expected,
     held: &mut Held<'_>,
-) -> Result<Option<(Call, Settled)>, TextError> {
+) -> Result<Option<Offer>, TextError> {
     let steps: [fn(&mut Call, &Expected); 4] = [
         |_, _| {},
         |call, wanted| call.header = Some(wanted.has_header),
@@ -54,23 +167,11 @@ pub(super) fn pinned(
     ];
     for step in steps {
         step(&mut call, &wanted);
-        let options = call.on(options);
-        let Some(mut then) = tried(text, &options, held)? else {
-            continue;
-        };
-        if wanted.is(&then) {
-            let below = text.below(&options);
-            let mut rows = then.check(&below, &options, held)?;
-            if then.has_no_value {
-                call.ids = Some(IdType::String);
-                let options = call.on(&options);
-                let Some(as_text) = tried(text, &options, held)? else {
-                    return Ok(None);
-                };
-                then = as_text;
-                rows = then.check(&below, &options, held)?;
-            }
-            return Ok(has_rows(rows).then_some((call, then)));
+        if let Some(then) = tried(text, &call.on(given), held)?
+            && wanted.is(&then)
+        {
+            let found = offer(text, given, call, then, held)?;
+            return Ok(found.filter(|found| has_rows(found.rows)));
         }
     }
     Ok(None)
@@ -141,4 +242,27 @@ pub(super) fn has_rows([valid, invalid]: [u64; 2]) -> bool {
 /// or in a small one all but a rule and a total.
 pub(super) fn is_table([valid, invalid]: [u64; 2]) -> bool {
     valid > 0 && (valid >= invalid.saturating_mul(9) || invalid <= valid.min(2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_table;
+
+    #[test]
+    fn a_table_has_nine_valid_rows_of_ten_or_all_but_two_of_a_small_one() {
+        for rows in [[1, 0], [1, 1], [2, 2], [9, 2], [27, 3], [900, 100]] {
+            assert!(is_table(rows), "{rows:?}");
+        }
+        for rows in [
+            [0, 0],
+            [0, 1],
+            [1, 2],
+            [2, 3],
+            [26, 3],
+            [20, 10],
+            [899, 100],
+        ] {
+            assert!(!is_table(rows), "{rows:?}");
+        }
+    }
 }

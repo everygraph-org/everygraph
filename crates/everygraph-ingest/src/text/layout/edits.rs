@@ -6,7 +6,7 @@ use super::arrow::{Arrow, mark_after};
 use super::mark::named;
 use super::reading::{Call, Edit};
 use super::table::Table;
-use super::tried::{is_table, tried};
+use super::tried::{is_table, offered};
 use super::{Held, Text};
 use crate::text::{TextError, widen};
 
@@ -113,22 +113,20 @@ fn call_after(
             ..Call::default()
         })
     });
-    for mut call in calls {
-        let options = call.on(table.options);
-        let Some(mut then) = tried(text, &options, held)? else {
+    for call in calls {
+        let Some(mut offer) = offered(text, table.options, call, held)? else {
             continue;
         };
-        let rows = then.check(&text.below(&options), &options, held)?;
-        let layout = &then.layout;
+        let (call, layout) = (&mut offer.call, &offer.then.layout);
         let is_right = [layout.source, layout.target] == ends
             && !(first_is_row && layout.header.is_some())
             && !(!first_is_row && call.skip_lines.is_none() && layout.header.is_none())
-            && is_table(rows);
+            && is_table(offer.rows);
         if is_right {
             let says = text.head.direction.map(|says| says.directed);
             let is_directed = says.or(is_directed.then_some(true));
             call.directed = is_directed.filter(|&is| is != layout.is_directed());
-            return Ok(Some(call));
+            return Ok(Some(offer.call));
         }
     }
     Ok(None)

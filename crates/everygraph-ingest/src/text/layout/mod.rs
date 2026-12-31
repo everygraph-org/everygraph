@@ -41,10 +41,13 @@ mod ways;
 
 use super::format::Format;
 use super::head::Head;
+use super::missing::is_none;
 use super::names::name_bytes;
 use super::parse::{EXCERPT, each_field};
 use super::tuning::Tuning;
-use super::{FirstLine, Header, LEAST_ROWS, TextError, TextOptions, widen};
+use super::{
+    FirstLine, Header, IdType, LEAST_ROWS, Layout, OnInvalid, TextError, TextOptions, widen,
+};
 use crate::text::options::position;
 use first::{Said, first_line, is_of_names, is_short, names_ends, under_title};
 use grid::{Body, Grid, ROWS, records};
@@ -52,6 +55,7 @@ use mark::{Asked, NoMark, Signs, starts_with_colons, those_of};
 use roles::{AskedFor, last_position};
 use settled::First;
 use table::Table;
+use tried::{Offer, is_table, offered};
 use value::is_word;
 
 pub(crate) use ends::{Answer, Answers, Has, Passed, answers, is_of_no_nodes};
@@ -140,7 +144,11 @@ pub(super) fn detect(
     match settle(text, options, Tell::All, held)? {
         Verdict::Read(mut settled) => match settled.fault.take() {
             None => {
-                settled.first_rows = settled.check_that(may_be_table, text, options, held)?;
+                let rows = settled.check_that(may_be_table, text, options, held)?;
+                if is_of_title(&settled, rows, text, options, held)? {
+                    settled.check_that(|_| false, text, options, held)?;
+                }
+                settled.layout.if_first = if_first(&settled.layout, text, options, held)?;
                 Ok(*settled)
             }
             Some(fault) => Err(fault),
@@ -148,6 +156,63 @@ pub(super) fn detect(
         Verdict::Open(open) => Err(TextError::Open(open.expect("all is told"))),
         Verdict::InBrackets(refusal) => Err(refusal),
     }
+}
+
+/// [`Layout::if_first`].
+fn if_first(
+    layout: &Layout,
+    text: &Text<'_>,
+    options: &TextOptions,
+    held: &mut Held<'_>,
+) -> Result<Option<Box<Call>>, TextError> {
+    if layout.first_line != FirstLine::Guessed {
+        return Ok(None);
+    }
+    let plain = Call {
+        header: Some(layout.header.is_none()),
+        ..Call::default()
+    };
+    let ends = [layout.source, layout.target];
+    let by_place = |(asked, at): (&Option<String>, usize)| match asked {
+        Some(_) => None,
+        None => Some((at + 1).to_string()),
+    };
+    let [source, target] = [(&options.source, ends[0]), (&options.target, ends[1])].map(by_place);
+    let with_ends = Call {
+        ends: [source, target],
+        ..plain.clone()
+    };
+    for call in [plain, with_ends] {
+        let found = offered(text, options, call.clone(), held)?;
+        let is_it = |found: &Offer| {
+            let layout = &found.then.layout;
+            found.call == call && [layout.source, layout.target] == ends
+        };
+        if found.as_ref().is_some_and(is_it) {
+            return Ok(Some(Box::new(call)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the first line of a table with these first `rows` is a title of another one, where the rows
+/// that are not valid are left out: no read refuses them then.
+fn is_of_title(
+    settled: &Settled,
+    rows: [u64; 2],
+    text: &Text<'_>,
+    options: &TextOptions,
+    held: &mut Held<'_>,
+) -> Result<bool, TextError> {
+    // Two rows of another form may be a rule and a total.
+    if options.on_invalid == OnInvalid::Refuse || is_table(rows) || rows[1] <= 2 {
+        return Ok(false);
+    }
+    if settled.may_be_title(rows) || settled.layout.first_line != FirstLine::Guessed {
+        return Ok(settled.may_be_title(rows));
+    }
+    let others = others(text, options, Failed::Rows, held)?;
+    Ok(!others.readings.is_empty())
 }
 
 /// Whether the first rows, valid and not, may be of a table: 1 in 10 is valid at the least, or they
@@ -315,17 +380,18 @@ fn settle_table(
     // A row by a mark, beside a word, is no header and no title.
     let is_row = !found.is_header
         && found.known == FirstLine::Sure
-        && line.is_some_and(|line| line.values().any(is_word));
+        && line.is_some_and(|line| line.first_values().any(is_word));
     if found.known != FirstLine::Asked
         && !is_row
         && let Some((named, at)) = under_title(lines, said)
     {
+        let first = text.line(line.map_or(0, |line| line.record.line));
         let title = Question::Title {
             named,
             columns: grid.row(at).and_then(|row| row.fields).unwrap_or(named),
             line: text.line(grid.row(at).map_or(0, |row| row.record.line)),
         };
-        return others::past_title(text, options, title, tell, held).map(Verdict::Open);
+        return others::past_title(text, options, (first, title), tell, held).map(Verdict::Open);
     }
     let may_be_short = options.header != Header::Absent && !text.declares_types && !is_row;
     let is_short =
@@ -395,6 +461,23 @@ fn what_first_is(
         };
     }
     let (is_header, known) = first_line(lines, said);
+    // A line is drawn under names, and a word above an end that has no value at all is one.
+    let body = lines.below(1);
+    let has_no_value = |at: usize| {
+        let as_text = options.ids == IdType::String;
+        let is_none = |cell: Cell<'_>| match as_text {
+            true => cell.value.is_empty(),
+            false => is_none(cell.value),
+        };
+        !body.is_empty() && !line.cell(at).is_none_or(is_none) && body.cells(at).all(is_none)
+    };
+    let is_name = lines.grid.rules[1].is_some() || said.ends.into_iter().any(has_no_value);
+    if !is_header && known == FirstLine::Guessed && is_name {
+        return First {
+            is_header: true,
+            known,
+        };
+    }
     // KONECT, whose files declare two types, writes no header, but a person may add one.
     if text.declares_types && !(is_header && known == FirstLine::Sure) {
         return First {

@@ -419,13 +419,21 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
              again\n    or, if each line is a node and its neighbours: write one edge in each \
              row\n\nNothing was written.\n"
                 .to_owned()),
-        ("from,to,value\n1,2,3\n-1,3,n/a\n2,3,1\n", "--weight value --ids uint64", 3,
+        ("from,to,value\n1,2,3\n-1,3,4\n2,3,1\n", "--weight value --ids uint64", 3,
             "error: Cannot read file.csv: 1 line is not a valid row.\n\n  file.csv:3    from \
-             is negative, in a column of unsigned integers\n    -1,3,n/a\n\n  The whole file \
+             is negative, in a column of unsigned integers\n    -1,3,4\n\n  The whole file \
              was checked: 4 lines, 1 of them invalid.\n\n  Ways forward:\n    correct that \
              line, then run the same command again\n    --ids int64             read them as \
              signed integers\n    --skip-invalid          leave it out: the graph has 1 row \
              fewer\n\nNothing was written.\n"
+                .to_owned()),
+        // As a signed integer that row is not valid either, for its weight.
+        ("from,to,value\n1,2,3\n-1,3,n/a\n2,3,1\n", "--weight value --ids uint64", 3,
+            "error: Cannot read file.csv: 1 line is not a valid row.\n\n  file.csv:3    from \
+             is negative, in a column of unsigned integers\n    -1,3,n/a\n\n  The whole file \
+             was checked: 4 lines, 1 of them invalid.\n\n  Ways forward:\n    correct that \
+             line, then run the same command again\n    --skip-invalid          leave it out: \
+             the graph has 1 row fewer\n\nNothing was written.\n"
                 .to_owned()),
         // The column to leave out is the one that is wrong, and rows are left out only of a table
         // that has others.

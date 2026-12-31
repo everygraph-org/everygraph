@@ -500,7 +500,7 @@ transfers.csv · 240 GB · ~1.83 B rows
 | Line | Content, in order | Variants |
 |---|---|---|
 | headline | name · size · rows | `~1.83 B rows` when the count is estimated from the sample; `no valid row` when none that was looked at is one. A Parquet file declares its rows, so they are exact. A folder or a pattern of them says how many files it has, with the size of all: `transfers · 366 Parquet files · 41 GB · 1,204,113,920 rows`. For a graph: name · size · nodes · edges |
-| `header` | what the first line of a text was taken for | the names, `from, to, amount`, or `none: the first row is anna, bruno`. Where its words do not say which, a second line has the option for the opposite: `if this is a row: --header no`, `if this names the columns: --header yes` |
+| `header` | what the first line of a text was taken for | the names, `from, to, amount`, or `none: the first row is anna, bruno`. Where its words do not say which, a second line has the option for the opposite: `if this is a row: --header no`, `if this names the columns: --header yes`; with the two ends too where it needs them, and no line where the opposite gives no graph |
 | `ids` | the kind of identifier | `integers`, `text`; `integers (10.0 is read as 10)`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)`; `text (00100 starts with a zero: as an integer it would be 100)`; `text (1,2,3 is one node, and no list of nodes)`. Where two types of node have two kinds, each: `user: integers; film: text` |
 | `nodes` | `one set: user 1 and film 1 are the same node`, then `if they are two types of node: --node-types user,film` | only when two columns may be two types of node: the names of the columns are no known pair of a direction, and the identifiers are integers or text. Without a header `one set: 1 in column 1 and 1 in column 2 are the same node`; where the names of the columns cannot name a type, `--node-types NAME,NAME`. With two types `two types: user and film`; of a KONECT file that says so, `two types: left and right (the first line of the file says bip)`; of a header with two groups of identifiers, `two types: User and Film (from the column names)`. Where columns give the types of each row, `types of node from source_type and target_type`: their names are known once the rows are read, and the summary counts the nodes of each. No such line where the caller gave `--no-types`. With a table of nodes, the line is its rows, its name and the column of its identifiers: `68,310,442 rows of accounts.parquet · address → identifier`, then `ignored:` the rest |
 | `edges` | direction · repeated edges · self-loops | the direction, when the caller did not say it, has its origin and the option for the opposite: `directed (from the column names; to change: --undirected)`, `undirected (nothing says a direction; to change: --directed)`, `directed (from the comment # Directed graph; to change: --undirected)`. Repeated edges: `duplicates kept as events`, `duplicates collapsed`, `duplicates summed`. `self-loops dropped` or `self-loops kept`. A second line when one does not fit |
@@ -2044,6 +2044,7 @@ When the last phase finishes, the result block follows after one empty line:
   | Line | Key |
   |---|---|
   | `cells: 12 are NA and were read as empty`; `cells: 0 are Na, a value of --missing, in the columns that were read` (in Python `missing=`); a line for each value | `counts.missing_cells.NA` |
+  | `lines: 1 only draws a rule, line 2, and was passed over`; `lines: 3 only draw a rule, the first at line 2, and were passed over` | `counts.rules` |
   | `ids: 12 start with a zero and were read as the integers without it` (`--ids uint64` or `int64`) | `counts.leading_zeros` |
   | `ids: read in lowercase: one address in two cases is one node` (some address or UUID has an uppercase letter) | `ids_lowered` |
   | `weights: 1,204 of value are above 2^53 in size and were rounded to the nearest number` | `counts.rounded_weights` |
@@ -3489,7 +3490,6 @@ $ everygraph ingest transfers.csv --source from --target to --weight value
 
   Ways forward:
     correct those 2 lines, then run the same command again
-    or leave out --weight value: line 1204877310 is then a valid edge
     --skip-invalid          leave them out: the graph has 2 rows fewer
 
 Nothing was written.
@@ -3502,33 +3502,36 @@ Nothing was written.
 
   | What is wrong | The way |
   |---|---|
-  | Any row that is not valid | `--skip-invalid`, which leaves the invalid rows out and counts them (G-12). It is not a way where fewer than 1 row in 10 is valid, nor in a file without a header whose rows differ in length: what is left would be another graph. Where no row is valid the file is refused with it too. |
-  | An end that is `NA`, `null` or another word for no value | `--ids string`: `read them as text: NA is then a node`; and `--skip-invalid`, however many they are |
+  | Any row that is not valid | `--skip-invalid`, which leaves the invalid rows out and counts them (G-12). It is not a way where the call has it, where fewer than 1 row in 10 is valid, nor in a file without a header whose rows differ in length: what is left would be another graph. Where no row is valid the file is refused with it too. |
+  | An end that is `NA`, `null` or another word for no value | `--ids string`: `read them as text: NA is then a node`; and `--skip-invalid`, however many they are, where a row is left |
   | A file without a header whose rows differ in length | `or, if each line is a node and its neighbours: write one edge in each row` |
   | A type of node that is missing, or that cannot be a name | `--no-types`: `one set: a name that two types have is then one node` |
   | Every invalid row has an identifier that starts with a zero | `--ids string`: the file is right, and its column is not of integers |
   | Negative integers | `--ids int64` |
   | An identifier that is no integer, or does not fit | `--ids string`, which says so where `10.0` and `10` are then two nodes; not for one longer than 65,536 bytes |
-  | A weight or a time that is none | the read without that column; before it, where every one shown has another form, the option that reads it: `--decimal ,`, `--time-format %d/%m/%Y` |
+  | A weight or a time that is none | the read without that column, where every row is then valid; before it, where every one shown has another form, the option that reads it: `--decimal ,`, `--time-format %d/%m/%Y` |
   | Almost every row, or a line above the names of the columns | `--skip-lines N`, where a table starts below; else `--separator`, where another mark makes one |
   | A time with a fraction | `--time-unit s` |
 
   Each way is the read that was asked for with one change, and in Python the whole call,
   `memory=` and `overwrite=` included. It is offered only where that read, tried on the first
-  lines, has the same source, target and header, and more valid rows where it is for them.
-  `--header`, `--skip-lines` and `--separator` make another table: each is offered where the first
-  lines are one by it.
+  lines, has the same source, target and header, gives a graph, and has fewer rows that are not
+  valid. Where some are left it has `--skip-invalid` too, and its words end with what that leaves
+  out: `2 of the first 98 rows are not valid, and left out`. `--header`, `--skip-lines` and
+  `--separator` make another table: each is offered where the first lines are one by it, by the
+  same rule.
 - **M-14** What a file leaves open is refused before the read, with an option for each table that it may
   be (`docs/spec/graph-semantics.md` § 2.3) and what is true of the file then. The rules of these ways:
-  - **An option was tried.** The file read with it is that table, and leaves nothing open, whatever
-    lines it passes over and whatever its types are.
+  - **An option was tried.** The file read with it is that table, gives a graph, and leaves nothing open,
+    whatever lines it passes over and whatever its types are. Of a file in Parquet it is tried on the first
+    rows. What it leaves out it says, as in M-6; what it cannot read, it does not offer.
   - **What is true of the file is the note:** `if column 1 numbers or names the rows`,
-    `if line 1 names the columns`, `if line 2 is an edge`, `its table starts on line 4`, what the first
-    value is (`1.500 is 1500`), or the columns by a separator (`3 columns: name | city | amount`). A
-    note names each column in question that the table counts on, as the option calls it, by its name or
-    by its position: `if columns 1 and 2 have no nodes`, `if score has no nodes`. Where the names of
-    the columns lie in two ways, it says both:
-    `if the first field of each row is its name and column 3 has no nodes`.
+    `if line 1 names the columns`, `if line 2 is an edge`, `its table starts on line 4`, `if the lines
+    above line 4 are a title`, what the first value is (`1.500 is 1500`), or the columns by a separator
+    (`3 columns: name | city | amount`). A note names each column in question that the table counts on,
+    as the option calls it, by its name or by its position: `if columns 1 and 2 have no nodes`, `if
+    score has no nodes`. Where the names of the columns lie in two ways, it says both: `if the first
+    field of each row is its name and column 3 has no nodes`.
   - **Four at most, and how many more there are.** The table with most of the names is the first, and that
     of the first two columns the second. The last way is `name the two columns of an edge with
     --source and --target`, `for one of 3 more tables`. It is alone where more than eight columns are in
@@ -3557,7 +3560,7 @@ error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
 Nothing was written.
 ```
 - **M-7** A way forward that changes the meaning of the data is offered only with its
-  consequence stated (`line 1204877310 is then a valid edge`), and only where nothing else in
+  consequence stated (`line 2 is then a valid edge`), and only where nothing else in
   that line is wrong.
 
 ### 6.2 Warnings

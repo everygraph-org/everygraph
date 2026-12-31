@@ -4,7 +4,7 @@
 //! true of the file then. A note, a refusal and an option all come from it, and a surface only puts
 //! it into words.
 
-use crate::text::{ColumnNames, Delimiter, FirstLine, Header, IdType, TextOptions};
+use crate::text::{ColumnNames, Delimiter, FirstLine, Header, IdType, OnInvalid, TextOptions};
 
 /// How a first column without a name names the rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +40,8 @@ pub struct Call {
     /// The type of the identifiers: text, where an end has only words for no value, which are its
     /// nodes then.
     pub ids: Option<IdType>,
+    /// Whether the rows that are not valid are left out.
+    pub skip_invalid: bool,
     /// The direction, where the input does not say it when it is read so.
     pub directed: Option<bool>,
 }
@@ -71,6 +73,9 @@ impl Call {
         options.delimiter = self.delimiter.unwrap_or(given.delimiter);
         options.comments = self.comments.unwrap_or(given.comments);
         options.ids = self.ids.unwrap_or(given.ids);
+        if self.skip_invalid {
+            options.on_invalid = OnInvalid::Skip;
+        }
         options.header = match self.header {
             None => given.header,
             Some(true) => Header::Present,
@@ -98,6 +103,7 @@ impl Call {
             types: self.types.or_else(|| other.types.clone()),
             node_types: self.node_types.or_else(|| other.node_types.clone()),
             ids: self.ids.or(other.ids),
+            skip_invalid: self.skip_invalid || other.skip_invalid,
             directed: self.directed.or(other.directed),
         }
     }
@@ -132,6 +138,8 @@ pub enum Claim {
     Mark(Delimiter),
     /// The table starts on this line, from 1.
     StartsAt(u64),
+    /// The lines above this one, from 1, are a title, though one of them has the form of a row.
+    TitleAbove(u64),
     /// The first line of the table, this one from 1, names its columns.
     IsHeader(u64),
     /// It is an edge.
@@ -165,6 +173,12 @@ pub struct Reading {
     pub ends: [usize; 2],
     /// What it counts on: it is the right table where all of these are true.
     pub counts_on: Vec<Claim>,
+    /// The first rows that are valid and those that are not, where the call leaves these out; `None`
+    /// where all are valid.
+    pub leaves_out: Option<[u64; 2]>,
+    /// Whether the text does not say the form of its numbers or its times: the call is then asked for
+    /// it.
+    pub asks_form: bool,
 }
 
 /// The sign that a column is no end of the edges.

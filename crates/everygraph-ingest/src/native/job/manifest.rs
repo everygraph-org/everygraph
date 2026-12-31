@@ -367,7 +367,8 @@ pub(super) fn report_json(r: &Report) -> Map<String, Value> {
 
 pub(super) fn remarks_json(r: &Remarks) -> Value {
     json!({
-        "comments": r.comments, "leading_zeros": r.leading_zeros, "not_utf8": r.not_utf8,
+        "comments": r.comments, "rules": r.rules, "first_rule": r.first_rule,
+        "leading_zeros": r.leading_zeros, "not_utf8": r.not_utf8,
         "not_utf8_line": r.not_utf8_line, "rounded_weights": r.rounded_weights,
         "truncated_times": r.truncated_times, "missing_as_nodes": r.missing_as_nodes,
         "first_missing": r.first_missing.map(|word| word.as_str().to_owned()),
@@ -384,6 +385,8 @@ pub(super) fn remarks_of(detail: &Map<String, Value>) -> Remarks {
         .and_then(|r| r["first_missing"].as_str());
     Remarks {
         comments: n("comments"),
+        rules: n("rules"),
+        first_rule: count("first_rule"),
         leading_zeros: n("leading_zeros"),
         not_utf8: n("not_utf8"),
         not_utf8_line: count("not_utf8_line"),
@@ -442,6 +445,8 @@ mod tests {
     fn remarks_are_kept_as_they_are() {
         let remarks = Remarks {
             comments: 1,
+            rules: 9,
+            first_rule: Some(2),
             leading_zeros: 2,
             not_utf8: 3,
             not_utf8_line: Some(4),

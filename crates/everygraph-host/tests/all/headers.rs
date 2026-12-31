@@ -36,7 +36,7 @@ use everygraph_host::build::{Asked, PrepareError, Reader, prepare};
 use everygraph_host::message::{Way, invalid_input};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::text::{
-    Batch, Delimiter, FirstLine, Header, IdType, Ids, OnInvalid, TextError,
+    Batch, Decimal, Delimiter, FirstLine, Header, IdType, Ids, OnInvalid, TextError,
 };
 use everygraph_oracle::rng::SplitMix64;
 
@@ -950,6 +950,13 @@ fn read(asked: &Asked) -> Outcome {
     }
 }
 
+/// What a way says of the table, without what it leaves out.
+fn claim_of(way: &Way) -> &str {
+    way.note
+        .split_once("; ")
+        .map_or(&*way.note, |(claim, _)| claim)
+}
+
 /// What a read gives, or the read by the first option of its refusal whose condition is true as
 /// `says` has it, where there is one.
 fn read_as_said(asked: &Asked, says: &dyn Fn(&str) -> Option<bool>) -> Outcome {
@@ -958,7 +965,9 @@ fn read_as_said(asked: &Asked, says: &dyn Fn(&str) -> Option<bool>) -> Outcome {
         return outcome;
     };
     let ways = invalid_input(e, asked, BUDGET).map_or(Vec::new(), |message| message.ways);
-    let mut are_true = ways.iter().filter(|way| says(&way.note) == Some(true));
+    // Which rows are left out is another question than what a column is.
+    let mut are_true = (ways.iter())
+        .filter(|way| says(claim_of(way)) == Some(true) && !way.command.contains("--skip-invalid"));
     match are_true.find_map(|way| with(asked, &way.command)) {
         Some(next) => read_as_said(&next, says),
         None => outcome,
@@ -966,9 +975,15 @@ fn read_as_said(asked: &Asked, says: &dyn Fn(&str) -> Option<bool>) -> Outcome {
 }
 
 /// What `asked` is with the options `command`; `None` where it is a phrase.
-fn with(asked: &Asked, command: &str) -> Option<Asked> {
+pub(crate) fn with(asked: &Asked, command: &str) -> Option<Asked> {
     let mut asked = asked.clone();
     let words = words(command);
+    // `--target=-1` is `--target -1`.
+    let two = |word: &'_ String| match word.split_once('=') {
+        Some((option, value)) if option.starts_with("--") => vec![option.to_owned(), value.into()],
+        _ => vec![word.clone()],
+    };
+    let words: Vec<_> = words.iter().flat_map(two).collect();
     let mut words = words.iter().map(String::as_str).peekable();
     words.peek().filter(|word| word.starts_with("--"))?;
     while let Some(option) = words.next() {
@@ -998,6 +1013,8 @@ fn with(asked: &Asked, command: &str) -> Option<Asked> {
                     other => panic!("{other}"),
                 }
             }
+            "--decimal" => text.decimal = Decimal::named(&value()),
+            "--no-comments" => text.comments = false,
             "--skip-invalid" => text.on_invalid = OnInvalid::Skip,
             "--directed" => asked.directed = Some(true),
             "--undirected" => asked.directed = Some(false),
@@ -1014,7 +1031,7 @@ fn follow(asked: &Asked, meant: &Meant<'_>, said: &str) -> Result<bool, String> 
     match read(asked) {
         Outcome::Graph {
             other: Some(way), ..
-        } if (meant.says)(&way.note) == Some(true) => {
+        } if (meant.says)(claim_of(&way)) == Some(true) => {
             let next = with(asked, &way.command).expect("the options of another table");
             follow(
                 &next,
@@ -1069,7 +1086,7 @@ fn follow(asked: &Asked, meant: &Meant<'_>, said: &str) -> Result<bool, String> 
             let message = invalid_input(&e, asked, BUDGET);
             let message = message.ok_or_else(|| format!("{said}no message: {e:?}\n"))?;
             let ways = message.ways;
-            let answers: Vec<_> = ways.iter().map(|way| (meant.says)(&way.note)).collect();
+            let answers: Vec<_> = ways.iter().map(|way| (meant.says)(claim_of(way))).collect();
             let is_open = answers.iter().any(Option::is_some);
             // A refusal says how many tables it has no option for.
             let has_more = ways.iter().any(|way| way.note.contains(" more table"));

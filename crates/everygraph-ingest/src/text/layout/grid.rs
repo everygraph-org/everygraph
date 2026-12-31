@@ -6,7 +6,7 @@
 use super::Held;
 use super::value::Column;
 use crate::text::missing::Missing;
-use crate::text::parse::{Field, each_field, is_blank, is_empty};
+use crate::text::parse::{Field, each_field, is_blank, is_empty, is_rule};
 use crate::text::records::{End, Records};
 use crate::text::tuning::Tuning;
 use crate::text::{TextError, widen};
@@ -64,6 +64,38 @@ pub(super) fn records<'a>(
         line += record.iter().filter(|&&b| b == b'\n').count();
     }
     records
+}
+
+/// Takes the lines that draw a rule at the top of a table out of its first `records`, and gives their
+/// places: the one above the first other record, and the one right under it. None where another record
+/// below has marks alone too, as `++,--` has in a table of the strands of DNA.
+fn take_rules(records: &mut Vec<Record<'_>>, mark: Option<u8>) -> [Option<usize>; 2] {
+    let is_at = |at: usize| {
+        records
+            .get(at)
+            .is_some_and(|record| is_rule(record.text, mark))
+    };
+    let above = (records.len() > 1 && is_at(0)).then_some(0);
+    let under = Some(usize::from(above.is_some()) + 1).filter(|&at| is_at(at));
+    let Some(last) = under.or(above) else {
+        return [None; 2];
+    };
+    let rule = records[last].text;
+    // A row without a value is `,,` or `-,-`.
+    let is_mark = |b: &u8| b.is_ascii_punctuation() || is_blank(*b);
+    let is_of_none = |b: &u8| b",;|\"-?".contains(b) || is_blank(*b);
+    let is_of_marks = |record: &Record<'_>| {
+        record.text != rule
+            && record.text.iter().all(is_mark)
+            && !record.text.iter().all(is_of_none)
+    };
+    if records[last + 1..].iter().any(is_of_marks) {
+        return [None; 2];
+    }
+    // The last first: the places before it stay.
+    let mut take = |at: Option<usize>| at.map(|at| records.remove(at).line);
+    let under = take(under);
+    [take(above), under]
 }
 
 /// The number of fields of `line`; `None` for a malformed one.
@@ -132,6 +164,11 @@ impl<'a> Row<'_, 'a> {
         self.cell(at).map(|cell| cell.value)
     }
 
+    /// The values of its first [`COLUMNS`] cells: a question of the form of each is asked of these.
+    pub(super) fn first_values(&self) -> impl Iterator<Item = &'a [u8]> + Clone {
+        self.values().take(COLUMNS)
+    }
+
     /// The values of the cells that are kept: the first [`COLUMNS`], or all of the first line.
     pub(super) fn values(&self) -> impl ExactSizeIterator<Item = &'a [u8]> + Clone {
         self.cells.iter().map(|&field| self.cell_of(field).value)
@@ -173,6 +210,9 @@ pub(super) struct Grid<'a> {
     missing: Missing,
     records: Vec<Cut<'a>>,
     cells: Vec<Field>,
+    /// The places, from 0, of the line above the first record that is here, and of the one right under
+    /// it, that draw a rule: they are no records.
+    pub(super) rules: [Option<usize>; 2],
 }
 
 /// A record, its fields, and the place of the first of its cells.
@@ -186,11 +226,12 @@ impl<'a> Grid<'a> {
     ///
     /// [`TextError::Budget`].
     pub(super) fn of(
-        records: Vec<Record<'a>>,
+        mut records: Vec<Record<'a>>,
         mark: Option<u8>,
         missing: &Missing,
         held: &mut Held<'_>,
     ) -> Result<Self, TextError> {
+        let rules = take_rules(&mut records, mark);
         let is_mark = |b: &&u8| mark.map_or_else(|| is_blank(**b), |mark| **b == mark);
         let kept = |at: usize| if at == 0 { usize::MAX } else { COLUMNS };
         let most = |(at, record): (usize, &Record<'_>)| {
@@ -206,6 +247,7 @@ impl<'a> Grid<'a> {
             missing: missing.clone(),
             records: Vec::with_capacity(records.len()),
             cells: Vec::with_capacity(most),
+            rules,
         };
         for (at, record) in records.into_iter().enumerate() {
             let (mut fields, start) = (0, grid.cells.len());

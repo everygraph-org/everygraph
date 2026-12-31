@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use everygraph_core::{
-    Budget, Claim, FileBytes, InsufficientBudget, Memory, MemoryAccountant, PROCESS_RESERVE,
-    SystemMemory,
+    Budget, Claim, FileBytes, InsufficientBudget, Memory, MemoryAccountant, MemoryKind,
+    PROCESS_RESERVE, SystemMemory,
 };
 use everygraph_engine::planner::{
     self, Before, BuildInput, BuildPlan, Fixed, Machine, Origin, Refusal, RefusedAt, Request,
@@ -35,7 +35,7 @@ use everygraph_ingest::native::{
 use everygraph_ingest::parquet::{
     self, Dataset, Files as _, FindError, ParquetError, ParquetOptions, ParquetTable, Place,
 };
-use everygraph_ingest::table::EdgeTable as _;
+use everygraph_ingest::table::{EdgeTable as _, Say};
 use everygraph_ingest::text::{
     self, Failed, Header, IdType, Layout, Missing, OnInvalid, ReaderBytes, TextError, TextOptions,
     TextReader, TimeUnit,
@@ -348,9 +348,9 @@ pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
 #[derive(Clone, Debug)]
 pub(crate) struct Settled {
     pub(crate) layout: Layout,
-    /// Of the first rows of a text, those that are valid and those that are not; none of a table
-    /// in Parquet.
-    first_rows: [u64; 2],
+    /// Of the first rows, those that are valid and those that are not; `None` where they are not
+    /// read.
+    pub(crate) first_rows: Option<[u64; 2]>,
 }
 
 impl Settled {
@@ -364,13 +364,19 @@ impl Settled {
         };
         Some(Self {
             layout: Layout::clone(layout),
-            first_rows: [1, 0],
+            first_rows: None,
         })
     }
 
     /// Those of the first rows that are not valid.
     pub(crate) fn invalid(&self) -> u64 {
-        self.first_rows[1]
+        self.first_rows.map_or(0, |[_, invalid]| invalid)
+    }
+
+    /// Whether one of the first rows is an edge, or there is no row that is not.
+    pub(crate) fn has_edge(&self) -> bool {
+        self.first_rows
+            .is_none_or(|[valid, invalid]| valid > 0 || invalid == 0)
     }
 }
 
@@ -380,9 +386,10 @@ impl Settled {
 pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
     let memory = Memory::from(Arc::new(Budget::new(opening(budget).max(OPENING_LEAST))));
     let of_files = || {
+        let table = dataset(asked, &memory).ok()?;
         Some(Settled {
-            layout: dataset(asked, &memory).ok()?.into_layout(),
-            first_rows: [0; 2],
+            first_rows: first_rows(&table, &memory),
+            layout: table.into_layout(),
         })
     };
     if Place::of(&asked.path).is_some() {
@@ -394,10 +401,47 @@ pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
     }
     match TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory) {
         Ok(reader) => Some(Settled {
-            first_rows: reader.first_rows(),
+            first_rows: Some(reader.first_rows()),
             layout: reader.into_layout(),
         }),
         Err(e) => Settled::of(&e),
+    }
+}
+
+/// Of the first rows of the edges of `table`, as many as are read at once, those that are valid and
+/// those that are not; `None` where they cannot be read, or `memory` does not hold a block.
+fn first_rows(table: &ParquetTable<Dataset>, memory: &Memory) -> Option<[u64; 2]> {
+    /// Why the read of a block ends before its last row.
+    enum Ended {
+        Read,
+        Refused,
+    }
+    impl From<BuildError> for Ended {
+        fn from(_: BuildError) -> Self {
+            Self::Refused
+        }
+    }
+    let block = table.node_blocks();
+    let mut rows = [0; 2];
+    if block == table.blocks().ok()? {
+        return Some(rows);
+    }
+    let _held = memory
+        .reserve(
+            "first rows",
+            MemoryKind::Anonymous,
+            table.block_sizes().memory,
+        )
+        .ok()?;
+    let mut buffers = table.buffers(memory);
+    let read = table.read_block(block, &mut buffers, Say::Nothing, |edges| {
+        let all = edges.passed.rows.max(edges.len());
+        rows = [edges.len(), all - edges.len()].map(|rows| rows as u64);
+        Err(Ended::Read)
+    });
+    match read {
+        Ok(_) | Err(Ended::Read) => Some(rows),
+        Err(Ended::Refused) => None,
     }
 }
 
