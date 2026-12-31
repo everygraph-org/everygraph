@@ -784,8 +784,19 @@ impl<'a> Read<'a> {
     /// More than one column has the name of one that is read: the way is the position of each.
     fn name_twice(&self, twice: &NameTwice) -> Message {
         const WHICH: [&str; 3] = ["the first of them", "the second", "the third"];
-        let mut columns: Vec<String> = twice.positions.iter().map(usize::to_string).collect();
-        let ways = columns.iter().zip(WHICH).filter_map(|(position, which)| {
+        let positions: Vec<String> = twice.positions.iter().map(usize::to_string).collect();
+        let own = positions.len() - twice.folders.len();
+        let folders = twice
+            .folders
+            .iter()
+            .map(|folder| format!("the folder {}", printable(folder)));
+        let folders: Vec<String> = folders.collect();
+        let which = match own {
+            1 => ["the column of the file"].iter(),
+            _ => WHICH[..own].iter(),
+        };
+        let which = which.copied().chain(folders.iter().map(String::as_str));
+        let ways = positions.iter().zip(which).filter_map(|(position, which)| {
             let option = twice.option?;
             let mut asked = self.asked.clone();
             ask_for(&mut asked, option, position);
@@ -796,16 +807,18 @@ impl<'a> Read<'a> {
             ways.collect(),
             Way::phrase("give each of them a name of its own", ""),
         );
-        match twice.columns - columns.len() {
-            0 => {}
-            more => columns.push(format!("{} more", count(more as u64))),
-        }
+        let more = twice.columns - positions.len();
+        let more = (more > 0).then(|| format!("{} more", count(more as u64)));
+        let columns = positions[..own].iter().cloned();
+        let places = listed(&columns.chain(folders).chain(more).collect::<Vec<_>>());
+        let places = match own {
+            0 => places.replacen("the", "The", 1),
+            1 => format!("Column {places}"),
+            _ => format!("Columns {places}"),
+        };
         self.cannot(twice)
             .key("column", twice.name.as_str())
-            .why(vec![format!(
-                "Columns {} have that name.",
-                listed(&columns)
-            )])
+            .why(vec![format!("{places} have that name.")])
             .ways(ways)
     }
 

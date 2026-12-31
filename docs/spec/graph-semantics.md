@@ -53,6 +53,10 @@ with their positions, and a position says which one is read. This holds also for
 asked for: that of the ends (§ 2.3) and that of the identifiers in a table of nodes. Two columns of one
 name that nothing looks for are no reason to refuse.
 
+A weight and a time may also be the name of a folder on the path of a Parquet file, `w=2`: its position
+comes after those of the columns. Where a column and a folder have the name, they are two that it may
+mean. No other column is the name of a folder, so of an end and an identifier it means the column.
+
 **In a table of several files** a column is found once, in the first file, and in each other file it
 is the column of that very name, wherever it is there: also where it was asked for by its position. A
 file without that name is refused. Where the first file has no name for the column at a position, or has

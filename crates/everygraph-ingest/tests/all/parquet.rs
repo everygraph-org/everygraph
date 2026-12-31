@@ -1675,6 +1675,7 @@ fn a_name_that_two_columns_have_is_refused_with_their_positions() {
             name: name.to_owned(),
             columns: positions.len(),
             positions: positions.iter().copied().take(3).collect(),
+            folders: Vec::new(),
             option,
         };
         Err((

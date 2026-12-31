@@ -233,6 +233,7 @@ fn name_twice(columns: usize, option: Option<&'static str>) -> Box<NameTwice> {
         name: "when".to_owned(),
         columns,
         positions: [3, 4, 9][..columns.min(3)].to_vec(),
+        folders: Vec::new(),
         option,
     })
 }
@@ -897,6 +898,51 @@ fn a_name_of_two_columns_is_refused_with_the_call_for_each() {
     let (_, ways) = ways(None, &two);
     let commands: Vec<&str> = ways.iter().map(|way| way.command.as_str()).collect();
     assert_eq!(commands, ["give each of them a name of its own"]);
+    // The name of a folder is one of them, as it is on the path.
+    let of_folders = |columns, folders: &[&str]| {
+        let twice = NameTwice {
+            folders: folders.iter().map(|&folder| folder.to_owned()).collect(),
+            ..*name_twice(columns, Some("weight"))
+        };
+        let error = BuildError::Text(TextError::NameTwice(Box::new(twice)));
+        let message = message::invalid_input(&error, &two, u64::MAX).unwrap();
+        let notes = message.ways.into_iter().map(|way| way.note);
+        (message.why[0].clone(), notes.collect::<Vec<_>>())
+    };
+    for (columns, folders, why, notes) in [
+        (
+            2,
+            &["w=2"][..],
+            "Column 3 and the folder w=2 have that name.",
+            &["the column of the file", "the folder w=2"][..],
+        ),
+        (
+            2,
+            &["w=1", "w=2"],
+            "The folder w=1 and the folder w=2 have that name.",
+            &["the folder w=1", "the folder w=2"],
+        ),
+        (
+            3,
+            &["w=2"],
+            "Columns 3, 4 and the folder w=2 have that name.",
+            &["the first of them", "the second", "the folder w=2"],
+        ),
+        (
+            5,
+            &[],
+            "Columns 3, 4, 9 and 2 more have that name.",
+            &["the first of them", "the second", "the third"],
+        ),
+    ] {
+        assert_eq!(
+            of_folders(columns, folders),
+            (
+                why.to_owned(),
+                notes.iter().map(|&note| note.to_owned()).collect()
+            )
+        );
+    }
 }
 
 /// Each option that is not the default, once as the command takes it and once as Python does:

@@ -8,9 +8,9 @@ use everygraph_format::columns::MAX_NAME_BYTES;
 use super::meta::{Columns, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
-    Answer, Answers, Call, Claim, ColumnNames, Has, IdType, NoColumn, NoEnd, Open, Passed,
-    Question, Reading, SHOWN, TimeUnit, Times, UnknownColumn, answers, check_only, column_at,
-    column_of_nodes, ends_of_types, has_no_name, is_of_no_nodes, only, say_direction,
+    Answer, Answers, Call, Claim, ColumnNames, Has, IdType, NameTwice, NoColumn, NoEnd, Open,
+    Passed, Question, Reading, SHOWN, TimeUnit, Times, UnknownColumn, answers, check_only,
+    column_at, column_of_nodes, ends_of_types, has_no_name, is_of_no_nodes, only, say_direction,
     source_and_target, types_before, types_by_role, types_in_order,
 };
 
@@ -39,9 +39,21 @@ pub(super) enum Ask {
         /// Whether another column of the first file has it too, so that a position tells them apart.
         is_twice: bool,
     },
-    /// By its position in the first file, from 0, where it must have the same name.
-    At(usize, String),
+    /// By its place in the first file, where it must have the same name.
+    At(Place, String),
 }
+
+/// A place, from 0.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Place {
+    /// Among the columns of a file.
+    Column(usize),
+    /// Among those that the names of its folders give.
+    Folder(usize),
+}
+
+/// The parameters of a read whose column may be the name of a folder.
+const OF_FOLDERS: [&str; 2] = ["weight", "time"];
 
 /// What the columns that are read are asked for by; `None` for one that no one asked for.
 #[derive(Clone, Debug, Default)]
@@ -73,16 +85,29 @@ impl Asked {
     }
 }
 
-/// How the files after the first are asked for the column that this one, whose columns are
-/// `names`, has at `at`, where it was `asked` for: by its name, also where a position was what was
-/// asked, for another file may have its columns in another order. Where the name does not tell the
-/// column that a position gave, being blank or that of two, it is at the same position in each.
-pub(super) fn again(asked: Option<&String>, at: usize, names: &[String]) -> Ask {
+/// How the files after the first are asked for the column that this one has at `at`, for the
+/// parameter `option`, whose value was `asked`: by its name, also where a position was what was asked,
+/// for another file may have its columns in another order. Where the name does not tell the column that
+/// a position gave, being blank or that of two, it is at the same place in each. The columns of this
+/// one are `names`, first its own, so many as `columns`.
+pub(super) fn again(
+    (option, asked): (&'static str, Option<&String>),
+    at: usize,
+    (names, columns): (&[String], usize),
+) -> Ask {
     let name = &names[at];
-    let is_twice = is_twice(names.iter().map(String::as_str), name);
+    let may_be = match OF_FOLDERS.contains(&option) {
+        true => names,
+        false => &names[..columns],
+    };
+    let is_twice = is_twice(may_be.iter().map(String::as_str), name);
     let by_position = asked.is_some_and(|asked| !name.eq_ignore_ascii_case(asked));
     if by_position && (is_twice || name.trim().is_empty()) {
-        Ask::At(at, name.clone())
+        let place = match at.checked_sub(columns) {
+            None => Place::Column(at),
+            Some(at) => Place::Folder(at),
+        };
+        Ask::At(place, name.clone())
     } else {
         Ask::Named {
             name: name.clone(),
@@ -129,43 +154,71 @@ impl<'a> Table<'a> {
         called(self.names(), at)
     }
 
-    /// The refusal of a column at `position`, from 1, that is past the last.
-    fn beyond(self, position: usize) -> ParquetError {
+    /// The refusal of a column at `position`, from 1, that is past the last of `columns`.
+    fn beyond(self, position: usize, columns: usize) -> ParquetError {
         ParquetError::BeyondColumns {
             position,
-            columns: self.columns.names.len(),
+            columns,
             of_nodes: self.of_nodes,
         }
+    }
+
+    /// The names among which `name` is looked for, for the parameter `option`. Of one that no folder
+    /// gives, a column of the file that has the name is the only one that it may mean.
+    fn names_for(self, option: &str, name: &str) -> impl Iterator<Item = &'a str> + Clone {
+        let own = self.columns.leaves.len();
+        let is_own = !OF_FOLDERS.contains(&option)
+            && (self.names().take(own)).any(|other| other.eq_ignore_ascii_case(name));
+        self.names().take(if is_own { own } else { usize::MAX })
+    }
+
+    /// The refusal of a name that is there `twice`, with the folders that have it.
+    fn name_twice(self, mut twice: Box<NameTwice>) -> ParquetError {
+        let own = self.columns.leaves.len();
+        let folders =
+            (twice.positions.iter()).filter_map(|at| self.folders.get(at.checked_sub(own + 1)?));
+        twice.folders = folders
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        ParquetError::NameTwice(twice)
     }
 
     /// The column that `asked` says, for the parameter `option` of the read.
     fn find(self, option: &'static str, asked: &Ask) -> Result<usize, ParquetError> {
         let unknown = |name| UnknownColumn::of(name, self.names());
+        let (own, all) = (self.columns.leaves.len(), self.columns.names.len());
         match asked {
             Ask::Given(name) => {
-                let found = column_at((option, name), self.names(), self.columns.names.len());
+                let found = column_at((option, name), self.names_for(option, name), all);
                 found.map_err(|none| match none {
                     NoColumn::Unknown => ParquetError::UnknownColumn(unknown(name)),
-                    NoColumn::Beyond(position) => self.beyond(position),
-                    NoColumn::Twice(twice) => ParquetError::NameTwice(twice),
+                    NoColumn::Beyond(position) => self.beyond(position, all),
+                    NoColumn::Twice(twice) => self.name_twice(twice),
                 })
             }
             Ask::Named { name, is_twice } => {
-                let found = self.names().enumerate().filter(|(_, other)| other == name);
+                let names = self.names_for(option, name);
+                let found = names.clone().enumerate().filter(|(_, other)| other == name);
                 let option = is_twice.then_some(option);
-                let found = only(found.map(|(at, _)| at), (name, option), self.names());
-                (found.map_err(ParquetError::NameTwice)?)
+                let found = only(found.map(|(at, _)| at), (name, option), names);
+                (found.map_err(|twice| self.name_twice(twice))?)
                     .ok_or_else(|| ParquetError::NotAsFirst(unknown(name)))
             }
-            Ask::At(at, first) => match self.names().nth(*at) {
-                None => Err(self.beyond(at + 1)),
-                Some(name) if name == first => Ok(*at),
-                Some(name) => Err(ParquetError::OtherName {
-                    position: at + 1,
-                    name: name.to_owned(),
-                    first: first.clone(),
-                }),
-            },
+            Ask::At(place, first) => {
+                let (at, columns) = match *place {
+                    Place::Column(at) => (at, own),
+                    Place::Folder(at) => (own + at, all),
+                };
+                match self.names().take(columns).nth(at) {
+                    None => Err(self.beyond(at + 1, columns)),
+                    Some(name) if name == first => Ok(at),
+                    Some(name) => Err(ParquetError::OtherName {
+                        position: at + 1,
+                        name: name.to_owned(),
+                        first: first.clone(),
+                    }),
+                }
+            }
         }
     }
 

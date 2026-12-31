@@ -119,6 +119,9 @@ pub struct NameTwice {
     pub columns: usize,
     /// The positions of the first three of them, from 1.
     pub positions: Vec<usize>,
+    /// The folders at the last of these positions, as `w=2`: the names of the folders of a Parquet
+    /// file come after its columns.
+    pub folders: Vec<String>,
     /// The parameter of a read that asks for one of them by its position; `None` where none does.
     pub option: Option<&'static str>,
 }
@@ -152,6 +155,7 @@ pub(crate) fn only<'n>(
         name: start(name),
         columns: found.count(),
         positions,
+        folders: Vec::new(),
         option: option.filter(|_| !is_name),
     }))
 }
