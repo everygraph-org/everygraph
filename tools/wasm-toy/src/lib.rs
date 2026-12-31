@@ -14,8 +14,8 @@
 //! compressed source, and hashes their results: the same kernels must compile to wasm32
 //! and give the native bytes.
 //!
-//! [`layout_hash`] runs Leiden, the map tree and its layout on the graphs it is given, and
-//! hashes the graph files that hold them.
+//! [`layout_hash`] runs Leiden, the map tree, the count of its pairs and its layout on the graphs
+//! it is given, and hashes the graph files that hold them.
 //!
 //! [`node_array_hash`] writes a `NodeArray` in small segments, so that wasm32 indexes
 //! across segment ends as it does for arrays above 1 GiB.
@@ -25,6 +25,7 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
+use everygraph_community::map::measure::{self, Counted};
 use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{Options, leiden};
 use everygraph_core::{ByteSource, Memory, MemorySource, NodeArray, NodeId, par};
@@ -203,8 +204,8 @@ pub fn kernels_hash(nodes: u32, edges: u32, seed: u64) -> u64 {
     if raw == compressed { raw } else { 0 }
 }
 
-/// The graph file of a symmetric CSR with its map tree and the tree's layout, which reads
-/// everything from the file with the tree.
+/// The graph file of a symmetric CSR with its map tree, the pairs inside each region and the
+/// tree's layout. Each step reads from the file what the one before it stored.
 fn laid_out(offsets: &[u64], targets: &[u32]) -> Vec<u8> {
     let (memory, settings) = (Memory::unlimited(), Settings::default());
     // Small bounds, so that small graphs have deep trees.
@@ -222,6 +223,17 @@ fn laid_out(offsets: &[u64], targets: &[u32]) -> Vec<u8> {
     let graph = w.graph_identity().expect("an identity");
     let key = map::key(graph, &options).expect("a key");
     map::store(&mut w, &key, &about, &lists, &memory, settings, &tree).expect("stored");
+    w.commit().expect("a commit");
+    let bytes = w.into_sink().into_inner();
+    let file = Container::open(MemorySource::new(&bytes[..])).expect("a container");
+    let tree = StoredMap::find(&file, &key)
+        .expect("a tree")
+        .expect("stored");
+    let pairs = measure::measure(&file, &tree, &Counted::Pairs, &memory, settings);
+    let pairs = pairs.expect("the pairs");
+    let mut w = Writer::update(MemorySource::new(bytes.clone())).expect("a container");
+    let counted = measure::key(graph, &key, &Counted::Pairs).expect("a key");
+    measure::store(&mut w, &counted, &about, &pairs).expect("stored");
     w.commit().expect("a commit");
     let bytes = w.into_sink().into_inner();
     let file = Container::open(MemorySource::new(&bytes[..])).expect("a container");
