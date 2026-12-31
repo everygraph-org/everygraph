@@ -12,7 +12,7 @@ use super::find;
 pub enum Format {
     /// A graph file of Everygraph (`.eg`).
     Graph,
-    /// A map file (`.egmap`), as every PMTiles archive is.
+    /// A map file (`.egmap`), as every `PMTiles` archive is.
     Map,
     /// A zip archive.
     Zip,
