@@ -1710,6 +1710,34 @@ fn the_parameters_name_each_rule_that_makes_another_graph() {
     assert_ne!(of_text(b"1,2,3\n", found), of_text(b"1,2,3\n", asked));
     // Without a comment to pass over, comments or none is the same graph.
     assert_eq!(of_text(b"1,2,3\n", found), of_text(b"1,2,3\n", &options[8]));
+    // So does the value for none, of a text and of Parquet: another one is another graph.
+    let missing = |value: Option<&str>| {
+        let missing = value.map(str::to_owned);
+        let text = TextOptions {
+            missing: missing.clone(),
+            ..TextOptions::default()
+        };
+        let parquet = ParquetOptions {
+            missing,
+            ..ParquetOptions::default()
+        };
+        let files = vec![MemorySource::new(columns(
+            "message t { required int64 a; required int64 b; }",
+            &[Values::Int64(vec![1]), Values::Int64(vec![2])],
+        ))];
+        let table = ParquetTable::open(files, &parquet, &Memory::unlimited()).unwrap();
+        [
+            of_text(b"1,2\n", &text),
+            parameters(&GraphOptions::default(), table.layout()),
+        ]
+    };
+    let given = [None, Some("NA"), Some("na")].map(missing);
+    for of in 0..2 {
+        assert_eq!(given[1][of], missing(Some("NA"))[of]);
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            assert_ne!(given[a][of], given[b][of], "{of}: {a} and {b}");
+        }
+    }
     // Of two columns with one name, each is another graph in each role; however a column is
     // asked for, it is the same one.
     let column = |role: usize, asked: &str| {

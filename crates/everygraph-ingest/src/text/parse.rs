@@ -180,14 +180,11 @@ impl Field {
         &line[self.start..self.end]
     }
 
-    /// It, or an empty one in its place where its value is the one that is `missing`.
-    pub(super) fn unless(self, missing: Option<&[u8]>, line: &[u8]) -> Self {
-        match missing.is_some_and(|value| value == self.value(line)) {
-            true => Self {
-                end: self.start,
-                ..self
-            },
-            false => self,
+    /// Whether its text is `text`.
+    pub(super) fn is(self, text: &[u8], line: &[u8]) -> bool {
+        match self.escaped {
+            true => self.unescaped(line).eq(text.iter().copied()),
+            false => self.value(line) == text,
         }
     }
 
@@ -580,6 +577,8 @@ pub(super) struct Counts {
     pub(super) leading_zeros: LeadingZeros,
     /// The invalid rows that have a word for no value at an end ([`ProblemKind::NoValue`]).
     pub(super) without_value: u64,
+    /// The cells of the columns used that have the value for none, of every line.
+    pub(super) missing_cells: u64,
     pub(super) remarks: Remarks,
     pub(super) problems: Vec<Problem>,
 }
@@ -594,6 +593,8 @@ pub(super) struct Partial {
     fields: Vec<Field>,
     /// Whether the last line has a quote that nothing closes in it: its record may go on.
     open: bool,
+    /// The cells of the last line that have the value for none, of the columns used.
+    missing: u64,
     pub(super) counts: Counts,
     /// What its counts say beside the number of lines and rows.
     pub(super) say: Say,
@@ -634,7 +635,7 @@ pub(super) struct CompiledLayout {
     /// How the identifiers of the source and of the target are read.
     ids: [IdType; 2],
     /// The value that is asked to stand for none.
-    missing: Option<Vec<u8>>,
+    pub(super) missing: Option<Vec<u8>>,
     /// Whether every word is an identifier, `NA` too: the caller asked for text.
     has_every_word: bool,
     /// [`Layout::codes`].
@@ -756,6 +757,7 @@ impl CompiledLayout {
             room: rows,
             fields: Vec::with_capacity(self.kept),
             open: false,
+            missing: 0,
             counts: Counts::default(),
             say: Say::All(None),
         }
@@ -880,6 +882,7 @@ impl CompiledLayout {
                         continue;
                     }
                 }
+                part.counts.missing_cells += part.missing;
                 match row {
                     Ok(()) if self.remarks => self.remark(line, part),
                     Ok(()) => {}
@@ -1024,15 +1027,17 @@ impl CompiledLayout {
             batch,
             fields,
             open,
+            missing,
             ..
         } = part;
+        *missing = 0;
         // The fields up to the highest column used, so that a line of many fields
         // holds no more: `fields` never grows past its first room.
         fields.clear();
         let mut found = 0;
         let split = each_field(line, self.delimiter, |field| {
             if found < self.kept {
-                fields.push(field.unless(self.missing.as_deref(), line));
+                fields.push(field);
             }
             found += 1;
         });
@@ -1051,6 +1056,15 @@ impl CompiledLayout {
                 }
             };
             return Err((kind, None, None));
+        }
+        if let Some(value) = &self.missing {
+            for (column, field) in fields.iter_mut().enumerate() {
+                if field.is(value, line) {
+                    field.end = field.start;
+                    let is_used = self.names.iter().any(|&(used, _)| used == column);
+                    *missing += u64::from(is_used);
+                }
+            }
         }
         let at = |column: usize, kind: ProblemKind| {
             let field = fields[column];

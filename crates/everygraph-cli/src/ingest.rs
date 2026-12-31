@@ -788,7 +788,7 @@ impl Run<'_> {
         let weights = (weights.ok().and_then(Result::ok))
             .and_then(|file| Total::of(&file, &memory).ok().flatten());
         let layout = prepared.reader.layout();
-        let changed = changes(&report, layout, &args.input, Surface::Command)(weights.as_ref());
+        let changed = changes(&report, layout, &args.asked(), Surface::Command)(weights.as_ref());
         result_block(output, bytes, &report, changed, elapsed, self.style);
         let last = checkpoint.last();
         let (on, asked) = (last.threads(), last.threads_asked());

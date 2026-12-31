@@ -395,13 +395,16 @@ pub struct Remarks {
     pub missing_as_nodes: u64,
     /// The first of those.
     pub first_missing: Option<Word>,
+    /// Where the caller gave a value for none (`missing`), the cells that have it: in the columns
+    /// that are read, and in every row, valid or not.
+    pub missing_cells: Option<u64>,
     /// Whether some identifier, a hexadecimal one or a UUID, had an uppercase letter: these are
     /// kept in lowercase, so that one address in two cases is one node.
     pub lowered: bool,
 }
 
 impl Remarks {
-    /// Adds those of a part, whose first line is line `line`.
+    /// Adds those of the valid rows of a part, whose first line is line `line`.
     pub(super) fn add(&mut self, part: Self, line: u64) {
         self.comments += part.comments;
         self.leading_zeros += part.leading_zeros;

@@ -83,7 +83,8 @@ pub struct Report {
 
 impl Report {
     /// The counts under the keys of `docs/spec/graph-semantics.md` § 2.8, as stored in
-    /// the provenance; that of the words for no value only where there are some.
+    /// the provenance; that of the words for no value only where there are some, and that of the
+    /// cells without one only where the caller said which value stands for none.
     #[must_use]
     pub fn counts(&self) -> Vec<(&'static str, u64)> {
         let mut counts = vec![
@@ -106,6 +107,9 @@ impl Report {
         ];
         if self.remarks.missing_as_nodes > 0 {
             counts.push(("counts.missing_as_nodes", self.remarks.missing_as_nodes));
+        }
+        if let Some(cells) = self.remarks.missing_cells {
+            counts.push(("counts.missing_cells", cells));
         }
         counts
     }

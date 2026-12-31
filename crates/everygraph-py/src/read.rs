@@ -635,12 +635,7 @@ fn make(
     let phases = native::written(&job.wrote(), report.edges).to_string();
     drop(job);
     // The reader gives back what it holds before the graph is opened.
-    let changes = render::changes(
-        &report,
-        input.reader.layout(),
-        &ask.read.path,
-        Surface::Python,
-    );
+    let changes = render::changes(&report, input.reader.layout(), &ask.read, Surface::Python);
     drop(opened);
     let opener = run.opener(&ask.again, RefusedAt::Checkpoint);
     let graph = match written {

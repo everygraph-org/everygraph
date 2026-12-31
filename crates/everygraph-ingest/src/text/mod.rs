@@ -151,7 +151,7 @@ pub use options::{
     Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout,
     NodeTypes, NodesLayout, OnInvalid, TextOptions, TimeUnit, Times, TypesFrom,
 };
-pub(crate) use options::{column_at, column_name, has_no_name};
+pub(crate) use options::{column_at, column_name, form_of_missing, has_no_name};
 pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
@@ -700,6 +700,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
     fn collector<T>(&self) -> Collector<T> {
         let mut out = Collector::new(self.lines_before, self.max_problems);
         out.summary.remarks.comments = self.layout.comments.lines;
+        out.summary.remarks.missing_cells = self.plan.missing.as_ref().map(|_| 0);
         out
     }
 
@@ -1576,6 +1577,9 @@ impl<T> Collector<T> {
         summary.invalid_rows += counts.invalid;
         summary.leading_zeros += counts.leading_zeros;
         summary.remarks.add(counts.remarks, base);
+        if let Some(cells) = &mut summary.remarks.missing_cells {
+            *cells += counts.missing_cells;
+        }
         self.batches.extend(part.value);
     }
 

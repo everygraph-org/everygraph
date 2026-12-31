@@ -106,7 +106,7 @@ impl<'a> Row<'_, 'a> {
     /// The cell of `field`, empty where its value is the one that is asked to stand for none.
     fn cell_of(&self, field: Field) -> Cell<'a> {
         let cell = Cell::of(field, self.record.text);
-        match self.missing == Some(cell.value) {
+        match (self.missing).is_some_and(|text| field.is(text, self.record.text)) {
             true => Cell { value: b"", ..cell },
             false => cell,
         }

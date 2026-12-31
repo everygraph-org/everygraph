@@ -1976,10 +1976,12 @@ When the last phase finishes, the result block follows after one empty line:
   are stored, so of the sum of each pair with `--duplicates sum`. An undirected graph that kept
   loops has the range alone. The file document has them as `weight`.
 - **G-22** What the read changed or cannot show follows, a line each, only when its count is
-  not 0. Nothing is refused for it.
+  not 0; but the cells with the value of `--missing` are said also when there is none, since that
+  value may have a wrong letter. Nothing is refused for it.
 
   | Line | Key |
   |---|---|
+  | `cells: 12 are NA and were read as empty`; `cells: 0 are Na, the value of --missing, in the columns that were read` (in Python `missing=`) | `counts.missing_cells` |
   | `ids: 12 start with a zero and were read as the integers without it` (`--ids uint64` or `int64`) | `counts.leading_zeros` |
   | `ids: read in lowercase: one address in two cases is one node` (some address or UUID has an uppercase letter) | `ids_lowered` |
   | `weights: 1,204 of value are above 2^53 in size and were rounded to the nearest number` | `counts.rounded_weights` |

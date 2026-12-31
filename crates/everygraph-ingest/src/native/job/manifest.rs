@@ -370,7 +370,8 @@ pub(super) fn remarks_json(r: &Remarks) -> Value {
         "comments": r.comments, "leading_zeros": r.leading_zeros, "not_utf8": r.not_utf8,
         "not_utf8_line": r.not_utf8_line, "rounded_weights": r.rounded_weights,
         "truncated_times": r.truncated_times, "missing_as_nodes": r.missing_as_nodes,
-        "first_missing": r.first_missing.map(|word| word.as_str().to_owned()), "lowered": r.lowered,
+        "first_missing": r.first_missing.map(|word| word.as_str().to_owned()),
+        "missing_cells": r.missing_cells, "lowered": r.lowered,
     })
 }
 
@@ -390,6 +391,7 @@ pub(super) fn remarks_of(detail: &Map<String, Value>) -> Remarks {
         truncated_times: n("truncated_times"),
         missing_as_nodes: n("missing_as_nodes"),
         first_missing: first_missing.map(|word| Word::of(word.as_bytes())),
+        missing_cells: count("missing_cells"),
         lowered: (detail.get("remarks")).is_some_and(|r| r["lowered"] == json!(true)),
     }
 }
@@ -447,6 +449,7 @@ mod tests {
             truncated_times: 6,
             missing_as_nodes: 7,
             first_missing: Some(Word::of(b"NULL")),
+            missing_cells: Some(0),
             lowered: true,
         };
         for remarks in [remarks, Remarks::default()] {

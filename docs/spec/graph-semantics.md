@@ -496,8 +496,15 @@ write for a value that is missing. In a text only the other values of the column
   question is which columns have the nodes, and the option for it as an end has `--ids string` too.
 
 The first lines settle this for the whole file: a word that comes only later is treated in the same
-way, and the count at the end is of all the rows. `missing=` / `--missing VALUE` says that a cell with
-`VALUE`, in any column, is an empty one. A Parquet file has its own missing values, so `NA` is text there.
+way, and the count at the end is of all the rows. A Parquet file has its own missing values, so `NA` is
+text there.
+
+**The value for none that the caller gives** (`missing=` / `--missing VALUE`): a cell whose whole text is
+`VALUE` is an empty one, in every column that is read: the ends, the types of node, the weight, the time
+and the identifiers of a table of nodes, in a text and in the text columns of Parquet, whose other columns
+have nulls. Its row cannot be read. The cells are counted, and the end of the ingest says how many, also
+where there is none: `VALUE` may have a wrong letter. The value is one of the parameters of the graph, so
+the same call opens the file that it made, and one with another value does not.
 
 The columns of the two ends, and that of a table of nodes, have one type: else 1 and `1`
 would be two nodes, or one. The caller cannot ask for another. A UUID column, of 16 bytes, is
@@ -679,10 +686,11 @@ document (`docs/ux-contract.md` § 4.4, rules G-11 and G-12, and § 4.7):
 | `rounded_weights` | weights that are integers a `float64` does not hold, stored as the nearest one | `counts.rounded_weights` |
 | `truncated_times` | times with a digit beyond a microsecond, or beyond a nanosecond where these are kept, stored without it (§ 2.6) | `counts.truncated_times` |
 | `missing_as_nodes` | words for no value, `NA`, read as nodes among codes of that form (§ 2.3); one for each time it is in a row | `counts.missing_as_nodes`, left out when 0 |
+| `missing_cells` | cells with the value that the caller gave for none (§ 2.3), in the columns that are read, of every row that has all its cells | `counts.missing_cells`, also when 0; left out where no value was given |
 
-`comments` counts lines, and the last five are of the rows that were read: not of a rejected
-row, also of one dropped as a loop or as a duplicate, or merged. None of the six is in the sum
-below.
+`comments` counts lines, `missing_cells` cells of all the rows, and the five between them are of the
+rows that were read: not of a rejected row, also of one dropped as a loop or as a duplicate, or
+merged. None of the seven is in the sum below.
 
 **The report adds up exactly:**
 

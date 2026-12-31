@@ -361,7 +361,7 @@ impl TextOptions {
         };
         let skipped = (self.skip_lines > 0).then(|| format!("skip {}", self.skip_lines));
         let decimal = self.decimal.map(|mark| format!("decimal {mark:?}"));
-        let missing = (self.missing.as_ref()).map(|value| format!("missing {value:?}"));
+        let missing = self.missing.as_deref().map(form_of_missing);
         // Text that is asked for has no word for a missing value.
         let ids = (self.ids == IdType::String).then(|| "text".to_owned());
         let said: Vec<String> = [separator, skipped, decimal, missing, ids]
@@ -370,6 +370,11 @@ impl TextOptions {
             .collect();
         (!said.is_empty()).then(|| said.join(", "))
     }
+}
+
+/// What a table remembers of `value`, the one that the caller gave for none.
+pub(crate) fn form_of_missing(value: &str) -> String {
+    format!("missing {value:?}")
 }
 
 impl Default for TextOptions {

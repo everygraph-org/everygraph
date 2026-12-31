@@ -562,6 +562,7 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
         one_set: text.one_set,
         node_files: files.node_files(),
         node_id: asked.node_id.clone(),
+        missing: text.missing.clone(),
         on_invalid: text.on_invalid,
         max_problems: text.max_problems,
     };

@@ -236,6 +236,8 @@ def test_integers_no_64_bit_type_holds_are_text_and_the_summary_says_why(tmp_pat
 
 
 def test_a_word_for_no_value_is_a_node_among_codes_and_the_summary_has_the_option(tmp_path, capsys):
+    import pyarrow.parquet as pq
+
     path = write_edges(tmp_path / "e.csv", [("ZA", "NA"), ("BW", "ZA"), ("NA", "ZM")], header="from,to")
     assert eg.read(path).num_nodes == 4
     said = " ".join(capsys.readouterr().err.split())
@@ -253,6 +255,20 @@ def test_a_word_for_no_value_is_a_node_among_codes_and_the_summary_has_the_optio
     with pytest.raises(eg.EverygraphError, match="2 lines are not valid rows"):
         eg.read(write_edges(tmp_path / "g.csv", [(1, "x"), (2, "x")], header="from,to"), missing="x",
                 skip_invalid=True, progress=False)
+    # A wrong letter is seen; and the same call opens the file, where another value is another graph.
+    for name, file in (("csv", path), ("parquet", tmp_path / "f.parquet")):
+        if name == "parquet":
+            pq.write_table(pa.table({"from": ["anna", "carla"], "to": ["bruno", "NA"]}), file)
+        ask = {"out": tmp_path / f"{name}.eg", "skip_invalid": True}
+        g = eg.read(file, missing="NA", **ask)
+        assert "cells: 1 is NA and was read as empty" in " ".join(capsys.readouterr().err.split())
+        assert g.num_nodes == 2 and not g._info.get("cached")
+        assert eg.read(file, missing="NA", **ask, progress=False)._info["cached"]
+        with pytest.raises(eg.OutputExists):
+            eg.read(file, missing="Na", **ask, progress=False)
+        eg.read(file, missing="Na", **ask, overwrite=True)
+        said = " ".join(capsys.readouterr().err.split())
+        assert "cells: 0 are Na, the value of missing=, in the columns that were read" in said
     for wrong in ("", 9):
         with pytest.raises(ValueError, match="missing takes the word of a cell that has no value"):
             eg.read(path, missing=wrong)

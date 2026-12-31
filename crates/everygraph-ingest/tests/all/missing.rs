@@ -4,10 +4,13 @@
 //! that cannot be read. The source of truth is `docs/spec/graph-semantics.md` § 2.3.
 
 use everygraph_core::{Memory, MemorySource};
+use everygraph_ingest::parquet::{ParquetOptions, ParquetTable};
 use everygraph_ingest::text::{
     IdType, OnInvalid, ProblemKind, Reading, TextError, TextOptions, TextReader,
 };
 
+use crate::parquet::{options_for, rows_of_blocks};
+use crate::support::parquet::{Ids as TableIds, Table, Writing};
 use crate::text::{assert_same_everywhere, open_question, read};
 
 /// Those of `text`, each row that is not valid for a word for no value.
@@ -190,7 +193,145 @@ fn a_cell_with_the_missing_value_is_an_empty_one() {
         assert_eq!(summary.remarks.missing_as_nodes, 0);
         assert_same_everywhere(text.as_bytes(), &options(missing));
     }
-    // It is the whole value of a cell, and no part of one.
-    let (_, rows, _) = read(b"from,to,w\nZA,NAM,1\nNA,ZAF,2\n", &options("N"));
-    assert_eq!(rows.len(), 2);
+    // It is the whole value of a cell, and no part of one; and as it is without the quotes.
+    let (_, rows, summary) = read(b"from,to,w\nZA,NAM,1\nNA,ZAF,2\n", &options("N"));
+    assert_eq!((rows.len(), summary.remarks.missing_cells), (2, Some(0)));
+    let quoted = b"from,to,w\nZA,\"a \"\"b\"\"\",1\nNA,ZAF,2\n";
+    let (_, rows, summary) = read(quoted, &options("a \"b\""));
+    assert_eq!((rows.len(), summary.remarks.missing_cells), (1, Some(1)));
+}
+
+/// The rule is one for the ends, the types, the weight and the time, and the cells are counted, each
+/// once, in the columns that are read: not in `note`, nor in a row that has not its cells.
+#[test]
+fn the_missing_value_is_empty_in_each_column_that_is_read() {
+    let head = "source_type,source,target_type,target,note,w,t\n";
+    let row = "user,anna,film,b7,\"NA\",1.5,2024-01-01\n";
+    let mut text = [head, &row.repeat(3)].concat();
+    for value in ["user", "anna", "film", "b7", "1.5", "2024-01-01"] {
+        text += &row.replacen(value, "NA", 1);
+    }
+    text += "NA,NA,film,b7,\"two\nlines\",1.5,2024-01-01\n";
+    text += "NA,NA,film\n";
+    let options = |missing: Option<&str>| TextOptions {
+        missing: missing.map(str::to_owned),
+        weight: Some("w".to_owned()),
+        time: Some("t".to_owned()),
+        ..TextOptions::default()
+    };
+    let na = options(Some("NA"));
+    let (_, rows, summary) = read(text.as_bytes(), &na);
+    let columns = summary.problems.iter().filter(|p| p.column.is_some());
+    let columns: Vec<_> = columns.map(|p| p.column.as_deref().unwrap()).collect();
+    let source = "source";
+    assert_eq!(
+        columns,
+        [
+            "source_type",
+            source,
+            "target_type",
+            "target",
+            "w",
+            "t",
+            source
+        ]
+    );
+    let counted = (
+        rows.len(),
+        summary.invalid_rows,
+        summary.remarks.missing_cells,
+    );
+    assert_eq!(counted, (3, 8, Some(8)));
+    assert_same_everywhere(text.as_bytes(), &na);
+    // As the same text with empty cells.
+    let (_, empty, _) = read(text.replace("NA", "").as_bytes(), &options(None));
+    assert_eq!(empty, rows);
+    // Another letter is none of its cells; and nothing is counted where nothing was asked.
+    for (missing, cells) in [(Some("Na"), Some(0)), (None, None)] {
+        let (_, _, summary) = read(text.as_bytes(), &options(missing));
+        assert_eq!(summary.remarks.missing_cells, cells);
+    }
+}
+
+/// The text columns of Parquet, of the ends, of the types and of a table of nodes, have the same
+/// rule, however their pages are written; a column of numbers has nulls for it.
+#[test]
+fn the_missing_value_is_empty_in_the_text_columns_of_parquet() {
+    let names = |names: [&str; 6]| names.map(|name| Some(name.as_bytes().to_vec())).to_vec();
+    let ends = [
+        names(["anna", "NA", "carla", "NA", "NAN", "eva"]),
+        names(["b1", "b2", "NA", "NA", "b5", "b6"]),
+    ];
+    let types = [
+        names(["user"; 6]),
+        names(["film", "x", "x", "x", "film", "NA"]),
+    ];
+    let of = |ids, types| Table {
+        ids,
+        weight: None,
+        time: None,
+        types,
+        optional: false,
+    };
+    let [source, target] = ends.clone();
+    let tables = [
+        (
+            of(
+                TableIds::Strings(source.clone(), target.clone()),
+                Some(types),
+            ),
+            5,
+            2,
+        ),
+        (of(TableIds::Strings(source, target), None), 4, 3),
+        (
+            of(TableIds::Int64(vec![Some(7); 3], vec![Some(8); 3]), None),
+            0,
+            3,
+        ),
+    ];
+    for (table, cells, valid) in &tables {
+        for optional in [false, true] {
+            for (dictionary, delta) in [(true, false), (false, false), (false, true)] {
+                let table = Table {
+                    optional,
+                    ..table.clone()
+                };
+                let writing = Writing {
+                    dictionary,
+                    delta,
+                    ..Writing::default()
+                };
+                let options = |missing: &str| ParquetOptions {
+                    missing: Some(missing.to_owned()),
+                    ..options_for(&table)
+                };
+                let read = |missing| {
+                    let files = vec![MemorySource::new(table.write(&writing))];
+                    let table = ParquetTable::open(files, &options(missing), &Memory::unlimited());
+                    let (rows, summary) = rows_of_blocks(&table.unwrap()).unwrap();
+                    (rows.len(), summary.missing_cells)
+                };
+                assert_eq!(
+                    read(if *cells > 0 { "NA" } else { "7" }),
+                    (*valid, Some(*cells))
+                );
+                assert_eq!(read("na").1, Some(0));
+            }
+        }
+    }
+    // The table of nodes: its row is not valid, and no edge is.
+    let nodes = tables[1].0.write(&Writing::default());
+    let files = vec![MemorySource::new(nodes.clone()), MemorySource::new(nodes)];
+    let options = ParquetOptions {
+        node_files: 1,
+        node_id: Some("src".to_owned()),
+        missing: Some("NA".to_owned()),
+        on_invalid: OnInvalid::Skip,
+        ..ParquetOptions::default()
+    };
+    let table = ParquetTable::open(files, &options, &Memory::unlimited()).unwrap();
+    let (_, summary) = rows_of_blocks(&table).unwrap();
+    assert_eq!((summary.node_rows, summary.invalid_nodes), (4, 2));
+    assert_eq!(summary.missing_cells, Some(2 + 4));
 }

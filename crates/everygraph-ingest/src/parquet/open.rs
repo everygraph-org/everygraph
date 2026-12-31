@@ -23,7 +23,7 @@ use super::{
 use crate::table::EdgeTable as _;
 use crate::text::{
     Comments, Compression, Delimiter, FirstLine, IdType, Layout, NodeTypes, NodesLayout, TypesFrom,
-    time_of, types_by_role, types_of_ends, weight_of,
+    form_of_missing, time_of, types_by_role, types_of_ends, weight_of,
 };
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
@@ -119,6 +119,7 @@ impl<F: Files> ParquetTable<F> {
             named: Default::default(),
             held: Mutex::new(Vec::with_capacity(count + RESERVATIONS)),
             opening: 0,
+            missing: options.missing.clone(),
             on_invalid: options.on_invalid,
             max_problems: options.max_problems,
             step: tuning.step,
@@ -360,7 +361,7 @@ fn layout(edges: &mut Opened, options: &ParquetOptions) -> Result<Layout, Parque
         compression: Compression::None,
         delimiter: Delimiter::Auto,
         skipped: 0,
-        form: None,
+        form: options.missing.as_deref().map(form_of_missing),
         comments: Comments::default(),
         direction: None,
         header: None,

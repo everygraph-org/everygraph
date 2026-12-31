@@ -42,6 +42,9 @@ pub struct ParquetOptions {
     /// The column of the table of nodes that has their identifiers. Default: `id`, else
     /// `node`, else its first.
     pub node_id: Option<String>,
+    /// The value of a cell of text that is an empty one, as in
+    /// [`TextOptions::missing`](crate::text::TextOptions::missing).
+    pub missing: Option<String>,
     /// What to do with invalid rows.
     pub on_invalid: OnInvalid,
     /// How many problems to keep for the report; all are counted.
@@ -62,6 +65,7 @@ impl Default for ParquetOptions {
             one_set: false,
             node_files: 0,
             node_id: None,
+            missing: None,
             on_invalid: OnInvalid::Refuse,
             max_problems: 10,
         }

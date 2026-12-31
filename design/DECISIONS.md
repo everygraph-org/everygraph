@@ -519,7 +519,9 @@ the opposite. The page is D11 of `preview/own-data.md`.
   names its row is not valid, and the refusal has a way for each meaning. A graph with a node `NA` that
   joins all the rows with nothing in them is wrong, and nothing in it shows that.
 - **`--missing VALUE` (`missing="NA"`) says that such a cell is empty,** as pandas has `na_values` and R
-  `na.strings`. Not an option for the opposite: `--ids string` is that already, "each one as it is
+  `na.strings`, in every column that is read, in a text and in the text columns of Parquet. The end says
+  how many cells had it, also when none had: a wrong letter would else pass in silence, and the
+  file would look right. Not an option for the opposite: `--ids string` is that already, "each one as it is
   written".
 - **`--skip-invalid` never makes a graph of no row:** the file is refused with what is wrong in its rows.
 
