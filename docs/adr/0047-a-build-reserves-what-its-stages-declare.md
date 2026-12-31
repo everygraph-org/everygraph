@@ -105,12 +105,14 @@ pass that a term has left already.
 
 ### Certain and likely
 
-**A table is a function of facts:** the rows, the keys, the lengths of the lists. Its sum is as good
-as they are, so a sum has one of two types:
+**This is the rule for the memory;** the disk has one of its own, below. A table is a function of
+facts: the rows, the keys, the lengths of the lists. Its sum is as good as they are, so a sum has
+one of two types:
 
-- **Certain:** it asks the passes up to the next count, and every fact that these need comes from a
-  pass over all the rows. **Only this may refuse.** An `at_most` row is still a bound in it, so a
-  smaller budget may do, and the refusal says so.
+- **Certain:** it asks the passes up to the next count, and the rows that were read prove every fact
+  that these need: after a pass over all of them, their count; before it, the least that the sample
+  shows. **Only this may refuse.** An `at_most` row is still a bound in it, so a smaller budget may
+  do, and the refusal says so.
 - **Likely:** a sample or a bound stands for a count that is still ahead. It is printed, it may
   warn, and it chooses the threads. It refuses nothing.
 
@@ -118,13 +120,27 @@ This is the middle band of [ADR 0031](0031-planner-v2.md): between the two figur
 its checkpoint. A build does not keep it today where it reads identifiers ("Why").
 
 The two are not two columns of a table: the same table is asked twice. A row says how its bytes
-stand to what is held, and not how sure the facts are. This holds for the memory and for the files.
+stand to what is held, and not how sure the facts are.
+
+**For the disk a bound refuses nothing.** Its rule is P-5 of `docs/ux-contract.md`. The two differ
+in what has to fit:
+
+| | The memory | The disk |
+|---|---|---|
+| What has to fit | what the build reserves, and it reserves its bound: of an `at_most(b)`, all of b | what is written, and no more |
+| What a row adds to the sum that refuses | its least | the fewest bytes that are surely written, and nothing for what a buffer may hold |
+| What refuses before the read | the least that the sample shows | the same: the fewest bytes of its rows |
+
+So a row of a file needs a third figure, beside its least and its most: the fewest bytes that are
+surely written. No row has it yet, and the stage of the files adds it. Without it the lists of a
+graph are a row `at_most(b)` at the cut, a graph of near neighbours takes much less than b, and its
+ingest is refused on a disk that has room.
 
 ### What it covers
 
 Every stage: the rows, the dictionary, the transposition, the lists finished, the readers of text
 and of Parquet. **The files of the scratch and of the graph are two more tables with the same
-passes,** and the disk that a build needs is the most that the two hold in one pass. `--explain`
+passes,** and each figure of the disk is the most that the two add up to in one pass. `--explain`
 prints the tables. The formulas that said it a second time go with each stage.
 
 It needs two methods of `MemoryAccountant` in `everygraph-core`, both with a default that does
@@ -282,11 +298,22 @@ in each.
 it. What it has to do, with the prototype as the text to start from:
 
 1. **The form in `everygraph-core`,** as `memory/stage.rs`: what stands between the `count:` marks
-   of the prototype's `stage.rs`, 162 lines, and the two methods of `MemoryAccountant`. The rest of
-   that file is for trials. `Handle` and the parameter `M` go: a stage holds a `Memory`.
-2. **The ledger in `everygraph-memtest`:** `ledger.rs`, with one function that runs a stage three
-   times and names each term that is never held.
-3. **`build_set` takes a `Memory`,** and what it calls with it. Its two callers have one.
+   of the prototype's `stage.rs`, and the two methods of `MemoryAccountant`. The rest of that file
+   is for trials. With these changes the 162 lines are 152:
+   - `unreserved`, `up_to` and `of_bounds` stay out: no term of the dictionary uses them. They come
+     with the rows, the first stage that needs them.
+   - The passes of a row are `A..=B` or `A..`, and no other range compiles: `Row::new` takes them by
+     a trait that these two alone have. The prototype takes `A..B` too, and counts B in it.
+   - `Handle` and the parameter `M` go: a stage holds a `Memory`.
+2. **The ledger of the tests,** as `src/terms.rs` of `everygraph-memtest`, whose `ledger.rs` is
+   another one: with one function that runs a stage three times and names each term that is never
+   held. It uses `std` and `everygraph_core` alone, so that the unit tests of `ids/build/` include
+   the file by its path, as the heap tests of other crates do with `ledger.rs`: the table is private
+   there, and `everygraph-ingest` does not depend on `everygraph-memtest`. The test makes the table
+   and tells it to the ledger; the run does neither.
+3. **`build_set` takes a `Memory`,** and what it calls with it. The build and `everygraph-memtest`
+   have one. The tests of `everygraph-ingest` and of `everygraph-cli`, and the fuzz crate of
+   `everygraph-ingest`, make one of their budget.
 4. **The hashed form:** the ten terms of `de155913c:lab/1226-one-declaration/forms/table.rs`, with
    the sizes of its `mod.rs` that the plan and the run both ask. `Passes::held` goes, and the search
    of the least room asks the table. `phases.rs` says each pass as it begins, as in the prototype;
@@ -302,27 +329,27 @@ it. What it has to do, with the prototype as the text to start from:
    thread and on four. Each of these faults must be red: a row left out, a row of half its bytes, a
    reservation twice, a term kept for one pass more, a pass that is not said, 1 MiB more in the
    memory of a term.
-8. **What must not change:** every budget that an ingest names, on the graphs of the table in #1234
-   and in `the_budgets_a_build_names_complete_where_each_part_of_it_decides`.
+8. **What must not change:** every budget that an ingest names, on the graphs of the table in #1234,
+   on tables of integers, for those graphs were read as text and have no bitmap (point 5), and in
+   `the_budgets_a_build_names_complete_where_each_part_of_it_decides`.
 
-**It starts from a `dev` where the buffers of the units are given back before those of the order
-buckets** (the disk's work, #1242). With the old order the table is right and the run is refused, on
-one key of 9 bytes.
+**The buffers of the units are given back before those of the order buckets are taken,** as `dev`
+does it. In the other order the table is right and the run is refused, on one key of 9 bytes.
 
-**It does not repair `Known::kept`,** the count of a set that is built. The repair and the rule that
-only the certain refuses go together, before this pull request if they can stand without a table, or
-in the second one: the repair alone names budgets that are too high, as measured above.
+**The wrong budget is repaired before it, in a pull request of its own,** which needs no table: the
+bytes of a set that is built come from its reservation (`Known::kept`), and while the identifiers
+are read only what is counted refuses. The two go together, for the first alone names budgets that
+are too high, as measured above.
 
 ### The order after it
 
 2. **The rows and the out-adjacency** as one table, from the read to the identity. In the same
-   change the plan refuses only for what is certain, the bytes of a set that is built come from the
-   function that the reservation asks, and the first pass over the rows counts the keys of every
-   type. The count is the sketch that a dictionary has today, 41,392 bytes for each type, and a
-   term: exact up to 4,096 keys, and a bound above.
+   change the first pass over the rows counts the keys of every type, so that their dictionaries
+   refuse a build once, and not once for each type. The count is the sketch that a dictionary has
+   today, 41,392 bytes for each type, and a term: exact up to 4,096 keys, and a bound above.
 3. **The transposition,** with the count of the in-lists.
 4. **The readers** of text and of Parquet.
-5. **The files,** as two tables.
+5. **The files,** as two tables, whose rows say the fewest bytes that are surely written too (P-5).
 
 Each is final for its stages, and removes their formulas. A stage that is not there yet gives the
 plan its bytes as today.
