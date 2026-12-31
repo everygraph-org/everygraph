@@ -525,6 +525,7 @@ fn copy(file: &FileSource, mut part: Range<u64>, mut stream: &TcpStream) -> io::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     /// A server of a file, whose connections the test takes itself.
     fn server() -> Server {
@@ -613,8 +614,18 @@ mod tests {
         let server = server();
         let ends = |connection: Connection| {
             let since = Instant::now();
+            // Without a limit it would wait for ever: the watch ends it then, and the test fails.
+            let (ended, wait) = mpsc::channel::<()>();
+            let stream = connection.stream.try_clone().unwrap();
+            let watch = thread::spawn(move || {
+                if wait.recv_timeout(limit * 30) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    stream.shutdown(Shutdown::Both).unwrap();
+                }
+            });
             assert!(converse(&connection, &server.map, limit).is_err());
-            assert!(since.elapsed() >= limit);
+            assert!((limit..limit * 30).contains(&since.elapsed()));
+            drop(ended);
+            watch.join().unwrap();
         };
         let (_silent, connection) = connect(&server);
         ends(connection);
