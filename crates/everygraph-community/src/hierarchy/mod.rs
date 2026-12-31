@@ -36,6 +36,7 @@ pub use crate::entry::{ENTRY as FOUND, KEPT, Kept, keep, options};
 pub use check::check;
 pub use read::{Hierarchy, StoredWeights};
 pub use write::{store, store_levels, store_weighted};
+pub(crate) use write::{store_in, writing_bytes};
 
 use crate::leiden::{Mode, Options};
 

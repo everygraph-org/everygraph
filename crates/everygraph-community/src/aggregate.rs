@@ -238,6 +238,11 @@ impl Quotient {
         }
     }
 
+    /// The entries of the row of community `c`.
+    pub(crate) fn degree(&self, c: u32) -> u64 {
+        self.offsets[c as usize + 1] - self.offsets[c as usize]
+    }
+
     /// The entries of the row of community `c`: each neighbour with its weight.
     pub(crate) fn row(&self, c: usize) -> impl Iterator<Item = (u32, u64)> + '_ {
         let row = ix(self.offsets[c])..ix(self.offsets[c + 1]);

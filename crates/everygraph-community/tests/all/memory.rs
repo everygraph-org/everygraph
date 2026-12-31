@@ -15,8 +15,11 @@ use everygraph_community::{
 use everygraph_core::{Budget, InsufficientBudget, Memory, MemorySource, NodeArray, par};
 use everygraph_fixtures::file;
 use everygraph_format::container::{Container, Provenance};
-use everygraph_kernels::edge_map::{EdgeMap, Error, Settings};
-use everygraph_kernels::operation::{Checkpoint, Counts, Holder, Holds, KernelInput, Times, Value};
+use everygraph_kernels::edge_map::{EdgeMap, Error, Settings, Source};
+use everygraph_kernels::operation::{
+    Call, Checkpoint, Counts, Holder, Holds, KernelInput, Stage, Times, Value, Work,
+};
+use proptest::strategy::Strategy;
 
 use crate::support::{Pairs, Plain, sparse_planted};
 
@@ -345,23 +348,208 @@ fn a_run_holds_what_its_entry_declares() {
     assert!(late > 0 && early > 0 && third > 0, "{late} {early} {third}");
 }
 
-/// A run that keeps its communities ([`hierarchy::keep`]) stores what the run of the entry finds,
-/// with all its levels, in the memory that [`hierarchy::KEPT`] declares: a budget with room for what
-/// it counted last holds the run and the writing of its result too, and one byte less is refused at
-/// a count. On graphs with many nodes and few levels, and one with no edge; and with weights, whose
-/// lists in the file are largest beside a dense quotient graph, where they use every bit of theirs.
-/// Kills a plan without the levels, one without the lists of weights, and one that counts these once.
+const STORING: &str = "communities being stored";
+
+/// The plan of a run that keeps its communities, on lists that the caller holds: its two stages,
+/// each with the bytes that it certainly holds and the most of what it counts, in a budget of
+/// `room` bytes.
+#[derive(Debug)]
+struct TwoStages {
+    /// The run, which counts quotient graphs, and the storing.
+    certain: [u64; 2],
+    most: [u64; 2],
+    room: u64,
+    /// The least and the most that the run needs, by what it said at each count.
+    said: Mutex<Vec<Holds>>,
+}
+
+impl TwoStages {
+    fn of(work: &Work, counts: &Counts, room: u64) -> Self {
+        let [run, store] = &work.stages[..] else {
+            panic!("{work:?}")
+        };
+        // The weights are the caller's.
+        let own = |stage: &Stage, open: bool| -> u64 {
+            let holders = stage.holders.iter().filter(|h| h.name != "pair weights");
+            let of = holders.filter(|h| [QUOTIENTS, STORING].contains(&h.name) == open);
+            of.map(|h| h.most(counts).unwrap()).sum()
+        };
+        Self {
+            certain: [run, store].map(|stage| own(stage, false)),
+            most: [run, store].map(|stage| own(stage, true)),
+            room,
+            said: Mutex::default(),
+        }
+    }
+
+    /// The largest stage, whose counted holders have these bytes.
+    fn peak(&self, counted: [u64; 2]) -> u64 {
+        (self.certain[0] + counted[0]).max(self.certain[1] + counted[1])
+    }
+}
+
+impl Checkpoint for TwoStages {
+    fn reached(&self, counted: &[(&'static str, Holds)]) -> Result<bool, InsufficientBudget> {
+        let [(QUOTIENTS, run), (STORING, store)] = *counted else {
+            panic!("{counted:?}")
+        };
+        let needs = Holds {
+            least: self.peak([run.least, store.least]),
+            most: self.peak([run.most, store.most]),
+        };
+        assert!(run.most <= self.most[0], "{run:?}, {self:?}");
+        assert!(store.most <= self.most[1], "{store:?}, {self:?}");
+        self.said.lock().unwrap().push(needs);
+        if needs.least > self.room {
+            return Err(InsufficientBudget::new(STORING, needs.least, self.room));
+        }
+        Ok(needs.most > self.room)
+    }
+}
+
+/// What a pair weighs, by its smaller and its larger node.
+type OfPair = fn(u32, u32) -> f64;
+
+/// Weights that use every bit of theirs.
+fn fine(u: u32, v: u32) -> f64 {
+    1.0 + f64::from((u * 7919 + v * 104_729) % 65_521) / 65_521.0
+}
+
+/// Checks that a run that keeps its communities ([`hierarchy::keep`]) stores what the run of the
+/// entry finds, with all its levels, in the memory that [`hierarchy::KEPT`] declares and `buffers`
+/// bytes for its readers. With no limit it holds no more than the whole plan. In a budget of that
+/// plan it is not asked twice, and ends. From the first budget that a count refuses, each next one
+/// is what that count named: the run ends in one of them, and in one byte less a count refuses it.
+/// So no budget is refused while the levels are stored. Its levels take what their holder says, to
+/// the byte.
+///
+/// Whether a later count than the first refused a budget.
+fn ends_in_the_budgets_that_it_names(
+    name: &str,
+    lists: &Plain,
+    weight: Option<OfPair>,
+    (threads, call): (usize, &Call),
+    buffers: u64,
+) -> bool {
+    let what = format!("{name}, {:?}, {threads} threads", call.parameters());
+    let (csr, free, settings) = (lists.csr(), Memory::unlimited(), Settings::default());
+    let entries = lists.targets.len();
+    let rows = (0..csr.nodes()).zip(lists.offsets.windows(2));
+    let from = rows.flat_map(|(u, at)| (at[0]..at[1]).map(move |_| u));
+    let pairs = from.zip(&lists.targets).map(|(u, &v)| (u.min(v), u.max(v)));
+    let pairs: Vec<_> = pairs.collect();
+    let weight_of = |e: usize| weight.map_or(1.0, |w| w(pairs[e].0, pairs[e].1));
+    let weights = NodeArray::try_from_fn(&free, "test", entries, weight_of).unwrap();
+    let options = hierarchy::options(call.args());
+    let counts = Counts {
+        nodes: csr.nodes(),
+        entries: entries as u64,
+        max_degree: 0,
+        directed: false,
+        in_lists: false,
+        weighted: weight.is_some(),
+        repeats: false,
+        workers: threads as u64,
+    };
+    let work = call.work(&counts);
+    let whole = TwoStages::of(&work, &counts, 0);
+    let whole = whole.peak(whole.most);
+    let run = |limit, room| {
+        let budget = Arc::new(Budget::new(limit));
+        let memory = Memory::from(Arc::clone(&budget));
+        let checkpoint = TwoStages::of(&work, &counts, room);
+        let mut writer = file::undirected(&lists.offsets, &lists.targets);
+        let graph = writer.graph_identity().unwrap();
+        let key = match weight {
+            Some(_) => hierarchy::weighted_key(graph, &options, PairWeight::Edges),
+            None => hierarchy::key(graph, &options),
+        };
+        let key = key.unwrap();
+        let run = || {
+            EdgeMap::with(&csr, &free, settings, |plan| {
+                let lanes = KernelInput {
+                    checkpoint: &checkpoint,
+                    ..KernelInput::out(&plan, false).weighted([weight.map(|_| &weights), None])
+                };
+                let to = (&mut writer, &key, &Provenance::default as _);
+                hierarchy::keep(call.args(), &lanes, &memory, to)
+            })
+        };
+        let ran = on(threads, run);
+        let said = checkpoint.said.into_inner().unwrap();
+        (ran, budget, said, (writer, key))
+    };
+    let (ran, budget, said, (mut writer, key)) = run(u64::MAX, whole);
+    let kept = ran.unwrap_or_else(|e| panic!("{what}: {e}"));
+    let peak = budget.peak();
+    assert!(peak <= whole + buffers, "{what}: {peak} B of {whole}");
+    assert_eq!(said.len(), 1, "{what}: {said:?}");
+    let mut levels = work.stages[0].holders.iter();
+    let levels = levels.find(|h| h.purposes.contains(&"community levels"));
+    let held = peak_of(&budget, "community levels");
+    assert_eq!(held, levels.unwrap().least(&counts), "{what}");
+    assert_eq!(held, 5 * u64::from(counts.nodes), "{what}");
+
+    writer.commit().unwrap();
+    let bytes = writer.into_sink().into_inner();
+    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+    let found = Hierarchy::find(&file, &key).unwrap().unwrap();
+    let of = match weight {
+        Some(_) => EdgeWeights::Pairs(weights.as_slice().unwrap()),
+        None => EdgeWeights::Unit,
+    };
+    let expected = on(threads, || {
+        leiden_weighted(&csr, of, &free, settings, &options)
+    });
+    let expected = expected.unwrap();
+    assert_eq!(found.levels() as usize, expected.levels.len(), "{what}");
+    let was = (expected.count, expected.modularity.to_bits());
+    assert_eq!((kept.count, kept.modularity.to_bits()), was, "{what}");
+    assert_eq!(found.count(1).unwrap(), kept.count, "{what}");
+
+    let (ran, ..) = run(whole + buffers, whole);
+    assert_eq!(ran.unwrap_or_else(|e| panic!("{what}: {e}")), kept);
+    let (mut room, mut asked) = (said[0].least, 1);
+    loop {
+        let (ran, budget, said, _) = run(room + buffers, room);
+        let least = said.last().unwrap().least;
+        match ran {
+            Ok(again) => {
+                assert_eq!(again, kept, "{what}");
+                assert!(budget.peak() <= room + buffers, "{what}");
+                break;
+            }
+            Err(e) => assert!(least > room, "{what}, with room for {room}: {e}"),
+        }
+        (room, asked) = (least, asked.max(said.len()));
+    }
+    let (ran, _, said, _) = run(room - 1 + buffers, room - 1);
+    let refused = said.last().is_some_and(|said| said.least > room - 1);
+    assert!(ran.is_err() && refused, "{what}, in {room} bytes less one");
+    asked > 1
+}
+
+/// [`ends_in_the_budgets_that_it_names`] on graphs with many nodes and few levels, and one with no
+/// edge; on a random graph, where the Constant Potts Model and a large resolution leave nearly every
+/// node alone, so the first level is the last one and its quotient graph nearly the graph; on one of
+/// two sides, whose window is all of it; and with weights, whose lists in the file are largest beside
+/// a dense quotient graph, where they use every bit of theirs. In both modes, on 1, 4 and 24 threads.
+///
+/// Kills a plan without the levels or with a byte a node less, one without the lists of weights or
+/// that counts these once, one without the graph below, the window or the index, a last level whose
+/// quotient graph is not counted, and a window that takes what the budget has left.
 #[test]
 fn a_run_that_keeps_its_levels_holds_what_it_declares() {
-    const BUFFERS: u64 = 1 << 18;
-    /// What a pair weighs, by its smaller and its larger node.
-    type OfPair = fn(u32, u32) -> f64;
     let path = |n: u32| (1..n).map(|v| (v - 1, v)).collect::<Vec<_>>();
+    let sides = (0..200).flat_map(|u| (200..400).map(move |v| (u, v)));
     let graphs = [
-        ("planted", sparse_planted(64, 128, 8, 2, 7)),
         ("dense", sparse_planted(1, 2_000, 300, 0, 4)),
+        // By `cpm` with fine weights, the graph below the last level is a large part of what it holds.
+        ("random", sparse_planted(1, 3_000, 100, 0, 9)),
+        ("planted", sparse_planted(64, 128, 8, 2, 7)),
+        ("two sides", (400, sides.collect())),
         ("path", (30_000, path(30_000))),
-        ("alone", (200_000, path(5_000))),
+        ("alone", (100_000, path(5_000))),
         ("no edge", (5_000, Vec::new())),
     ];
     let weighted: [(&str, Option<OfPair>); 4] = [
@@ -371,118 +559,67 @@ fn a_run_that_keeps_its_levels_holds_what_it_declares() {
             "uneven weights",
             Some(|u, _| if u == 0 { 1e18 } else { 1.5 }),
         ),
-        (
-            "fine weights",
-            Some(|u, v| 1.0 + f64::from((u * 7919 + v * 104_729) % 65_521) / 65_521.0),
-        ),
+        ("fine weights", Some(fine)),
     ];
-    let call = hierarchy::KEPT.call([]).unwrap();
-    for (name, (n, pairs)) in graphs {
+    let default = hierarchy::KEPT.call([]).unwrap();
+    let with = |name, value| default.with(name, value).unwrap();
+    // The fast mode gives one result again on one thread only.
+    let others = [
+        (1, with("resolution", Value::Real(30.0))),
+        (24, with("resolution", Value::Real(1_000.0))),
+        (24, with("objective", Value::Choice("cpm"))),
+        (1, with("deterministic", Value::Bool(false))),
+    ];
+    let mut late = false;
+    for (graph, (name, (n, pairs))) in graphs.into_iter().enumerate() {
         let lists = Plain::from_pairs(n, &pairs);
-        let csr = lists.csr();
-        let entries = lists.targets.len();
-        let free = Memory::unlimited();
-        let ends = lists.offsets.windows(2);
-        let from = (0..n)
-            .zip(ends)
-            .flat_map(|(u, at)| (at[0]..at[1]).map(move |_| u));
-        let pairs = from.zip(&lists.targets).map(|(u, &v)| (u.min(v), u.max(v)));
-        let pairs: Vec<_> = pairs.collect();
-        for (how, weight) in weighted {
-            let what = format!("{name}, {how}");
-            let weight_of = |e: usize| weight.map_or(1.0, |w| w(pairs[e].0, pairs[e].1));
-            let weights = NodeArray::try_from_fn(&free, "test", entries, weight_of).unwrap();
-            let options = hierarchy::options(call.args());
-            let run = |limit, room| {
-                let budget = Arc::new(Budget::new(limit));
-                let memory = Memory::from(Arc::clone(&budget));
-                let checkpoint = Watched {
-                    budget: Arc::clone(&budget),
-                    room,
-                    said: Mutex::default(),
-                };
-                let mut writer = file::undirected(&lists.offsets, &lists.targets);
-                let graph = writer.graph_identity().unwrap();
-                let key = match weight {
-                    Some(_) => hierarchy::weighted_key(graph, &options, PairWeight::Edges),
-                    None => hierarchy::key(graph, &options),
-                };
-                let key = key.unwrap();
-                let run = || {
-                    EdgeMap::with(&csr, &free, Settings::default(), |plan| {
-                        let lanes = KernelInput {
-                            checkpoint: &checkpoint,
-                            ..KernelInput::out(&plan, false)
-                                .weighted([weight.map(|_| &weights), None])
-                        };
-                        let to = (&mut writer, &key, &Provenance::default as _);
-                        hierarchy::keep(call.args(), &lanes, &memory, to)
-                    })
-                };
-                let ran = on(4, run);
-                let said = checkpoint.said.into_inner().unwrap();
-                (ran, budget.peak(), said, (writer, key))
-            };
-            let (ran, _, said, (mut writer, key)) = run(u64::MAX, u64::MAX);
-            let kept = ran.unwrap_or_else(|e| panic!("{what}: {e}"));
-            writer.commit().unwrap();
-            let bytes = writer.into_sink().into_inner();
-            let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
-            let found = Hierarchy::find(&file, &key).unwrap().unwrap();
-            let settings = Settings::default();
-            let of = match weight {
-                Some(_) => EdgeWeights::Pairs(weights.as_slice().unwrap()),
-                None => EdgeWeights::Unit,
-            };
-            let expected = leiden_weighted(&csr, of, &free, settings, &options).unwrap();
-            assert_eq!(
-                found.levels() as usize,
-                expected.levels.len().max(1),
-                "{what}"
-            );
-            let was = (expected.count, expected.modularity.to_bits());
-            assert_eq!((kept.count, kept.modularity.to_bits()), was, "{what}");
-            assert_eq!(found.count(1).unwrap(), kept.count, "{what}");
-            let counts = Counts {
-                nodes: n,
-                entries: entries as u64,
-                max_degree: 0,
-                directed: false,
-                in_lists: false,
-                weighted: weight.is_some(),
-                repeats: false,
-                workers: 4,
-            };
-            let work = call.work(&counts);
-            let exact = work.holders();
-            let exact = exact.filter(|h| ![QUOTIENTS, "pair weights"].contains(&h.name));
-            let exact: u64 = exact.map(|h| h.least(&counts)).sum();
-            let needs = |said: &[(Holds, u64)]| said.iter().map(|s| s.0.least).max().unwrap();
-            let mut room = needs(&said[..1]);
-            loop {
-                let (ran, peak, said, _) = run(exact + room + BUFFERS, room);
-                let least = needs(&said);
-                match ran {
-                    Ok(again) => {
-                        assert_eq!(again, kept, "{what}");
-                        assert!(peak <= exact + room + BUFFERS, "{what}: {peak}");
-                        break;
-                    }
-                    Err(e) => assert!(least > room, "{what}, with room for {room}: {e}"),
-                }
-                room = least;
-            }
-            if room > 0 {
-                let (ran, ..) = run(exact + room + BUFFERS, room - 1);
-                assert!(ran.is_err(), "{what}, with room for less than {room} bytes");
-            }
+        // The default call with every weight, and each other one with a weight that the next graph
+        // changes.
+        let runs = weighted.iter().map(|weight| ((4, &default), weight));
+        let turns = weighted.iter().cycle().skip(graph);
+        let others = others.iter().map(|(threads, call)| (*threads, call));
+        for (call, &(how, weight)) in runs.chain(others.zip(turns)) {
+            let name = format!("{name}, {how}");
+            late |= ends_in_the_budgets_that_it_names(&name, &lists, weight, call, 1 << 18);
         }
+    }
+    assert!(late, "no later count refuses a budget");
+}
+
+proptest::proptest! {
+    #![proptest_config(everygraph_oracle::strategies::config(48))]
+
+    /// [`ends_in_the_budgets_that_it_names`] on random graphs, with the Constant Potts Model and at
+    /// low and high resolutions of modularity. Kills a last level whose quotient graph is not
+    /// counted.
+    #[test]
+    fn a_run_that_keeps_the_levels_of_a_random_graph_holds_what_it_declares(
+        (blocks, size) in (1..6_u32, 2..300_u32),
+        (inside, outside) in (0..40_u32, 0..6_u32),
+        seed in 0..1_000_u64,
+        weighted in proptest::bool::ANY,
+        resolution in proptest::prop_oneof![
+            proptest::strategy::Just(None),
+            (1.0..2_000.0_f64).prop_map(Some),
+            proptest::strategy::Just(Some(1.0)),
+        ],
+        threads in proptest::sample::select(&[1_usize, 4, 24][..]),
+    ) {
+        let (n, pairs) = sparse_planted(blocks, size, inside, outside, seed);
+        let with = match resolution {
+            None => ("objective", Value::Choice("cpm")),
+            Some(resolution) => ("resolution", Value::Real(resolution)),
+        };
+        let call = hierarchy::KEPT.call([with]).unwrap();
+        let weight = weighted.then_some(fine as OfPair);
+        let lists = Plain::from_pairs(n, &pairs);
+        let buffers = 4096 * threads as u64;
+        ends_in_the_budgets_that_it_names("random", &lists, weight, (threads, &call), buffers);
     }
 }
 
 /// [`map::keep`] writes the file of [`map::build_weighted`] and [`map::store_weighted`] on the graph
-/// and the weights of a run, with weights and without. Kills one
-/// that drops the weights.
+/// and the weights of a run, with weights and without. Kills one that drops the weights.
 #[test]
 fn a_tree_that_is_kept_in_one_call_is_the_one_built_and_stored() {
     let (n, pairs) = sparse_planted(12, 40, 8, 2, 5);

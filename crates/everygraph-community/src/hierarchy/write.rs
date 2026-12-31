@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 
-use everygraph_core::{ByteSink, Memory, MemoryKind, NodeArray, par};
+use everygraph_core::{ByteSink, Memory, MemoryKind, NodeArray, par, widen};
 use everygraph_format::adjacency::{
     ListWriter, encode_events, events_section_bytes, list_bytes_bound,
 };
@@ -21,16 +21,52 @@ use super::{
     WEIGHT, WEIGHT_SCALE, beyond, directed, part,
 };
 use crate::Communities;
-use crate::aggregate::{DenseRef, Quotient, quotient};
+use crate::aggregate::{DenseRef, Quotient, ix, quotient};
 use crate::array::{GRAIN, Whole, array};
 use crate::level::{Strengths, Weights};
 use crate::levels::Levels;
 use crate::quality::{CommunityTable, skewed, tally};
 use crate::weights::{EdgeWeights, Scaled, scaled};
 
-/// Entries of a quotient encoded at a time, about: the window's buffers hold about 30
-/// bytes per entry.
+/// The most entries of a quotient graph that are encoded at a time, but for a longer row.
 const WINDOW: u64 = 1 << 21;
+/// The most parts that a window is encoded in, and the fewest entries that make another one.
+const PIECES: u64 = 64;
+const PIECE: u64 = 1 << 12;
+
+/// The entries of a quotient graph of `nodes` nodes and `entries` entries that are encoded at a
+/// time: a 16th of them, from 2^14 to [`WINDOW`], and never less than a row can have.
+fn window_of(nodes: u64, entries: u64) -> u64 {
+    let part = (entries / 16).clamp(1 << 14, WINDOW);
+    entries.min(part.max(nodes))
+}
+
+/// The parts of a window of `entries` entries.
+fn pieces(entries: u64) -> u64 {
+    PIECES.min(1 + entries / PIECE)
+}
+
+/// The most that the buffers of a window of `entries` entries hold: of each entry its events (8),
+/// its bytes, and while its row is sorted its neighbour and its weight (16). The bytes of the parts
+/// are rounded each on its own.
+fn window_bytes(entries: u64) -> u64 {
+    24 * entries + list_bytes_bound(entries) + 8 * pieces(entries)
+}
+
+/// The most that [`write_quotient`] holds for a quotient graph of `nodes` nodes and `entries`
+/// entries whose weights add up to `total` at the most: the lines of its index; the list of its
+/// weights, and its bytes; and a window with the lines of each of its parts. The index is made of
+/// its lines after the last window, and takes less than that.
+pub(crate) fn writing_bytes(nodes: u32, entries: u64, total: u64) -> u64 {
+    let window = window_of(nodes.into(), entries);
+    let index = ListWriter::bytes_for(nodes, entries);
+    let lines = ListWriter::bytes_for(nodes, window);
+    let lines = lines + pieces(window) * ListWriter::bytes_for(1, 0);
+    // Of fewer entries or a smaller total the two parts of the list can round to a word more.
+    let events = events_section_bytes(entries, total.saturating_add(entries));
+    let events = events.map_or(u64::MAX / 4, |bytes| bytes + 16);
+    index + 2 * events + window_bytes(window) + lines
+}
 
 /// One level: the community of each community of the level below, and its numbering.
 struct Level {
@@ -117,8 +153,7 @@ pub fn store<G: Source, K: ByteSink>(
     communities: &Communities,
 ) -> Result<(), HierarchyError> {
     found_with(None, communities)?;
-    let alone = alone(communities, memory)?;
-    let levels = alone.as_ref().unwrap_or(&communities.levels);
+    let levels = &communities.levels;
     store_levels(writer, key, about, source, memory, settings, levels)
 }
 
@@ -146,8 +181,22 @@ pub fn store_weighted<G: Source, K: ByteSink>(
     writer: &mut Writer<K>,
     key: &ResultKey,
     about: &Provenance,
-    (source, weights): (&G, EdgeWeights<'_>),
+    graph: (&G, EdgeWeights<'_>),
     memory: &Memory,
+    settings: Settings,
+    communities: &Communities,
+) -> Result<(), HierarchyError> {
+    let memory = (memory, memory);
+    store_in(writer, key, about, graph, memory, settings, communities)
+}
+
+/// [`store_weighted`], whose arrays are in `memory` and the buffers of its readers in `outer`.
+pub(crate) fn store_in<G: Source, K: ByteSink>(
+    writer: &mut Writer<K>,
+    key: &ResultKey,
+    about: &Provenance,
+    (source, weights): (&G, EdgeWeights<'_>),
+    (memory, outer): (&Memory, &Memory),
     settings: Settings,
     communities: &Communities,
 ) -> Result<(), HierarchyError> {
@@ -158,20 +207,11 @@ pub fn store_weighted<G: Source, K: ByteSink>(
         source,
         w: w.w,
         memory,
+        outer,
         settings,
-        window: WINDOW,
+        window: window_of,
     };
-    let alone = alone(communities, memory)?;
-    let levels = alone.as_ref().unwrap_or(&communities.levels);
-    store_with(writer, key, &about, &run, levels)
-}
-
-/// The level of `communities` on a graph without an edge, where a run makes none: each node alone.
-fn alone(communities: &Communities, memory: &Memory) -> Result<Option<Levels>, Error> {
-    let map = communities.membership.whole();
-    let none = communities.levels.is_empty();
-    none.then(|| Levels::of(communities.count, &[map], memory))
-        .transpose()
+    store_with(writer, key, &about, &run, &communities.levels)
 }
 
 /// `about`, the record of the result of `key` made with the weights `w` of the graph of
@@ -231,8 +271,9 @@ pub fn store_levels<G: Source, K: ByteSink>(
         source,
         w: w.w,
         memory,
+        outer: memory,
         settings,
-        window: WINDOW,
+        window: window_of,
     };
     store_with(writer, key, about, &run, levels)
 }
@@ -241,10 +282,14 @@ pub fn store_levels<G: Source, K: ByteSink>(
 pub(crate) struct StoreInput<'a, G> {
     pub(crate) source: &'a G,
     pub(crate) w: Weights<'a>,
+    /// What its arrays are taken from.
     pub(crate) memory: &'a Memory,
+    /// What the buffers of its readers are taken from.
+    pub(crate) outer: &'a Memory,
     pub(crate) settings: Settings,
-    /// Entries of a quotient encoded at a time, about.
-    pub(crate) window: u64,
+    /// The entries encoded at a time of a quotient graph of so many nodes and entries, but for a
+    /// longer row.
+    pub(crate) window: fn(u64, u64) -> u64,
 }
 
 /// [`store_levels`] with the encoding window of `run`.
@@ -293,13 +338,13 @@ fn write_levels<G: Source, K: ByteSink>(
     let mut total = None;
     for (above, level) in (1..).zip((1..=top).rev()) {
         let (q, mut k, mut table) = match &below {
-            None => EdgeMap::with(run.source, memory, settings, |plan| {
+            None => EdgeMap::with(run.source, run.outer, settings, |plan| {
                 let k = skewed(&plan, memory, run.w)?;
                 aggregate(&plan, memory, run.w, k.as_ref(), at.parts())
             }),
             Some((b, k)) => {
                 let csr = b.csr()?;
-                EdgeMap::with(&csr, memory, settings, |plan| {
+                EdgeMap::with(&csr, run.outer, settings, |plan| {
                     aggregate(&plan, memory, b.weights(), k.as_ref(), at.parts())
                 })
             }
@@ -405,21 +450,31 @@ struct Piece {
     events: Vec<u64>,
 }
 
+/// An empty vector with room for `len` elements, which the window has reserved: it never grows.
+fn sized<T: Default>(len: u64) -> Vec<T> {
+    let mut out: Vec<T> = (0..ix(len)).map(|_| T::default()).collect();
+    out.clear();
+    out
+}
+
 /// Rows `rows` of the quotient in the new numbering, each sorted by neighbour. An entry has
-/// `beyond` events more than its weight.
+/// `beyond` events more than its weight. No buffer of it grows ([`window_bytes`]).
 fn encode(
     memory: &Memory,
     (q, beyond): (&Quotient, u64),
     at: &Level,
     rows: std::ops::Range<usize>,
 ) -> Result<Piece, HierarchyError> {
-    let first = u32::try_from(rows.start).expect("a community");
+    let id = |r: usize| u32::try_from(r).expect("a community");
+    let degrees = rows.clone().map(|r| q.degree(at.old_of[r]));
+    let (entries, longest) = degrees.fold((0, 0), |(sum, most), d| (sum + d, d.max(most)));
     let mut piece = Piece {
-        lists: ListWriter::new(memory, first)?,
-        data: Vec::new(),
-        events: Vec::new(),
+        lists: ListWriter::new(memory, id(rows.start))?,
+        data: sized(list_bytes_bound(entries)),
+        events: sized(entries),
     };
-    let mut row = Vec::new();
+    (piece.lists).reserve(id(rows.len()), entries)?;
+    let mut row = sized(longest);
     for r in rows {
         let c = at.old_of[r] as usize;
         row.clear();
@@ -446,26 +501,24 @@ fn write_quotient<G, K: ByteSink>(
     at: &Level,
     table: &CommunityTable,
 ) -> Result<(), HierarchyError> {
-    let (memory, window) = (run.memory, run.window);
+    let memory = run.memory;
     let count = at.parts().count;
-    let entries = q.targets.len() as u64;
+    let entries = widen(q.targets.len());
+    let window = (run.window)(count.into(), entries);
     let beyond = beyond(key.parameters());
     let weight = table.volume.iter().sum::<u64>() - table.internal.iter().sum::<u64>();
     let events = weight + beyond * entries;
     let mut lists = ListWriter::new(memory, 0)?;
-    lists.reserve(count, 0)?;
+    lists.reserve(count, entries)?;
     let mut data = writer.begin_result_part(
         key,
         &part(level, &format!("{QUOTIENT}.data")),
         Kind::RESULT_ADJACENCY_DATA,
     )?;
-    let degree = |r: usize| {
-        let c = at.old_of[r] as usize;
-        q.offsets[c + 1] - q.offsets[c]
-    };
+    let degree = |r: usize| q.degree(at.old_of[r]);
     let mut failed = None;
     let mut next = 0_usize;
-    let mut pending = Vec::new().into_iter();
+    let mut pending = Vec::new().into_iter().flatten();
     // Pays for the window's buffers until its events have been taken.
     let mut held = None;
     let weights = std::iter::from_fn(|| {
@@ -478,21 +531,19 @@ fn write_quotient<G, K: ByteSink>(
             }
             let start = next;
             let mut size = 0;
-            // A window takes about 30 bytes an entry: less than half of what is left.
-            let window = window.min(memory.available() / 64);
-            while next < count as usize && (next == start || size < window) {
+            while next < count as usize && (next == start || size + degree(next) <= window) {
                 size += degree(next);
                 next += 1;
             }
-            let bytes = size * (16 + 8) + list_bytes_bound(size);
             drop(held.take());
-            let mut step = || -> Result<Vec<u64>, HierarchyError> {
+            let mut step = || -> Result<Vec<Vec<u64>>, HierarchyError> {
                 held = Some(
                     memory
-                        .reserve("quotient window", MemoryKind::Anonymous, bytes)
+                        .reserve("quotient window", MemoryKind::Anonymous, window_bytes(size))
                         .map_err(Error::from)?,
                 );
-                let grain = NonZeroUsize::new((next - start).div_ceil(64)).expect("a row");
+                let grain = (next - start).div_ceil(ix(pieces(size)));
+                let grain = NonZeroUsize::new(grain).expect("a row");
                 let pieces = par::map_ranges(next - start, grain, |r| {
                     encode(memory, (q, beyond), at, start + r.start..start + r.end)
                 });
@@ -502,12 +553,12 @@ fn write_quotient<G, K: ByteSink>(
                     lists.append(piece.lists, &piece.data, |bytes| {
                         data.write(bytes).map_err(HierarchyError::from)
                     })?;
-                    out.extend(piece.events);
+                    out.push(piece.events);
                 }
                 Ok(out)
             };
             match step() {
-                Ok(w) => pending = w.into_iter(),
+                Ok(w) => pending = w.into_iter().flatten(),
                 Err(e) => failed = Some(e),
             }
         }
@@ -553,4 +604,77 @@ fn write_quotient<G, K: ByteSink>(
         section.finish()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use everygraph_core::{Budget, MemorySource};
+    use everygraph_kernels::edge_map::Raw;
+
+    use super::*;
+    use crate::Options;
+    use crate::recorded::cliques;
+
+    /// Kills a window that is always the whole graph, and one that a row does not fit in.
+    #[test]
+    fn a_window_is_a_part_of_a_large_graph() {
+        let of = [
+            (1_000, 1 << 10),
+            (1_000, 1 << 20),
+            (100_000, 1 << 20),
+            (1_000, 1 << 30),
+        ];
+        let windows = of.map(|(nodes, entries)| window_of(nodes, entries));
+        assert_eq!(windows, [1 << 10, 1 << 16, 100_000, 1 << 21]);
+    }
+
+    /// The writing of a quotient graph takes what [`writing_bytes`] says, and no less than nine
+    /// tenths of it: on one with many entries, where most is held in a window, and on one with many
+    /// nodes and one pair, where it is in lines of the index. Kills a term that is missing, one
+    /// that is counted twice, and a window that is not the one of the plan.
+    #[test]
+    fn the_writing_of_a_quotient_graph_takes_what_its_plan_says() {
+        let free = Memory::unlimited();
+        let mut one_pair: Vec<u32> = (0..200_000).map(|_| 1).collect();
+        one_pair[0] = 2;
+        for (offsets, targets) in [cliques(&[700, 600], 2, 5), cliques(&one_pair, 0, 5)] {
+            let csr = Raw::new(&offsets, &targets).unwrap();
+            let (n, entries) = (csr.nodes(), csr.entries());
+            // They add up to nearly 2^62, which the plan takes for any weights.
+            let weights: Vec<f64> = targets.iter().map(|_| 1.99).collect();
+            let w = scaled(&csr, EdgeWeights::Pairs(&weights)).unwrap().w;
+            let mut levels = Levels::new(n, &free).unwrap();
+            let alone: Vec<u32> = (0..n).collect();
+            levels.push(&alone).unwrap();
+            let at = Level::new(&levels, 0, None, &free).unwrap();
+            let settings = Settings::default();
+            let made = EdgeMap::with(&csr, &free, settings, |plan| {
+                aggregate(&plan, &free, w, None, at.parts())
+            });
+            let (q, _, table) = made.unwrap();
+
+            let mut writer = Writer::create(MemorySource::new(Vec::new())).unwrap();
+            let graph = writer.graph_identity().unwrap();
+            let key = super::super::key(graph, &Options::default()).unwrap();
+            let about = Provenance::default();
+            writer.add_result(&key, &about, &[1_u64, n.into()]).unwrap();
+            let budget = Arc::new(Budget::unlimited());
+            let run = StoreInput {
+                source: &csr,
+                w,
+                memory: &Memory::from(Arc::clone(&budget)),
+                outer: &free,
+                settings,
+                window: window_of,
+            };
+            write_quotient(&mut writer, &key, &run, 1, &q, &at, &table).unwrap();
+            let (held, most) = (budget.peak(), writing_bytes(n, entries, 1 << 62));
+            assert!(
+                held <= most && held * 10 >= most * 9,
+                "{n} nodes: {held} of {most}"
+            );
+        }
+    }
 }
