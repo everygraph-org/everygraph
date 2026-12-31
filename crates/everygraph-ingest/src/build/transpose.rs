@@ -825,10 +825,12 @@ impl InSizes {
 /// planned ([`Transposition::ahead`]).
 pub(super) struct OutPass<'a> {
     pub(super) nodes: u32,
-    /// Whether every event is kept: then its items are those of the in pass, and what is
-    /// planned of them is the most they need. Else they are the least pairs that its items
-    /// make, and what is planned is the least that any such pairs need.
+    /// Whether every event is kept: then its items are those of the in pass.
     pub(super) events: bool,
+    /// Whether its items are the most there are, and what is planned of them is the most they
+    /// need. Else they are the least pairs that its items make, and what is planned is the least
+    /// that any such pairs need.
+    pub(super) most: bool,
     /// Its items, and its longest lists, longest first, at most one per thread of the
     /// build.
     pub(super) items: u64,
@@ -906,14 +908,14 @@ const SEALING: &str = "graph identity";
 
 impl<'a> Transposition<'a> {
     /// The transposition that follows `out`, planned before the out-adjacency is written:
-    /// where every event is kept, its entries, events and bytes at the most that the out
-    /// pass's items leave, so that it holds no more once it is counted; else at the least,
+    /// where its items are the most there are, its entries, events and bytes at the most that
+    /// they leave, so that it holds no more once it is counted; else at the least,
     /// so that nothing is refused that would fit.
     pub(super) fn ahead(out: OutPass<'a>) -> Self {
         let nodes = u64::from(out.nodes);
         let events = out.events;
         // At the least an entry takes a byte, and no list is long.
-        let (data, index) = if events {
+        let (data, index) = if out.most {
             let index = index_bytes_bound(nodes, out.items);
             (list_bytes_bound(out.items), index)
         } else {
@@ -927,7 +929,7 @@ impl<'a> Transposition<'a> {
         // The largest part of the lists read at a time (`part`), at the most, or at the least
         // the mean of the most parts there are.
         let list = out.longest.first().map_or(0, |&list| list.min(nodes));
-        let (entries, lists, read) = if events {
+        let (entries, lists, read) = if out.most {
             largest_bound(out.nodes, out.items, list)
         } else {
             let parts = 2 * out.items / BATCH_ENTRIES + nodes / u64::from(BATCH_NODES) + 1;
@@ -1288,6 +1290,8 @@ mod tests {
         /// The least pairs, and the least of the longest list of them.
         least: Mutex<(u64, u64)>,
         ahead: Mutex<Vec<(u64, bool)>>,
+        /// The stages that hold no item, by name, with what is enough whatever the pairs.
+        most: Mutex<Vec<(&'static str, u64)>>,
         fits: Mutex<(u64, u64)>,
     }
 
@@ -1299,15 +1303,24 @@ mod tests {
             *self.ahead.lock().unwrap() = ledgers
                 .take_while(|&ledger| ledger < 1 << 26)
                 .map(|ledger| {
-                    let stages = cut.after_the_lists(self.threads, ledger);
+                    let stages = cut.after_the_lists(self.threads, ledger, false);
                     let fits = |stage: &BuildStage| stage.held(Rounding::NONE) <= ledger;
                     (ledger, stages.iter().all(fits))
                 })
                 .collect();
+            let most = cut.after_the_lists(1, 1 << 26, true);
+            *self.most.lock().unwrap() = without_items(&most);
             Ok((cut.resources(), MappedRows::GiveBack))
         }
 
         fn transposition(&self, cut: &Transposition<'_>) -> Result<Resources, InsufficientBudget> {
+            let counted = without_items(&cut.needs(1, 1 << 26).stages);
+            for (&(stage, most), (_, counted)) in self.most.lock().unwrap().iter().zip(counted) {
+                assert!(
+                    most >= counted,
+                    "{stage}: {most} is not enough for {counted}"
+                );
+            }
             let least = *self.least.lock().unwrap();
             let counted = (cut.lengths.items(), cut.longest.first().map_or(0, |&l| l));
             assert!(
@@ -1334,6 +1347,15 @@ mod tests {
         }
     }
 
+    /// What each of `stages` that holds no item of the lists holds.
+    fn without_items(stages: &[BuildStage]) -> Vec<(&'static str, u64)> {
+        let named =
+            (stages.iter()).filter(|s| ["reading", "counting", "sealing"].contains(&s.name));
+        named
+            .map(|stage| (stage.name, stage.held(Rounding::NONE)))
+            .collect()
+    }
+
     impl Certain {
         /// The least ledger that the transposition of a directed build of `table` fits as its
         /// first cut plans it, and once it is counted.
@@ -1347,6 +1369,7 @@ mod tests {
                 threads: threads.get(),
                 least: Mutex::default(),
                 ahead: Mutex::default(),
+                most: Mutex::default(),
                 fits: Mutex::default(),
             };
             let (options, memory) = (BuildOptions::new(graph, threads), Memory::unlimited());
@@ -1400,6 +1423,7 @@ mod tests {
         let block = Transposition::ahead(OutPass {
             nodes,
             events: true,
+            most: true,
             items: index.entries(),
             longest: vec![17],
             in_lengths: Lengths::Known(Bounds::default()),
@@ -1451,7 +1475,7 @@ mod tests {
         }
         impl Progress for Followed {
             fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
-                let stages = cut.after_the_lists(1, cut.resources().ledger);
+                let stages = cut.after_the_lists(1, cut.resources().ledger, false);
                 let held = stages.iter().map(|stage| stage.held(Rounding::NONE));
                 *self.needs.lock().unwrap() = held.collect();
                 Ok((cut.resources(), MappedRows::GiveBack))
@@ -1491,7 +1515,7 @@ mod tests {
     /// path, one node's rows as its source or as its target, nodes with a dropped loop only, and
     /// nodes of a table of nodes that have no edge. It counts what they all hold: of one row,
     /// repeated or not, all there is, and of the others no less; and never more pairs, nor a
-    /// longer list, than there are.
+    /// longer list, than there are. And what it calls enough whatever the pairs holds them all.
     #[test]
     fn a_transposition_of_pairs_not_counted_is_planned_at_the_least() {
         let random = |n: u64, nodes: u64| -> Vec<(u64, u64)> {

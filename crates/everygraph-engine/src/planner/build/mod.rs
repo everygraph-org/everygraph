@@ -16,7 +16,9 @@
 //! all the threads asked beside it (P-14).
 //!
 //! - Once it has read its input and collected its distinct identifiers, before it builds
-//!   their dictionary ([`BuildPlan::identified`]): a budget named there reaches its cut.
+//!   their dictionary ([`BuildPlan::identified`]): it is planned to its cut alone, for the
+//!   lengths of its lists decide the rest. A budget named there reaches its cut, and beside it
+//!   is one that is enough whatever these are, once the last type of node is read.
 //!   That plan rests on the identifiers' hashes: their count may be a sketch's likelihood
 //!   bound, and the dictionary's passes take them where their hashes likely put them.
 //!   Identifiers chosen against the hash can break it: when the dictionary then fails on
@@ -167,7 +169,8 @@ pub fn build(
         (None, None) => smallest(0, u64::MAX, &|b| plan_at(asked, b)).budget,
     };
     let budget = request.room.map_or(budget, |room| budget.min(room));
-    Ok(decide(asked, (asked, budget, None), None, &plan_at))
+    let from = (asked, budget, None);
+    Ok(decide(asked, from, (None, &|| None), &plan_at))
 }
 
 /// The claim on the process's ledger of a build that is granted `granted` bytes on
@@ -187,11 +190,12 @@ fn asked(machine: &Machine, request: &Request) -> NonZeroUsize {
 /// its buffers and its part of the reserve. On fewer than those `asked` the plan says what
 /// these need: a budget that holds them, the smallest or, at a checkpoint, at most 0.1 % above
 /// it, and no less than `all_need`, which an earlier plan of the build found. When `budget` does not
-/// hold one thread, it is the refusal, whose budgets are `named` (`None` before any work).
+/// hold one thread, it is the refusal, whose budgets are `named` (`None` before any work), beside
+/// what is `enough` where the plans end at the next count.
 fn decide(
     asked: NonZeroUsize,
     (threads, budget, all_need): (NonZeroUsize, u64, Option<u64>),
-    named: Option<NamedBudget>,
+    (named, enough): (Option<NamedBudget>, &dyn Fn() -> Option<u64>),
     plan_at: &dyn Fn(NonZeroUsize, u64) -> BuildPlan,
 ) -> BuildPlan {
     // A plan at the cut of a large graph takes a part of a second: as few as can be.
@@ -230,7 +234,8 @@ fn decide(
         all_need: all_need.max(Some(all.budget)),
         ..on_all
     };
-    plan.refusal = Some(refusal(&plan, &all, &one, named).beside(&plan.request));
+    let refused = refusal(&plan, &all, &one, named, enough());
+    plan.refusal = Some(refused.beside(&plan.request));
     plan
 }
 
@@ -520,19 +525,28 @@ impl BuildPlan {
     }
 
     /// The same build once it has read its input and collected its distinct identifiers,
-    /// found as `read` gives: planned again within its budget, on the most of the threads
-    /// that read the input whose least it holds, with the input's rows and its identifiers
-    /// bounded, its items still at their least. It fits, or it is the refusal at the
-    /// checkpoint, with the least that reaches its cut on one thread and on all, not called
-    /// the smallest: at the cut the build is decided with the items of each node.
+    /// found as `read` gives: planned again within its budget to its cut, on the most of the
+    /// threads that read the input whose least it holds, with the input's rows and its identifiers
+    /// bounded. It fits, or it is the refusal at the checkpoint, with the two figures of a run that
+    /// has a count ahead: the least that reaches its cut, on one thread and on all, and what is
+    /// enough whatever the lengths of its lists, once the last of its types of node is read. At
+    /// the cut the build is decided with the items of each node.
     #[must_use]
     pub fn identified(&self, read: &Identifiers<'_>) -> Self {
         let (input, machine, request) = (&self.input, &self.machine, &self.request);
+        let enough = || {
+            let mut one = input.options;
+            one.threads = NonZeroUsize::MIN;
+            let needs = read.enough(&input.sample, &one)?;
+            let needs = |_: &BuildOptions, _| needs.clone();
+            let plan = planned(input, machine, request, self.budget, one.threads, &needs);
+            Some(plan.peak_bytes())
+        };
         // The rows the counting pass maps are kept past the cut only where the plan fits
         // with them.
         self.again(
             read.threads(),
-            NamedBudget::Identifiers,
+            (NamedBudget::Identifiers, &enough),
             &|threads, budget| {
                 let needs =
                     |options: &BuildOptions, ledger| read.needs(&input.sample, options, ledger);
@@ -553,7 +567,7 @@ impl BuildPlan {
     fn again(
         &self,
         threads: NonZeroUsize,
-        named: NamedBudget,
+        (named, enough): (NamedBudget, &dyn Fn() -> Option<u64>),
         plan_at: &dyn Fn(NonZeroUsize, u64) -> Self,
     ) -> Self {
         let budget = if self.request.memory.is_none() && self.machine.memory.is_none() {
@@ -562,7 +576,7 @@ impl BuildPlan {
             self.budget
         };
         let from = (threads, budget, self.all_need);
-        decide(self.threads_asked(), from, Some(named), plan_at)
+        decide(self.threads_asked(), from, (Some(named), enough), plan_at)
     }
 
     /// The same build at its cut, where it has counted what `cut` gives: planned again
@@ -580,7 +594,7 @@ impl BuildPlan {
         } else {
             NamedBudget::OutAdjacency
         };
-        self.again(threads, named, &|on, budget| {
+        self.again(threads, (named, &|| None), &|on, budget| {
             let with = |rows| {
                 let needs =
                     |options: &BuildOptions, ledger| cut.needs(options.threads.get(), ledger, rows);
@@ -602,7 +616,7 @@ impl BuildPlan {
     pub fn transposed(&self, cut: &Transposition<'_>) -> Self {
         let (input, machine, request) = (&self.input, &self.machine, &self.request);
         let threads = cut.resources().threads;
-        self.again(threads, NamedBudget::Exact, &|on, budget| {
+        self.again(threads, (NamedBudget::Exact, &|| None), &|on, budget| {
             let needs = |options: &BuildOptions, ledger| cut.needs(options.threads.get(), ledger);
             planned(input, machine, request, budget, on, &needs)
         })
@@ -703,7 +717,9 @@ mod tests {
     }
 
     /// The ways forward of a refusal (P-14, P-22), before any work and for each thing the
-    /// budgets of a checkpoint can be: the budget of one thread, then the one of all when
+    /// budgets of a checkpoint can be, but where a count is ahead
+    /// ([`a_refusal_with_the_lists_ahead_names_what_is_enough_first`]): the budget of one thread,
+    /// then the one of all when
     /// the two round apart and the machine has it; a machine when this one has less than
     /// the budget of one thread. Only an exact budget is called the smallest. What it needs
     /// is before any work what all the threads need, else what one does; the budget of all
@@ -719,13 +735,6 @@ mod tests {
             (
                 None,
                 StillNeeds::PerNode,
-                WayNote::Least(Some(1)),
-                WayNote::Least(Some(4)),
-                WayNote::LeastForAll(4),
-            ),
-            (
-                Some(NamedBudget::Identifiers),
-                StillNeeds::LargestLists,
                 WayNote::Least(Some(1)),
                 WayNote::Least(Some(4)),
                 WayNote::LeastForAll(4),
@@ -751,7 +760,7 @@ mod tests {
                     all_need: earlier,
                     ..at(4, GB, total)
                 };
-                refusal(&plan, &at(4, all, None), &at(1, one, None), named)
+                refusal(&plan, &at(4, all, None), &at(1, one, None), named, None)
             };
             let on_one = Way::budget(2 * GB, on_one).then(then);
             let for_all = |bytes| Way::budget(bytes, for_all);
@@ -792,6 +801,42 @@ mod tests {
                     "{named:?}: {all} {one}"
                 );
             }
+        }
+    }
+
+    /// Once its identifiers are read, a build names what is enough whatever its lists, first, then
+    /// the least that reaches its cut, each on one thread, where the machine has it and it rounds to
+    /// a value of its own (P-22); where a type of node is still to be read, nothing is enough. None
+    /// is called the smallest.
+    #[test]
+    fn a_refusal_with_the_lists_ahead_names_what_is_enough_first() {
+        const GB: u64 = 1_000_000_000;
+        let [lists, types] = ["the largest lists", "the next type of node"].map(Some);
+        let enough = |bytes| Way::budget(bytes, WayNote::Enough(lists));
+        let least = |left| Way::budget(2 * GB, WayNote::AtLeast(left));
+        for (most, total, ways) in [
+            (Some(5 * GB), None, vec![enough(5 * GB), least(lists)]),
+            (Some(5 * GB), Some(5 * GB - 1), vec![least(lists)]),
+            (Some(2 * GB), None, vec![enough(2 * GB)]),
+            (
+                Some(5 * GB),
+                Some(2 * GB - 1),
+                vec![
+                    Way::machine(5 * GB, WayNote::Enough(lists)),
+                    Way::machine(2 * GB, WayNote::AtLeast(lists)),
+                ],
+            ),
+            (None, None, vec![least(types)]),
+        ] {
+            let plan = at(4, GB, total);
+            let (all, one) = (at(4, 3 * GB, None), at(1, 2 * GB, None));
+            let r = refusal(&plan, &all, &one, Some(NamedBudget::Identifiers), most);
+            let what = format!("{most:?} of {total:?}");
+            assert_eq!(r.ways_forward, ways, "{what}");
+            assert_eq!(r.when, RefusedAt::Checkpoint, "{what}");
+            let s = r.shortfall.unwrap();
+            assert_eq!((s.needs_bytes, s.at_most_bytes), (2 * GB, most), "{what}");
+            assert_eq!(s.smallest_budget_bytes, None, "{what}");
         }
     }
 }

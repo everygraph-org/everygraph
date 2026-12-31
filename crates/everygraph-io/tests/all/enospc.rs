@@ -23,7 +23,7 @@ fn a_full_disk_fails_the_commit_and_keeps_the_last_one() {
     let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
         return;
     };
-    let dir = disk.as_path();
+    let dir = disk.path();
     let block = dir.join("blocks");
     let refused = BlockWriter::create(&block, 1 << 20, false).unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::StorageFull, "{refused}");
@@ -58,5 +58,4 @@ fn a_full_disk_fails_the_commit_and_keeps_the_last_one() {
             .unwrap()
             .is_intact()
     );
-    std::fs::remove_file(path).unwrap();
 }

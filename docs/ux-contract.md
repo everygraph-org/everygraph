@@ -862,12 +862,15 @@ user's files.
     value, and the last line `Nothing was changed.` (`Nothing was written.` for an ingest).
 
   An ingest has two checkpoints before it writes any output, and may be refused at each of them,
-  once at most. With types of node it comes to the first once for each type. `cause.named`
+  once at most. With types of node it comes to the first once for each type. At the first it is
+  refused only for what it has counted: what it holds until its cut, with the identifiers and the
+  rows that it read. The lists are not counted yet, so what follows the cut refuses nothing there:
+  it is a part of what is enough, with one list as long as the rows can make it. `cause.named`
   (§ 6.1) and the words say what the named budget promises:
 
   | Checkpoint | `cause.named` | The sentence | The budget named |
   |---|---|---|---|
-  | its identifiers are read: it knows its nodes | `identifiers` | `ingest needs at least 34 MB, now its identifiers are read. The size of the largest lists is known only after them. The budget is 28 MB.` | completes, or reaches the cut (or the next type of node): `smallest_budget_bytes` is null |
+  | its identifiers are read: it knows its nodes | `identifiers` | `ingest needs at least 34 MB, now its identifiers are read. The size of the largest lists is known only after them. The budget is 28 MB.` | both figures, as above: `enough, whatever the size of the largest lists` completes, and `at least this; it may be refused again at the largest lists` reaches the cut. While a type of node is still to be read nothing is known to be enough, and the least alone is named: `… again at the next type of node`. Its sentence is then `Those of the next type of node are read after them.` |
   | its cut: it knows the length of each list | `exact` | `ingest needs 55 MB, now counted exactly. The budget is 34 MB.` | completes: `smallest_budget_bytes` is it |
 
   Where the ingest stores an in-adjacency, its cut has counted the lists of both directions,
@@ -2948,7 +2951,7 @@ Nothing was changed.
 
   | `cause.code` | What it carries |
   |---|---|
-  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, for a run with a count ahead what it counts there as `checkpoint` and what is enough as `at_most_bytes` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22); `elsewhere`, what the other graphs and calls of a Python process hold and the budget that they share, where that leaves the call its budget (P-13). |
+  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, what is enough as `at_most_bytes`, for a run with a count ahead and for an ingest that has read its identifiers, those of its last type of node; for the run what it counts there as `checkpoint` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22); `elsewhere`, what the other graphs and calls of a Python process hold and the budget that they share, where that leaves the call its budget (P-13). |
   | `above_machine` | P-16: `asked_bytes`, `free_bytes`, `default_bytes`. |
   | `cannot` | For `Unsupported`, the entry's own `reason` (`declared`) or the engine's reason by name; with `no_property`, the graph's `columns` that the call could read instead, the nearest name first. For `InvalidInput`, what the weight column holds that no weight may be (`docs/spec/graph-semantics.md` § 2.7). |
   | `not_kept` | The kept result that the plan was made for is not in the file. |
@@ -3252,7 +3255,7 @@ Nothing was changed.
           "required": ["kind"],
           "properties": {
             "kind": {
-              "enum": ["unbounded", "per_node", "in_adjacency", "largest_lists"]
+              "enum": ["unbounded", "per_node", "in_adjacency"]
             },
             "holder": {"type": ["string", "null"]}
           }
@@ -3923,7 +3926,7 @@ stand for `everygraph-cli` and so on.
 | P-11 | With stated figures of a system, and with none, the default budget follows the rule. The Linux probe runs on fake cgroup trees; on macOS and Windows the figures are compared with the system's own. Two graphs of one process share the budget. | `core/tests/all/system_memory.rs`, `io/tests/all/memory_query.rs`, `io/tests/commit_limit.rs`, `io/tests/job_memory_limit.rs`, `engine/tests/planner/` |
 | P-19, P-20 | The plan's schema has no key in seconds outside `measured`. A run with a fake clock and fake read counters fills `measured` with the rates that the counters give. | `engine/tests/planner/documents.rs`, `engine/tests/measured.rs` |
 | P-21 | The no-OOM suite runs each operation in a control group whose hard limit is its budget. The heap beyond the ledger stays within `16 MiB + t × 2 MiB`; kept blocks and bytes not yet on the drive leave room for the whole reserve. The validation matrix runs each cold cell of the planner's choice again under its tight limit. | `memtest/tests/cgroup.rs`, `io/tests/`, `engine/tests/planner/admission.rs`, `tools/matrix.py` |
-| P-22 | At budgets between what is held until the checkpoint and the upper bound, a run goes to its checkpoint, then continues or is refused with the exact smallest budget; a run at that budget succeeds, and one byte less is refused. An operation that counts twice, at budgets on each side of its first count, of its exact need and of what is enough: the refusal with both figures, the warning, the run that begins again. The communities of graphs on each side of each figure, and their fast mode many times at what its refusals call enough. With each reservation refused in turn, and with statistics that lie, a run ends with its result or with the refusal, the ledger back at its start and the graph file unchanged. An ingest is refused at most once at each of its two checkpoints. | `engine/tests/planner/checkpoints.rs`, `engine/tests/planner/faults.rs`, `engine/tests/planner/builds.rs`, `host/tests/all/counts.rs`, `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs`, `py/tests/test_kernels.py`; the fuzz target `stats` |
+| P-22 | At budgets between what is held until the checkpoint and the upper bound, a run goes to its checkpoint, then continues or is refused with the exact smallest budget; a run at that budget succeeds, and one byte less is refused. An operation that counts twice, at budgets on each side of its first count, of its exact need and of what is enough: the refusal with both figures, the warning, the run that begins again. The communities of graphs on each side of each figure, and their fast mode many times at what its refusals call enough. With each reservation refused in turn, and with statistics that lie, a run ends with its result or with the refusal, the ledger back at its start and the graph file unchanged. An ingest is refused at most once at each of its two checkpoints, and completes in what the first calls enough. | `engine/tests/planner/checkpoints.rs`, `engine/tests/planner/faults.rs`, `engine/tests/planner/builds.rs`, `host/tests/all/counts.rs`, `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs`, `py/tests/test_kernels.py`; the fuzz target `stats` |
 | M-14 | Tables as spreadsheets, an accounting system and banks save them: each is its graph, or a refusal whose option reads it. Each way of a refusal is followed on both surfaces. | `cli/tests/all/tables.rs`, `py/tests/test_surfaces.py` |
 | P-23, G-24 | A graph under a limit below and above what holds its edges beside the run, and a small budget with much free memory: the plan says it, or says nothing. Under a hard limit, a run with the memory that was named reads the edges from the disk once, and with less it reads them again. The recorded events of each. | `host/tests/all/counts.rs`, `host/tests/all/progress.rs`, `memtest/tests/cgroup.rs`, `py/tests/test_progress.py` |
 | M-5, G-15 – G-17, G-19 | Every document that a test produces is validated against the schemas of this document and of `docs/api-sketch.md` § 5.3, read from the documents themselves. On recorded streams: `plan` first, exactly one final event, one final `phase` event per phase, one `job` in all. | `py/tests/conftest.py`, `py/tests/test_progress.py`, `everygraph-fixtures/src/schema.rs` |

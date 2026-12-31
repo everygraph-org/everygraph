@@ -45,6 +45,14 @@ limits() {
     echo "-malloc_limit_mb=64 -rss_limit_mb=2048 -timeout=10 -max_len=$len"
 }
 
+# The build options of a target whose inputs a run changes. libFuzzer watches the operands
+# of each comparison, to find the bytes of the input that it could change. An input of
+# `stats` only chooses a graph and a call, and its bytes meet no comparison of the engine:
+# there the watching is four fifths of the time and finds nothing.
+watched() {
+    [ "$1" != stats ] || echo "--no-trace-compares"
+}
+
 crate_of() {
     for t in "${targets[@]}"; do
         if [ "${t#*/}" = "$1" ]; then
@@ -88,14 +96,15 @@ case "${1:-}" in
         fi
         for target in "${names[@]}"; do
             echo "== replay $target"
+            # A replay changes no input, so it watches no comparison (`watched`).
             # shellcheck disable=SC2046  # the options are words
-            fuzz "$target" run "$target" "fuzz/corpus/$target" -- -runs=0 $(limits "$target")
+            fuzz "$target" run --no-trace-compares "$target" "fuzz/corpus/$target" -- -runs=0 $(limits "$target")
         done
         ;;
     run)
         [ $# -eq 3 ] || { echo "usage: tools/fuzz.sh run TARGET SECONDS" >&2; exit 2; }
         # shellcheck disable=SC2046
-        fuzz "$2" run "$2" "fuzz/corpus/$2" -- -max_total_time="$3" $(limits "$2")
+        fuzz "$2" run $(watched "$2") "$2" "fuzz/corpus/$2" -- -max_total_time="$3" $(limits "$2")
         ;;
     compare)
         shift
@@ -150,7 +159,7 @@ case "${1:-}" in
         # reach coverage it does not have; without counters, coverage is the edges
         # reached, not how often, which would keep most inputs.
         # shellcheck disable=SC2046
-        fuzz "$2" run "$2" "fuzz/corpus/$2" "$new" -- -merge=1 -use_counters=0 $(limits "$2")
+        fuzz "$2" run $(watched "$2") "$2" "fuzz/corpus/$2" "$new" -- -merge=1 -use_counters=0 $(limits "$2")
         echo "$2: $(git -C "$corpus" ls-files --others . | wc -l) of $(find "$new" -type f | wc -l) new inputs add coverage"
         ;;
     *)

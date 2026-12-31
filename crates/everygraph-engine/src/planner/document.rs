@@ -279,21 +279,9 @@ pub(super) fn refusal(
         ways.push(Way::budget(peak, WayNote::Least(None)).then(unbounded));
         peak
     } else if let Some(enough) = enough {
-        // The most is enough for sure, and the least gets the run to its next count, or got this
-        // run to its end: the smallest that works is between the two. The sure one comes first.
         let left = (counting.and_then(|c| c.then)).filter(|_| checkpoint && any.is_none());
         let at_least = least.counting_bytes();
-        let way = if fits_machine(at_least) {
-            Way::budget
-        } else {
-            Way::machine
-        };
-        if fits_machine(enough) || !fits_machine(at_least) {
-            ways.push(way(enough, WayNote::Enough(left)));
-        }
-        if ways.is_empty() || rounded(at_least) != rounded(enough) {
-            ways.push(way(at_least, WayNote::AtLeast(left)));
-        }
+        ways = between(at_least, Some(enough), left, &fits_machine);
         at_least
     } else {
         // The smallest budget that works, whether this machine has it or not.
@@ -370,6 +358,29 @@ pub(super) fn refusal(
             RefusedAt::Before
         },
     )
+}
+
+/// The ways forward where the smallest budget that works is between two (P-22), on a machine
+/// that has what `fits` says. The most is `enough` for sure, where it is known, and comes first;
+/// the least gets the run to its next count, or got one run to its end. `left` is what is still to
+/// be counted, as [`WayNote::Enough`] has it.
+pub(super) fn between(
+    at_least: u64,
+    enough: Option<u64>,
+    left: Option<&'static str>,
+    fits: &dyn Fn(u64) -> bool,
+) -> Vec<Way> {
+    let way = if fits(at_least) {
+        Way::budget
+    } else {
+        Way::machine
+    };
+    let enough = enough.filter(|&enough| fits(enough) || !fits(at_least));
+    let mut ways = Vec::from_iter(enough.map(|enough| way(enough, WayNote::Enough(left))));
+    if enough.is_none_or(|enough| rounded(at_least) != rounded(enough)) {
+        ways.push(way(at_least, WayNote::AtLeast(left)));
+    }
+    ways
 }
 
 /// The memory free on a machine of `memory`, when a `budget` that comes `from` the default is
@@ -474,7 +485,6 @@ impl Way {
             StillNeeds::Unbounded(holder) => Some(kind("unbounded", &[("holder", json!(holder))])),
             StillNeeds::PerNode => Some(kind("per_node", &[])),
             StillNeeds::InAdjacency => Some(kind("in_adjacency", &[])),
-            StillNeeds::LargestLists => Some(kind("largest_lists", &[])),
         };
         if let Some(then) = then {
             way["then"] = then;
