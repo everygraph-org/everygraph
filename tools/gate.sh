@@ -20,7 +20,7 @@
 #                             Python package and readers; and, when what they read
 #                             differs, the tests of these tools, the canary (the compiler,
 #                             tools/lints.toml), the viewer's checks and the readers of a
-#                             map file on the fuzz corpora.
+#                             graph file and of a map file on the fuzz corpora.
 #                             Run it on the result of a merge, with --oracle and --seeded
 #                             when the change reaches what that half builds. On a tree that
 #                             `changed` passed, `nextest` leaves out the packages whose tests
@@ -194,14 +194,16 @@ touched() { ! git diff --quiet "$fork" -- "$@" || [ -n "$(git ls-files --others 
 differs() { touched "$@" || ! touched .; }
 
 # In `merge`, what has a condition below runs only when what it reads differs: the canary, the
-# lints it probes or the compiler; the checks of the viewer; the readers of a map file on the
-# fuzz corpora; the tests of the tools.
+# lints it probes or the compiler; the checks of the viewer; the readers of a graph file
+# and of a map file on the fuzz corpora; the tests of the tools.
 canary_changed() { [ "$mode" = full ] || differs rust-toolchain.toml tools/lints.toml; }
 viewer_changed() {
   [ "$mode" = full ] || differs viewer design/system crates/everygraph-map docs/spec/egmap.md tools/egmap.py
 }
-egmap_changed() {
-  [ "$mode" = full ] || differs crates/everygraph-map tools/egmap.py docs/spec/egmap.md crates/everygraph-format/fuzz
+corpora_changed() {
+  [ "$mode" = full ] || differs crates/everygraph-map crates/everygraph-format crates/everygraph-io/examples \
+    viewer/src/format viewer/src/source viewer/tests/corpus.ts viewer/tests/unit/{agrees.ts,expected.ts,expected.py} \
+    tools/egmap.py tools/eg_container.py tools/check_fuzz_readers.py tools/fuzz-harness docs/spec/egmap.md
 }
 tools_changed() {
   [ "$mode" = full ] || differs tools docs/tools bench/references .config .github docs/checks.md
@@ -411,7 +413,7 @@ s merge readers container env CARGO_TARGET_DIR="$target/readers" python3 tools/c
 s merge readers adjacency-python env CARGO_TARGET_DIR="$target/readers" python3 tools/check_adjacency_python.py
 s merge readers columns-python env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_columns_python.py
 s merge readers egmap-readers env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_egmap_readers.py
-s merge fuzz-release fuzz-readers if:egmap_changed env CARGO_TARGET_DIR="$target/readers" python3 tools/check_fuzz_readers.py
+s merge fuzz-release fuzz-readers if:corpora_changed env CARGO_TARGET_DIR="$target/readers" python3 tools/check_fuzz_readers.py
 s merge readers python-package env CARGO_TARGET_DIR="$target/readers" tools/check_python_package.sh
 s merge viewer viewer-chromium if:viewer_changed env CARGO_TARGET_DIR="$target/readers" viewer/check.sh
 s merge viewer viewer-firefox if:viewer_display env CARGO_TARGET_DIR="$target/readers" viewer/check.sh firefox

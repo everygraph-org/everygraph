@@ -382,10 +382,12 @@ for f in crates/c/lib.rs tools/x.sh docs/tools/x.py bench/references/x.py .githu
   case $f in tools/* | docs/tools/* | bench/references/* | .config/* | .github/*) wanted=$every ;; *) wanted=0 ;; esac
   expect "with $f, $wanted tests of the tools" "$wanted" "$(tools_of w6)"
 done
-# The readers on the fuzz corpora: when the change reaches the map file.
-for f in crates/everygraph-map/src/x.rs tools/egmap.py docs/spec/egmap.md crates/everygraph-format/fuzz/corpus/egmap/x crates/everygraph-format/src/x.rs; do
+# The readers on the fuzz corpora: when the change reaches one of them, the corpora or the check.
+for f in crates/everygraph-map/src/x.rs crates/everygraph-format/{src/x.rs,fuzz/corpus/egmap/x} crates/everygraph-io/examples/x.rs \
+  viewer/src/{format,source}/x.ts viewer/tests/corpus.ts viewer/tests/unit/{agrees.ts,expected.ts,expected.py} \
+  tools/{egmap,eg_container,check_fuzz_readers}.py tools/fuzz-harness/src/x.rs docs/spec/egmap.md crates/everygraph-engine/src/x.rs; do
   git -C "$repo" switch -q -C one words; mkdir -p "$(dirname "$repo/$f")"; echo new >>"$repo/$f"; commit_all one
-  case $f in crates/everygraph-format/src/*) wanted=0 ;; *) wanted=1 ;; esac
+  case $f in crates/everygraph-engine/*) wanted=0 ;; *) wanted=1 ;; esac
   expect "with $f, $wanted run of the readers on the fuzz corpora" "$wanted" \
     "$(merged w6 >/dev/null; steps_of w6 | tr , '\n' | grep -cx fuzz-readers || true)"
 done
