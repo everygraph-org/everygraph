@@ -695,6 +695,31 @@ fn a_set_of_dense_integers_says_the_bytes_that_are_reserved_for_it() {
     }
 }
 
+/// The page tables of what a set maps are reserved with it, and are no part of what it holds in
+/// memory: the plan of a build that goes on from a kept dictionary counts them beside that.
+#[cfg(feature = "native")]
+#[test]
+fn a_set_says_the_page_tables_of_what_it_maps_apart() {
+    let keys: Vec<In> = (0..100_000_u64).map(In::UInt).collect();
+    let budget = Budget::new(64 << 20);
+    let mut dict = build(
+        IdColumnType::UInt { bits: 64 },
+        &keys,
+        BuildOptions::default(),
+        &budget,
+        &MemoryScratch,
+    );
+    let resident = dict.resident_bytes();
+    assert_eq!(dict.reserved_bytes(), resident);
+    let sections = dict.sections().map(|(_, section)| section.len()).sum();
+    let tables = everygraph_core::page_tables(sections);
+    assert!(tables > 0);
+    dict.map().unwrap();
+    assert_eq!(dict.resident_bytes(), resident);
+    assert_eq!(dict.reserved_bytes(), resident + tables);
+    assert_eq!(budget.limit() - budget.available(), resident + tables);
+}
+
 /// 309 unsigned keys drawn from 0..3·10^9 are not dense; under a
 /// 64 MiB budget they build through the hash function, with a small resident part.
 #[test]

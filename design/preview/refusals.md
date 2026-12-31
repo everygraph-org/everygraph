@@ -449,7 +449,7 @@ Nothing was written.
   takes: this table completes in both.
 - With types of node it comes here once for each. While one is still to be read, nothing is known to
   be enough, and the least alone is named: `at least this; it may be refused again at the next type
-  of node`.
+  of node`. The sentence before says the same: `Those of the next type of node are read after them.`
 - Not the least for all the threads as a third way, as before the read: what more threads take is for
   the lists that nobody has counted. The cut names it, and so does the last line of the ingest:
   `ran on 1 of 4 threads: all 4 need 67.2 MB`.

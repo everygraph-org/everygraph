@@ -870,7 +870,7 @@ user's files.
 
   | Checkpoint | `cause.named` | The sentence | The budget named |
   |---|---|---|---|
-  | its identifiers are read: it knows its nodes | `identifiers` | `ingest needs at least 34 MB, now its identifiers are read. The size of the largest lists is known only after them. The budget is 28 MB.` | both figures, as above: `enough, whatever the size of the largest lists` completes, and `at least this; it may be refused again at the largest lists` reaches the cut. While a type of node is still to be read nothing is known to be enough, and the least alone is named: `… again at the next type of node` |
+  | its identifiers are read: it knows its nodes | `identifiers` | `ingest needs at least 34 MB, now its identifiers are read. The size of the largest lists is known only after them. The budget is 28 MB.` | both figures, as above: `enough, whatever the size of the largest lists` completes, and `at least this; it may be refused again at the largest lists` reaches the cut. While a type of node is still to be read nothing is known to be enough, and the least alone is named: `… again at the next type of node`. Its sentence is then `Those of the next type of node are read after them.` |
   | its cut: it knows the length of each list | `exact` | `ingest needs 55 MB, now counted exactly. The budget is 34 MB.` | completes: `smallest_budget_bytes` is it |
 
   Where the ingest stores an in-adjacency, its cut has counted the lists of both directions,
@@ -2947,7 +2947,7 @@ Nothing was changed.
 
   | `cause.code` | What it carries |
   |---|---|
-  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, for a run with a count ahead what it counts there as `checkpoint` and what is enough as `at_most_bytes` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22); `elsewhere`, what the other graphs and calls of a Python process hold and the budget that they share, where that leaves the call its budget (P-13). |
+  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, what is enough as `at_most_bytes`, for a run with a count ahead and for an ingest that has read its identifiers, those of its last type of node; for the run what it counts there as `checkpoint` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22); `elsewhere`, what the other graphs and calls of a Python process hold and the budget that they share, where that leaves the call its budget (P-13). |
   | `above_machine` | P-16: `asked_bytes`, `free_bytes`, `default_bytes`. |
   | `cannot` | For `Unsupported`, the entry's own `reason` (`declared`) or the engine's reason by name; with `no_property`, the graph's `columns` that the call could read instead, the nearest name first. For `InvalidInput`, what the weight column holds that no weight may be (`docs/spec/graph-semantics.md` § 2.7). |
   | `not_kept` | The kept result that the plan was made for is not in the file. |

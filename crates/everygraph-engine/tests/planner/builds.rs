@@ -1021,9 +1021,9 @@ struct Followed {
 /// admitted in, one byte below which it is refused before any work:
 /// - each budget that a refusal names is larger, and the build goes on there to a later
 ///   checkpoint; one byte below it, the same checkpoint names it again;
-/// - what a refusal says is enough once the last identifiers are read, whatever the lists that
-///   are not counted yet, holds what the cut counted, and where it is admitted the build
-///   completes in it;
+/// - what is enough once the last identifiers are read, whatever the lists that are not counted
+///   yet, holds what the cut counted, and the build completes in it, or in what admits it and its
+///   types of node before the last where that is more;
 /// - at the last, or at the first where none refuses it, it completes, with the bytes of a
 ///   build with no limit, and in the plan of what it counted once another call holds the rest
 ///   of the process's ledger ([`Rival`]); and so it does at a larger one;
@@ -1064,6 +1064,8 @@ fn from_its_least(
     prop_assert_eq!(ran(Some(budget - 1)).built, Built::Before);
     let (mut refused, mut all, mut named_for_all) = (Vec::new(), None, 0);
     let (mut last, mut last_set) = (None, None);
+    // What the types before the last take: what is enough for the rest does not say it.
+    let mut before_the_last = admitted;
     // Of a budget that nothing fits, whatever the build runs in.
     let refused_at = |read: &everygraph_ingest::build::Identifiers<'_>| {
         let refusal = planned(0).identified(read).refusal().cloned();
@@ -1147,6 +1149,9 @@ fn from_its_least(
             let known = last_set.is_none_or(|set| set == named.set);
             prop_assert!(known, "{:?} after set {:?}", named, last_set);
             last_set = enough.map(|_| named.set);
+            if enough.is_none() {
+                before_the_last = named.needs;
+            }
         }
         refused.push(named.at());
         budget = named.needs;
@@ -1157,8 +1162,9 @@ fn from_its_least(
         bytes == unlimited(text, block, input, cores),
         "the graph differs from the one built with no limit"
     );
-    // What is called enough may be too little: then it is below the budget that completes.
-    let enough = enough.map(|enough| enough.max(admitted));
+    // What is called enough may be too little: then it is below the budget that completes. It is
+    // said only by the refusal of the last type of node, to a build that the others did not refuse.
+    let enough = enough.map(|enough| enough.max(before_the_last));
     let others = keeps.iter().copied().chain([budget + follow.above]);
     for other in others.chain(enough).filter(|&b| b != budget) {
         prop_assert!(completes(other)?.0 == bytes, "at {}", other);
@@ -1641,6 +1647,20 @@ fn limit_cases() -> Vec<Row> {
     // their bitmaps end in the middle of a container, which is reserved whole.
     let in_the_middle = case(400_000, 100_000, MIB, (true, true), Names::TypesOfRows(8));
     all.push(Row::case(in_the_middle, &[1], &[Identifiers; 8]));
+    // The first of 14 types is refused for more than what is enough from the last on, which refuses
+    // nothing: no refusal says that figure, and it is no promise.
+    let mut first_takes_most = Case {
+        cores: 5,
+        ..case(
+            75_594,
+            241_512,
+            52_166,
+            (true, true),
+            Names::TypesOfRows(14),
+        )
+    };
+    (first_takes_most.shape.weight, first_takes_most.shape.time) = (true, true);
+    all.push(Row::case(first_takes_most, &[5], &[Identifiers]));
     let sorted = || {
         let mut text = String::from("source_type source target_type target\n");
         for row in 0..80_000 {

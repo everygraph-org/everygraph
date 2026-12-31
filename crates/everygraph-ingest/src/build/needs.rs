@@ -1475,17 +1475,13 @@ fn cut_ahead(
     let bounds = |longest: [u64; 2]| {
         let mean = items.div_ceil(nodes.max(1));
         let most = items.min(1 << tuning.segment_bits);
-        let [longest, next] = if lists == Uncounted::Any && !sample.whole {
-            // Not both at once, but each may be.
-            [most; 2]
-        } else {
-            let [longest, next] = longest.map(|rows| rows.max(mean).min(most));
-            [longest, next.min(items - longest)]
-        };
+        let any = lists == Uncounted::Any && !sample.whole;
+        let longest = if any { [items; 2] } else { longest };
+        let [longest, next] = longest.map(|rows| rows.max(mean).min(most));
         Lengths::Known(Bounds {
             items,
             longest,
-            next,
+            next: next.min(items - longest),
             empty,
         })
     };
