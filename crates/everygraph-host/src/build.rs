@@ -131,7 +131,7 @@ pub fn not_opened(
 }
 
 /// What a read of a file of edges is asked, as both surfaces take it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Asked {
     /// The file; or, of a dataset in Parquet, the folder or the pattern of its files.
     pub path: PathBuf,
@@ -155,7 +155,7 @@ pub struct Asked {
 }
 
 /// How a read is asked to run, each `None` or `false` when that was not said.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AskedRun {
     /// The most threads.
     pub threads: Option<NonZeroUsize>,

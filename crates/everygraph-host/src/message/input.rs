@@ -345,7 +345,7 @@ impl<'a> Read<'a> {
     fn changed_to(&self, change: impl FnOnce(&mut Asked)) -> Option<Changed> {
         let mut asked = self.asked.clone();
         change(&mut asked);
-        let is_same = asked.text == self.asked.text && asked.duplicates == self.asked.duplicates;
+        let is_same = asked == *self.asked;
         let then = settled(&asked, self.budget).filter(|then| !is_same && then.has_edge())?;
         let table = |l: &Layout| (l.source, l.target, l.header.is_some());
         let same = (self.layout.as_ref()).is_none_or(|layout| table(layout) == table(&then.layout));
@@ -834,7 +834,8 @@ impl<'a> Read<'a> {
             .ways(or(ways, one))
     }
 
-    /// More than one column has the name of one that is read: the way is the position of each.
+    /// More than one column has the name of one that is read: the way is the position of each that
+    /// gives a graph.
     fn name_twice(&self, twice: &NameTwice) -> Message {
         const WHICH: [&str; 3] = ["the first of them", "the second", "the third"];
         let positions: Vec<String> = twice.positions.iter().map(usize::to_string).collect();
@@ -851,10 +852,8 @@ impl<'a> Read<'a> {
         let which = which.copied().chain(folders.iter().map(String::as_str));
         let ways = positions.iter().zip(which).filter_map(|(position, which)| {
             let option = twice.option?;
-            let mut asked = self.asked.clone();
-            ask_for(&mut asked, option, position);
             let (_, command) = column_option(option, position);
-            Some(Way::new(&command, &asked.again(), which))
+            self.adding(&command, which, |asked| ask_for(asked, option, position))
         });
         let ways = or(
             ways.collect(),

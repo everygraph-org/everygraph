@@ -5,8 +5,8 @@
 //! those that its words name.
 //!
 //! The tables have what an option may stumble on: a title over rows without a header, cells without a
-//! value and `NA`, ends that have no value at all, a rule under the names, the print of a data frame,
-//! and options that are given already. The source of truth is the list of the rows.
+//! value and `NA`, ends that have no value at all, a rule under the names, one name of two columns, the
+//! print of a data frame, and options that are given already. The source of truth is the list of the rows.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -122,6 +122,10 @@ fn table(rng: &mut SplitMix64) -> Table {
     ];
     let names = one_of(rng, &ends).into_iter().chain(["note", "amount"]);
     let mut names: Vec<String> = names.take(columns.len()).map(str::to_owned).collect();
+    if rng.chance(150) {
+        // Two columns have one name.
+        names[below(rng, columns.len())] = names[below(rng, columns.len())].clone();
+    }
     let title = one_of(
         rng,
         &[
@@ -271,6 +275,18 @@ fn in_parquet(rng: &mut SplitMix64, path: &Path) -> Table {
     }
 }
 
+/// Writes a table in Parquet at `path`, a row of the numbers 1, 2 and so on under these `names`.
+fn integers(path: &Path, names: &[&str]) {
+    let file = fs::File::create(path).unwrap();
+    let schema: Vec<_> = names.iter().map(|&name| (name, Type::I64(false))).collect();
+    let mut table =
+        TableWriter::create(file, Format::Parquet, &schema, &[], &Memory::unlimited()).unwrap();
+    let cells: Vec<[Option<i64>; 1]> = (1..).take(names.len()).map(|n| [Some(n)]).collect();
+    let values: Vec<_> = cells.iter().map(|cell| Values::I64(cell)).collect();
+    table.write(&values).unwrap();
+    table.finish().unwrap();
+}
+
 /// The options that a call has already.
 fn given(rng: &mut SplitMix64, path: &Path) -> Asked {
     let mut asked = Asked {
@@ -287,6 +303,8 @@ fn given(rng: &mut SplitMix64, path: &Path) -> Asked {
         3 => asked.text.source = Some("2".to_owned()),
         4 => asked.text.weight = Some("3".to_owned()),
         5 => asked.text.skip_lines = 1,
+        6 => asked.text.weight = Some("amount".to_owned()),
+        7 => asked.text.source = Some(one_of(rng, &["user", "from", "node"]).to_owned()),
         _ => {}
     }
     asked
@@ -699,4 +717,127 @@ fn a_refusal_prints_the_options_that_give_a_graph() {
         let options = options.iter().map(|&option| option.to_owned()).collect();
         assert_eq!(printed(text, call), Some(options), "{text} {call}");
     }
+}
+
+/// A name that two columns have is refused with their positions, and each option that is printed is
+/// the call, on both surfaces, that reads the one at that position. A column that gives no graph has
+/// no option, and where no position tells them apart, the way is to name them.
+#[test]
+fn a_name_of_two_columns_is_refused_with_the_call_for_each() {
+    let (path, nodes) = (file("two.csv"), file("two-nodes.parquet"));
+    let refused = |path: &Path, call: &str| {
+        let asked = Asked {
+            path: path.to_owned(),
+            ..Asked::default()
+        };
+        let asked = with(&asked, call).unwrap();
+        let error = read(&asked).err().expect(call);
+        let message = invalid_input(&error, &asked, BUDGET).unwrap();
+        let ways = message.ways.into_iter();
+        let ways: Vec<_> = ways
+            .map(|way| [way.command, way.python, way.note])
+            .collect();
+        (message.why.join(" "), ways)
+    };
+    let row = "anna,bruno,1767225600,1767225601,person\n";
+    fs::write(&path, format!("who,whom,when,when,kind\n{row}")).unwrap();
+    for (option, rest, python) in [
+        ("source", "", "source=4"),
+        ("target", "", "target=4"),
+        ("weight", "", "weight=4"),
+        ("time", "", "time=4"),
+        (
+            "source-type",
+            " --target-type kind",
+            "source_type=4, target_type=\"kind\"",
+        ),
+        (
+            "target-type",
+            " --source-type kind",
+            "source_type=\"kind\", target_type=4",
+        ),
+    ] {
+        let (why, ways) = refused(&path, &format!("--{option} when{rest}"));
+        assert_eq!(why, "Columns 3 and 4 have that name.");
+        let [first, second] = &ways[..] else {
+            panic!("{option}: {ways:?}");
+        };
+        assert_eq!(
+            [&first[0], &first[2]],
+            [&format!("--{option} 3"), "the first of them"]
+        );
+        let python = format!("eg.read({path:?}, {python})");
+        assert_eq!(
+            *second,
+            [format!("--{option} 4"), python, "the second".to_owned()]
+        );
+    }
+    // One of them has no number; and a number that is a name asks for the column of that name.
+    let naming = "give each of them a name of its own";
+    for (text, options) in [
+        ("a,b,when,when\n1,2,3,late\n", ["--weight 3"]),
+        ("a,b,when,when\n1,2,,late\n", [naming]),
+        ("a,b,3,when,when,4\n1,2,3,4,5,6\n", [naming]),
+    ] {
+        fs::write(&path, text).unwrap();
+        let (_, ways) = refused(&path, "--weight when");
+        let commands: Vec<_> = ways.iter().map(|[command, ..]| command).collect();
+        assert_eq!(commands, options, "{text}");
+    }
+
+    // The folders on the path of a file in Parquet come after its columns.
+    let folder = |name: &str, folders: &str, columns: &[&str]| {
+        let folder = file(name);
+        let own = folder.join(folders);
+        fs::create_dir_all(&own).unwrap();
+        integers(&own.join("part.parquet"), columns);
+        folder
+    };
+    for (name, folders, columns, why, notes) in [
+        (
+            "column-and-folder",
+            "w=2",
+            &["a", "b", "w"][..],
+            "Column 3 and the folder w=2 have that name.",
+            &["the column of the file", "the folder w=2"][..],
+        ),
+        (
+            "two-folders",
+            "w=1/w=2",
+            &["a", "b"],
+            "The folder w=1 and the folder w=2 have that name.",
+            &["the folder w=1", "the folder w=2"],
+        ),
+        (
+            "two-columns-and-folder",
+            "w=2",
+            &["a", "b", "w", "w"],
+            "Columns 3, 4 and the folder w=2 have that name.",
+            &["the first of them", "the second", "the folder w=2"],
+        ),
+        (
+            "five-columns",
+            "",
+            &["a", "b", "w", "w", "w", "w", "w"],
+            "Columns 3, 4, 5 and 2 more have that name.",
+            &["the first of them", "the second", "the third"],
+        ),
+    ] {
+        let (said, ways) = refused(&folder(name, folders, columns), "--weight w");
+        assert_eq!(said, why);
+        for (at, ([command, _, note], expected)) in ways.iter().zip(notes).enumerate() {
+            assert_eq!(
+                [command, note],
+                [&format!("--weight {}", at + 3), *expected]
+            );
+        }
+        assert_eq!(ways.len(), notes.len(), "{ways:?}");
+    }
+    // The identifiers of a table of nodes.
+    integers(&nodes, &["id", "id"]);
+    let edges = folder("edges", "", &["a", "b"]);
+    let call = format!("--nodes '{}' --node-id id", nodes.display());
+    let (_, ways) = refused(&edges, &call);
+    let python = format!("eg.read({edges:?}, nodes={nodes:?}, node_id=2)");
+    assert_eq!(ways[1][..2], ["--node-id 2".to_owned(), python]);
 }
