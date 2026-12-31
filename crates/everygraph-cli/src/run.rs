@@ -24,7 +24,7 @@ use everygraph_core::NodeId;
 use everygraph_core::{Budget, ByteSource, Memory, untracked};
 use everygraph_engine::CallError;
 use everygraph_engine::planner::{
-    self, Before, Cause, Fixed, Keep, Machine, Origin, Plan, Refusal, Request,
+    self, Before, Cause, Fixed, Grant, Keep, Machine, Origin, Plan, Refusal, Request,
 };
 use everygraph_engine::run::{self, Call, Follow, RunError, Table};
 use everygraph_format::container::{Container, Section};
@@ -306,7 +306,7 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
     let limits = budgeted.limits();
     let asked = budgeted.asked();
     planned(args, machine, (on, file), (&root, limits), asked, |call| {
-        carry_out(call, args, (limits, at), (started, &ran_on))
+        carry_out(call, at, (started, &ran_on))
     })
 }
 
@@ -532,7 +532,10 @@ fn graph_first(args: &Args) -> Result<(), Failure> {
 
 /// A call that is planned: its graph, open in the process's ledger, and its plan.
 struct Opened<'a, 'g> {
+    args: &'a Args,
     root: &'a Arc<Budget>,
+    /// The budget of the process, and the memory of the machine.
+    limits: Limits,
     /// The accountant of the budget the graph is open in.
     memory: &'a Memory,
     file: &'a GraphFile<MmapSource>,
@@ -633,7 +636,9 @@ fn planned<T>(
             PlanError::Refused(r) => refused(&r, &op, &args.graph),
         })?;
     then(Opened {
+        args,
         root,
+        limits,
         memory: &memory,
         file: &file,
         nodes: &nodes,
@@ -651,136 +656,187 @@ fn planned<T>(
     })
 }
 
-/// Carries out `call`, the call of `args`, started at `started`: its plan alone with
-/// `--dry-run`; else the run, admitted with all its memory before any work, then its
-/// rows, once the grant of the run is given back.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one call, from its admission to its output, in the order it happens"
-)]
+/// Carries out `call`, started at `started`: its plan alone with
+/// `--dry-run`; else its steps, each with a function of its own: it is admitted, runs, is kept in
+/// the file of its graph, is written to `--out` and is printed. A signal ends it between two.
 fn carry_out(
-    call: Opened<'_, '_>,
-    args: &Args,
-    (limits, at): (Limits, &Watched),
+    mut call: Opened<'_, '_>,
+    at: &Watched,
     ((started, started_at), ran_on): ((Instant, Option<i64>), &RanOn),
 ) -> Result<u8, Failure> {
-    let Opened {
-        root,
-        memory,
-        file,
-        nodes,
-        op,
-        order,
-        of_type,
-        parts,
-        plan,
-        out: out_bytes,
-        names: edges,
-        unknown,
-        mut session,
-        untracked,
-        clock,
-    } = call;
-    let common = &args.common;
-    let corrupt = |e: DictionaryError| graph::unread(&args.graph, limits, e);
-    let names = Names::of(nodes.dictionary());
+    let args = call.args;
+    let names = Names::of(call.nodes.dictionary());
     lock(&at.at).names = names.clone();
-    let room = match common.out.as_deref().zip(out_bytes) {
-        Some((out, bytes)) if plan.refusal().is_none() => failure::room(op.name(), out, bytes),
+    let room = match args.common.out.as_deref().zip(call.out) {
+        Some((out, bytes)) if call.plan.refusal().is_none() => {
+            failure::room(call.op.name(), out, bytes)
+        }
         _ => Ok(()),
     };
     if args.dry_run {
-        return dry_run(&plan, args, &names, room.err());
+        return dry_run(&call.plan, args, &names, room.err());
     }
-    // The refusal is that of the refused plan, also when another call took memory since
-    // the plan was made.
-    let grant = plan.admit(root, &mut session).map_err(|p| {
-        refused(
-            p.refusal().expect("a plan that was not admitted"),
-            op,
-            &args.graph,
-        )
-    })?;
+    let grant = call.admitted()?;
     room?;
-    let plan = grant.plan();
-    let style = crate::render::stderr();
-    let document = everygraph_host::document::plan(plan);
-    for warning in message::of_plan(&document) {
-        failure::warning(&warning);
-    }
-    // A long operation prints its plan block, and then its phase line (P-3).
-    let long = !args.is_query() && everygraph_host::render::long(&document);
-    if long {
-        progress::print(
-            style,
-            Event::Plan {
-                document: &document,
-                long,
-            },
-        );
-    }
-    let name = op.name();
-    let cached = plan.kept();
-    let lines = Lines::of(common, long);
+    let lines = call.begun(grant.plan());
     lock(&at.at).now = Some(Arc::clone(lines.now()));
-    // The watch of a call ends the process ([`watch`]): this one counts.
-    let read = Arc::default();
-    let reads_again = |plan: &planner::Plan| {
-        if let Some(again) = plan.read_again() {
-            lines.reads_again(again.edges);
-        }
+    let mut output = call.ran(&grant, &lines)?;
+    let home = Home {
+        cached: grant.plan().kept(),
+        kept: call.kept(&mut output, &grant, (&lines, at, started_at)),
     };
-    reads_again(plan);
-    let at_counts = AtCounts::of(plan);
-    let follow = Follow {
-        stop: None,
-        begin: &|p, pass| lines.start(Phase::read(p.name, p.passes, pass, &read)),
-        counted: &|was, now| {
-            for warning in at_counts.say(was, now) {
-                if warning.code == "read-again" {
-                    reads_again(now);
-                }
-                failure::warning(&warning);
-            }
-        },
-        clock: Some(&clock),
-        watch: &read,
-    };
-    let (lists, held) = (parts.lists(), grant.memory());
-    let mut output = run::execute_then(plan, &lists, &held, &mut session, &follow, Ok)
-        .map_err(|e| kernel_failure(e, op, &args.graph, (plan.budget(), limits.1)))?;
-    let mut stored_in = None;
-    if cached {
-        lines.kept(name, &phase_detail(op, &output));
-        stored_in = Some(args.graph.display().to_string());
-    } else {
-        output.run.measured(&grant.budget().report(), &untracked);
-        lines.done(name, &phase_detail(op, &output));
-        if plan.stored() {
-            // A signal waits until the result is whole in the file, or not in it.
-            lock(&at.at).stage = Stage::Keep;
-            match everygraph_host::keep(file, op, &output, started_at, &grant.memory()) {
-                Ok(()) => stored_in = Some(args.graph.display().to_string()),
-                Err(why) => {
-                    let file = args.graph.display().to_string();
-                    failure::warning(&message::unkept(Surface::Command, &file, why));
-                }
-            }
-        }
-    }
     // A signal that came while the result was kept stops the call here, before any
     // output: the stop block says the result is kept.
-    let kept = stored_in.is_some();
-    if let Some(reason) = at.advance(Stage::Output {
-        kept,
-        written: false,
-    }) {
+    let stage = |written| Stage::Output {
+        kept: home.kept,
+        written,
+    };
+    if let Some(reason) = at.advance(stage(false)) {
         return Ok(reason.status());
     }
     // The rows are held once the run has given back its grant: the plan counts them in
     // the stage after the run.
     drop(grant);
-    if args.is_query() {
+    call.names_of(&output)?;
+    // What a person sees of a result of groups is a row for each group.
+    let groups = match args.prints() {
+        true => output
+            .groups(call.memory)
+            .map_err(|e| kernel_failure(e.into(), call.op, &args.graph, call.limits))?,
+        false => None,
+    };
+    let shown = match args.prints() {
+        true => Some(call.first_rows(groups.as_ref().unwrap_or(&output))?),
+        false => None,
+    };
+    if let Some(out) = &args.common.out {
+        let bytes = call.written(&output, out, home, &lines)?;
+        if let Some(reason) = at.advance(stage(true)) {
+            return Ok(reason.status());
+        }
+        call.says_written(&output, (out, bytes), (home, started), &lines);
+    }
+    if let Some(reason) = at.advance(Stage::Print) {
+        return Ok(reason.status());
+    }
+    if let Some(shown) = &shown {
+        call.printed(&output, shown, home, ran_on)?;
+    }
+    call.warned(&output);
+    Ok(0)
+}
+
+/// Where the result of a call is, once it ran.
+#[derive(Clone, Copy)]
+struct Home {
+    /// In the file of its graph, before the call.
+    cached: bool,
+    /// There now.
+    kept: bool,
+}
+
+impl Opened<'_, '_> {
+    /// Why an identifier of the graph cannot be read.
+    fn corrupt(&self, e: DictionaryError) -> Failure {
+        graph::unread(&self.args.graph, self.limits, e)
+    }
+
+    /// The memory of the whole run, before any work.
+    fn admitted(&mut self) -> Result<Grant, Failure> {
+        // The refusal is that of the refused plan, also when another call took memory since
+        // the plan was made.
+        self.plan.admit(self.root, &mut self.session).map_err(|p| {
+            refused(
+                p.refusal().expect("a plan that was not admitted"),
+                self.op,
+                &self.args.graph,
+            )
+        })
+    }
+
+    /// Says what a person has to know of `plan` before it runs; gives the lines of its phases.
+    fn begun(&self, plan: &Plan) -> Lines {
+        let document = everygraph_host::document::plan(plan);
+        for warning in message::of_plan(&document) {
+            failure::warning(&warning);
+        }
+        // A long operation prints its plan block, and then its phase line (P-3).
+        let long = !self.args.is_query() && everygraph_host::render::long(&document);
+        if long {
+            let document = &document;
+            progress::print(crate::render::stderr(), Event::Plan { document, long });
+        }
+        Lines::of(&self.args.common, long)
+    }
+
+    /// The result of the plan of `grant`, with `lines` as it runs.
+    fn ran(&mut self, grant: &Grant, lines: &Lines) -> Result<Table, Failure> {
+        let plan = grant.plan();
+        // The watch of a call ends the process ([`watch`]): this one counts.
+        let read = Arc::default();
+        let reads_again = |plan: &planner::Plan| {
+            if let Some(again) = plan.read_again() {
+                lines.reads_again(again.edges);
+            }
+        };
+        reads_again(plan);
+        let at_counts = AtCounts::of(plan);
+        let follow = Follow {
+            stop: None,
+            begin: &|p, pass| lines.start(Phase::read(p.name, p.passes, pass, &read)),
+            counted: &|was, now| {
+                for warning in at_counts.say(was, now) {
+                    if warning.code == "read-again" {
+                        reads_again(now);
+                    }
+                    failure::warning(&warning);
+                }
+            },
+            clock: Some(&self.clock),
+            watch: &read,
+        };
+        let (lists, held) = (self.parts.lists(), grant.memory());
+        run::execute_then(plan, &lists, &held, &mut self.session, &follow, Ok).map_err(|e| {
+            let limits = (plan.budget(), self.limits.1);
+            kernel_failure(e, self.op, &self.args.graph, limits)
+        })
+    }
+
+    /// Ends the line of the run and puts `output` in the file of its graph, where the plan of
+    /// `grant` says so; whether the file has it.
+    fn kept(
+        &self,
+        output: &mut Table,
+        grant: &Grant,
+        (lines, at, started): (&Lines, &Watched, Option<i64>),
+    ) -> bool {
+        let (name, plan) = (self.op.name(), grant.plan());
+        if plan.kept() {
+            lines.kept(name, &phase_detail(self.op, output));
+            return true;
+        }
+        output
+            .run
+            .measured(&grant.budget().report(), &self.untracked);
+        lines.done(name, &phase_detail(self.op, output));
+        if !plan.stored() {
+            return false;
+        }
+        // A signal waits until the result is whole in the file, or not in it.
+        lock(&at.at).stage = Stage::Keep;
+        let kept = everygraph_host::keep(self.file, self.op, output, started, &grant.memory());
+        let unkept = kept.map_err(|why| {
+            let file = self.args.graph.display().to_string();
+            failure::warning(&message::unkept(Surface::Command, &file, why));
+        });
+        unkept.is_ok()
+    }
+
+    /// Reads the form of the identifiers that the answer of a query shows, and of no other.
+    fn names_of(&self, output: &Table) -> Result<(), Failure> {
+        if !self.args.is_query() {
+            return Ok(());
+        }
         let shown = (output.columns()).filter_map(|(_, column, valid)| match column {
             Column::Node(ids) => Some((ids, valid)),
             _ => None,
@@ -789,91 +845,110 @@ fn carry_out(
             let has = move |&i: &usize| is_valid(valid, i);
             (0..ids.len()).filter(has).map(|i| ids[i])
         });
-        nodes.form_of(shown).map_err(corrupt)?;
+        let form = self.nodes.form_of(shown);
+        form.map(drop).map_err(|e| self.corrupt(e))
     }
-    let cut = output.truncated;
-    // What a person sees of a result of groups is a row for each group.
-    let groups = match args.prints() {
-        true => output
-            .groups(memory)
-            .map_err(|e| kernel_failure(e.into(), op, &args.graph, limits))?,
-        false => None,
-    };
-    let shown = (args.prints())
-        .then(|| {
-            let table = groups.as_ref().unwrap_or(&output);
-            let among = of_type.unwrap_or(0..table.rows());
-            shown((table, edges), args, (order, among), (memory, limits))
-        })
-        .transpose()?;
-    if let Some(out) = &common.out {
-        let rows_written = output.rows() as u64;
-        lines.start(Phase::told("writing", "rows", Some(rows_written)));
-        let truncated = cut.map(|cut| message::truncated(op, &cut));
-        let meta = everygraph_host::table::meta(op.name(), truncated);
+
+    /// The rows of `table` that are printed.
+    fn first_rows<'o>(&'o self, table: &'o Table) -> Result<Shown<'o>, Failure> {
+        let among = self.of_type.clone().unwrap_or(0..table.rows());
+        let (order, room) = ((self.order, among), (self.memory, self.limits));
+        shown((table, self.names), self.args, order, room)
+    }
+
+    /// Writes `output` to the file `out`, and gives its bytes; `home` is what is left when it
+    /// cannot.
+    fn written(
+        &self,
+        output: &Table,
+        out: &Path,
+        home: Home,
+        lines: &Lines,
+    ) -> Result<u64, Failure> {
+        lines.start(Phase::told("writing", "rows", Some(output.rows() as u64)));
+        let truncated = output
+            .truncated
+            .map(|cut| message::truncated(self.op, &cut));
+        let meta = everygraph_host::table::meta(self.op.name(), truncated);
         let written = table::write_result(
-            (op.name(), out),
-            nodes,
-            (memory, limits),
-            (&output, edges, &meta),
-            &lines,
-            &corrupt,
+            (self.op.name(), out),
+            self.nodes,
+            (self.memory, self.limits),
+            (output, self.names, &meta),
+            lines,
+            &|e| self.corrupt(e),
         );
-        let bytes = written.map_err(|failure| match kept {
-            true => failure.kept_in(&args.graph, !cached),
+        written.map_err(|failure| match home.kept {
+            true => failure.kept_in(&self.args.graph, !home.cached),
             false => failure,
-        })?;
-        if let Some(reason) = at.advance(Stage::Output {
-            kept,
-            written: true,
-        }) {
-            return Ok(reason.status());
-        }
-        stored_in = Some(out.display().to_string());
-        let rows = counted(rows_written, "row", "rows");
+        })
+    }
+
+    /// Ends the line of the rows of `output`, which are in the file `out` of so many `bytes`, and
+    /// says what was made since `started`.
+    fn says_written(
+        &self,
+        output: &Table,
+        (out, bytes): (&Path, u64),
+        (home, started): (Home, Instant),
+        lines: &Lines,
+    ) {
+        let rows = counted(output.rows() as u64, "row", "rows");
         lines.done("writing", &rows);
-        if !common.json {
+        if !self.args.common.json {
             let made = MadeReport {
                 facts: vec![size(bytes), rows],
                 seconds: started.elapsed().as_secs_f64(),
-                kept_in: kept.then(|| progress::file_name(&args.graph)),
+                kept_in: home.kept.then(|| progress::file_name(&self.args.graph)),
                 ..MadeReport::default()
             };
             progress::made(out, made);
         }
     }
-    if let Some(reason) = at.advance(Stage::Print) {
-        return Ok(reason.status());
-    }
-    let stdout = crate::render::stdout();
-    // What is left when the rows cannot be printed.
-    let unprinted = |failure: Failure| match &common.out {
-        Some(out) => failure.written(out),
-        None if kept => failure.kept_in(&args.graph, !cached),
-        None => failure,
-    };
-    if let (Some(shown), true) = (&shown, common.json) {
-        let done = Done {
-            op,
-            asked: &args.asked,
-            output: &output,
-            shown,
-            stored_in,
-            cached,
-            directed: file.graph().directed(),
-            ran_on,
-            cut,
-            unknown: args.asked.asks_many().then_some(unknown.unknown),
+
+    /// Prints the rows `shown` of `output`: its document with `--json`, a table on a terminal, and
+    /// text for a program in a pipe.
+    fn printed(
+        &self,
+        output: &Table,
+        shown: &Shown<'_>,
+        home: Home,
+        ran_on: &RanOn,
+    ) -> Result<(), Failure> {
+        let (args, nodes, memory) = (self.args, self.nodes, self.memory);
+        let corrupt = |e| self.corrupt(e);
+        // What is left when the rows cannot be printed.
+        let unprinted = |failure: Failure| match &args.common.out {
+            Some(out) => failure.written(out),
+            None if home.kept => failure.kept_in(&args.graph, !home.cached),
+            None => failure,
         };
-        let mut out = io::BufWriter::new(io::stdout().lock());
-        done.write(args, nodes, memory, &mut out, &corrupt)
-            .map_err(unprinted)?;
-    } else if let Some(shown) = &shown {
-        if output.schema().domain == Domain::One {
+        let stored_in = match &args.common.out {
+            Some(out) => Some(out),
+            None => home.kept.then_some(&args.graph),
+        };
+        let stdout = crate::render::stdout();
+        if args.common.json {
+            let done = Done {
+                op: self.op,
+                asked: &args.asked,
+                output,
+                shown,
+                stored_in: stored_in.map(|path| path.display().to_string()),
+                cached: home.cached,
+                directed: self.file.graph().directed(),
+                ran_on,
+                cut: output.truncated,
+                unknown: args.asked.asks_many().then_some(self.unknown.unknown),
+            };
+            let mut out = io::BufWriter::new(io::stdout().lock());
+            done.write(args, nodes, memory, &mut out, &corrupt)
+                .map_err(unprinted)?;
+        } else if output.schema().domain == Domain::One {
             // An answer that is one value is that value alone, on a terminal and in a pipe.
             shown.value(&mut io::stdout().lock()).map_err(unprinted)?;
         } else if stdout.terminal {
-            let facts = facts_text(&output, stdout);
+            let facts = facts_text(output, stdout);
             let head = if facts.is_empty() {
                 String::new()
             } else {
@@ -884,10 +959,10 @@ fn carry_out(
                 .aligned(nodes, memory, (stdout, &head), &mut out, &corrupt)
                 .map_err(unprinted)?;
             if args.is_query() {
-                query_footer(file, op, shown, &hidden);
+                query_footer(self.file, self.op, shown, &hidden);
             } else {
-                let kept = stored_in.is_some().then_some(cached);
-                footer(args, op, shown, &hidden, kept);
+                let kept = stored_in.is_some().then_some(home.cached);
+                footer(args, self.op, shown, &hidden, kept);
             }
         } else {
             let mut out = io::BufWriter::new(io::stdout().lock());
@@ -895,28 +970,37 @@ fn carry_out(
                 .piped(nodes, memory, &mut out, &corrupt)
                 .map_err(unprinted)?;
         }
+        Ok(())
     }
-    if let Some(short) = message::not_converged(Surface::Command, op, output.facts()) {
-        failure::warning(&Warning {
-            message: short.headline,
-            why: short.why.join("\n"),
-            ways: short.ways,
-            ..Warning::default()
-        });
+
+    /// Says what a person has to know of `output`, after its rows.
+    fn warned(&self, output: &Table) {
+        if let Some(short) = message::not_converged(Surface::Command, self.op, output.facts()) {
+            failure::warning(&Warning {
+                message: short.headline,
+                why: short.why.join("\n"),
+                ways: short.ways,
+                ..Warning::default()
+            });
+        }
+        if self.unknown.unknown > 0 {
+            let of = (self.unknown.unknown, self.unknown.given);
+            let graph = self.args.graph.display().to_string();
+            failure::warning(&message::unknown_nodes(&self.unknown.first, &graph, of));
+        }
+        if let Some(cut) = &output.truncated {
+            let answer = (self.op, output, self.names);
+            failure::warning(&message::cut_short(
+                Surface::Command,
+                answer,
+                cut,
+                self.order,
+            ));
+        }
+        if !self.args.common.json && !self.args.is_query() {
+            memory_note(self.file, self.root);
+        }
     }
-    if unknown.unknown > 0 {
-        let of = (unknown.unknown, unknown.given);
-        let graph = args.graph.display().to_string();
-        failure::warning(&message::unknown_nodes(&unknown.first, &graph, of));
-    }
-    if let Some(cut) = &cut {
-        let answer = (op, &output, edges);
-        failure::warning(&message::cut_short(Surface::Command, answer, cut, order));
-    }
-    if !common.json && !args.is_query() {
-        memory_note(file, root);
-    }
-    Ok(0)
 }
 
 /// The dim line under the result of a process that peaked above the budget of `root`,
