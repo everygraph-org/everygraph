@@ -88,8 +88,10 @@ fn graphs(part: Part) -> Vec<(usize, String, Stored)> {
         .collect()
 }
 
-/// Every kernel on each graph of `part` at the configurations of the grid.
+/// Every kernel on each graph of `part` at the configurations of the grid: on the large graphs
+/// all but the communities, which [`leiden_on`] runs there at the same configurations.
 fn kernels_on(part: Part) {
+    let but = (part != Part::Small).then_some("communities");
     let mut runs = 0;
     for (turn, name, g) in &graphs(part) {
         let configs = grid(*turn);
@@ -97,7 +99,8 @@ fn kernels_on(part: Part) {
             with_source!(g.source(c.kind), |s| kernels(
                 &s,
                 c.settings(),
-                &g.lists.weights
+                &g.lists.weights,
+                but
             ))
         });
         runs += configs.len();
@@ -156,7 +159,8 @@ fn the_grid_runs_every_deterministic_operation() {
         with_source!(g.source(one.kind), |s| kernels(
             &s,
             one.settings(),
-            &g.lists.weights
+            &g.lists.weights,
+            None
         ))
     }));
     let (_, out, inn) = directed_corpus(1)
