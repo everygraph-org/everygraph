@@ -32,6 +32,7 @@ use everygraph_io::FileSource;
 use everygraph_map::builder::LeftOut;
 use everygraph_map::egmap::{EgmapError, MapReader, Metadata};
 
+use crate::message::{Message, Warning, phases_unkept};
 use crate::table::Partial;
 use crate::{FileError, MapError};
 use job::{Fault, Job, beside, entry};
@@ -183,8 +184,8 @@ pub trait Follow: Sync {
     /// A phase ended, or what it made was `kept` in the graph's file already.
     fn ends(&self, found: Found, kept: bool);
 
-    /// The graph's file cannot be written: the phases will not be kept.
-    fn unkept(&self) {}
+    /// What a person has to know as the map is made.
+    fn warns(&self, _: &Warning) {}
 
     /// Counts the entries that the calls read, and stops them.
     fn watch(&self) -> &Arc<par::Watch>;
@@ -236,13 +237,8 @@ pub enum Why {
     Refused(Box<Refusal>),
     /// It does not fit the budget.
     Short(Short),
-    /// The disk of a file has no room for it.
-    Full {
-        /// The file.
-        path: PathBuf,
-        /// What it takes at least, and what is free, where that was known before it was written.
-        needs: Option<(u64, u64)>,
-    },
+    /// The disk of a file filled as it was written: the message of that.
+    Full(Box<Message>),
     /// The graph's file could not be mapped.
     Unmapped(MapError),
     /// The graph could not be opened.
@@ -298,7 +294,7 @@ pub fn make(
     let made = job.all(&mut at, &mut kept);
     made.map_err(|fault| Halted {
         phase: at,
-        why: job.why(fault),
+        why: job.why(fault, at),
         kept: if job.file == asked.graph {
             kept
         } else {
@@ -444,7 +440,8 @@ impl Job<'_> {
         if !crate::read_only(&self.file) {
             return Ok(None);
         }
-        self.follow.unkept();
+        let graph = self.asked.graph.display().to_string();
+        self.follow.warns(&phases_unkept(&graph));
         let copy = beside(&everygraph_io::partial(self.asked.out), COPY);
         let guard = Partial(Some(copy.clone()));
         let copied = File::open(&self.file).and_then(|mut from| {

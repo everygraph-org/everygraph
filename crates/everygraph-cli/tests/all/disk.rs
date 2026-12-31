@@ -822,3 +822,70 @@ fn an_ingest_checks_its_disk_again_once_it_has_its_plain_copy() {
     assert_eq!(status, Some(0), "{said}");
     assert!(files(disk).is_empty(), "{said}");
 }
+
+/// Runs `args` with `--json`, as [`json`]: the document of a file, or of an error.
+#[cfg(target_os = "linux")]
+fn one_of(dir: &Path, args: &[&str]) -> (Option<i32>, Value, String) {
+    let out = run(dir, &[args, &["--json"]].concat());
+    let (status, doc) = (out.status.code(), document(&out));
+    let form = if status == Some(0) { "file" } else { "error" };
+    schema::check(form, &doc).unwrap_or_else(|e| panic!("{args:?}: {e}: {doc}"));
+    (status, doc, stderr(&out))
+}
+
+/// A disk that fills under a map is a refusal that says what the graph's file keeps: whatever the
+/// phase, the file is whole, and the same command goes on from there once there is room, to the
+/// bytes of a map on a disk that had it. It fails when a phase that filled the disk leaves a part of
+/// the map or of its scratch, or is told as an error of the system.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_map_goes_on_after_its_disk_was_full() {
+    const TEST: &str = "disk::a_map_goes_on_after_its_disk_was_full";
+    let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
+        return;
+    };
+    let edges: String = (0..600)
+        .flat_map(|v| [1, 2, 5].map(|to| format!("{v} {}\\n", v / 20 * 20 + (v + to) % 20)))
+        .collect();
+    let home = graph_of("map", &edges);
+    fs::copy(home.join("g.eg"), disk.join("g.eg")).unwrap();
+    let call = ["map", "g.eg", "--threads", "2", "--memory", "1GB"];
+    assert_eq!(json(&home, &call, "file").0, Some(0));
+    // The phase that a disk with `free` bytes ends, and how many the graph's file has then; `None`
+    // where the map is made.
+    let ended = |free: u64| {
+        let fill = leave(&disk, free);
+        let (status, doc, said) = one_of(&disk, &call);
+        fs::remove_file(fill).unwrap();
+        if status == Some(0) {
+            return None;
+        }
+        assert_eq!(
+            (status, &doc["error"], &doc["when"]),
+            (Some(4), &"InsufficientDisk".into(), &"checkpoint".into()),
+            "{said}"
+        );
+        let kept = doc["kept"]["phases"].as_array().map_or(0, Vec::len);
+        let last = said.trim_end().rsplit("\n\n").next().unwrap();
+        let again = "in g.eg: once there is room, run the same command again.";
+        assert_eq!(flat(last).ends_with(again), kept > 0, "{said}");
+        assert_eq!(doc["ways_forward"].as_array().unwrap().len(), 1, "{said}");
+        assert!(files(&disk).into_keys().eq([disk.join("g.eg")]), "{said}");
+        Some((doc["step"].as_str().unwrap().to_owned(), kept))
+    };
+    let same = || {
+        let [whole, map] = [&home, &disk].map(|dir| fs::read(dir.join("g.egmap")).unwrap());
+        assert!(whole == map, "the maps differ");
+    };
+    let mut steps: Vec<_> = (0..).map_while(|n| ended(4096 + n * (32 << 10))).collect();
+    same();
+    assert!(steps.is_sorted_by_key(|step| step.1), "{steps:?}");
+    steps.dedup();
+    let some = |step: &str, kept| (step.to_owned(), kept);
+    assert_eq!(steps, [some("communities", 0), some("hierarchy", 1)]);
+    // The last phase alone.
+    fs::remove_file(disk.join("g.egmap")).unwrap();
+    assert_eq!(ended(4096), Some(some("tiles", 3)));
+    assert_eq!(ended(32 << 10), None);
+    same();
+}

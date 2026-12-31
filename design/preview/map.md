@@ -329,17 +329,16 @@ Kept communities in com-youtube.eg: run the same command again with more memory.
 - Not a map with fewer levels, or without its links, as a way: it would be another map, and nobody
   asked for it. Not `--threads 1`: the planner lowers the threads by itself.
 
-**The disk** is checked before the phase `tiles`, with the words that every file has. The figures
-are examples:
+**The disk** refuses a phase when it is full, with the words that every file has. What `tiles`
+writes is not counted before, so a disk that may be too small for its scratch is a warning:
 
 ```text
 ✗ Not enough disk space to go on.
 
-  com-youtube.egmap takes at least 41.0 MB, and 20.0 MB are free on its disk.
+  tiles could not write com-youtube.egmap: its disk is full.
 
   Ways forward:
-    free at least 21.0 MB there
-                            to go on from here
+    free some room          on that disk
 
 Kept communities, hierarchy, layout in com-youtube.eg: once there is room, run
 the same command again.

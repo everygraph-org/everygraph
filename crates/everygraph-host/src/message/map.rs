@@ -14,7 +14,7 @@ use super::memory::{budget_way, for_a_step};
 use super::{Call, Message, PythonCall, Refused, Warning, Way};
 use crate::phases::{Halted, Phase, Short, Why};
 use crate::render::{Surface, base_name, opens};
-use crate::text::{Style, command, printable, python_string, size};
+use crate::text::{Style, command, printable, python_string};
 
 /// `phase` as the refusal of its work names it: `layout, the third phase of the map,`.
 fn subject(phase: Phase) -> String {
@@ -40,7 +40,12 @@ pub fn map_halted(
     let message = match &halted.why {
         Why::Refused(r) => refused_call(r, halted, graph, call),
         Why::Short(short) => too_short(short, halted.phase, machine, call),
-        Why::Full { path, needs } => full(&path.display().to_string(), *needs),
+        Why::Full(message) => {
+            let mut message = (**message).clone();
+            // Where a map and its graph are has no option.
+            message.ways.truncate(1);
+            message
+        }
         _ => return None,
     };
     let step = halted.phase.map_or("opening", Phase::name);
@@ -113,31 +118,6 @@ fn too_short(short: &Short, phase: Option<Phase>, machine: Option<u64>, call: &C
         .key("when", "checkpoint")
 }
 
-/// The disk of the file `path` has no room: `needs` is what it takes at least and what is free,
-/// where that was known before.
-fn full(path: &str, needs: Option<(u64, u64)>) -> Message {
-    let file = base_name(path);
-    let message =
-        Message::new("InsufficientDisk", "Not enough disk space to go on.").key("path", path);
-    let Some((needs, free)) = needs else {
-        return message
-            .why(vec![format!("The disk of {file} has no room left for it.")])
-            .ways(vec![Way::phrase("free space there", "to go on from here")]);
-    };
-    let (least, room) = apart(needs, free);
-    let more = size(needs.saturating_sub(free));
-    message
-        .why(vec![format!(
-            "{file} takes at least {least}, and {room} are free on its disk."
-        )])
-        .ways(vec![Way::phrase(
-            &format!("free {more} there"),
-            "to go on from here",
-        )])
-        .key("needs_bytes", needs)
-        .key("available_bytes", free)
-}
-
 /// The last line of a map that did not end (C-8): the phases that `graph` keeps, and how to go on
 /// from them on `surface`; `None` where it keeps none.
 #[must_use]
@@ -152,7 +132,7 @@ pub fn map_kept(halted: &Halted, graph: &str, surface: Surface) -> Option<String
     };
     let then = match &halted.why {
         Why::Refused(_) | Why::Short(_) => format!("{again} with more memory"),
-        Why::Full { .. } => format!("once there is room, {again}"),
+        Why::Full(_) => format!("once there is room, {again}"),
         _ => again.to_owned(),
     };
     Some(format!(
@@ -163,8 +143,7 @@ pub fn map_kept(halted: &Halted, graph: &str, surface: Surface) -> Option<String
 }
 
 /// The phases of a map of `graph` are not kept: its file cannot be written.
-#[must_use]
-pub fn phases_unkept(graph: &str) -> Warning {
+pub(crate) fn phases_unkept(graph: &str) -> Warning {
     let graph = printable(base_name(graph));
     Warning {
         code: "read-only",

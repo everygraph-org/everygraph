@@ -12,7 +12,7 @@ use std::time::Instant;
 use everygraph_community::hierarchy;
 use everygraph_core::par;
 use everygraph_engine::planner::{self, Machine, Origin, Plan};
-use everygraph_host::message::AtCounts;
+use everygraph_host::message::{AtCounts, Warning};
 use everygraph_host::phases::{
     self, Asked, Ended, Follow, Found, Halted, Phase, Planned, Texts, Why, map_of,
 };
@@ -119,7 +119,7 @@ fn execute(args: &Args, machine: &Machine) -> Result<u8, Failure> {
         return Err(Failure::of_class(message::no_map_there(&path, &call())));
     }
     if !args.dry_run {
-        failure::can_create(&out)?;
+        failure::can_create("map", &out)?;
     }
     let cores = args.on.threads.unwrap_or(machine.cores).get();
     let given = within(args.memory.as_ref(), machine.memory.as_ref(), cores)?;
@@ -449,10 +449,8 @@ impl Follow for Shown<'_> {
         }
     }
 
-    fn unkept(&self) {
-        failure::warning(&message::phases_unkept(
-            &self.args.graph.display().to_string(),
-        ));
+    fn warns(&self, warning: &Warning) {
+        failure::warning(warning);
     }
 
     fn watch(&self) -> &Arc<par::Watch> {

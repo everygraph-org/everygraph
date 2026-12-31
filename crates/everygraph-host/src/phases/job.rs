@@ -4,7 +4,6 @@
 
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -31,6 +30,8 @@ use everygraph_map::layout;
 use super::kept::SHAPE;
 use super::keys::{Keys, Said};
 use super::{Asked, Follow, Found, LINKS, Phase, Short, Why, engine};
+use crate::disks::may_fill;
+use crate::message::{Written, disk_full};
 use crate::table::Partial;
 use crate::{DataParts, FileError, GraphFile, Opens, PlanError};
 
@@ -192,18 +193,20 @@ impl Job<'_> {
         }
     }
 
-    pub(super) fn why(&self, fault: Fault) -> Why {
+    /// Why `phase` ended, for who asked: a write that failed for its disk is told as that.
+    pub(super) fn why(&self, fault: Fault, phase: Option<Phase>) -> Why {
         let why = match fault {
             Fault::Ledger(refused) => return Why::Short(self.at_least(&refused)),
             Fault::Why(why) => why,
         };
+        let step = phase.map_or("map", Phase::name);
         let full = match &why {
-            Why::Broken(e) => is_full(e).then(|| self.file.clone()),
-            Why::Map(e) => is_full(e).then(|| self.asked.out.to_path_buf()),
-            Why::File(path, e) => is_full(e).then(|| path.clone()),
+            Why::Broken(e) => disk_full(step, Written::File(&self.file), e),
+            Why::Map(e) => disk_full(step, Written::File(self.asked.out), e),
+            Why::File(path, e) => disk_full(step, Written::File(path), e),
             _ => None,
         };
-        full.map_or(why, |path| Why::Full { path, needs: None })
+        full.map_or(why, |message| Why::Full(Box::new(message)))
     }
 
     /// Opens the graph's file as it is now.
@@ -484,20 +487,14 @@ impl Job<'_> {
             Ok::<_, Why>((sink, Partial(Some(path.to_path_buf()))))
         };
         let partial = everygraph_io::partial(self.asked.out);
-        let disk = everygraph_io::storage(crate::build::directory(&partial));
-        if let Some(free) = disk.and_then(|disk| disk.free_bytes)
-            && free < plan.scratch
-        {
-            return Err(Why::Full {
-                path: self.asked.out.to_path_buf(),
-                needs: Some((plan.scratch, free)),
-            }
-            .into());
+        let links = beside(&partial, LINKS);
+        if let Some(warning) = may_fill(Phase::Tiles.name(), &links, plan.scratch, false) {
+            self.follow.warns(&warning);
         }
         let (mut sink, mut guard) = created(&partial)?;
         let mut links = match plan.scratch {
             0 => None,
-            _ => Some(created(&beside(&partial, LINKS))?),
+            _ => Some(created(&links)?),
         };
         let scratch = links.as_mut().map(|(sink, _)| sink);
         let left_out = with_threads(workers, || {
@@ -618,12 +615,6 @@ fn unopened(e: OpenError) -> Fault {
         OpenError::Budget(e) => Fault::Ledger(e),
         e => Why::Unopened(FileError::Open(e)).into(),
     }
-}
-
-/// Whether `e` comes from a disk without room.
-fn is_full(e: &(dyn std::error::Error + 'static)) -> bool {
-    let io = e.downcast_ref::<io::Error>();
-    io.is_some_and(|e| e.kind() == io::ErrorKind::StorageFull) || e.source().is_some_and(is_full)
 }
 
 /// The kernel of a phase: it finds what the phase makes, and writes it to the graph's file.

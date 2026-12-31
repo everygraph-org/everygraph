@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use everygraph_core::{Budget, Memory, MemorySource, par};
 use everygraph_engine::planner::{self, Change, Origin};
 use everygraph_format::container::{Input, Provenance};
+use everygraph_host::message::Warning;
 use everygraph_host::phases::{
     Asked, Ended, Follow, Found, Halted, Made, Phase, Planned, Texts, Why, make,
 };
@@ -89,7 +90,7 @@ struct Told {
     stop: Option<Phase>,
     dry: bool,
     ended: Mutex<Vec<(Found, bool)>>,
-    unkept: Mutex<bool>,
+    warned: Mutex<Vec<&'static str>>,
     watch: Arc<par::Watch>,
 }
 
@@ -107,8 +108,8 @@ impl Follow for Told {
         self.ended.lock().unwrap().push((found, kept));
     }
 
-    fn unkept(&self) {
-        *self.unkept.lock().unwrap() = true;
+    fn warns(&self, warning: &Warning) {
+        self.warned.lock().unwrap().push(warning.code);
     }
 
     fn watch(&self) -> &Arc<par::Watch> {
@@ -444,7 +445,8 @@ fn a_file_that_cannot_be_written_has_a_map_and_stays_as_it_is() {
     }
     let told = Told::default();
     let made = whole(&asked(&path, &out), &told);
-    assert!(*told.unkept.lock().unwrap() && made.kept.is_empty());
+    assert_eq!(*told.warned.lock().unwrap(), ["read-only"]);
+    assert!(made.kept.is_empty());
     assert!(std::fs::read(&path).unwrap() == clean);
     assert_eq!(files(&dir), ["g.eg", "g.egmap"]);
     let hierarchy = read(&out).source.hierarchy;

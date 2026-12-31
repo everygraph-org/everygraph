@@ -30,9 +30,10 @@ pub use input::{
     output_exists, over_input, result_exists, several_in_file, several_nodes, tolerance,
     two_names_in_file, unkept, unknown_in_file, unknown_node, unreadable,
 };
+pub(crate) use map::phases_unkept;
 pub use map::{
     map_halted, map_is_current, map_kept, map_not_read, more_than_a_line, no_map, no_map_there,
-    older_map, phases_unkept, serving,
+    older_map, serving,
 };
 pub use memory::{
     Counted, Shortfall, budget, budget_above_machine, memory_note, not_given, overrun, process,
