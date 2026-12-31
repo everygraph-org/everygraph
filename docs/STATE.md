@@ -22,7 +22,7 @@ The owner's word of 30 December in the evening, by the monitor session: the deve
 pauses. There is no date any more. Each theme below is finished in its final form, with its review and its
 merge; a lane that ends takes no next theme, and no new agent takes its place.
 
-- **To finish:** #1216 (the layout of a text, #1248), and #722 (the map from the command line, #1249 and #1250).
+- **To finish:** #1216 (the layout of a text, #1248), and #722 (the map from the command line, #1250).
 - **Then one theme more: no wrong result with nothing said.** One lane, one pull request, after #1216 and #722, on the same
   files: of #839 two columns of one name, a position read by name in the other files of a Parquet folder, and the
   weight 9007199254740993; of #837 `run --out` that writes U+FFFD, and the weights that round to 0 in communities when
@@ -55,14 +55,14 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 - **#1248** (the layout of a text in one form, `text/layout/`) is in its fix round: an option is printed only when it was
   tried on the lines read and loses no valid row. Its commits are in its worktree; #1256 goes under it.
 - **The last theme** (no wrong result with nothing said) is on the branch `839-every-column-of-the-table-reaches`, on top of
-  #1248, in local commits: what does not need the files of #1249 and #1250 is done. The words for a weight that is rounded
-  still say "above 2^53", so the branch does not go out before they change.
+  #1248, in local commits: what does not need the files of #1250 is done. The words for a weight that is rounded still say
+  "above 2^53", so the branch does not go out before they change.
 - **#450:** its first part is in (#1232), and the licences are in the wheels of every system.
 - **The previews** of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
-- **#722**, the map from the command line, comes in two pull requests. The engine side (#1249) is approved and enters with
-  its green run. The commands `map` and `open`, the server on 127.0.0.1 and the page inside the program (the draft #1250)
-  are in their fix round; its must-fix is that another user could open the map first, by the address in the arguments of
-  the browser.
+- **#722**, the map from the command line: the engine side is in (#1249: a run of communities keeps its levels, a map of a
+  graph with weights has a layout). The commands `map` and `open`, the server on 127.0.0.1 and the page inside the program
+  (the draft #1250) are in their fix round; its must-fix is that another user could open the map first, by the address in
+  the arguments of the browser.
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
   as the first run of the baseline (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until
   then a trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
