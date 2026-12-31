@@ -2084,7 +2084,7 @@ pub fn names_not_utf8(
             Surface::Command => "",
             Surface::Python => "in a shell, with the options of the call: ",
         };
-        let note = format!("{given}all the rows, between tabs, with {first} for that name");
+        let note = format!("{given}every row, between tabs, with {first} for that name");
         Way::phrase(&format!("{command} > FILE"), &note)
     });
     Message::new(
