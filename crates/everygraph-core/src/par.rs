@@ -258,7 +258,8 @@ fn check() {
 ///
 /// Never inlined: a split is a recursion, and a thread that waits for one half of it runs
 /// other tasks on the same stack. With `f` inlined, every level would hold the locals of a
-/// task: some tens of KiB of them overflowed the 2 MiB of a thread.
+/// task, and the buffers of some would overflow the stack of a thread. What `f` returns is
+/// still held at each level: a large result goes on the heap.
 #[inline(never)]
 fn task<R>(f: impl FnOnce() -> R) -> R {
     check();

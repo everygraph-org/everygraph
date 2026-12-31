@@ -427,9 +427,12 @@ fn results_do_not_depend_on_the_thread_count() {
 /// The levels of a split do not hold the locals of its tasks: a thread that waits for one half
 /// of a split runs tasks of others on the same stack, and with some tens of KiB at each level
 /// it would overflow. So the task that starts deepest in a split of 1,024 is less than the
-/// locals of one task below the only task of a split of one.
+/// locals of one task below the only task of a split of one. In a test build the compiler
+/// inlines the tasks of `for_each_range` and `for_each_range_mut` alone; the other two forms
+/// run theirs by the same function. Named `full_size`, which Miri skips: it gives a local
+/// any address.
 #[test]
-fn the_locals_of_a_task_are_not_in_every_level_of_a_split() {
+fn the_locals_of_a_task_are_not_in_every_level_of_a_split_full_size() {
     const LOCALS: usize = 1 << 16;
     let deepest = AtomicUsize::new(usize::MAX);
     let task = || {
