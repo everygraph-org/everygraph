@@ -1187,11 +1187,14 @@ impl<'a> Read<'a> {
         } else {
             Failed::Rows
         });
-        if !table.is_empty() {
-            ways.splice(0..0, table);
-        } else if neighbours(summary) {
+        let has_table = !table.is_empty();
+        ways.splice(0..0, table);
+        // A first line that surely is a row may stand above a table, or be a node and its neighbours.
+        let is_row = (self.layout.as_ref())
+            .is_some_and(|layout| layout.header.is_none() && layout.first_line == FirstLine::Sure);
+        if neighbours(summary) && (is_row || !has_table) {
             ways.push(Way::phrase(&format!("or, {NEIGHBOURS}"), ""));
-        } else {
+        } else if !has_table {
             ways.extend(self.other_reading(summary));
             // Where almost no row is valid, what is left is no table of edges, but where the others
             // are rows of it without a value.
