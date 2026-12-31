@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use everygraph_core::{
-    Budget, Claim, FileBytes, InsufficientBudget, Memory, MemoryAccountant, PROCESS_RESERVE,
-    SystemMemory,
+    Budget, Claim, FileBytes, InsufficientBudget, Memory, MemoryAccountant, MemoryKind,
+    PROCESS_RESERVE, SystemMemory,
 };
 use everygraph_engine::planner::{
     self, Before, BuildInput, BuildPlan, Fixed, Machine, Origin, Refusal, RefusedAt, Request,
@@ -35,9 +35,10 @@ use everygraph_ingest::native::{
 use everygraph_ingest::parquet::{
     self, Dataset, Files as _, FindError, ParquetError, ParquetOptions, ParquetTable, Place,
 };
-use everygraph_ingest::table::EdgeTable as _;
+use everygraph_ingest::table::{EdgeTable as _, Say};
 use everygraph_ingest::text::{
-    Header, IdType, Layout, OnInvalid, ReaderBytes, TextError, TextOptions, TextReader, TimeUnit,
+    self, Failed, Header, IdType, Layout, Missing, OnInvalid, ReaderBytes, TextError, TextOptions,
+    TextReader, TimeUnit,
 };
 use everygraph_io::FileSource;
 use serde_json::Value;
@@ -98,24 +99,25 @@ pub fn not_opened(
     root: Option<&Budget>,
     machine: Option<SystemMemory>,
 ) -> Refusal {
-    // Its own budget refused it with all that this has left; else the ledger, with less.
-    let most = opened.peak();
-    let others = root.filter(|_| refused.available < opened.limit().saturating_sub(most));
-    let (held, request) = match others {
-        None => (
-            opened.limit().saturating_sub(refused.available),
-            Request::default(),
-        ),
+    let of_others = |root: &Budget| root.used().saturating_sub(opened.used());
+    // The ledger refused it where the others leave less there than its own budget has.
+    let ledger = root.filter(|root| opened.limit() > root.limit().saturating_sub(of_others(root)));
+    let held = opened.limit().saturating_sub(refused.available);
+    let (held, request) = match ledger {
+        None => (held, Request::default()),
         Some(root) => {
-            let room = most.saturating_add(refused.available) + PROCESS_RESERVE;
+            let others = of_others(root);
+            let elsewhere = others.saturating_sub(PROCESS_RESERVE);
             let given = if from == Origin::Default { 0 } else { memory };
-            let limit = root.limit().max(given);
+            let room = root.limit().max(given).saturating_sub(elsewhere);
             let request = Request {
-                elsewhere: limit.saturating_sub(room),
+                elsewhere,
                 room: Some(room.min(memory)),
                 ..Request::default()
             };
-            (most, request)
+            // What the ledger held then beside the others.
+            let left = refused.available.saturating_add(others);
+            (root.limit().saturating_sub(left), request)
         }
     };
     let work = Fixed {
@@ -226,6 +228,7 @@ impl Asked {
         let ids = text.ids.name();
         let (python, command) = (format!("ids=\"{ids}\""), format!("--ids {ids}"));
         say(text.ids != IdType::Auto, python, &command);
+        say(text.one_set, "types=False".into(), "--no-types");
         say(!text.comments, "comments=False".into(), "--no-comments");
         let skip = text.on_invalid == OnInvalid::Skip;
         say(skip, "skip_invalid=True".into(), "--skip-invalid");
@@ -280,6 +283,21 @@ pub(crate) fn text_option(name: &str, value: &str) -> (String, String) {
     (python, option(&name.replace('_', "-"), value))
 }
 
+/// The options that give the `values` for a cell that has none, as Python takes them and as the
+/// command does.
+pub(crate) fn missing_option(values: &Missing) -> (String, String) {
+    let of = |value: &String| text_option("missing", value);
+    let command: Vec<String> = values.values().iter().map(|value| of(value).1).collect();
+    let python = match values.values() {
+        [value] => of(value).0,
+        values => {
+            let values: Vec<String> = values.iter().map(|value| python_string(value)).collect();
+            format!("missing=[{}]", values.join(", "))
+        }
+    };
+    (python, command.join(" "))
+}
+
 /// The options that say how a text is written, each as Python takes it and as the command does.
 fn form_options(text: &TextOptions) -> Vec<(String, String)> {
     let header = match text.header {
@@ -298,6 +316,7 @@ fn form_options(text: &TextOptions) -> Vec<(String, String)> {
         skip.map(|n| (format!("skip_lines={n}"), format!("--skip-lines {n}"))),
         (text.delimiter.name()).map(|separator| text_option("separator", &separator)),
         (text.decimal).map(|decimal| text_option("decimal", decimal.name())),
+        (!text.missing.is_empty()).then(|| missing_option(&text.missing)),
         text.time_unit.map(unit_option),
         format.map(|format| text_option("time_format", &format)),
     ]
@@ -329,12 +348,11 @@ pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
 #[derive(Clone, Debug)]
 pub(crate) struct Settled {
     pub(crate) layout: Layout,
-    /// Of the first rows of a text, those that are valid and those that are not; none of a table
-    /// in Parquet.
-    first_rows: [u64; 2],
-    /// Whether the ends are those of `layout`: not of a table that is refused for what one of them
-    /// may be.
-    pub(crate) has_ends: bool,
+    /// Of the first rows, those that are valid and those that are not; `None` where they are not
+    /// read.
+    pub(crate) first_rows: Option<[u64; 2]>,
+    /// Whether a file in Parquet, whose rows are of its form wherever they are, has more of them.
+    has_more: bool,
 }
 
 impl Settled {
@@ -342,35 +360,27 @@ impl Settled {
     pub(crate) fn of(e: &TextError) -> Option<Self> {
         let (TextError::FractionOfTime { layout, .. }
         | TextError::OtherDates { layout, .. }
-        | TextError::Nameless { layout, .. }
-        | TextError::Doubtful { layout, .. }
         | TextError::UnclearNumbers { layout, .. }) = e
         else {
             return None;
         };
         Some(Self {
             layout: Layout::clone(layout),
-            first_rows: [1, 0],
-            has_ends: !matches!(e, TextError::Doubtful { .. }),
+            first_rows: None,
+            has_more: false,
         })
-    }
-
-    /// Whether the first rows are of a table read so: 9 in 10 are valid at the least, or in a
-    /// small one all but a rule and a total.
-    pub(crate) fn is_table(&self) -> bool {
-        let [valid, invalid] = self.first_rows;
-        valid > 0 && (valid >= invalid.saturating_mul(9) || invalid <= valid.min(2))
-    }
-
-    /// Whether nothing shows that it [is no table](Self::is_table): the rows of one in Parquet are
-    /// not read here.
-    pub(crate) fn may_be_table(&self) -> bool {
-        self.first_rows == [0; 2] || self.is_table()
     }
 
     /// Those of the first rows that are not valid.
     pub(crate) fn invalid(&self) -> u64 {
-        self.first_rows[1]
+        self.first_rows.map_or(0, |[_, invalid]| invalid)
+    }
+
+    /// Whether one of the first rows is an edge, or there is no row that is not, or more rows are read
+    /// after them.
+    pub(crate) fn has_edge(&self) -> bool {
+        let has_one = |[valid, invalid]: [u64; 2]| valid > 0 || invalid == 0;
+        self.has_more || self.first_rows.is_none_or(has_one)
     }
 }
 
@@ -380,10 +390,13 @@ impl Settled {
 pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
     let memory = Memory::from(Arc::new(Budget::new(opening(budget).max(OPENING_LEAST))));
     let of_files = || {
+        let table = dataset(asked, &memory).ok()?;
+        let first_rows = first_rows(&table, &memory);
+        let has_more = |[valid, invalid]: [u64; 2]| table.rows() > Some(valid + invalid);
         Some(Settled {
-            layout: dataset(asked, &memory).ok()?.into_layout(),
-            first_rows: [0; 2],
-            has_ends: true,
+            first_rows,
+            has_more: first_rows.is_some_and(has_more),
+            layout: table.into_layout(),
         })
     };
     if Place::of(&asked.path).is_some() {
@@ -395,12 +408,66 @@ pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
     }
     match TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory) {
         Ok(reader) => Some(Settled {
-            first_rows: reader.first_rows(),
+            first_rows: Some(reader.first_rows()),
+            has_more: false,
             layout: reader.into_layout(),
-            has_ends: true,
         }),
         Err(e) => Settled::of(&e),
     }
+}
+
+/// Of the first rows of the edges of `table`, as many as are read at once, those that are valid and
+/// those that are not; `None` where they cannot be read, or `memory` does not hold a block.
+fn first_rows(table: &ParquetTable<Dataset>, memory: &Memory) -> Option<[u64; 2]> {
+    /// Why the read of a block ends before its last row.
+    enum Ended {
+        Read,
+        Refused,
+    }
+    impl From<BuildError> for Ended {
+        fn from(_: BuildError) -> Self {
+            Self::Refused
+        }
+    }
+    let block = table.node_blocks();
+    let mut rows = [0; 2];
+    if block == table.blocks().ok()? {
+        return Some(rows);
+    }
+    let _held = memory
+        .reserve(
+            "first rows",
+            MemoryKind::Anonymous,
+            table.block_sizes().memory,
+        )
+        .ok()?;
+    let mut buffers = table.buffers(memory);
+    let read = table.read_block(block, &mut buffers, Say::Nothing, |edges| {
+        let all = edges.passed.rows.max(edges.len());
+        rows = [edges.len(), all - edges.len()].map(|rows| rows as u64);
+        Err(Ended::Read)
+    });
+    match read {
+        Ok(_) | Err(Ended::Read) => Some(rows),
+        Err(Ended::Refused) => None,
+    }
+}
+
+/// The other tables that the text that is `asked` for may be, which a call of `budget` bytes opened
+/// before, and which `failed` so; none of a table in Parquet, whose format has its columns.
+pub(crate) fn others(asked: &Asked, budget: u64, failed: Failed) -> text::Tables {
+    let memory = Memory::from(Arc::new(Budget::new(opening(budget).max(OPENING_LEAST))));
+    let find = || {
+        let is_text = Place::of(&asked.path).is_none();
+        let (source, _) = is_text
+            .then(|| native::open_input(&asked.path).ok())
+            .flatten()?;
+        if parquet::is_parquet(&asked.path, &source) {
+            return None;
+        }
+        TextReader::others(&ReadBack::Stream(source), &asked.text, &memory, failed).ok()
+    };
+    find().unwrap_or_default()
 }
 
 /// The option that asks for the column `column`, a name or a position, as `name`: as Python
@@ -559,8 +626,10 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
         ids: text.ids,
         node_types: text.node_types.clone(),
         types: text.types.clone(),
+        one_set: text.one_set,
         node_files: files.node_files(),
         node_id: asked.node_id.clone(),
+        missing: text.missing.clone(),
         on_invalid: text.on_invalid,
         max_problems: text.max_problems,
     };

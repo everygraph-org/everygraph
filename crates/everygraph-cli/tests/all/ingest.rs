@@ -415,17 +415,26 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
             "error: Cannot read file.csv: 2 lines are not valid rows.\n\n  file.csv:2    2 \
              fields where the first row has 4\n    1 2\n\n  file.csv:3    2 fields where the \
              first row has 4\n    2 3\n\n  The whole file was checked: 3 lines, 2 of them \
-             invalid.\n\n  Ways forward:\n    correct those 2 lines, then run the same command \
+             invalid.\n\n  Ways forward:\n    --skip-lines 1          its table starts on line 2\n    \
+             correct those 2 lines, then run the same command \
              again\n    or, if each line is a node and its neighbours: write one edge in each \
              row\n\nNothing was written.\n"
                 .to_owned()),
-        ("from,to,value\n1,2,3\n-1,3,n/a\n2,3,1\n", "--weight value --ids uint64", 3,
+        ("from,to,value\n1,2,3\n-1,3,4\n2,3,1\n", "--weight value --ids uint64", 3,
             "error: Cannot read file.csv: 1 line is not a valid row.\n\n  file.csv:3    from \
-             is negative, in a column of unsigned integers\n    -1,3,n/a\n\n  The whole file \
+             is negative, in a column of unsigned integers\n    -1,3,4\n\n  The whole file \
              was checked: 4 lines, 1 of them invalid.\n\n  Ways forward:\n    correct that \
              line, then run the same command again\n    --ids int64             read them as \
              signed integers\n    --skip-invalid          leave it out: the graph has 1 row \
              fewer\n\nNothing was written.\n"
+                .to_owned()),
+        // As a signed integer that row is not valid either, for its weight.
+        ("from,to,value\n1,2,3\n-1,3,n/a\n2,3,1\n", "--weight value --ids uint64", 3,
+            "error: Cannot read file.csv: 1 line is not a valid row.\n\n  file.csv:3    from \
+             is negative, in a column of unsigned integers\n    -1,3,n/a\n\n  The whole file \
+             was checked: 4 lines, 1 of them invalid.\n\n  Ways forward:\n    correct that \
+             line, then run the same command again\n    --skip-invalid          leave it out: \
+             the graph has 1 row fewer\n\nNothing was written.\n"
                 .to_owned()),
         // The column to leave out is the one that is wrong, and rows are left out only of a table
         // that has others.
@@ -690,6 +699,38 @@ fn an_existing_file_is_replaced_only_when_asked() {
         let out = run(&dir, &args);
         assert_eq!(out.status.code(), Some(status), "{mark}: {}", stderr(&out));
     }
+    // The values for none are one set: in another order it is the same graph, and with another one
+    // it is not. A value may start with `-`, and is some word.
+    std::fs::write(dir.join("none.csv"), "from,to\n1,NA\n2,-999\n3,-\n4,1\n").unwrap();
+    for (values, status) in [
+        (
+            &["--missing", "-999", "--missing", "-", "--missing", "NA"][..],
+            0,
+        ),
+        (
+            &[
+                "--missing=NA",
+                "--missing=-",
+                "--missing=-999",
+                "--missing=NA",
+            ],
+            0,
+        ),
+        (&["--missing", "NA", "--missing", "-"], 1),
+        (&["--missing", "--missing", "NA"], 2),
+        (&["--missing="], 2),
+    ] {
+        let out = run(
+            &dir,
+            &[&["ingest", "none.csv", "--skip-invalid"], values].concat(),
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(status),
+            "{values:?}: {}",
+            stderr(&out)
+        );
+    }
     std::fs::write(dir.join("edges.txt"), edges(101)).unwrap();
     let out = run(&dir, &["ingest", "edges.txt"]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
@@ -698,6 +739,34 @@ fn an_existing_file_is_replaced_only_when_asked() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stderr(&out).contains("ok edges.eg | "), "{}", stderr(&out));
     assert_ne!(std::fs::read(dir.join("edges.eg")).unwrap(), bytes);
+}
+
+/// A file of Everygraph is no table, whatever its name: the refusal of a graph has the command that
+/// reads it, and a map is said to be one.
+#[test]
+fn a_graph_or_a_map_is_not_read_as_a_table() {
+    let dir = dir("ingest", "own-files");
+    std::fs::write(dir.join("edges.csv"), "from,to\n1,2\n2,3\n").unwrap();
+    assert!(run(&dir, &["ingest", "edges.csv"]).status.success());
+    std::fs::copy(dir.join("edges.eg"), dir.join("graph.csv")).unwrap();
+    for file in ["edges.eg", "graph.csv"] {
+        let out = run(&dir, &["ingest", file, "--out", "new.eg"]);
+        assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+        let refusal = format!("Cannot read {file}: it is a graph file of Everygraph.");
+        assert!(stderr(&out).contains(&refusal), "{}", stderr(&out));
+        let way = format!("everygraph info {file}");
+        assert!(stderr(&out).contains(&way), "{}", stderr(&out));
+        assert!(run(&dir, &["info", file]).status.success());
+    }
+    std::fs::write(dir.join("a.egmap"), b"PMTiles\x03\0\0\0").unwrap();
+    let out = run(&dir, &["ingest", "a.egmap"]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    for words in [
+        "Cannot read a.egmap: it is a map, a PMTiles file.",
+        "read the table that the map was made from",
+    ] {
+        assert!(stderr(&out).contains(words), "{}", stderr(&out));
+    }
 }
 
 #[test]

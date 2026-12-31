@@ -238,6 +238,69 @@ def test_integers_no_64_bit_type_holds_are_text_and_the_summary_says_why(tmp_pat
     assert t["node"].to_pylist() == ["-1", str(2**64 - 1), "6"]
 
 
+def test_a_word_for_no_value_is_a_node_among_codes_and_the_summary_has_the_option(tmp_path, capsys):
+    import pyarrow.parquet as pq
+
+    path = write_edges(tmp_path / "e.csv", [("ZA", "NA"), ("BW", "ZA"), ("NA", "ZM")], header="from,to")
+    assert eg.read(path).num_nodes == 4
+    said = " ".join(capsys.readouterr().err.split())
+    way = 'missing="NA", skip_invalid=True'
+    assert f"ids: 2 such as NA were read as nodes; if NA means that there is no value: {way}" in said
+    g = eg.read(path, missing="NA", skip_invalid=True, progress=False)
+    assert sorted(pa.table(g.nodes())["node"].to_pylist()) == ["BW", "ZA"]
+    # Among names it is none, and the refusal has a way for each meaning.
+    path = write_edges(tmp_path / "f.csv", [("anna", "bruno"), ("carla", "NA")], header="from,to")
+    with pytest.raises(eg.EverygraphError, match="to is NA, which stands for no value"):
+        eg.read(path, progress=False)
+    assert eg.read(path, ids="string", progress=False).num_nodes == 4
+    assert eg.read(path, skip_invalid=True, progress=False).num_nodes == 2
+    # No graph is made of no row.
+    with pytest.raises(eg.EverygraphError, match="2 lines are not valid rows"):
+        eg.read(write_edges(tmp_path / "g.csv", [(1, "x"), (2, "x")], header="from,to"), missing="x",
+                skip_invalid=True, progress=False)
+    # There the refusal has no way that leaves rows out, in a call that has it already or not.
+    file = tmp_path / "g.parquet"
+    pq.write_table(pa.table({"from": ["a", "b"], "to": pa.array([None, None], pa.string())}), file)
+    for ask in ({}, {"skip_invalid": True}):
+        with pytest.raises(eg.EverygraphError, match="2 rows are not valid") as e:
+            eg.read(file, **ask, progress=False)
+        assert "skip_invalid" not in str(e.value)
+    # A wrong letter is seen; and the same call opens the file, where another value is another graph.
+    for name, file in (("csv", path), ("parquet", tmp_path / "f.parquet")):
+        if name == "parquet":
+            pq.write_table(pa.table({"from": ["anna", "carla"], "to": ["bruno", "NA"]}), file)
+        ask = {"out": tmp_path / f"{name}.eg", "skip_invalid": True}
+        g = eg.read(file, missing="NA", **ask)
+        assert "cells: 1 is NA and was read as empty" in " ".join(capsys.readouterr().err.split())
+        assert g.num_nodes == 2 and not g._info.get("cached")
+        assert eg.read(file, missing="NA", **ask, progress=False)._info["cached"]
+        with pytest.raises(eg.OutputExists):
+            eg.read(file, missing="Na", **ask, progress=False)
+        eg.read(file, missing="Na", **ask, overwrite=True)
+        said = " ".join(capsys.readouterr().err.split())
+        assert "cells: 0 are Na, a value of missing=, in the columns that were read" in said
+        # Several values are one set, and each has its count.
+        g = eg.read(file, missing=["NA", "Na"], **ask, overwrite=True)
+        said = " ".join(capsys.readouterr().err.split())
+        assert "cells: 1 is NA and was read as empty" in said
+        assert "cells: 0 are Na, a value of missing=, in the columns that were read" in said
+        counts = {key: n for key, n in g._info["counts"].items() if key.startswith("missing")}
+        assert counts == {"missing_cells.NA": 1, "missing_cells.Na": 0}
+        assert eg.read(file, missing=("Na", "NA", "Na"), **ask, progress=False)._info["cached"]
+    for wrong in ("", 9, ["NA", ""], ["NA", 9], b"NA"):
+        with pytest.raises(ValueError, match="missing takes the word of a cell that has no value"):
+            eg.read(path, missing=wrong)
+
+
+def test_a_graph_file_is_not_read_as_a_table_and_the_refusal_opens_it(tmp_path):
+    made = eg.read(write_edges(tmp_path / "e.csv", [(1, 2), (2, 3)], header="from,to"), out=tmp_path / "g.eg",
+                   progress=False)
+    with pytest.raises(eg.InvalidInput, match="it is a graph file of Everygraph") as raised:
+        eg.read(tmp_path / "g.eg", progress=False)
+    [way] = raised.value.ways_forward
+    assert eval(way.python, {"eg": eg}).num_nodes == made.num_nodes == 3  # noqa: S307
+
+
 @pytest.mark.parametrize("form", ["address", "UUID"])
 def test_an_address_or_a_uuid_in_two_cases_is_one_node(tmp_path, capsys, form):
     import pyarrow.parquet as pq

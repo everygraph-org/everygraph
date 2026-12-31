@@ -500,11 +500,11 @@ transfers.csv · 240 GB · ~1.83 B rows
 | Line | Content, in order | Variants |
 |---|---|---|
 | headline | name · size · rows | `~1.83 B rows` when the count is estimated from the sample; `no valid row` when none that was looked at is one. A Parquet file declares its rows, so they are exact. A folder or a pattern of them says how many files it has, with the size of all: `transfers · 366 Parquet files · 41 GB · 1,204,113,920 rows`. For a graph: name · size · nodes · edges |
-| `header` | what the first line of a text was taken for | the names, `from, to, amount`, or `none: the first row is anna, bruno`. Where its words do not say which, a second line has the option for the opposite: `if this is a row: --header no`, `if this names the columns: --header yes` |
+| `header` | what the first line of a text was taken for | the names, `from, to, amount`, or `none: the first row is anna, bruno`. Where its words do not say which, a second line has the option for the opposite: `if this is a row: --header no`, `if this names the columns: --header yes`; with the two ends too where it needs them, and no line where the opposite gives no graph |
 | `ids` | the kind of identifier | `integers`, `text`; `integers (10.0 is read as 10)`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)`; `text (00100 starts with a zero: as an integer it would be 100)`; `text (1,2,3 is one node, and no list of nodes)`. Where two types of node have two kinds, each: `user: integers; film: text` |
-| `nodes` | `one set: user 1 and film 1 are the same node`, then `if they are two types of node: --node-types user,film` | only when two columns may be two types of node: the names of the columns are no known pair of a direction, and the identifiers are integers or text. Without a header `one set: 1 in column 1 and 1 in column 2 are the same node`; where the names of the columns cannot name a type, `--node-types NAME,NAME`. With two types `two types: user and film`; of a KONECT file that says so, `two types: left and right (the first line of the file says bip)`; of a header with two groups of identifiers, `two types: User and Film (from the column names)`. Where columns give the types of each row, `types of node from source_type and target_type`: their names are known once the rows are read, and the summary counts the nodes of each. With a table of nodes, the line is its rows, its name and the column of its identifiers: `68,310,442 rows of accounts.parquet · address → identifier`, then `ignored:` the rest |
+| `nodes` | `one set: user 1 and film 1 are the same node`, then `if they are two types of node: --node-types user,film` | only when two columns may be two types of node: the names of the columns are no known pair of a direction, and the identifiers are integers or text. Without a header `one set: 1 in column 1 and 1 in column 2 are the same node`; where the names of the columns cannot name a type, `--node-types NAME,NAME`. With two types `two types: user and film`; of a KONECT file that says so, `two types: left and right (the first line of the file says bip)`; of a header with two groups of identifiers, `two types: User and Film (from the column names)`. Where columns give the types of each row, `types of node from source_type and target_type`: their names are known once the rows are read, and the summary counts the nodes of each. No such line where the caller gave `--no-types`. With a table of nodes, the line is its rows, its name and the column of its identifiers: `68,310,442 rows of accounts.parquet · address → identifier`, then `ignored:` the rest |
 | `edges` | direction · repeated edges · self-loops | the direction, when the caller did not say it, has its origin and the option for the opposite: `directed (from the column names; to change: --undirected)`, `undirected (nothing says a direction; to change: --directed)`, `directed (from the comment # Directed graph; to change: --undirected)`. Repeated edges: `duplicates kept as events`, `duplicates collapsed`, `duplicates summed`. `self-loops dropped` or `self-loops kept`. A second line when one does not fit |
-| `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`, and one that is passed over for that says as what: `column 1 (it numbers the rows)`, `column 1 (it names the rows)`, `column 2 (it has no value)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`docs/spec/graph-semantics.md` § 2.2), neither end was asked for, and a column with a name is left |
+| `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`, and one that is passed over for that says as what: `column 1 (it numbers the rows)`, `column 1 (it names the rows)`, `column 2 (it has no value)`. One that has an arrow in each value has it too, since the edges may be there: `column 3 (each value has ->)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`docs/spec/graph-semantics.md` § 2.2), neither end was asked for, and a column with a name is left |
 | `numbers` | how the numbers of the weight are written | only when a program does not write them so: `1.234,56 € is 1234.56 · € is left out` |
 | `comments` | `4 lines at the head, the first: ` and the start of that line, cut with `…` | only when lines at the head were passed over; a second line, `if they are rows: --no-comments`, when one of them has as many fields as the first row and no blank after its `#` or `%` |
 | `machine` | physical cores · memory installed (free) · free disk where the output goes | with the scratch on another disk, `1.4 TB free for scratch, 220 GB free for the output`. A figure that the platform does not report is left out, never shown as 0 |
@@ -2041,14 +2041,18 @@ When the last phase finishes, the result block follows after one empty line:
   are stored, so of the sum of each pair with `--duplicates sum`. An undirected graph that kept
   loops has the range alone. The file document has them as `weight`.
 - **G-22** What the read changed or cannot show follows, a line each, only when its count is
-  not 0. Nothing is refused for it.
+  not 0; but the cells of each value of `--missing` are said also when there is none, since that
+  value may have a wrong letter. Nothing is refused for it.
 
   | Line | Key |
   |---|---|
+  | `cells: 12 are NA and were read as empty`; `cells: 0 are Na, a value of --missing, in the columns that were read` (in Python `missing=`); a line for each value | `counts.missing_cells.NA` |
+  | `lines: 1 only draws a rule, line 2, and was passed over`; `lines: 3 only draw a rule, the first at line 2, and were passed over` | `counts.rules` |
   | `ids: 12 start with a zero and were read as the integers without it` (`--ids uint64` or `int64`) | `counts.leading_zeros` |
   | `ids: read in lowercase: one address in two cases is one node` (some address or UUID has an uppercase letter) | `ids_lowered` |
   | `weights: 1,204 of value are above 2^53 in size and were rounded to the nearest number` | `counts.rounded_weights` |
   | `times: 12 of when have a digit beyond a microsecond, which was not kept` (a nanosecond with `--time-unit ns`) | `counts.truncated_times` |
+  | `ids: 12 such as NA were read as nodes; if NA means that there is no value: --missing NA --skip-invalid` (in Python `missing="NA", skip_invalid=True`; with the values that the call has, `--missing=- --missing NA`, `missing=["-", "NA"]`) | `counts.missing_as_nodes` |
   | `names: 12 are not UTF-8, the first at line 48; to convert: iconv -f CP1252 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c < FILE \| iconv -f CP1252 -t UTF-8 > NEW`, `zstd -d -c < FILE \| …`: its first bytes say so, not its name). Of Parquet, `names: 12 are not UTF-8` | `counts.not_utf8` |
 
 - **G-13** At most two hints follow, each a label and something that can be run, the
@@ -3489,7 +3493,6 @@ $ everygraph ingest transfers.csv --source from --target to --weight value
 
   Ways forward:
     correct those 2 lines, then run the same command again
-    or leave out --weight value: line 1204877310 is then a valid edge
     --skip-invalid          leave them out: the graph has 2 rows fewer
 
 Nothing was written.
@@ -3502,49 +3505,55 @@ Nothing was written.
 
   | What is wrong | The way |
   |---|---|
-  | Any row that is not valid | `--skip-invalid`, which leaves the invalid rows out and counts them (G-12). It is not a way where fewer than 1 row in 10 is valid, nor in a file without a header whose rows differ in length: what is left would be another graph. |
-  | A file without a header whose rows differ in length | `or, if each line is a node and its neighbours: write one edge in each row` |
+  | Any row that is not valid | `--skip-invalid`, which leaves the invalid rows out and counts them (G-12). It is not a way where the call has it, where fewer than 1 row in 10 is valid, nor in a file without a header whose rows differ in length: what is left would be another graph. Where no row is valid the file is refused with it too. |
+  | An end that is `NA`, `null` or another word for no value | `--ids string`: `read them as text: NA is then a node`; and `--skip-invalid`, however many they are, where a row is left |
+  | A file without a header whose rows differ in length | `or, if each line is a node and its neighbours: write one edge in each row`, also after the option of a table that starts below a first line of figures |
+  | A type of node that is missing, or that cannot be a name | `--no-types`: `one set: a name that two types have is then one node` |
   | Every invalid row has an identifier that starts with a zero | `--ids string`: the file is right, and its column is not of integers |
   | Negative integers | `--ids int64` |
   | An identifier that is no integer, or does not fit | `--ids string`, which says so where `10.0` and `10` are then two nodes; not for one longer than 65,536 bytes |
-  | A weight or a time that is none | the read without that column; before it, where every one shown has another form, the option that reads it: `--decimal ,`, `--time-format %d/%m/%Y` |
+  | A weight or a time that is none | the read without that column, where every row is then valid; before it, where every one shown has another form, the option that reads it: `--decimal ,`, `--time-format %d/%m/%Y` |
   | Almost every row, or a line above the names of the columns | `--skip-lines N`, where a table starts below; else `--separator`, where another mark makes one |
   | A time with a fraction | `--time-unit s` |
 
   Each way is the read that was asked for with one change, and in Python the whole call,
   `memory=` and `overwrite=` included. It is offered only where that read, tried on the first
-  lines, has the same source, target and header, and more valid rows where it is for them.
-  `--header`, `--skip-lines` and `--separator` make another table: each is offered where the first
-  lines are one by it.
-- **M-14** What a file leaves open is refused before the read, with an option for each answer and
-  what the first value is by it, or the columns by each separator. The headline names those
-  separators only. Where the first line has few of the names, each that makes a table is offered: a
-  title, a header, an edge. One that has no answer among the options names the program that wrote
-  it, and what to change there. A mark that a title alone has is no answer: the way is
-  `--skip-lines N`, with `--separator` where the table below does not say its own. So is a first
-  line that was taken for a header, where no line under it is a row and each is one without it.
-  Where a column has no name, each answer that is left has its option, with the direction that the
-  names say: `--skip-lines 1 --header no --source 2 --target 3 --directed`, `if the first field of
-  each row is its name`; the same with `--source 1 --target 2`, `if the last column has no name`,
-  `if the first line is a title`, or both. Where a cell of the header is blank, its column is passed
-  over only in the three forms of `docs/spec/graph-semantics.md` § 2.3. Else the options are the
-  pairs of columns that may be the ends, four at most, the pair with more names first:
-  `--source 2 --target 3`, `if column 1 numbers or names the rows`, and `--source 1 --target 2`,
-  `if column 1 has nodes`, or, for a column after a name, `--source 1 --target 3`, `if column 2 has
-  no nodes`. Where two cells are blank, the condition says both columns, so that an option whose
-  condition is true gives the graph: `if columns 1 and 2 have no nodes`, `if column 2 has nodes and
-  column 1 has none`. So it says a column with a name that may have no nodes too, and where three
-  columns are in question no pair is an option. Where an option passes over the first column of a
-  text, the next way is that of pandas, `df.to_csv(path, index=False)`, `in pandas, when it writes
-  the file`. The last way is `name the two columns of an edge with --source and --target`.
-  An end that only its place says, and that may be none, has the pair without it and the pair with it:
-  `--source user --target item`, `if score has no nodes`. Where an arrow is between two columns, `0 ->
-  1`, the first pair is that beside it, `--source 1 --target 3 --directed`, `if columns 1 and 3 have
-  nodes`. Where names or words have the arrow in them, `Anna Rossi -> Bruno Verdi`, the first way is
-  `write ',' for each arrow: --header no --source 1 --target 2 --directed`, `if only the two names
-  are around it`; in a word, `0->1 5`, it is a blank, `if no name has a blank`. Lines that start
-  with a word and a colon, `0: 1`, have the separators, after `if each line is a node and its
-  neighbours: write one edge in each row`.
+  lines, has the same source, target and header, gives a graph, and has fewer rows that are not
+  valid. Where some are left, in the first lines or after them, it has `--skip-invalid` too, and its
+  words end with what that leaves out: `2 of the 300 rows are not valid, and left out`. Where `--ids
+  string` alone would read a first line that is a guess as the other of the two, there is one way with
+  `--header yes` and one with `--header no`. `--header`, `--skip-lines` and
+  `--separator` make another table: each is offered where the first lines are one by it, by the
+  same rule.
+- **M-14** What a file leaves open is refused before the read, with an option for each table that it may
+  be (`docs/spec/graph-semantics.md` § 2.3) and what is true of the file then. The rules of these ways:
+  - **An option was tried.** The file read with it is that table, gives a graph, and leaves nothing open,
+    whatever lines it passes over and whatever its types are. Of a file in Parquet it is tried on the first
+    rows. What it leaves out it says, as in M-6; what it cannot read, it does not offer.
+  - **What is true of the file is the note:** `if column 1 numbers or names the rows`,
+    `if line 1 names the columns`, `if line 2 is an edge`, `its table starts on line 4`, `if the lines
+    above line 4 are a title`, what the first value is (`1.500 is 1500`), or the columns by a separator
+    (`3 columns: name | city | amount`). A note names each column in question that the table counts on,
+    as the option calls it, by its name or by its position: `if columns 1 and 2 have no nodes`, `if
+    score has no nodes`. Where the names of the columns lie in two ways, it says both: `if the first
+    field of each row is its name and column 3 has no nodes`.
+  - **Four at most, and how many more there are.** The table with most of the names is the first, and that
+    of the first two columns the second. The last way is `name the two columns of an edge with
+    --source and --target`, `for one of 3 more tables`. It is alone where more than eight columns are in
+    question.
+  - **A first line that was taken for the names of the columns by a guess is said:** `Line 1 was taken for
+    the names of the columns, and nothing in it says so.`
+  - **An arrow between two nodes** has the pair beside it first, `--source 1 --target 3 --directed`. Where
+    it is in a text, the first way is a change of the file, with the option that reads it then: `write ','
+    for each arrow: --source 1 --target 2 --directed`, `if only the two names are around it`; `write '","'
+    for each ' -> '` where the cells have quotes; `write ' ' for each arrow`, `if no name has a blank`;
+    `take the ':' off`, `after each value of column 3`.
+  - **What no option reads names the program that wrote it,** and what to change there:
+    `df.to_csv(path, index=False)`, `in pandas, when it writes the file`. Lines that start with a word and
+    a colon, `0: 1`, have the separators after `if each line is a node and its neighbours: write one edge
+    in each row`.
+  - **The headline names only what makes a table:** the separators of the options, and not one that a
+    title alone has.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
@@ -3556,7 +3565,7 @@ error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
 Nothing was written.
 ```
 - **M-7** A way forward that changes the meaning of the data is offered only with its
-  consequence stated (`line 1204877310 is then a valid edge`), and only where nothing else in
+  consequence stated (`line 2 is then a valid edge`), and only where nothing else in
   that line is wrong.
 
 ### 6.2 Warnings

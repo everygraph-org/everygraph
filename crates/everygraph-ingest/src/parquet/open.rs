@@ -12,6 +12,7 @@ use everygraph_core::{
     ByteSource, InsufficientBudget, Memory, MemoryKind, Reservation, par, widen,
 };
 
+use super::cells::Absent;
 use super::column::held_alike;
 use super::meta::{self, Columns, Footer, Lists, Sizes, Takes};
 use super::pages::{Named, Start, Walk};
@@ -22,8 +23,8 @@ use super::{
 };
 use crate::table::EdgeTable as _;
 use crate::text::{
-    Comments, Compression, Delimiter, FirstLine, IdType, Layout, NodeTypes, NodesLayout, TypesFrom,
-    time_of, types_by_role, types_of_ends, weight_of,
+    Comments, Compression, Delimiter, FirstLine, IdType, Layout, Missing, NodeTypes, NodesLayout,
+    Times, TypesFrom, is_date, time_of, types_by_role, types_of_ends, weight_of,
 };
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
@@ -86,7 +87,8 @@ impl<F: Files> ParquetTable<F> {
         let first = (held.try_grow(files.holds().saturating_add(listed(count))))
             .map_err(ParquetError::from)
             .and_then(|()| {
-                let open = |file| Opened::of(&files, file, &Asked::of(options), within);
+                let asked = Asked::first(&files, options);
+                let open = |file| Opened::of(&files, file, &asked, within);
                 let edges = open(of_nodes)?;
                 let nodes = (of_nodes > 0).then(|| open(0)).transpose()?;
                 Ok((edges, nodes))
@@ -119,6 +121,7 @@ impl<F: Files> ParquetTable<F> {
             named: Default::default(),
             held: Mutex::new(Vec::with_capacity(count + RESERVATIONS)),
             opening: 0,
+            missing: options.missing.clone(),
             on_invalid: options.on_invalid,
             max_problems: options.max_problems,
             step: tuning.step,
@@ -308,7 +311,7 @@ impl<F: Files> ParquetTable<F> {
             .iter()
             .chain([&self.edges])
             .flat_map(|part| &part.slots);
-        let slots = slots.map(|slot| widen(slot.name.len() + size_of::<Slot>()));
+        let slots = slots.map(Slot::bytes);
         let lists = self.kept.iter().map(File::bytes);
         listed(self.kept.capacity())
             + lists.sum::<u64>()
@@ -347,7 +350,7 @@ fn layout(edges: &mut Opened, options: &ParquetOptions) -> Result<Layout, Parque
             .map_err(ParquetError::CrossedType)?,
             from: TypesFrom::Caller,
         }),
-        None if picked.types.is_some() => None,
+        None if picked.types.is_some() || options.one_set => None,
         None => types_by_role(ends).map(|names| NodeTypes {
             names,
             from: TypesFrom::Header,
@@ -360,12 +363,13 @@ fn layout(edges: &mut Opened, options: &ParquetOptions) -> Result<Layout, Parque
         compression: Compression::None,
         delimiter: Delimiter::Auto,
         skipped: 0,
-        form: None,
+        form: options.missing.form(),
         comments: Comments::default(),
         direction: None,
         header: None,
         first_line: FirstLine::Asked,
         first_row: None,
+        rules: None,
         columns: edges.names.len(),
         source: picked.source,
         target: picked.target,
@@ -373,21 +377,26 @@ fn layout(edges: &mut Opened, options: &ParquetOptions) -> Result<Layout, Parque
         numbers: None,
         empty: Vec::new(),
         row_names: None,
-        if_last: None,
+        other: None,
+        if_first: None,
+        arrow: None,
         time: picked.time,
         times: picked.times,
         types: picked.types,
         extra: Vec::new(),
         ids: picked.plan.roles.map(|role| role.ids().into()),
         ids_asked: options.ids == IdType::String,
+        codes: [None; 2],
         node_types,
-        one_set: false,
+        may_be_two_types: false,
         on_invalid: options.on_invalid,
         nodes: None,
     };
     layout.header = Some(mem::take(&mut edges.names));
-    layout.one_set =
-        layout.node_types.is_none() && layout.types.is_none() && !layout.names_direction();
+    layout.may_be_two_types = !options.one_set
+        && layout.node_types.is_none()
+        && layout.types.is_none()
+        && !layout.names_direction();
     Ok(layout)
 }
 
@@ -406,6 +415,30 @@ fn asked_again(options: &ParquetOptions, layout: &Layout) -> Asked {
             [0, 1].map(|end| select::again(asked.map(|asked| asked[end]), types[end], names))
         }),
         node: nodes.map(|nodes| select::again(options.node_id.as_ref(), nodes.id, &nodes.columns)),
+        dates: (layout.time.filter(|_| layout.times == Some(Times::Dates)))
+            .map(|at| names[at].clone())
+            .into_iter()
+            .collect(),
+    }
+}
+
+impl Asked {
+    /// What `options` ask for of the first file of each part of `files`.
+    fn first(files: &impl Files, options: &ParquetOptions) -> Self {
+        let mut asked = Self::of(options);
+        if !options.missing.is_empty() {
+            // The first file of edges whose folder has a value says what its values are.
+            let is_dates = |name: &String| {
+                let mut folders =
+                    (options.node_files..files.count()).flat_map(|f| files.folders(f));
+                folders
+                    .find(|(other, value)| other == name && options.missing.place(value).is_none())
+                    .is_some_and(|(_, value)| is_date(value.as_bytes()))
+            };
+            let names = files.folders(options.node_files).into_iter();
+            asked.dates = names.map(|(name, _)| name).filter(is_dates).collect();
+        }
+        asked
     }
 }
 
@@ -428,7 +461,7 @@ fn for_all<F: Files>(e: ParquetError, files: &F, within: Within<'_>) -> ParquetE
     let (options, _, memory) = within;
     let held = (memory.accountant().available()).saturating_sub(refused.available);
     let (count, of_nodes) = (files.count(), options.node_files);
-    let asked = Asked::of(options);
+    let asked = Asked::first(files, options);
     let each = listed(count) + widen(size_of::<OpenedFile>() * count.min(AT_ONCE));
     let mut kept = files.holds().saturating_add(each);
     let mut most = held.saturating_add(refused.needed);
@@ -506,7 +539,7 @@ impl<S: ByteSource + Sync> Read<S> {
     }
 
     /// What the table keeps of it beside its lists.
-    fn file(&self) -> Result<File, ParquetError> {
+    fn file(&self, missing: &Missing) -> Result<File, ParquetError> {
         let of_folder = |at: Option<usize>| {
             at.and_then(|at| at.checked_sub(self.footer.columns.leaves.len()))
                 .map(|at| &self.folders[at])
@@ -518,20 +551,26 @@ impl<S: ByteSource + Sync> Read<S> {
             first_block: 0,
             blocks: Vec::new(),
             starts: Vec::new(),
-            weight: 0.0,
-            time: 0,
+            weight: Ok(0.0),
+            time: Ok(0),
         };
         if let (Some(Value::Folder(())), Some((name, value))) =
             (plan.weight, of_folder(self.picked.weight))
         {
-            file.weight =
-                weight_of(value.as_bytes()).ok_or_else(|| select::folder(name, value, "weight"))?;
+            file.weight = match missing.place(value) {
+                Some(place) => Err(place),
+                None => Ok(weight_of(value.as_bytes())
+                    .ok_or_else(|| select::folder(name, value, "weight"))?),
+            };
         }
         if let (Some(Value::Folder(times)), Some((name, value))) =
             (plan.time, of_folder(self.picked.time))
         {
-            file.time = time_of(value.as_bytes(), times)
-                .ok_or_else(|| select::folder(name, value, "time"))?;
+            file.time = match missing.place(value) {
+                Some(place) => Err(place),
+                None => Ok(time_of(value.as_bytes(), times)
+                    .ok_or_else(|| select::folder(name, value, "time"))?),
+            };
         }
         Ok(file)
     }
@@ -572,9 +611,10 @@ impl Opened {
     /// The file that was `read`, once the pages of its row groups are walked.
     fn walked<S: ByteSource + Sync>(
         read: Read<S>,
-        (_, tuning, memory): Within<'_>,
+        (options, tuning, memory): Within<'_>,
     ) -> Result<Self, ParquetError> {
-        let mut file = read.file()?;
+        let missing = &options.missing;
+        let mut file = read.file(missing)?;
         let Read {
             source,
             picked,
@@ -597,10 +637,16 @@ impl Opened {
             Walked::of(&source, &footer, (range, ends), tuning, memory)
         });
         let names = || footer.columns.names.iter().map(String::as_str);
-        let slots = footer.read.iter().enumerate().map(|(slot, &column)| Slot {
-            name: select::called(names(), column),
-            leaf: footer.leaf(slot),
-            room: Room::default(),
+        let slots = footer.read.iter().enumerate().map(|(slot, &column)| {
+            let leaf = footer.leaf(slot);
+            let values = missing.values().iter().enumerate();
+            let absent = values.filter_map(|(at, value)| Some((at, Absent::of(value, leaf)?)));
+            Slot {
+                name: select::called(names(), column),
+                leaf,
+                room: Room::default(),
+                absent: absent.collect(),
+            }
         });
         let mut part = Part {
             plan: picked.plan,

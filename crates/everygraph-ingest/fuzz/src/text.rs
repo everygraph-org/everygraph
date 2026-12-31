@@ -15,8 +15,11 @@
 //! What is left of it picks the options, a bit each: rows that start with `#`, a weight and
 //! a time column, identifiers that are integers, invalid rows left out, integers in
 //! hexadecimal, an extra column; and the form that the next byte says: lines to pass over, the
-//! separator, whether there is a header, the decimal mark, the format of the times, and columns
-//! with the types of the ends.
+//! separator, whether there is a header, the decimal mark, the format of the times, columns with
+//! the types of the ends, and a value that stands for none.
+//!
+//! Where the text may be more than one table, each is read by the call that its refusal or its note
+//! has for it, and leaves nothing open.
 //!
 //! The rows, the refusals and their lines are the same when every row is left to the general
 //! parser, and none is read 8 bytes at a time.
@@ -27,7 +30,7 @@ use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory, MemorySource, Pages};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
-use everygraph_ingest::hooks::without_fast_rows;
+use everygraph_ingest::hooks::{each_reading_is_read, without_fast_rows};
 use everygraph_ingest::text::{
     Batch, Decimal, Delimiter, Header, IdType, Ids, OnInvalid, Summary, TextError, TextOptions,
     TextReader, TimeFormat, TimeUnit,
@@ -128,6 +131,7 @@ fn run(bytes: &[u8], seen: &mut Outcome) {
             .then(|| TimeFormat::new("%d/%m/%Y").expect("a day, a month and a year")),
         comments: !bit(0),
         types: (form >= 162).then(|| ["1", "3"].map(str::to_owned)),
+        missing: ["-", "NA"].into_iter().filter(|_| form >= 243).collect(),
         weight: bit(1).then(|| "3".to_owned()),
         time: bit(1).then(|| "4".to_owned()),
         time_unit: (bit(1) && bit(2)).then_some(TimeUnit::Milliseconds),
@@ -164,6 +168,8 @@ impl From<TextError> for Stopped {
 
 /// Reads `input` with `options` in every way the reader offers, within `memory`.
 fn read(input: Vec<u8>, options: &TextOptions, memory: &Memory, seen: &mut Outcome) {
+    let readings = each_reading_is_read(&MemorySource::new(&input[..]), options, memory);
+    seen.see(&readings.expect("a call gives its table"));
     let source = MemorySource::new(input);
     let Ok(reader) = TextReader::open_within(source, options, memory) else {
         return;

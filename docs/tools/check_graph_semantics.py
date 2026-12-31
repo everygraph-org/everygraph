@@ -24,7 +24,7 @@ import sys
 SPEC = "docs/spec/graph-semantics.md"
 SKETCH = "docs/api-sketch.md"
 CONTRACT = "docs/ux-contract.md"
-NAMELESS = "crates/everygraph-ingest/src/text/nameless.rs"
+ENDS = "crates/everygraph-ingest/src/text/layout/ends.rs"
 
 # Members of `Graph` in section 6 that do not read edges, so have no row.
 NO_ROW = {
@@ -116,9 +116,9 @@ def main():
 
     # 4. The names of the columns that seldom have nodes.
     written = re.search(r"in any case, is one of\s(.*?)\. ", spec.replace("\n", " "))
-    code = re.search(r"const OF_NO_NODES: .*? = \[(.*?)\];", open(NAMELESS, encoding="utf-8").read(), re.S)
+    code = re.search(r"const OF_NO_NODES: .*? = \[(.*?)\];", open(ENDS, encoding="utf-8").read(), re.S)
     if not written or not code:
-        sys.exit(f"{SPEC} § 2.3 or {NAMELESS}: no list of the names that seldom have nodes")
+        sys.exit(f"{SPEC} § 2.3 or {ENDS}: no list of the names that seldom have nodes")
     listed, known = re.findall(r"`(\w+)`", written.group(1)), re.findall(r'"(\w+)"', code.group(1))
     if listed != known:
         errors.append(f"§ 2.3 lists {listed}, OF_NO_NODES {known}")

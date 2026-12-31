@@ -9,14 +9,15 @@ use std::ops::Range;
 use everygraph_core::{InsufficientBudget, ReadError};
 
 use super::header::CrossedType;
+use super::missing::Word;
 use super::names::UnknownColumn;
 use super::parse::EXCERPT;
 use super::{
-    Comments, Compression, Delimiter, Doubt, Format, Ids, Layout, NoEnd, Reading, Strings,
+    Comments, Compression, Format, Ids, Layout, NoEnd, OnInvalid, Open, Question, Reading, Strings,
     TimeFormat, Unclear, digits,
 };
 #[cfg(doc)]
-use super::{IdType, OnInvalid, TextOptions, TextReader};
+use super::{IdType, TextOptions, TextReader};
 use crate::ids::is_type_name;
 use crate::table::{Edges, Passed};
 
@@ -92,6 +93,9 @@ pub enum ProblemKind {
     },
     /// The field is empty.
     Empty,
+    /// The field stands for no value, `NA` or `null`, and the column has no codes of its form
+    /// ([`Layout::codes`](super::Layout::codes)): it may be a node all the same.
+    NoValue,
     /// The field cannot name a type of node ([`is_type_name`]).
     NotAType,
     /// The field is not a decimal integer.
@@ -182,6 +186,11 @@ impl fmt::Display for Problem {
                 write!(f, "{} where the first row has {first}", fields(found))
             }
             ProblemKind::Empty => write!(f, "{column} is empty"),
+            ProblemKind::NoValue => {
+                let value = self.span.clone().and_then(|span| self.excerpt.get(span));
+                let value = String::from_utf8_lossy(value.unwrap_or(b"a word"));
+                write!(f, "{column} is {value}, which stands for no value")
+            }
             ProblemKind::NotAType => write!(f, "{column} {NOT_A_TYPE}"),
             ProblemKind::NotAnInteger => write!(f, "{column} is not an integer"),
             ProblemKind::Negative => {
@@ -245,28 +254,60 @@ pub(crate) fn beyond_columns(position: usize, columns: usize) -> String {
     format!("it has {columns} column{s}, so there is no column {position}")
 }
 
-/// What is said of a table of `columns` whose first line has so many `names`, or a blank one.
-pub(crate) fn nameless(names: Option<usize>, columns: usize) -> String {
-    match names {
-        Some(names) => {
-            format!("its first line names {names} columns, and each row has {columns} fields")
+/// What is said of a question that a file leaves open.
+pub(crate) fn question(open: &Open) -> String {
+    match &open.question {
+        Question::Separator(marks) => {
+            let marks: Vec<_> = marks.iter().filter_map(|mark| mark.name()).collect();
+            match marks.split_last() {
+                Some((last, others)) if !others.is_empty() => {
+                    format!("{} or {last} may separate its columns", others.join(" "))
+                }
+                _ => format!("{} may separate its columns", marks.join(" ")),
+            }
         }
-        None => "a column without a name may be an end of each edge, or not".to_owned(),
-    }
-}
-
-/// What is said of an end of the edges that may be none.
-pub(crate) fn doubtful(doubt: &Doubt) -> String {
-    let Doubt { column, sign, .. } = doubt;
-    match sign {
-        NoEnd::Name => format!("{column} may have the nodes of an edge, or not"),
-        NoEnd::Value(value) => {
-            format!("{column} has {value}, which may be a node of an edge, or not")
+        Question::Title {
+            named,
+            columns,
+            line,
+        } if named >= columns => {
+            format!("its first line may be a title, and line {line} the names of its columns")
         }
-        NoEnd::Between { arrow, .. } => {
-            format!("{column} has {arrow}, which may be between the two nodes of an edge")
+        Question::Title {
+            named,
+            columns,
+            line,
+        } => format!(
+            "its first line names {named} of {columns} columns, and line {line} all of them"
+        ),
+        Question::Short { names } => format!(
+            "its first line names {names} columns, and each row has {} fields",
+            names + 1
+        ),
+        Question::NoName => "a column without a name may be an end of each edge, or not".to_owned(),
+        Question::TooMany(columns) => {
+            format!(
+                "more than {} of its columns may have the nodes of an edge, or not",
+                columns - 1
+            )
         }
-        NoEnd::Type(of) => format!("{column} is {of}, which cannot be an end of an edge"),
+        Question::End { column, sign } => match sign {
+            NoEnd::Blank | NoEnd::Name => {
+                format!("{column} may have the nodes of an edge, or not")
+            }
+            NoEnd::Value(value) => {
+                format!("{column} has {value}, which may be a node of an edge, or not")
+            }
+            NoEnd::Arrow { text, is_mixed, .. } => {
+                let ways = if *is_mixed {
+                    ", and others point the other way"
+                } else {
+                    ""
+                };
+                format!("{column} has {text}, which may be between the two nodes of an edge{ways}")
+            }
+            NoEnd::Type(of) => format!("{column} is {of}, which cannot be an end of an edge"),
+        },
     }
 }
 
@@ -331,12 +372,42 @@ impl std::ops::AddAssign for LeadingZeros {
     }
 }
 
+/// The invalid rows that are valid but for one thing, by what that is: an option reads it otherwise, or
+/// leaves it out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ButFor {
+    /// Their identifiers, which text takes.
+    pub text: u64,
+    /// The same, which signed integers take.
+    pub signed: u64,
+    /// Their weight.
+    pub weight: u64,
+    /// Their time.
+    pub time: u64,
+    /// The types of their nodes.
+    pub types: u64,
+}
+
+impl std::ops::AddAssign for ButFor {
+    fn add_assign(&mut self, other: Self) {
+        self.text += other.text;
+        self.signed += other.signed;
+        self.weight += other.weight;
+        self.time += other.time;
+        self.types += other.types;
+    }
+}
+
 /// What a read must say of the rows that it took: what it gave otherwise than it is
 /// written, or cannot show in every form.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Remarks {
     /// Lines at the head of the text passed over as comments.
     pub comments: u64,
+    /// Lines that [draw a rule](Layout::rules), passed over.
+    pub rules: u64,
+    /// The first of those, from 1.
+    pub first_rule: Option<u64>,
     /// Identifiers read as the integers without the zeros that they start with, each time
     /// one is in a row: the caller asked for a type of integers.
     pub leading_zeros: u64,
@@ -349,21 +420,33 @@ pub struct Remarks {
     /// Times with a digit beyond a microsecond, or beyond a nanosecond in the unit of
     /// these, given without it.
     pub truncated_times: u64,
+    /// Words for no value, `NA`, read as nodes since the other values of their column are codes of
+    /// that form, each time one is in a row.
+    pub missing_as_nodes: u64,
+    /// The first of those.
+    pub first_missing: Option<Word>,
+    /// Each value for none that the caller gave ([`Missing`](super::Missing)), and the cells that
+    /// have it: in the columns that are read, and in every row, valid or not.
+    pub missing_cells: Vec<(String, u64)>,
     /// Whether some identifier, a hexadecimal one or a UUID, had an uppercase letter: these are
     /// kept in lowercase, so that one address in two cases is one node.
     pub lowered: bool,
 }
 
 impl Remarks {
-    /// Adds those of a part, whose first line is line `line`.
+    /// Adds those of the valid rows of a part, whose first line is line `line`.
     pub(super) fn add(&mut self, part: Self, line: u64) {
         self.comments += part.comments;
+        self.rules += part.rules;
+        self.first_rule = self.first_rule.or(part.first_rule.map(|at| at + line));
         self.leading_zeros += part.leading_zeros;
         self.not_utf8 += part.not_utf8;
         let first = part.not_utf8_line.map(|at| at + line);
         self.not_utf8_line = self.not_utf8_line.or(first);
         self.rounded_weights += part.rounded_weights;
         self.truncated_times += part.truncated_times;
+        self.missing_as_nodes += part.missing_as_nodes;
+        self.first_missing = self.first_missing.or(part.first_missing);
         self.lowered |= part.lowered;
     }
 }
@@ -379,10 +462,24 @@ pub struct Summary {
     pub invalid_rows: u64,
     /// Of the invalid rows, those refused for an identifier that starts with a zero.
     pub leading_zeros: LeadingZeros,
+    /// The same of those that are valid but for one thing.
+    pub but_for: ButFor,
     /// What there is to say of the valid rows.
     pub remarks: Remarks,
     /// The first [`TextOptions::max_problems`] problems, in line order.
     pub problems: Vec<Problem>,
+}
+
+impl Summary {
+    /// It, unless a row is not valid and `on_invalid` refuses that, or none is valid: a graph of none
+    /// of the rows of a file is no graph of it.
+    pub(super) fn checked(self, on_invalid: OnInvalid) -> Result<Self, TextError> {
+        let refuses = on_invalid == OnInvalid::Refuse || self.rows == 0;
+        match refuses && self.invalid_rows > 0 {
+            true => Err(TextError::InvalidRows(Box::new(self))),
+            false => Ok(self),
+        }
+    }
 }
 
 /// The result of [`TextReader::read`].
@@ -497,48 +594,16 @@ pub enum TextError {
         /// The columns that there are.
         columns: usize,
     },
-    /// Each of these, two or more, can separate the columns of the text, and nothing in it proves
-    /// which one does.
-    UnclearSeparator(Vec<Delimiter>),
+    /// The text may be more than one table.
+    Open(Box<Open>),
     /// What may separate the columns is inside brackets, as Python prints a pair: `(1, 2)`.
     InBrackets {
         /// The first such line of the text, from 1.
         line: u64,
         /// The start of it.
         row: String,
-        /// Whether blanks can separate them: `anna bruno (a, b), x`.
-        or_blanks: bool,
-    },
-    /// The first line names few of its columns, and `line` every one: a title is above the table.
-    Title {
-        /// The columns that the first line names.
-        named: usize,
-        /// The columns.
-        columns: usize,
-        /// The line that names them all, from 1.
-        line: u64,
-    },
-    /// An end of the edges is one only by its place, and it seldom has nodes.
-    Doubtful {
-        /// What the table may be.
-        doubt: Box<Doubt>,
-        /// The first line, from 1, where it has one name fewer than each row has fields.
-        short: Option<u64>,
-        /// How the text is read by the first answer.
-        layout: Box<Layout>,
-    },
-    /// The first line leaves a column without a name, and the table is one of two or more by what
-    /// that column is.
-    Nameless {
-        /// The names of the first line, where it has one fewer than each row has fields; `None`
-        /// where it leaves the name of a column empty.
-        names: Option<usize>,
-        /// The first line, from 1.
-        line: u64,
-        /// The tables that it may be.
+        /// The table where blanks separate them: `anna bruno (a, b), x`.
         readings: Vec<Reading>,
-        /// How the text is read by the first of them.
-        layout: Box<Layout>,
     },
     /// Fewer than two of so many columns are left for the source and the target: the others
     /// were asked for in another role.
@@ -603,27 +668,10 @@ impl fmt::Display for TextError {
             Self::BeyondColumns { position, columns } => {
                 f.write_str(&beyond_columns(*position, *columns))
             }
-            Self::UnclearSeparator(marks) => {
-                let marks: Vec<_> = marks.iter().filter_map(|mark| mark.name()).collect();
-                let (last, others) = marks.split_last().ok_or(fmt::Error)?;
-                if !others.is_empty() {
-                    write!(f, "{} or ", others.join(" "))?;
-                }
-                write!(f, "{last} may separate its columns")
-            }
+            Self::Open(open) => f.write_str(&question(open)),
             Self::InBrackets { .. } => {
                 f.write_str("what separates its columns is inside brackets or quotes")
             }
-            Self::Title {
-                named,
-                columns,
-                line,
-            } => write!(
-                f,
-                "its first line names {named} of {columns} columns, and line {line} all of them"
-            ),
-            Self::Doubtful { doubt, .. } => f.write_str(&doubtful(doubt)),
-            Self::Nameless { names, layout, .. } => f.write_str(&nameless(*names, layout.columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::CrossedType(crossed) => crossed.fmt(f),

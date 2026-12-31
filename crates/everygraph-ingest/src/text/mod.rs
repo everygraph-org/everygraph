@@ -103,12 +103,12 @@
 //! their line number, column, field span and an excerpt of the line.
 
 mod decompress;
-mod detect;
 mod fast;
 mod format;
 mod head;
 mod header;
-mod nameless;
+mod layout;
+mod missing;
 mod names;
 mod number;
 mod options;
@@ -140,8 +140,12 @@ pub(crate) use header::{
     ends_of_types, of_nodes as column_of_nodes, say_direction, source_and_target, types_before,
     types_by_role, types_in_order, types_of_ends,
 };
-pub use nameless::{Doubt, Nameless, NoEnd, Reading, RowNames};
-pub(crate) use nameless::{is_of_no_nodes, of_doubtful, of_questions, of_whole};
+pub(crate) use layout::{Answer, Answers, Has, Passed, SHOWN, answers, is_of_no_nodes};
+pub use layout::{
+    Call, Claim, Edit, Failed, NoEnd, Open, Question, Reading, RowNames, Tables, Top,
+};
+pub(crate) use missing::add_cells;
+pub use missing::{Codes, Missing, Word};
 pub(crate) use names::name_bytes;
 pub use names::{ColumnNames, UnknownColumn};
 pub use number::{Decimal, Numbers, Unclear};
@@ -151,11 +155,10 @@ pub use options::{
 };
 pub(crate) use options::{column_at, column_name, has_no_name};
 pub use output::{
-    Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
+    Batch, ButFor, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
 pub(crate) use output::{
-    NOT_A_TYPE, beyond_columns, doubtful, nameless, no_column_left, same_column, table_of_nodes,
-    type_of_node,
+    NOT_A_TYPE, beyond_columns, no_column_left, question, same_column, table_of_nodes, type_of_node,
 };
 pub(crate) use parse::is_rounded;
 pub use parse::{Ids, Strings};
@@ -163,13 +166,14 @@ pub use parse::{Ids, Strings};
 pub use parts::Parts;
 #[cfg(feature = "native")]
 use parts::{Ended, Part};
-pub(crate) use time::of_float;
+pub(crate) use time::{moment, of_float};
 pub use time_format::TimeFormat;
 
 use crate::build::BuildError;
 use crate::ids::Buf;
 use crate::table::{BlockSizes, Columns, Counts as TableCounts, EdgeTable, Edges, Say, Tallies};
 use head::Head;
+use layout::{Held, Text};
 use parse::Counts;
 use records::{End, Next, Records};
 use tuning::{TUNING, Tuning};
@@ -351,6 +355,152 @@ impl<S> PlainCopy<S> {
     }
 }
 
+/// The start of a text, after its head: what its layout is settled from.
+struct Start {
+    /// The first bytes, after those of the head.
+    sample: Buf<u8>,
+    held: Reservation,
+    /// Whether they are all of the text.
+    complete: bool,
+    declares_types: bool,
+    head: Head,
+    /// Where the sample starts in the text: after the lines that the head passes over, however many
+    /// they are.
+    start: u64,
+    /// What decompresses the text holds.
+    decoder: u64,
+}
+
+impl Start {
+    fn text<'a>(&'a self, tuning: &'a Tuning) -> Text<'a> {
+        Text {
+            sample: &self.sample,
+            complete: self.complete,
+            declares_types: self.declares_types,
+            head: self.head.clone(),
+            has_late_value: false,
+            tuning,
+        }
+    }
+
+    /// Reads the start of `source`; `dimacs` is whether it is a DIMACS file, where that is known.
+    fn read<S: ByteSource + Sync>(
+        source: &S,
+        options: &TextOptions,
+        tuning: Tuning,
+        memory: &Memory,
+        dimacs: Option<bool>,
+    ) -> Result<Self, TextError> {
+        let compression = decompress::detect(source)?;
+        let pages = memory.pages();
+        let reserve = |bytes: u64| {
+            memory
+                .reserve(SAMPLED, MemoryKind::Anonymous, bytes)
+                .map_err(TextError::Budget)
+        };
+        // Plain text is read as it is, without the reader's buffer of a whole read.
+        let mut reader = match compression {
+            Compression::None => None,
+            _ => Some(decompress::reader(source, compression, 0, memory)?),
+        };
+        let room = |want: usize| -> Buf<u8> {
+            let mut sample = Vec::new_in(pages.allocator());
+            sample.reserve_exact(want + 1);
+            sample
+        };
+        // One byte more than is wanted is read, to know whether the text goes on.
+        let more = |reader: &mut Option<Box<dyn decompress::Decompressed + '_>>,
+                    sample: &mut Buf<u8>,
+                    start: u64,
+                    want: usize| {
+            match reader {
+                Some(reader) => decompress::fill(reader, sample, want + 1, compression)?,
+                None => {
+                    let at = start + widen(sample.len());
+                    let end = source.len().min(start + widen(want + 1));
+                    extend_from(source, at, end, sample)?;
+                }
+            }
+            Ok::<bool, TextError>(sample.len() <= want)
+        };
+        let mut want = SAMPLE;
+        let mut held = reserve(widen(want + 1))?;
+        let mut sample = room(want);
+        let mut complete = more(&mut reader, &mut sample, 0, want)?;
+        if let Some(format) = format::of(&sample) {
+            return Err(TextError::Format(format, compression));
+        }
+        let mut search = format::Dimacs::default();
+        let start = sample.strip_prefix(format::BOM).unwrap_or(&sample);
+        let mut found = dimacs.or_else(|| search.read(start, complete));
+        if found.is_none() {
+            // Its comments go on after the sample: they are read up to the line after them, and
+            // the text once more when it is no such file.
+            let _held = reserve(widen(SAMPLE + 1))?;
+            let mut at = widen(sample.len());
+            let mut piece = room(SAMPLE);
+            while found.is_none() {
+                piece.clear();
+                let complete = more(&mut reader, &mut piece, at, SAMPLE)?;
+                at += widen(piece.len());
+                found = search.read(&piece, complete);
+            }
+            if reader.take().is_some() {
+                reader = Some(decompress::reader(source, compression, 0, memory)?);
+            }
+            sample.clear();
+            complete = more(&mut reader, &mut sample, 0, want)?;
+        }
+        if found == Some(true) {
+            return Err(TextError::Format(Format::Dimacs, compression));
+        }
+        let text = sample.strip_prefix(format::BOM).unwrap_or(&sample);
+        let declares_types = options.comments && format::declares_types(text);
+        let mut start = widen(sample.len() - text.len());
+        drop_first(&mut sample, index(start));
+        if start > 0 && !complete {
+            // As much of the text as without the mark.
+            complete = more(&mut reader, &mut sample, start, want)?;
+        }
+        let mut head = Head::new(options, compression);
+        // Past `SAMPLE` until it holds a header and a row whole, up to two of the longest
+        // lines.
+        let most = SAMPLE.max(2 * tuning.max_line);
+        loop {
+            let looked_at = &sample[..sample.len().min(want)];
+            let passed = head.pass(looked_at, complete, want == most);
+            drop_first(&mut sample, passed);
+            start += widen(passed);
+            if complete || head.carriage_returns {
+                break;
+            }
+            if passed == 0 {
+                if want == most || layout::holds_a_row(&sample[..want], head.delimiter, &tuning) {
+                    break;
+                }
+                want = (2 * want).min(most);
+                // The sample read and the room it is copied to, both held until it is.
+                let more = reserve(widen(want + 1))?;
+                let mut larger = room(want);
+                larger.extend_from_slice(&sample);
+                sample = larger;
+                held = more;
+            }
+            complete = more(&mut reader, &mut sample, start, want)?;
+        }
+        sample.truncate(want);
+        Ok(Self {
+            sample,
+            held,
+            complete,
+            declares_types,
+            head,
+            start,
+            decoder: reader.map_or(0, |reader| reader.held()),
+        })
+    }
+}
+
 impl<S: ByteSource + Sync> TextReader<S> {
     /// Looks at the start of `source` and settles its [`Layout`]. The sample it is
     /// settled from is in the pages of `memory` and reserved there, and with it what a
@@ -394,6 +544,31 @@ impl<S: ByteSource + Sync> TextReader<S> {
         Self::settle(source, options, TUNING, memory, Some(false))
     }
 
+    /// The other tables that `source`, a text that it has opened before, may be, where it `failed` as
+    /// the `options` ask for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`open_within`](Self::open_within).
+    pub fn others(
+        source: &S,
+        options: &TextOptions,
+        memory: &Memory,
+        failed: Failed,
+    ) -> Result<Tables, TextError> {
+        let start = Start::read(source, options, TUNING, memory, Some(false))?;
+        let mut names = memory
+            .reserve(SAMPLED, MemoryKind::Anonymous, 0)
+            .map_err(TextError::Budget)?;
+        let mut resize = |bytes: u64| names.try_resize(bytes).map_err(TextError::Budget);
+        layout::others(
+            &start.text(&TUNING),
+            options,
+            failed,
+            &mut Held::new(&mut resize, memory.pages().rounding().page),
+        )
+    }
+
     pub(crate) fn open_tuned(
         source: S,
         options: &TextOptions,
@@ -411,158 +586,37 @@ impl<S: ByteSource + Sync> TextReader<S> {
         memory: &Memory,
         dimacs: Option<bool>,
     ) -> Result<Self, TextError> {
-        let compression = decompress::detect(&source)?;
-        let pages = memory.pages();
-        let reserve = |bytes: u64| {
-            memory
-                .reserve(SAMPLED, MemoryKind::Anonymous, bytes)
-                .map_err(TextError::Budget)
+        let start = Start::read(&source, options, tuning, memory, dimacs)?;
+        let mut names = memory
+            .reserve(SAMPLED, MemoryKind::Anonymous, 0)
+            .map_err(TextError::Budget)?;
+        // With the most that its cells and the names could hold; what else is held here is less
+        // than a block.
+        let mut most = 0;
+        let mut resize = |bytes: u64| {
+            most = bytes.max(most);
+            names.try_resize(bytes).map_err(TextError::Budget)
         };
-        // Plain text is read as it is, without the reader's buffer of a whole read.
-        let mut reader = match compression {
-            Compression::None => None,
-            _ => Some(decompress::reader(&source, compression, 0, memory)?),
-        };
-        let room = |want: usize| -> Buf<u8> {
-            let mut sample = Vec::new_in(pages.allocator());
-            sample.reserve_exact(want + 1);
-            sample
-        };
-        // One byte more than is wanted is read, to know whether the text goes on.
-        let more = |reader: &mut Option<Box<dyn decompress::Decompressed + '_>>,
-                    sample: &mut Buf<u8>,
-                    start: u64,
-                    want: usize| {
-            match reader {
-                Some(reader) => decompress::fill(reader, sample, want + 1, compression)?,
-                None => {
-                    let at = start + widen(sample.len());
-                    let end = source.len().min(start + widen(want + 1));
-                    extend_from(&source, at, end, sample)?;
-                }
-            }
-            Ok::<bool, TextError>(sample.len() <= want)
-        };
-        let mut want = SAMPLE;
-        let mut held = reserve(widen(want + 1))?;
-        let mut sample = room(want);
-        let mut complete = more(&mut reader, &mut sample, 0, want)?;
-        if let Some(format) = format::of(&sample) {
-            return Err(TextError::Format(format, compression));
-        }
-        let mut search = format::Dimacs::default();
-        let start = sample.strip_prefix(format::BOM).unwrap_or(&sample);
-        let mut found = dimacs.or_else(|| search.read(start, complete));
-        if found.is_none() {
-            // Its comments go on after the sample: they are read up to the line after them, and
-            // the text once more when it is no such file.
-            let _held = reserve(widen(SAMPLE + 1))?;
-            let mut at = widen(sample.len());
-            let mut piece = room(SAMPLE);
-            while found.is_none() {
-                piece.clear();
-                let complete = more(&mut reader, &mut piece, at, SAMPLE)?;
-                at += widen(piece.len());
-                found = search.read(&piece, complete);
-            }
-            if reader.take().is_some() {
-                reader = Some(decompress::reader(&source, compression, 0, memory)?);
-            }
-            sample.clear();
-            complete = more(&mut reader, &mut sample, 0, want)?;
-        }
-        if found == Some(true) {
-            return Err(TextError::Format(Format::Dimacs, compression));
-        }
-        let text = sample.strip_prefix(format::BOM).unwrap_or(&sample);
-        let declares_types = options.comments && format::declares_types(text);
-        // Where the sample starts in the text: after the lines that the head passes over,
-        // however many they are.
-        let mut start = widen(sample.len() - text.len());
-        drop_first(&mut sample, index(start));
-        if start > 0 && !complete {
-            // As much of the text as without the mark.
-            complete = more(&mut reader, &mut sample, start, want)?;
-        }
-        let mut head = Head::new(options, compression);
-        // Past `SAMPLE` until it holds a header and a row whole, up to two of the longest
-        // lines.
-        let most = SAMPLE.max(2 * tuning.max_line);
-        loop {
-            let looked_at = &sample[..sample.len().min(want)];
-            let passed = head.pass(looked_at, complete, want == most);
-            drop_first(&mut sample, passed);
-            start += widen(passed);
-            if complete || head.carriage_returns {
-                break;
-            }
-            if passed == 0 {
-                if want == most || detect::holds_a_row(&sample[..want], head.delimiter, &tuning) {
-                    break;
-                }
-                want = (2 * want).min(most);
-                // The sample read and the room it is copied to, both held until it is.
-                let more = reserve(widen(want + 1))?;
-                let mut larger = room(want);
-                larger.extend_from_slice(&sample);
-                sample = larger;
-                held = more;
-            }
-            complete = more(&mut reader, &mut sample, start, want)?;
-        }
-        sample.truncate(want);
-        let decoder = AtomicU64::new(reader.map_or(0, |reader| reader.held()));
-        // With the most that the names could hold; what else is held here is less than a block.
-        let mut first_lines = 0;
-        let mut names = reserve(0)?;
         let page = memory.pages().rounding().page;
-        let found = detect::detect(
-            &sample,
-            complete,
-            declares_types,
-            head,
-            options,
-            &tuning,
-            &mut detect::Hold {
-                page,
-                take: &mut |bytes| {
-                    first_lines = held.bytes() + bytes;
-                    names.try_resize(bytes).map_err(TextError::Budget)
-                },
-            },
-        )?;
-        let mut layout = found.layout;
+        let mut held = Held::new(&mut resize, page);
+        let found = layout::detect(&start.text(&tuning), options, &mut held)?;
+        let first_lines = start.held.bytes() + most;
+        let layout = found.layout;
         // Of the most that the names could hold, what they hold stays reserved.
-        if let Some(header) = &layout.header {
-            let kept = header.iter().map(|name| name_bytes(name.len(), page)).sum();
-            names.try_resize(kept).map_err(TextError::Budget)?;
-        }
+        let header = layout.header.iter().flatten();
+        let kept = header.map(|name| name_bytes(name.len(), page)).sum();
+        names.try_resize(kept).map_err(TextError::Budget)?;
         let plan = parse::CompiledLayout::new(&layout, options, &tuning);
-        let rows = &sample[found.data..found.rows_end];
-        let checked = reserve(plan.checking_bytes(rows))?;
-        let (valid, counts) = plan.check(rows);
-        let looked_at = valid + counts.invalid;
-        if looked_at >= LEAST_ROWS && 10 * valid < looked_at {
-            let mut first = Collector::<()>::new(found.lines_before, options.max_problems);
-            first.push(PartOutput {
-                value: None,
-                rows: valid,
-                counts,
-            });
-            return Err(TextError::NotATable {
-                first: Box::new(first.summary),
-                layout: layout.of_refusal(),
-            });
-        }
-        let first_rows = [valid, counts.invalid];
-        drop((sample, held, checked));
+        let data_start = start.start + widen(found.data);
+        let decoder = AtomicU64::new(start.decoder);
+        drop(start);
         Ok(Self {
             source,
             layout,
             plan,
-            data_start: start + widen(found.data),
+            data_start,
             lines_before: found.lines_before,
-            first_rows,
+            first_rows: found.first_rows,
             max_problems: options.max_problems,
             tuning,
             memory: memory.clone(),
@@ -571,7 +625,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             decoder,
             first_lines,
             copy: None,
-            starts: Mutex::new(Starts::new(start + widen(found.data))),
+            starts: Mutex::new(Starts::new(data_start)),
         })
     }
 
@@ -665,6 +719,12 @@ impl<S: ByteSource + Sync> TextReader<S> {
     fn collector<T>(&self) -> Collector<T> {
         let mut out = Collector::new(self.lines_before, self.max_problems);
         out.summary.remarks.comments = self.layout.comments.lines;
+        // Those above the header are of no part.
+        if let Some((line, above @ 1..)) = self.layout.rules {
+            out.summary.remarks.rules = above;
+            out.summary.remarks.first_rule = Some(line);
+        }
+        out.summary.remarks.missing_cells = self.plan.missing.uncounted();
         out
     }
 
@@ -707,8 +767,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
     ///
     /// [`TextError::Read`] or [`TextError::Damaged`] if the bytes cannot be read,
     /// [`TextError::Budget`] if the budget does not hold what decompresses them, and
-    /// [`TextError::InvalidRows`] under [`OnInvalid::Refuse`] if any row is invalid
-    /// (the whole input is read first, so that the count is exact).
+    /// [`TextError::InvalidRows`] under [`OnInvalid::Refuse`] if any row is invalid, and always
+    /// if every one is (the whole input is read first, so that the count is exact).
     pub fn read<T, F>(&self, f: F) -> Result<TextOutput<T>, TextError>
     where
         T: Send,
@@ -724,9 +784,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             }
         }
         let (batches, summary) = out.finish();
-        if summary.invalid_rows > 0 && self.on_invalid() == OnInvalid::Refuse {
-            return Err(TextError::InvalidRows(Box::new(summary)));
-        }
+        let summary = summary.checked(self.on_invalid())?;
         Ok(TextOutput { batches, summary })
     }
 
@@ -961,7 +1019,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
     ///
     /// # Errors
     ///
-    /// [`TextError::InvalidRows`] under [`OnInvalid::Refuse`] if any row is invalid.
+    /// [`TextError::InvalidRows`] under [`OnInvalid::Refuse`] if any row is invalid, and always
+    /// if every one is.
     pub fn summarize(
         &self,
         tallies: impl IntoIterator<Item = Tally>,
@@ -971,10 +1030,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             out.push(tally.0);
         }
         let (_, summary) = out.finish();
-        if summary.invalid_rows > 0 && self.on_invalid() == OnInvalid::Refuse {
-            return Err(TextError::InvalidRows(Box::new(summary)));
-        }
-        Ok(summary)
+        summary.checked(self.on_invalid())
     }
 
     /// The decompressed bytes of the source, read within `memory`, `group` compressed bytes
@@ -1413,7 +1469,7 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
             coded: 0,
             batch_rows: widen(self.tuning.piece_rows),
             batches: widen(self.block_pieces()),
-            tally: widen(size_of::<Option<Tally>>()),
+            tally: widen(size_of::<Option<Tally>>()) + self.plan.missing_bytes(),
             problems: self.problems_bytes(),
             kept: self.plan.problems_bytes(self.text_len() / 2 + 1),
         }
@@ -1553,7 +1609,9 @@ impl<T> Collector<T> {
         summary.rows += part.rows;
         summary.invalid_rows += counts.invalid;
         summary.leading_zeros += counts.leading_zeros;
+        summary.but_for += counts.but_for;
         summary.remarks.add(counts.remarks, base);
+        add_cells(&mut summary.remarks.missing_cells, &counts.missing_cells);
         self.batches.extend(part.value);
     }
 

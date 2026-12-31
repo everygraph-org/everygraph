@@ -27,8 +27,8 @@ fn sorted<'a>(
 }
 
 /// Each of the [`TABLES`]: with the options that the user knows to give, and then each way that
-/// a refusal names, it is the graph that a person reads in it. Where the only way is no option,
-/// the refusal has it alone. No other graph is ever made.
+/// a refusal names, it is the graph that a person reads in it. Where no option that
+/// it shows is right, the last way says what to write. No other graph is ever made.
 #[test]
 fn a_table_as_a_program_saves_it_gives_its_graph_or_the_option_that_reads_it() {
     'tables: for (n, table) in TABLES.iter().enumerate() {
@@ -45,7 +45,10 @@ fn a_table_as_a_program_saves_it_gives_its_graph_or_the_option_that_reads_it() {
             if !way[0].starts_with("--") {
                 let ways = said.split_once("Ways forward:\n").unwrap().1;
                 let ways: Vec<_> = ways.lines().take_while(|line| !line.is_empty()).collect();
-                assert_eq!(ways, [format!("    {}", way[0])], "{name}");
+                assert!(
+                    ways.contains(&&*format!("    {}", way[0])),
+                    "{name}: {said}"
+                );
                 continue 'tables;
             }
             assert!(
@@ -108,6 +111,8 @@ fn each_way_of_a_text_with_an_arrow_gives_its_graph() {
         format!("write '{mark}' for each arrow: --header no {options}")
     };
     let by_place = || beside(1, 2);
+    // Where the first line is a row then without the option.
+    let as_rows = |mark: char, options| format!("write '{mark}' for each arrow: {options}");
     let people = "Anna Rossi>Bruno Verdi/Carla Neri>Dan Po/Ugo Po>Elsa Neri";
     // The text; the ways, each with whether its condition is true of it; and the edges.
     for (n, (text, ways, edges)) in [
@@ -133,7 +138,12 @@ fn each_way_of_a_text_with_an_arrow_gives_its_graph() {
         ),
         (
             "2020-01-03 10:30:05 a -> b\n2020-01-03 10:30:07 b -> c\n",
-            vec![(directed(3, 5), true), (by_place(), false)],
+            vec![
+                (directed(3, 5), true),
+                (by_place(), false),
+                (beside(1, 3), false),
+                (beside(2, 3), false),
+            ],
             "a>b/b>c",
         ),
         (
@@ -149,60 +159,81 @@ fn each_way_of_a_text_with_an_arrow_gives_its_graph() {
             "Anna Rossi->Bruno Verdi\nCarla Neri->Dan Po\nUgo Po->Elsa Neri\n",
             vec![
                 (write(',', directed(1, 2)), true),
-                (write(' ', directed(2, 3)), false),
+                (as_rows(' ', directed(2, 3)), false),
                 (by_place(), false),
             ],
             people,
         ),
         (
             "Anna Rossi -> Bruno Verdi;5\nCarla Neri -> Dan Po;6\nUgo Po -> Elsa Neri;7\n",
-            vec![(write(';', directed(1, 2)), true), (by_place(), false)],
+            vec![(as_rows(';', directed(1, 2)), true), (by_place(), false)],
             people,
         ),
         (
             "0->1 5\n1->2 6\n",
-            vec![(write(' ', directed(1, 2)), true), (by_place(), false)],
+            vec![(as_rows(' ', directed(1, 2)), true), (by_place(), false)],
             "0>1/1>2",
         ),
         (
             "a->b knows\nb->c likes\n",
             vec![
                 (write(',', directed(1, 2)), false),
-                (write(' ', directed(1, 2)), true),
+                (as_rows(' ', directed(1, 2)), true),
                 (by_place(), false),
             ],
             "a>b/b>c",
         ),
         (
             "a<->b 5\nb<->c 6\n",
-            vec![(write(' ', beside(1, 2)), true), (by_place(), false)],
+            vec![(as_rows(' ', beside(1, 2)), true), (by_place(), false)],
             "a>b/b>c",
         ),
         // A column before the text with the arrow stays.
         (
             "10:30,anna -> bruno\n10:31,bruno -> carla\n",
-            vec![(write(',', directed(2, 3)), true), (by_place(), false)],
+            vec![(as_rows(',', directed(2, 3)), true), (by_place(), false)],
             "anna>bruno/bruno>carla",
         ),
         (
             "10:30 anna->bruno\n10:31 bruno->carla\n",
-            vec![(write(' ', directed(2, 3)), true), (by_place(), false)],
+            vec![(as_rows(' ', directed(2, 3)), true), (by_place(), false)],
             "anna>bruno/bruno>carla",
         ),
         (
             "1,8 -> 7\n2,7 -> 6\n",
-            vec![(write(',', directed(2, 3)), true), (by_place(), false)],
+            vec![(as_rows(',', directed(2, 3)), true), (by_place(), false)],
             "7>6/8>7",
         ),
         (
             "1 10.0.0.5=>10.0.0.4 5\n2 10.0.0.4=>10.0.0.3 6\n",
-            vec![(write(' ', directed(2, 3)), true), (by_place(), false)],
+            vec![(as_rows(' ', directed(2, 3)), true), (by_place(), false)],
             "10.0.0.4>10.0.0.3/10.0.0.5>10.0.0.4",
         ),
         (
             "1;anna Neri -> dino Rossi;0.25\n2;dino Rossi -> ugo Po;0.5\n",
-            vec![(write(';', directed(2, 3)), true), (by_place(), false)],
+            vec![(as_rows(';', directed(2, 3)), true), (by_place(), false)],
             "anna Neri>dino Rossi/dino Rossi>ugo Po",
+        ),
+        // Two columns of numbers before it.
+        (
+            "10:30,1,anna -> bruno\n10:31,2,bruno -> carla\n",
+            vec![
+                (as_rows(',', directed(3, 4)), true),
+                (beside(2, 3), false),
+                (by_place(), false),
+            ],
+            "anna>bruno/bruno>carla",
+        ),
+        // Arrows of two directions, and lines without a head.
+        (
+            "10:30 anna -> bruno\n10:31 bruno <- carla\n",
+            vec![(beside(2, 4), true), (by_place(), false)],
+            "anna>bruno/bruno>carla",
+        ),
+        (
+            "10:30 6 -- 10\n10:31 10 -- 7\n",
+            vec![(beside(2, 4), true), (by_place(), false)],
+            "10>6/10>7",
         ),
     ]
     .into_iter()
@@ -309,7 +340,14 @@ fn a_title_with_a_mark_of_its_own_is_passed_over_by_the_option_that_is_offered()
             .filter_map(|line| line.strip_prefix("    ")?.split_once("  "))
             .map(|(way, _)| way)
             .collect();
-        assert_eq!(ways, [way], "{text}: {said}");
+        // Nothing says what words over words are, so there is an option for each.
+        let expected = match n {
+            2 | 3 => ["yes", "no"]
+                .map(|is| format!("{way} --header {is}"))
+                .to_vec(),
+            _ => vec![way],
+        };
+        assert_eq!(ways, expected, "{text}: {said}");
         let mut args = args.to_vec();
         args.extend(["--skip-lines", "1"]);
         if n == 2 {
@@ -343,7 +381,7 @@ fn the_names_of_the_columns_are_not_passed_over_as_a_title() {
     let rows = "--skip-lines 1 --header no --source 2 --target 3";
     let last = "--skip-lines 1 --header no --source 1 --target 2";
     let directed = format!("{last} --directed");
-    let name = "name the two columns of an edge with --source and --target";
+    let name = "give the places of the two columns of an edge with --source and --target";
     let [yes, no] = ["yes", "no"].map(|header| format!("--skip-lines 1 --header {header}"));
     for (n, (text, expected)) in [
         ("from to\n1 2 0.5\n2 3 0.7\n", vec![&*directed, name]),

@@ -6,12 +6,12 @@
 use everygraph_core::{Memory, MemorySource};
 use everygraph_fixtures::tables::TABLES;
 use everygraph_ingest::text::{
-    Decimal, Delimiter, Header, IdType, OnInvalid, ProblemKind, Summary, TextError, TextOptions,
-    TextReader, TimeFormat, Times,
+    Decimal, Delimiter, Header, IdType, OnInvalid, Open, ProblemKind, Question, Summary, TextError,
+    TextOptions, TextReader, TimeFormat, Times,
 };
 use proptest::prelude::*;
 
-use crate::text::{assert_same_everywhere, read};
+use crate::text::{assert_same_everywhere, open_question, read};
 
 fn with(change: impl FnOnce(&mut TextOptions)) -> TextOptions {
     let mut options = TextOptions::default();
@@ -83,23 +83,21 @@ fn a_title_above_a_table_is_not_read_as_its_header() {
             2,
         ),
     ] {
-        let error = refused(text, &auto);
-        let TextError::Title {
-            named: n,
-            columns: c,
-            line: l,
-        } = error
-        else {
-            panic!("{text}: {error:?}");
+        let title = Question::Title {
+            named,
+            columns,
+            line,
         };
-        assert_eq!((n, c, l), (named, columns, line), "{text}");
+        assert_eq!(open_question(text, &auto).question, title, "{text}");
         let (layout, ..) = read(text.as_bytes(), &with(|o| o.skip_lines = line - 1));
         assert_eq!(layout.header.unwrap()[..2], ["Payer", "Payee"], "{text}");
     }
     // The title has as many words as the rows have between blanks.
     let text = "Payments December\nPayer X;Payee;Note\nanna X;bruno;n\nbruno X;carla;n\n";
-    let error = refused(text, &auto);
-    assert!(matches!(error, TextError::UnclearSeparator(_)), "{error:?}");
+    assert!(matches!(
+        open_question(text, &auto).question,
+        Question::Separator(_)
+    ));
     // What is no title: the index of pandas, an empty note, columns with a role.
     for text in [
         ",name,friend\nr,anna,bruno\n",
@@ -109,7 +107,11 @@ fn a_title_above_a_table_is_not_read_as_its_header() {
     ] {
         let source = MemorySource::new(text.as_bytes());
         let read = TextReader::open_within(source, &auto, &Memory::unlimited());
-        assert!(!matches!(read, Err(TextError::Title { .. })), "{text}");
+        let is_title = |open: &Open| matches!(open.question, Question::Title { .. });
+        assert!(
+            !matches!(read, Err(TextError::Open(open)) if is_title(&open)),
+            "{text}"
+        );
     }
 }
 
@@ -220,19 +222,16 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
         // Every row has a field more than the first line, or half of them have.
         (longer, b",;"),
         ("a,b,x;y\nc,d,z;w, v\ne,f,x;y\ng,h,z;w, v\n", b",;"),
-        // Blanks make a table where the comma makes rows of several lengths.
-        ("a 1,2\nb 1,2,3\nc 1,2,3,4\n", b", "),
+        // The comma makes rows of several lengths, and no table.
+        ("a 1,2\nb 1,2,3\nc 1,2,3,4\n", b" "),
         ("one two note\na b x,y\nc d z,w\n", b", "),
     ] {
-        let error = refused(text, &auto);
-        let TextError::UnclearSeparator(found) = error else {
-            panic!("{text}: {error:?}");
-        };
         let marks = marks.iter().map(|&mark| match mark {
             b' ' => Delimiter::Whitespace,
             mark => Delimiter::Byte(mark),
         });
-        assert_eq!(found, marks.collect::<Vec<_>>(), "{text}");
+        let expected = Question::Separator(marks.collect());
+        assert_eq!(open_question(text, &auto).question, expected, "{text}");
     }
     // The caller is before the line of Excel, which is no row either way.
     let asked = with(|o| o.delimiter = Delimiter::Byte(b','));
@@ -279,8 +278,11 @@ proptest! {
         let source = MemorySource::new(text.as_bytes());
         match TextReader::open_within(source, &options, &Memory::unlimited()) {
             Ok(_) => prop_assert_eq!(rows(&text, &options).0, expected, "{}", text),
-            Err(TextError::UnclearSeparator(marks)) => {
-                prop_assert!(marks.contains(&Delimiter::named(name).unwrap()), "{}", text);
+            Err(TextError::Open(open)) => {
+                let mark = Delimiter::named(name).unwrap();
+                let names_it =
+                    matches!(&open.question, Question::Separator(marks) if marks.contains(&mark));
+                prop_assert!(names_it, "{}: {:?}", text, open);
             }
             Err(error) => prop_assert!(false, "{}: {:?}", text, error),
         }

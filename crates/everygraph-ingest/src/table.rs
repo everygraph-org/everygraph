@@ -298,7 +298,7 @@ impl<T: Tally> Tallies<T> {
 }
 
 /// The counts of a whole table.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     /// Valid rows, of edges.
     pub rows: u64,

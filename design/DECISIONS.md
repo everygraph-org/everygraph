@@ -411,7 +411,14 @@ the opposite. The page is D11 of `preview/own-data.md`.
   colon seldom of a name, but both are in some tables, and the option costs one more command. No
   separator of two characters, `--separator "->"`: the pair of columns reads the usual form. A comma
   in place of the arrow reads the others, where only the two names are around it, and the way says so.
-- **Four forms of a table stay wrong, and the specification lists them.** `anna bruno a,b` has the
+- **A share, a time of the day and a bound are seldom nodes,** as a number with a fraction is: `10, 92%,
+  u7` made a node of each share. A column of them is an end only where the option says so.
+- **An option of a refusal is tried before it is shown.** Each table that a file may be has one form in
+  the program, with the options that ask for it and what is true of the file then; the note, the refusal
+  and the option come from it. Options that were written case by case led to a second refusal.
+- **Four options at most, and how many more.** Nobody reads ten. The first two columns come early among
+  them, since that is what a person tries first.
+- **Some forms of a table stay wrong, and the specification lists them.** `anna bruno a,b` has the
   form of `Anna Rossi,Bruno Verdi`: to refuse both would refuse a table that people have.
 - **A backslash in a file of nodes is never one of two nodes in silence.** A piped table is read
   back as it was written. Where another program may have written the file, and the graph has a node
@@ -446,9 +453,10 @@ the opposite. The page is D11 of `preview/own-data.md`.
   weights and of the times say what is a number or a date: a second list of forms would not be
   theirs. But a reader is asked for a column that somebody called a weight, and here nobody did: so a
   number with a letter (`12e4567`, a hash of git) counts only beside numbers alone, and the letters of a
-  whole amount are looked up in ISO 4217. Without that list either `EUR 5` or `CSE 101` would be wrong. Codes with a point are nodes in some tables, so the column is not passed over either: the
-  refusal has both options. Integers under any other name are read, for nothing tells them from nodes,
-  and the summary says how to choose.
+  whole amount are looked up in ISO 4217. Without that list either `EUR 5` or `CSE 101` would be wrong.
+  Codes with a point are nodes in some tables, so the column is not passed over either: the refusal has
+  both options. Integers under any other name are read, for nothing tells them from nodes, and the
+  summary says how to choose.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and
   the decision of one column alone made two nodes of one.
 - **A title is refused, and not passed over.** Whether the lines above a table matter is for its
@@ -497,6 +505,39 @@ the opposite. The page is D11 of `preview/own-data.md`.
   read.
 - **More than 64 types are refused:** a column with so many values names nodes and not types, and each
   type costs one read of the table.
+- **`--no-types` (`types=False`) reads the nodes as one set, whatever the file says of their types:**
+  the columns before the ends, the groups of a header, the line `% bip`. A table with a type missing in
+  some rows had no other way than to lose the rows. Its note says that a name that two types have is
+  then one node. Not `--one-set`: it is the opposite of the options that name the types, as
+  `--no-comments` is of the comments. Not an empty type as a type of its own: nobody can name it.
+
+---
+
+# Words for no value
+
+- **`NA` at an end is a node only among codes of its form,** as Namibia is beside `ZA` and `BW`; the
+  end of the ingest says how many there are and the option that leaves them out. Among numbers or
+  names its row is not valid, and the refusal has a way for each meaning. A graph with a node `NA` that
+  joins all the rows with nothing in them is wrong, and nothing in it shows that.
+- **`--missing VALUE` (`missing="NA"`) says that such a cell is empty,** as pandas has `na_values` and R
+  `na.strings`, in every column that is read, in a text and in Parquet. A column of numbers there has
+  the value as a number, for a table with 999 for none would else be two graphs, one of them with a
+  node 999 that joins everything.
+- **It takes several values,** `--missing NA --missing=-`, `missing=["NA", "-"]`: a table joined from two
+  sources has the word of each. They are kept in one order, whatever the one that they are given in, so
+  the same set finds the graph that it made. The end says how many cells had each, also when none had: a
+  wrong letter in one of two would else pass in silence, and the file would look right. Not an option
+  for the opposite: `--ids string` is that already, "each one as it is written".
+- **`--skip-invalid` never makes a graph of no row:** the file is refused with what is wrong in its rows.
+- **An option that is printed was tried, and says what it leaves out.** A refusal with fewer options is
+  better than one with an option that fails, or that loses rows with nothing said: a person who runs the
+  second does not come back to compare. So `--skip-invalid` is in the option itself, with the number of the
+  rows, and is never offered where no row is left.
+- **A line that only draws a rule is passed over, and said.** It is the one form of line that is no row in
+  any table that we know, and what it made was an edge between two names of dashes. A rule in quotes is a
+  value, and the strands of DNA, `++` and `--`, are rows.
+- **`EGFR,MYC` over `TP53,BRCA1` is a header by a guess.** The digits below it are a sign, and no proof: the
+  note has the other reading.
 
 ---
 

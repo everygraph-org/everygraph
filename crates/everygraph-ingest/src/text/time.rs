@@ -205,6 +205,20 @@ fn iso(b: &[u8]) -> Option<i64> {
     Some(seconds * 1_000_000 + micros)
 }
 
+/// The nanoseconds since 1970-01-01T00:00:00Z of a date or time in ISO 8601 ([`iso`]); `None` where
+/// it has a digit beyond them.
+pub(crate) fn moment(b: &[u8]) -> Option<i128> {
+    let micros = iso(b)?;
+    let point = b.iter().position(|b| matches!(b, b'.' | b','));
+    let fraction = point.map_or(&[][..], |point| &b[point + 1..]);
+    let digits = fraction.iter().take_while(|b| b.is_ascii_digit());
+    let mut beyond = digits.skip(6).map(|b| i128::from(b - b'0'));
+    let nanos = (0..3).fold(0, |nanos, _| nanos * 10 + beyond.next().unwrap_or(0));
+    beyond
+        .all(|digit| digit == 0)
+        .then(|| i128::from(micros) * 1000 + nanos)
+}
+
 /// Seconds east of UTC of `Z`, `±hh`, `±hhmm` or `±hh:mm`; nothing means UTC.
 pub(super) fn offset(b: &[u8]) -> Option<i64> {
     let (sign, rest) = match b.split_first() {

@@ -1757,7 +1757,8 @@ fn limit_cases() -> Vec<Row> {
     // decides, for it holds the index of the out-adjacency beside its own.
     let apart = move || rows(&mut (0..1_200_000).map(|i| (i, i + 2_000_000)), "");
     let apart = Row::new("apart", (4_096, &[1]), IN_LISTS, apart).directed(Collapse);
-    all.push(apart.guessed(1_000, 1).distinct());
+    // About the blocks that it has: they are so small that their tallies count.
+    all.push(apart.guessed(1_000, 4_400).distinct());
 
     // Long lists at the end of the input. One hub binds on any number of threads; eight take
     // more on eight threads, which hash a list each, than on one, where the dictionary's

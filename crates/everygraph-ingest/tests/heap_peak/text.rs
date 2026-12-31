@@ -165,11 +165,11 @@ fn the_layout_sample_of_a_text_stays_within_its_ledger() {
                     "{name}: {beyond} B beyond the ledger in {phase:?}"
                 );
             }
-            // The rows of the sample are checked beside it: a row, up to twice its line, and
-            // the first problems.
+            // Beside it are the places of the first rows and of their fields, then the check of these
+            // rows: a row, up to twice its line, and the first problems.
             if sample > 0 {
                 let row = if name == "long lines" { 1 << 20 } else { 0 };
-                let line = row + (8 << 10);
+                let line = row + (12 << 10);
                 assert!((sample..sample + line).contains(&peak), "{name}: {peak} B");
             }
             assert!(open(Some(peak)).0.is_ok(), "{name}");

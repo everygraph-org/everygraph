@@ -1,20 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What the first line of a table is, a header or a row, and which columns the names of a
-//! header make the source and the target.
+//! Which columns the names of a header make the source and the target, and the types of their nodes.
 //!
-//! One list of names, [`DIRECTIONS`], says both. [`first_line`] is the one place where a line
-//! is taken for a header; the table of its cases is there and in
-//! `docs/spec/graph-semantics.md` § 2.3.
+//! One list of names, [`DIRECTIONS`], says them, and that a line is a header.
 
 use std::fmt;
 
-use super::detect::Line;
-use super::head::count;
-use super::nameless::is_mark;
 use super::names::ColumnNames;
-use super::options::{FirstLine, has_no_name};
-use super::parse::each_field;
 use crate::ids::are_types;
 
 /// The names, in any case, of a source and a target column that say a direction. Those of the
@@ -345,247 +337,24 @@ pub(crate) fn types_in_order<'n>(
     })
 }
 
-/// What the first of the records `lines` is, whether a header and how that is known, the fields
-/// separated by `delimiter`; `only` when the text has no other. `named` holds the names of the
-/// columns asked for, and `ends` the places of the source and the target when there is no
-/// header. The first case that holds decides. Beside a word it is a guess, but for a header of
-/// the cases 1 and 5 without a figure:
-///
-/// 1. It has a name that says a role or a direction, or it is made of the names asked for: a
-///    header.
-/// 2. It has a figure, a number or a date, and no word: a row.
-/// 3. It is the only line, its quotes are out of place, or one of its ends is a figure: a row.
-/// 4. One of its ends is an end of a row too, or a column has one mark in it and in every row, as
-///    the `->` of `anna -> bruno`: a row.
-/// 5. It has a word in a column where every row has a figure, or no digit where every row has
-///    one: a header.
-/// 6. An end of it has a digit where that end of a row has one, as in `user1`, and none of its
-///    ends is empty: a row.
-/// 7. It has a figure: a row.
-/// 8. Else its words do not say it: a header where a mark separates the fields, which is what a
-///    program writes, and a row where blanks do, which is what a person writes.
-pub(super) fn first_line<'a>(
-    mut lines: impl Iterator<Item = &'a [u8]>,
-    delimiter: Option<u8>,
-    only: bool,
-    named: &[&str],
-    ends: [usize; 2],
-) -> (bool, FirstLine) {
-    let line = lines.next().unwrap_or_default();
-    let first = fields_of(line, delimiter);
-    if is_of_names(line, delimiter, only, named) {
-        return (true, FirstLine::Sure);
-    }
-    let has_figure = first.iter().any(|value| is_figure(value));
-    if has_figure && !first.iter().any(|value| is_word(value)) {
-        return (false, FirstLine::Sure);
-    }
-    let is_figure_at = |&end: &usize| first.get(end).is_some_and(|value| is_figure(value));
-    if only || count(line, delimiter).is_none() || ends.iter().any(is_figure_at) {
-        return (false, FirstLine::Guessed);
-    }
-    let digit = |value: &[u8]| value.iter().any(u8::is_ascii_digit);
-    let (mut end_again, mut every_digit) = (false, true);
-    // Of each column: whether every row has a figure, some row one, and an end a digit.
-    let mut figures = vec![(true, false); first.len()];
-    let mut end_digit = false;
-    let mut same_mark: Vec<bool> = first.iter().map(|value| is_mark(value)).collect();
-    for line in lines {
-        every_digit &= digit(line);
-        for (at, value) in fields_of(line, delimiter).iter().enumerate() {
-            if first.get(at).is_some_and(|mark| mark != value) {
-                same_mark[at] = false;
-            }
-            if ends.contains(&at) && !value.is_empty() {
-                let is_first = |&end: &usize| first.get(end).is_some_and(|name| name == value);
-                end_again |= ends.iter().any(is_first);
-                end_digit |= digit(value) && first.get(at).is_some_and(|name| digit(name));
-            }
-            if let Some((every, some)) = figures.get_mut(at).filter(|_| !is_none(value)) {
-                *every &= is_figure(value);
-                *some = true;
-            }
-        }
-    }
-    let words_over_figures =
-        (first.iter().zip(&figures)).any(|(name, &(every, some))| every && some && is_word(name));
-    // Without an end it is no valid row, and `user1,,` may be names.
-    let lacks_end = (ends.iter()).any(|&end| first.get(end).is_some_and(|value| value.is_empty()));
-    if end_again || same_mark.contains(&true) || end_digit && !words_over_figures && !lacks_end {
-        (false, FirstLine::Guessed)
-    } else if has_figure {
-        (words_over_figures, FirstLine::Guessed)
-    } else if words_over_figures || every_digit && !digit(line) {
-        (true, FirstLine::Sure)
-    } else {
-        (delimiter.is_some(), FirstLine::Guessed)
-    }
-}
-
-/// The first case of [`first_line`]: whether a word of `line` is a name, whatever is under it.
-pub(super) fn is_of_names(line: &[u8], delimiter: Option<u8>, only: bool, named: &[&str]) -> bool {
-    let fields = fields_of(line, delimiter);
-    has_known_name(&fields) || is_named(&fields, only, named)
-}
-
-/// The columns that the first of `lines` names, and the place of the first that names every
-/// one, when the lines before it are a title: they leave out all names but one, or two or more
-/// beside that of the first column, which pandas leaves out for its index, and that line has a
-/// word for each column, or is a header by [`first_line`] with these `ends`.
-pub(super) fn under_title<'a>(
-    mut lines: impl Iterator<Item = &'a [u8]> + Clone,
-    delimiter: Option<u8>,
-    ends: [usize; 2],
-) -> Option<(usize, usize)> {
-    let has = |fields: &[&[u8]]| fields.iter().filter(|value| !value.is_empty()).count();
-    let first = fields_of(lines.next()?, delimiter);
-    let named = has(&first);
-    if first.len() < 2
-        || has_known_name(&first)
-        || !(named == 1 || has(first.get(1..)?) + 2 < first.len())
-    {
-        return None;
-    }
-    let (at, line) = (1..).zip(lines.clone()).find(|(_, line)| {
-        let fields = fields_of(line, delimiter);
-        has(&fields) == fields.len()
-    })?;
-    let words = fields_of(line, delimiter);
-    let is_header = words.len() == first.len()
-        && (!words.iter().any(|value| is_figure(value))
-            || first_line(lines.skip(at - 1), delimiter, false, &[], ends).0);
-    is_header.then_some((named, at))
-}
-
-/// Whether `line` may be the names of all the columns but one of the `rows` under it, each of which
-/// has a field more: it `is_header`, or one of its fields is no figure, or it numbers the columns
-/// from 0 over rows that are numbered from 0, as pandas writes a table without names.
-pub(super) fn is_short(
-    line: &[u8],
-    rows: &[Line<'_>],
-    delimiter: Option<u8>,
-    is_header: bool,
-) -> bool {
-    let Some(names) = count(line, delimiter).filter(|&names| names > 1) else {
-        return false;
-    };
-    let has_one_more = |row: &Line<'_>| count(row.text, delimiter) == Some(names + 1);
-    if rows.is_empty() || !rows.iter().all(has_one_more) {
-        return false;
-    }
-    let numbers = |fields: &mut dyn Iterator<Item = &[u8]>| {
-        (0..).zip(fields).all(|(at, field): (usize, _)| {
-            std::str::from_utf8(field).is_ok_and(|field| field == at.to_string())
-        })
-    };
-    let fields = fields_of(line, delimiter);
-    let mut firsts = rows.iter().map(|row| fields_of(row.text, delimiter)[0]);
-    is_header
-        || fields.iter().any(|value| !is_figure(value))
-        || rows.len() > 1 && numbers(&mut fields.iter().copied()) && numbers(&mut firsts)
-}
-
-/// The columns that are looked at, whose memory no ledger holds.
-pub(super) const COLUMNS: usize = 128;
-
-/// The first [`COLUMNS`] fields of `line`, those before the fault of a malformed one.
-fn fields_of(line: &[u8], delimiter: Option<u8>) -> Vec<&[u8]> {
-    let fields = count(line, delimiter).unwrap_or(COLUMNS);
-    let mut fields = Vec::with_capacity(fields.min(COLUMNS));
-    let _ = each_field(line, delimiter, |field| {
-        if fields.len() < COLUMNS {
-            fields.push(field.value(line));
-        }
-    });
-    fields
-}
-
-/// Whether the fields of `line`, which `delimiter` separates, name both ends of an edge: a whole
-/// pair of names that say a direction, or both of those `asked` for.
-pub(super) fn names_ends(line: &[u8], delimiter: Option<u8>, asked: [Option<&str>; 2]) -> bool {
-    let fields = fields_of(line, delimiter);
-    let is_there = |asked: Option<&str>| {
-        asked.is_some_and(|name| {
-            let name = name.as_bytes();
-            fields.iter().any(|field| field.eq_ignore_ascii_case(name))
-        })
-    };
-    says_pair(&fields) || asked.into_iter().all(is_there)
-}
-
-/// Whether two of `fields` are a pair of names that say a direction.
-fn says_pair(fields: &[&[u8]]) -> bool {
-    let names = fields
-        .iter()
-        .map(|name| std::str::from_utf8(name).unwrap_or_default());
+/// Whether two of these `names` are a pair that says a direction.
+pub(super) fn says_pair<'n>(names: impl Iterator<Item = &'n str> + Clone) -> bool {
     pairs(names).next().is_some()
 }
 
-/// Whether a field of the line `first` is a name that no value is: `weight`, a name of the three
-/// pairs that programs write, or `Unnamed: 0`, which pandas gives a blank cell of a header. Another
-/// pair of [`DIRECTIONS`] is one when it is whole: `child` alone is a word.
-fn has_known_name(first: &[&[u8]]) -> bool {
-    let alone = DIRECTIONS[..PREFIXES]
+/// Whether `name` says a role in the header of a file for `neo4j-admin`.
+pub(super) fn says_role(name: &str) -> bool {
+    role_of(name).is_some()
+}
+
+/// Whether `name` is one that no value is: `weight`, `time`, or one of the [`PREFIXES`] pairs that
+/// programs write.
+pub(super) fn is_known(name: &str) -> bool {
+    let of_pairs = DIRECTIONS[..PREFIXES]
         .iter()
         .flat_map(|&(from, to)| [from, to]);
-    let mut alone = alone.chain(["weight", "time"]);
-    let has = |name: &str| {
-        first
-            .iter()
-            .any(|v| v.eq_ignore_ascii_case(name.as_bytes()))
-    };
-    let of_pandas = |name: &str| !name.trim().is_empty() && has_no_name(name);
-    let mut names = first
-        .iter()
-        .filter_map(|name| std::str::from_utf8(name).ok());
-    alone.any(has)
-        || names.any(|name| role_of(name).is_some() || of_pandas(name))
-        || says_pair(first)
-}
-
-/// Whether the line `first` is made of the names `named`: it has one of them, when it is the
-/// `only` line; else its fields are exactly these, or one of them is not a number. Any other line
-/// of numbers is a row, as in a text without a header; a line of words may be either, and is
-/// taken as a header so that a name it lacks is refused with the names it has.
-fn is_named(first: &[&[u8]], only: bool, named: &[&str]) -> bool {
-    let same = |value: &[u8], name: &str| value.eq_ignore_ascii_case(name.as_bytes());
-    let holds = |name: &&str| first.iter().any(|value| same(value, name));
-    if only {
-        return named.iter().any(holds);
-    }
-    let is_one = |value: &&[u8]| named.iter().any(|name| same(value, name));
-    !named.is_empty()
-        && (first.iter().any(|value| !is_number(value))
-            || named.iter().all(holds) && first.iter().all(is_one))
-}
-
-/// Whether a value is a figure and no name: a number, a date, an amount with its mark.
-fn is_figure(value: &[u8]) -> bool {
-    let letters = value.iter().any(u8::is_ascii_alphabetic);
-    value.iter().any(u8::is_ascii_digit) && (!letters || is_number(value))
-}
-
-/// Whether a value stands for none: it is empty, or what a program writes for that.
-pub(super) fn is_none(value: &[u8]) -> bool {
-    const NONE: [&str; 12] = [
-        "", "-", "?", "na", "n/a", "#n/a", "n.a.", "n.d.", "nan", "null", "none", "\\n",
-    ];
-    NONE.iter()
-        .any(|none| value.eq_ignore_ascii_case(none.as_bytes()))
-}
-
-/// Whether a value may be a name: it is no figure and does not stand for none.
-fn is_word(value: &[u8]) -> bool {
-    !is_none(value) && !is_figure(value)
-}
-
-/// Whether a field is a number, or a hexadecimal one after `0x`.
-fn is_number(field: &[u8]) -> bool {
-    let hex = field
-        .strip_prefix(b"0x")
-        .or_else(|| field.strip_prefix(b"0X"))
-        .is_some_and(|h| !h.is_empty() && h.iter().all(u8::is_ascii_hexdigit));
-    hex || std::str::from_utf8(field).is_ok_and(|t| t.trim().parse::<f64>().is_ok())
+    let mut known = of_pairs.chain(["weight", "time"]);
+    known.any(|known| known.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use super::{
     Call, Done, JobError, KeptFile, Leftover, Manifest, PLAIN, Restart, Spec, Store, VERSIONS,
 };
 use crate::build::{BuildPhase, Progress, Regime, Report};
-use crate::text::Remarks;
+use crate::text::{Remarks, Word};
 
 /// The name of this computer, as the manifest's `owner` records it.
 fn host() -> String {
@@ -367,9 +367,12 @@ pub(super) fn report_json(r: &Report) -> Map<String, Value> {
 
 pub(super) fn remarks_json(r: &Remarks) -> Value {
     json!({
-        "comments": r.comments, "leading_zeros": r.leading_zeros, "not_utf8": r.not_utf8,
+        "comments": r.comments, "rules": r.rules, "first_rule": r.first_rule,
+        "leading_zeros": r.leading_zeros, "not_utf8": r.not_utf8,
         "not_utf8_line": r.not_utf8_line, "rounded_weights": r.rounded_weights,
-        "truncated_times": r.truncated_times, "lowered": r.lowered,
+        "truncated_times": r.truncated_times, "missing_as_nodes": r.missing_as_nodes,
+        "first_missing": r.first_missing.map(|word| word.as_str().to_owned()),
+        "missing_cells": r.missing_cells, "lowered": r.lowered,
     })
 }
 
@@ -377,15 +380,30 @@ pub(super) fn remarks_json(r: &Remarks) -> Value {
 pub(super) fn remarks_of(detail: &Map<String, Value>) -> Remarks {
     let count = |key: &str| detail.get("remarks").and_then(|r| r[key].as_u64());
     let n = |key: &str| count(key).unwrap_or(0);
+    let first_missing = detail
+        .get("remarks")
+        .and_then(|r| r["first_missing"].as_str());
     Remarks {
         comments: n("comments"),
+        rules: n("rules"),
+        first_rule: count("first_rule"),
         leading_zeros: n("leading_zeros"),
         not_utf8: n("not_utf8"),
         not_utf8_line: count("not_utf8_line"),
         rounded_weights: n("rounded_weights"),
         truncated_times: n("truncated_times"),
+        missing_as_nodes: n("missing_as_nodes"),
+        first_missing: first_missing.map(|word| Word::of(word.as_bytes())),
+        missing_cells: counted(detail.get("remarks").map(|r| &r["missing_cells"])),
         lowered: (detail.get("remarks")).is_some_and(|r| r["lowered"] == json!(true)),
     }
+}
+
+/// The names of `list`, each with its count.
+fn counted(list: Option<&Value>) -> Vec<(String, u64)> {
+    (list.and_then(Value::as_array).into_iter().flatten())
+        .filter_map(|of| Some((of[0].as_str()?.to_owned(), of[1].as_u64()?)))
+        .collect()
 }
 
 pub(super) fn report_of(d: &Map<String, Value>) -> Report {
@@ -401,13 +419,7 @@ pub(super) fn report_of(d: &Map<String, Value>) -> Report {
         repeated: n("repeated"),
         pairs: n("pairs"),
         nodes: n("nodes"),
-        types: (d
-            .get("types")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten())
-        .filter_map(|of| Some((of[0].as_str()?.to_owned(), of[1].as_u64()?)))
-        .collect(),
+        types: counted(d.get("types")),
         isolates: n("isolates"),
         entries: n("entries"),
         events: n("events"),
@@ -433,11 +445,16 @@ mod tests {
     fn remarks_are_kept_as_they_are() {
         let remarks = Remarks {
             comments: 1,
+            rules: 9,
+            first_rule: Some(2),
             leading_zeros: 2,
             not_utf8: 3,
             not_utf8_line: Some(4),
             rounded_weights: 5,
             truncated_times: 6,
+            missing_as_nodes: 7,
+            first_missing: Some(Word::of(b"NULL")),
+            missing_cells: vec![("-".to_owned(), 0), ("NA".to_owned(), 8)],
             lowered: true,
         };
         for remarks in [remarks, Remarks::default()] {

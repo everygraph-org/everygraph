@@ -36,7 +36,7 @@ use everygraph_host::build::{Asked, PrepareError, Reader, prepare};
 use everygraph_host::message::{Way, invalid_input};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::text::{
-    Batch, Delimiter, FirstLine, Header, IdType, Ids, OnInvalid, TextError,
+    Batch, Decimal, Delimiter, FirstLine, Header, IdType, Ids, OnInvalid, TextError,
 };
 use everygraph_oracle::rng::SplitMix64;
 
@@ -45,6 +45,9 @@ const ROWS: &str = "if the first field of each row is its name";
 const FIRST: &str = "if column 1 numbers or names the rows";
 const LAST: &str = "if the last column has no name";
 const LAST_OR_TITLE: &str = "if it is a title, or the last column has no name";
+/// The same, where line 2 may name the columns.
+const OVER_AN_EDGE: &str = "if it is a title, or the last column has no name and line 2 is an edge";
+const HEADER: &str = "if line 1 names the columns";
 
 const BUDGET: u64 = 1 << 30;
 
@@ -419,15 +422,22 @@ impl Table {
         let last = self.columns.last().unwrap();
         let lacks_last = last.name == Name::Missing && self.columns.len() > 1;
         let has_nodes = |at: usize| self.columns.get(at).is_some_and(Column::is_end);
+        // Which mark separates the columns is another question.
+        if let Some((_, table)) = note.split_once(" separates its columns and ") {
+            return self.says(&format!("if {table}"));
+        }
+        if let Some((of_line, of_columns)) = two_of(note) {
+            return Some(self.says(of_line)? && self.says(&of_columns)?);
+        }
         Some(match note {
             ROWS | FIRST => {
                 !self.columns[0].has_name() && !self.columns[0].is_end() && !self.is_title
             }
             LAST => lacks_last,
-            LAST_OR_TITLE => lacks_last || self.is_title,
-            "if the first line names the columns" => !self.is_title,
+            LAST_OR_TITLE | OVER_AN_EDGE => lacks_last || self.is_title,
+            HEADER => !self.is_title,
             "if line 2 is an edge" | "its table starts on line 2" => self.is_title,
-            "if the first line is an edge" | "if line 2 names the columns" => false,
+            "if line 1 is an edge" | "if line 2 names the columns" => false,
             _ => holds(note, &self.columns, has_nodes)?,
         })
     }
@@ -521,6 +531,17 @@ impl Table {
         }
         text
     }
+}
+
+/// The two conditions of a note that says what the first line is, then what the columns have.
+fn two_of(note: &str) -> Option<(&str, String)> {
+    let of_line = [HEADER, ROWS, FIRST, OVER_AN_EDGE, LAST_OR_TITLE, LAST].into_iter();
+    let of_line = of_line.filter(|_| note != OVER_AN_EDGE);
+    let mut both = of_line.filter_map(|said| {
+        let columns = note.strip_prefix(said)?.strip_prefix(" and ")?;
+        Some((said, format!("if {columns}")))
+    });
+    both.next()
 }
 
 /// Whether the note of an option is true of a table of these `columns`, each of which it calls by
@@ -929,6 +950,13 @@ fn read(asked: &Asked) -> Outcome {
     }
 }
 
+/// What a way says of the table, without what it leaves out.
+fn claim_of(way: &Way) -> &str {
+    way.note
+        .split_once("; ")
+        .map_or(&*way.note, |(claim, _)| claim)
+}
+
 /// What a read gives, or the read by the first option of its refusal whose condition is true as
 /// `says` has it, where there is one.
 fn read_as_said(asked: &Asked, says: &dyn Fn(&str) -> Option<bool>) -> Outcome {
@@ -937,7 +965,9 @@ fn read_as_said(asked: &Asked, says: &dyn Fn(&str) -> Option<bool>) -> Outcome {
         return outcome;
     };
     let ways = invalid_input(e, asked, BUDGET).map_or(Vec::new(), |message| message.ways);
-    let mut are_true = ways.iter().filter(|way| says(&way.note) == Some(true));
+    // Which rows are left out is another question than what a column is.
+    let mut are_true = (ways.iter())
+        .filter(|way| says(claim_of(way)) == Some(true) && !way.command.contains("--skip-invalid"));
     match are_true.find_map(|way| with(asked, &way.command)) {
         Some(next) => read_as_said(&next, says),
         None => outcome,
@@ -945,9 +975,15 @@ fn read_as_said(asked: &Asked, says: &dyn Fn(&str) -> Option<bool>) -> Outcome {
 }
 
 /// What `asked` is with the options `command`; `None` where it is a phrase.
-fn with(asked: &Asked, command: &str) -> Option<Asked> {
+pub(crate) fn with(asked: &Asked, command: &str) -> Option<Asked> {
     let mut asked = asked.clone();
     let words = words(command);
+    // `--target=-1` is `--target -1`.
+    let two = |word: &'_ String| match word.split_once('=') {
+        Some((option, value)) if option.starts_with("--") => vec![option.to_owned(), value.into()],
+        _ => vec![word.clone()],
+    };
+    let words: Vec<_> = words.iter().flat_map(two).collect();
     let mut words = words.iter().map(String::as_str).peekable();
     words.peek().filter(|word| word.starts_with("--"))?;
     while let Some(option) = words.next() {
@@ -977,6 +1013,8 @@ fn with(asked: &Asked, command: &str) -> Option<Asked> {
                     other => panic!("{other}"),
                 }
             }
+            "--decimal" => text.decimal = Decimal::named(&value()),
+            "--no-comments" => text.comments = false,
             "--skip-invalid" => text.on_invalid = OnInvalid::Skip,
             "--directed" => asked.directed = Some(true),
             "--undirected" => asked.directed = Some(false),
@@ -993,7 +1031,7 @@ fn follow(asked: &Asked, meant: &Meant<'_>, said: &str) -> Result<bool, String> 
     match read(asked) {
         Outcome::Graph {
             other: Some(way), ..
-        } if (meant.says)(&way.note) == Some(true) => {
+        } if (meant.says)(claim_of(&way)) == Some(true) => {
             let next = with(asked, &way.command).expect("the options of another table");
             follow(
                 &next,
@@ -1048,9 +1086,11 @@ fn follow(asked: &Asked, meant: &Meant<'_>, said: &str) -> Result<bool, String> 
             let message = invalid_input(&e, asked, BUDGET);
             let message = message.ok_or_else(|| format!("{said}no message: {e:?}\n"))?;
             let ways = message.ways;
-            let answers: Vec<_> = ways.iter().map(|way| (meant.says)(&way.note)).collect();
+            let answers: Vec<_> = ways.iter().map(|way| (meant.says)(claim_of(way))).collect();
             let is_open = answers.iter().any(Option::is_some);
-            if meant.has_way && is_open && !answers.contains(&Some(true)) {
+            // A refusal says how many tables it has no option for.
+            let has_more = ways.iter().any(|way| way.note.contains(" more table"));
+            if meant.has_way && is_open && !has_more && !answers.contains(&Some(true)) {
                 let offered: Vec<_> = ways.iter().map(|way| &*way.note).collect();
                 return Err(format!("{said}no option is true: {offered:?}\n"));
             }
@@ -1454,6 +1494,13 @@ impl Put {
 
     /// Whether the note of an option is true of it; `None` for one that is no condition.
     fn says(&self, note: &str) -> Option<bool> {
+        // Which mark separates the columns is another question.
+        if let Some((_, table)) = note.split_once(" separates its columns and ") {
+            return self.says(&format!("if {table}"));
+        }
+        if let Some((of_line, of_columns)) = two_of(note) {
+            return Some(self.says(of_line)? && self.says(&of_columns)?);
+        }
         // The names of the rows are the first column of the text.
         let shift = usize::from(matches!(self.short, Short::RowNames(_)));
         let has_nodes = |place: usize| {
@@ -1465,11 +1512,10 @@ impl Put {
         };
         Some(match note {
             FIRST => !self.columns[0].has_name() && !self.has_nodes(0),
-            "if the first line names the columns" => true,
+            HEADER => true,
             ROWS => matches!(self.short, Short::RowNames(_)),
-            LAST | LAST_OR_TITLE => self.short == Short::Marks,
+            LAST | LAST_OR_TITLE | OVER_AN_EDGE => self.short == Short::Marks,
             // The first line is no title.
-            "if the first line is an edge" => false,
             _ if note.starts_with("if line ") || note.starts_with("its table starts on") => false,
             // What the first line is, is another question than what a column is: where it is
             // taken for a row that is not valid, the option that leaves it out reads a table
@@ -1713,6 +1759,13 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
         let found = match read_as_said(&asked, &|note| bare.says(note)) {
             // What the first line is, is another question than what a column is.
             Outcome::Graph { is_row: true, .. } => continue,
+            // The types then have the name of the end that is passed over, as the refusal of a crossed
+            // type says it.
+            Outcome::Graph { types, .. }
+                if !by_form.is_empty() && types != asked.text.node_types =>
+            {
+                continue;
+            }
             Outcome::Graph {
                 directed,
                 edges,
@@ -1721,7 +1774,9 @@ fn columns_without_a_name_give_the_graph_of_the_table_without_them_or_a_refusal(
             } => {
                 graphs += 1;
                 let shift = usize::from(matches!(table.short, Short::RowNames(_)));
-                table.ends = ends.map(|at| without[at - shift].name.clone()).to_vec();
+                table.ends = ends
+                    .map(|at| without[at.checked_sub(shift).expect(&said)].name.clone())
+                    .to_vec();
                 // The name of one end alone says no direction.
                 let directed = directed && !is_meant;
                 let meant = Meant {

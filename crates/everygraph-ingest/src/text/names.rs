@@ -9,8 +9,7 @@ use std::fmt;
 use everygraph_core::widen;
 use everygraph_format::columns::MAX_NAME_BYTES;
 
-use super::nameless::Reading;
-use super::options::Layout;
+use super::options::{Layout, has_no_name};
 
 /// The first names of a table that a refusal keeps.
 const FIRST: usize = 20;
@@ -42,7 +41,7 @@ impl ColumnNames {
     ) -> Self {
         let name = |at: usize| {
             let name = names.clone().nth(at)?;
-            let is_said = !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES;
+            let is_said = !has_no_name(name) && name.len() <= MAX_NAME_BYTES;
             let mut same = names.clone().filter(|n| n.eq_ignore_ascii_case(name));
             (is_said && name.parse::<usize>().is_err() && same.nth(1).is_none())
                 .then(|| (at, name.to_owned()))
@@ -50,15 +49,20 @@ impl ColumnNames {
         Self(at.into_iter().filter_map(name).collect())
     }
 
-    /// Those of the columns whose places the `answers` to a doubt say.
-    pub(crate) fn of_answers<'n>(
+    /// Those of the columns at the places `at`; none where one of these has a blank name or is past
+    /// the last name, so that a refusal calls them all by their places.
+    pub(crate) fn of_all<'n>(
         names: impl Iterator<Item = &'n str> + Clone,
-        answers: &[Reading],
+        mut at: Vec<usize>,
     ) -> Self {
-        let mut said: Vec<usize> = answers.iter().flat_map(Reading::said).collect();
-        said.sort_unstable();
-        said.dedup();
-        Self::of(names, said)
+        at.sort_unstable();
+        at.dedup();
+        let is_blank = |&at: &usize| names.clone().nth(at).is_none_or(has_no_name);
+        if at.iter().any(is_blank) {
+            Self::default()
+        } else {
+            Self::of(names, at)
+        }
     }
 
     /// The name by which an option asks for the column at `at`, from 0; `None` where it asks by
@@ -90,7 +94,7 @@ impl UnknownColumn {
         let is_one = |part: &str| names.clone().any(|n| n == part.trim());
         Box::new(Self {
             name: name.to_owned(),
-            first: names.clone().take(FIRST).map(start).collect(),
+            first: first_of(names.clone()),
             columns: names.clone().count(),
             is_several: name.contains(BETWEEN) && name.split(BETWEEN).all(is_one),
         })
@@ -101,6 +105,11 @@ impl fmt::Display for UnknownColumn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "it has no column named {}", self.name)
     }
+}
+
+/// The first of `names`, or the start of each.
+pub(super) fn first_of<'n>(names: impl Iterator<Item = &'n str>) -> Vec<String> {
+    names.take(FIRST).map(start).collect()
 }
 
 /// `name`, or the start of one longer than the name of a column of a graph.

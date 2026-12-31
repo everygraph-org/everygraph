@@ -2,13 +2,16 @@
 
 //! What the first line of a table is taken for, and the direction that its names say.
 
+use std::fmt::Write as _;
+
 use everygraph_core::{Memory, MemorySource};
 use everygraph_ingest::text::{
-    FirstLine, Header, Nameless, NoEnd, ProblemKind, Reading, TextError, TextOptions, TextReader,
+    Call, Claim, Edit, FirstLine, Header, NoEnd, OnInvalid, ProblemKind, Question, Reading,
+    TextError, TextOptions, TextReader,
 };
 use everygraph_oracle::rng::SplitMix64;
 
-use crate::text::{assert_same_everywhere, read};
+use crate::text::{assert_same_everywhere, open_question, read};
 
 /// The table of cases of `docs/spec/graph-semantics.md` § 2.3, in its order.
 #[test]
@@ -49,7 +52,7 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
             "bruno\t=>\tcarla\nugo\t=>\telsa\ngina\t=>\tdino\n",
             &to_third,
             false,
-            Guessed,
+            Sure,
         ),
         ("from\t=>\tto\nugo\t=>\telsa\n", &auto, true, Sure),
         ("who\t-\twhom\nugo\t=>\telsa\n", &to_third, true, Guessed),
@@ -87,7 +90,20 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
         ),
         ("who whom since\nanna bruno 2024-01-02\n", &auto, true, Sure),
         ("id1,id2,amount\nuser1,user2,12\n", &auto, true, Sure),
-        ("node,friend\nn1,m1\nn2,m2\n", &auto, true, Sure),
+        // No digit over an end that has one in every row: it may be a row, as `EGFR` over `TP53`.
+        ("node,friend\nn1,m1\nn2,m2\n", &auto, true, Guessed),
+        ("EGFR,MYC\nTP53,BRCA1\nCDK2,TP53\n", &auto, true, Guessed),
+        (
+            "node friend\nn1 m1\nde luca r2\nn3 m3\n",
+            &TextOptions {
+                on_invalid: OnInvalid::Skip,
+                ..TextOptions::default()
+            },
+            true,
+            Guessed,
+        ),
+        // Of the ends, and not of another column.
+        ("anna,bruno,home\ncarla,dora,x5\n", &auto, true, Guessed),
         (
             "who;whom;2024;2025\n1;2;5;6\n2;3;1;2\n",
             &auto,
@@ -135,6 +151,36 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
         ("V1,V2\nanna,bruno\n", &auto, true, Guessed),
         (
             "person friend\nanna bruno\ncarla dora\n",
+            &auto,
+            false,
+            Guessed,
+        ),
+        // Or it has no value where every row has one, and not where another row has none too.
+        (
+            "who whom \"\"\nanna bruno 31\ncarla dora 9\n",
+            &auto,
+            true,
+            Guessed,
+        ),
+        // Or no digit in a column where every row has one: two rows or more, since `home` over `x5`
+        // may be two values.
+        (
+            "member friend room\nanna bruno b12e\ncarla dora 88d1x\n",
+            &auto,
+            true,
+            Guessed,
+        ),
+        ("anna bruno home\ncarla dora x5\n", &auto, false, Guessed),
+        (
+            "anna bruno \"\"\ncarla dora 9\nelsa gina \"\"\n",
+            &auto,
+            false,
+            Guessed,
+        ),
+        // A row that is whole under one that is not is no header: it has a figure, as every row.
+        ("anna;bruno;;;7\ncarla;dora;x;y;3\n", &auto, false, Guessed),
+        (
+            "u8|u2|18||\nu5|u9|18||\nu7|u4|10|y1|y1\n",
             &auto,
             false,
             Guessed,
@@ -259,8 +305,20 @@ fn a_column_asked_for_finds_the_other_of_its_pair() {
 }
 
 /// What a table is by its first line: the source and the target, `None` where it has no header; or,
-/// of one that is refused, what the column without a name may be, with the two ends by each.
-type Read = Result<Option<[usize; 2]>, Vec<(Nameless, [usize; 2])>>;
+/// of one that is refused, what each of its tables counts on, with the two ends.
+type Read = Result<Option<[usize; 2]>, Vec<(Vec<Claim>, [usize; 2])>>;
+
+/// The first field of each row is its name, and the first line has none for it.
+const ROWS: Claim = Claim::NamesRows { has_cell: false };
+/// The first column, whose name is blank, numbers or names the rows.
+const INDEX: Claim = Claim::NamesRows { has_cell: true };
+
+fn nodes(with: &[usize], without: &[usize]) -> Claim {
+    Claim::Nodes {
+        with: with.to_vec(),
+        without: without.to_vec(),
+    }
+}
 
 fn read_by_names(text: &str, options: &TextOptions) -> Read {
     let source = MemorySource::new(text.as_bytes());
@@ -270,14 +328,21 @@ fn read_by_names(text: &str, options: &TextOptions) -> Read {
             let header = layout.header.as_ref();
             Ok(header.map(|_| [layout.source, layout.target]))
         }
-        Err(TextError::Nameless { readings, .. }) => Err((readings.into_iter())
-            .map(|reading| (reading.nameless, [reading.source, reading.target]))
-            .collect()),
-        Err(TextError::Doubtful { doubt, .. }) => Err((doubt.readings.into_iter())
-            .map(|reading| (reading.nameless, [reading.source, reading.target]))
+        Err(TextError::Open(open)) => Err((open.readings.into_iter())
+            .map(|reading| (reading.counts_on, reading.ends))
             .collect()),
         Err(error) => panic!("{text}: {error:?}"),
     }
+}
+
+/// Each case is read as is expected; all that are not are in the message.
+fn assert_read<'a>(cases: impl IntoIterator<Item = (&'a str, &'a TextOptions, Read)>) {
+    let wrong: String = (cases.into_iter())
+        .map(|(text, options, expected)| (text, read_by_names(text, options), expected))
+        .filter(|(_, found, expected)| found != expected)
+        .map(|(text, found, expected)| format!("\n{text}\n  is: {found:?}\n not: {expected:?}\n"))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 /// Where each row has one field more than the first line has names, all the signs together say
@@ -286,10 +351,11 @@ fn read_by_names(text: &str, options: &TextOptions) -> Read {
 /// `docs/spec/graph-semantics.md` § 2.3.
 #[test]
 fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
-    use Nameless::{Last, LastOrTitle, Rows};
-    let rows = || (Rows, [1, 2]);
-    let of = |nameless| (nameless, [0, 1]);
-    for (text, expected) in [
+    use Claim::{LastHasNoName as Last, TitleOrNoName as LastOrTitle};
+    let auto = TextOptions::default();
+    let rows = || (vec![ROWS], [1, 2]);
+    let of = |claim| (vec![claim], [0, 1]);
+    let cases = [
         // The rows are numbered, and only the columns after their numbers are alike.
         ("who whom\n1 a b\n2 b c\n", Ok(Some([1, 2]))),
         ("from,to,w\n1,7,5,0.5\n2,5,3,1\n", Ok(Some([1, 2]))),
@@ -308,8 +374,9 @@ fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
         ("a;b\n7;2;\n8;3;\n", Ok(Some([0, 1]))),
         ("a;b;n\n7;2;x;\n7;3;y;\n", Ok(Some([0, 1]))),
         // Numbers of rows whose last column is empty, or edges with a mark after them.
-        ("a;b\n1;2;\n2;3;\n", Err(vec![rows(), of(Last)])),
         ("a;b;n\n1;x;y;\n2;y;z;\n", Err(vec![rows(), of(Last)])),
+        // Two columns are left for the first, and one has no value: they are edges.
+        ("a;b\n1;2;\n2;3;\n", Ok(Some([0, 1]))),
         // A title over edges with a weight.
         (
             "My network\n1 2 5\n2 3 4\n",
@@ -360,13 +427,8 @@ fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
         // A row that is as long as the names shows that they leave out none.
         ("from,to\n1,2\n2,3,x\n", Ok(Some([0, 1]))),
         ("7,8\n1,2,3\n2,3,4\n", Ok(None)),
-    ] {
-        assert_eq!(
-            read_by_names(text, &TextOptions::default()),
-            expected,
-            "{text}"
-        );
-    }
+    ];
+    assert_read(cases.map(|(text, expected)| (text, &auto, expected)));
     let absent = TextOptions {
         header: Header::Absent,
         ..TextOptions::default()
@@ -384,16 +446,17 @@ fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
 fn numbered_rows_under_one_name_fewer_have_the_other_table_beside_them() {
     let other = |text: &str, options: &TextOptions| {
         let (layout, ..) = read(text.as_bytes(), options);
-        let table = |(line, table): (u64, Box<Reading>)| {
-            assert_eq!(table.nameless, Nameless::Last, "{text}");
-            (
-                line,
-                [table.source, table.target],
-                table.weight,
-                table.directed,
-            )
+        let table = |table: Box<Reading>| {
+            assert_eq!(table.counts_on, [Claim::LastHasNoName], "{text}");
+            let Call {
+                skip_lines,
+                weight,
+                directed,
+                ..
+            } = table.call;
+            (skip_lines.unwrap(), table.ends, weight, directed)
         };
-        ([layout.source, layout.target], layout.if_last.map(table))
+        ([layout.source, layout.target], layout.other.map(table))
     };
     let auto = TextOptions::default();
     let edges_and_times = "source,target\n1,2,1217567877\n2,3,1217567878\n";
@@ -425,7 +488,7 @@ fn numbered_rows_under_one_name_fewer_have_the_other_table_beside_them() {
     };
     assert_eq!(
         other("from,to,weight\n1,7,5,3\n2,5,3,1\n", &weighted),
-        ([1, 2], Some((1, [0, 1], Some(2), Some(true))))
+        ([1, 2], Some((1, [0, 1], Some("3".to_owned()), Some(true))))
     );
     // The columns that are asked for by their places are the ends of both.
     let asked = TextOptions {
@@ -446,45 +509,78 @@ fn numbered_rows_under_one_name_fewer_have_the_other_table_beside_them() {
 }
 
 /// A first line with one name fewer than each row has fields, and with a name that is blank too,
-/// leaves two columns without a name. Where the blank one is an end by an answer, the table is
-/// refused with no answer: no form of the list is looked for there. Two names that say a
-/// direction, the columns that are asked for, and a blank after both ends leave the answers as
-/// they are. The source of truth is `docs/spec/graph-semantics.md` § 2.3.
+/// leaves two columns without a name. Each answer to the one goes with each to the other, and the
+/// refusal says both. Two names that say a direction, the columns that are asked for, and a blank
+/// after both ends leave the answers as they are. The source of truth is
+/// `docs/spec/graph-semantics.md` § 2.3.
 #[test]
-fn a_blank_name_in_a_first_line_that_is_one_name_short_is_no_end() {
-    use Nameless::{Last, Rows};
+fn a_blank_name_in_a_first_line_that_is_one_name_short_is_a_question_of_its_own() {
+    use Claim::LastHasNoName as Last;
     let auto = TextOptions::default();
-    let refused = Err(Vec::new());
-    for (text, expected) in [
+    let second_of_two = Err(vec![
+        (vec![Last, nodes(&[], &[1])], [0, 2]),
+        (vec![Last, nodes(&[1], &[])], [0, 1]),
+    ]);
+    let cases = [
         // A mark ends each row, after a blank cell between the names, or before them.
-        ("who,,whom\nanna,3,bruno,\nanna,4,carla,\n", refused.clone()),
+        (
+            "who,,whom\nanna,3,bruno,\nanna,4,carla,\n",
+            second_of_two.clone(),
+        ),
         (
             "who,Unnamed: 1,whom\nanna,knows,bruno,\nanna,likes,carla,\nbruno,likes,carla,\n",
-            refused.clone(),
+            second_of_two.clone(),
         ),
         (
             "\twho\twhom\ng1\tanna\tbruno\t\ng1\tbruno\tcarla\t\n",
-            refused.clone(),
+            Err(vec![
+                (vec![Last, INDEX], [1, 2]),
+                (vec![Last, nodes(&[0], &[])], [0, 1]),
+            ]),
         ),
+        // Where the first column has none, or the last, and `who` has the nodes, it is one table.
         (
             ",who,whom\n0,anna,bruno,\n1,bruno,carla,\n",
-            refused.clone(),
+            Err(vec![
+                (vec![nodes(&[1], &[0])], [1, 2]),
+                (vec![Last, nodes(&[0], &[])], [0, 1]),
+            ]),
         ),
         (
             "who,,whom\nanna,3,bruno,\nbruno,4,carla,\n",
-            refused.clone(),
+            Err(vec![
+                (vec![ROWS, nodes(&[2], &[])], [1, 2]),
+                (vec![Last, nodes(&[], &[1])], [0, 2]),
+                (vec![Last, nodes(&[1], &[])], [0, 1]),
+            ]),
+        ),
+        // So it is with two blank names, and the table that is one either way is the first.
+        (
+            ",,mark\n0,anna,bruno,a\n1,bruno,carla,b\n",
+            Err(vec![
+                (vec![nodes(&[1, 2], &[0])], [1, 2]),
+                (vec![ROWS, nodes(&[1], &[2])], [1, 3]),
+                (vec![Claim::TitleOrNoName, nodes(&[0], &[1])], [0, 2]),
+                (vec![ROWS, nodes(&[2], &[1])], [2, 3]),
+            ]),
         ),
         // `write.table()` of R, of a table that has a column without a name.
         (
             "\"who\" \"Unnamed: 1\" \"whom\"\n\"1\" \"anna\" \"knows\" \"bruno\"\n\"2\" \"bruno\" \"likes\" \"carla\"\n",
-            refused.clone(),
+            Err(vec![
+                (vec![ROWS, nodes(&[], &[2])], [1, 3]),
+                (vec![ROWS, nodes(&[2], &[])], [1, 2]),
+            ]),
         ),
         (
             "\"Unnamed: 0\" \"who\" \"whom\"\n\"1\" 0 \"anna\" \"bruno\"\n\"2\" 1 \"bruno\" \"carla\"\n",
-            refused.clone(),
+            Err(vec![
+                (vec![ROWS, nodes(&[], &[1])], [2, 3]),
+                (vec![ROWS, nodes(&[1], &[])], [1, 2]),
+            ]),
         ),
-        // It has no value: no form of the list is looked for.
-        ("who,,whom\nanna,,bruno,\nbruno,,carla,\n", refused.clone()),
+        // It has no value, and is passed over by a form of the list.
+        ("who,,whom\nanna,,bruno,\nbruno,,carla,\n", Ok(Some([0, 2]))),
         // Two names that say a direction are the ends, by each answer.
         (
             "source,,target\nanna,3,bruno,\nbruno,4,carla,\n",
@@ -496,7 +592,7 @@ fn a_blank_name_in_a_first_line_that_is_one_name_short_is_no_end() {
         ),
         (
             "source,,target\nx,anna,3,bruno\ny,bruno,4,carla\n",
-            Err(vec![(Rows, [1, 3]), (Last, [0, 2])]),
+            Err(vec![(vec![ROWS], [1, 3]), (vec![Last], [0, 2])]),
         ),
         // After both ends it changes nothing.
         (
@@ -505,15 +601,14 @@ fn a_blank_name_in_a_first_line_that_is_one_name_short_is_no_end() {
         ),
         (
             "who,whom,\nanna,bruno,3,\nbruno,carla,4,\n",
-            Err(vec![(Rows, [1, 2]), (Last, [0, 1])]),
+            Err(vec![(vec![ROWS], [1, 2]), (vec![Last], [0, 1])]),
         ),
         (
             "\"who\" \"whom\" \"Unnamed: 2\"\n\"1\" \"anna\" \"bruno\" 3\n\"2\" \"bruno\" \"carla\" 4\n",
             Ok(Some([1, 2])),
         ),
-    ] {
-        assert_eq!(read_by_names(text, &auto), expected, "{text}");
-    }
+    ];
+    assert_read(cases.map(|(text, expected)| (text, &auto, expected)));
     // The columns that are asked for are no question.
     let asked = TextOptions {
         source: Some("who".to_owned()),
@@ -532,38 +627,34 @@ fn a_blank_name_in_a_first_line_that_is_one_name_short_is_no_end() {
 /// of `docs/spec/graph-semantics.md` § 2.3.
 #[test]
 fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
-    use Nameless::{Ends, Rows};
     let auto = TextOptions::default();
-    let ends = |with: &[usize], without: &[usize]| Ends {
-        with: with.to_vec(),
-        without: without.to_vec(),
-    };
-    let first = Err(vec![(Rows, [1, 2]), (ends(&[0], &[]), [0, 1])]);
+    let ends = |with: &[usize], without: &[usize]| vec![nodes(with, without)];
+    let first = Err(vec![(vec![INDEX], [1, 2]), (ends(&[0], &[]), [0, 1])]);
     let second = Err(vec![(ends(&[], &[1]), [0, 2]), (ends(&[1], &[]), [0, 1])]);
     // The first names the rows, and the one after it may have nodes, or none.
-    let after_rows = Err(vec![
-        (ends(&[], &[0, 1]), [2, 3]),
-        (ends(&[1], &[0]), [1, 2]),
-    ]);
+    let after_rows = Err(vec![(ends(&[], &[1]), [2, 3]), (ends(&[1], &[]), [1, 2])]);
     // Two columns without a name before the names: each may have nodes, or none.
     let two = |named: Option<[usize; 2]>| {
-        let named = named.map(|named| (ends(&[], &[0, 1]), named));
-        let others = [
-            (ends(&[1], &[0]), [1, 2]),
+        let mut all = vec![
             (ends(&[0], &[1]), [0, 2]),
             (ends(&[0, 1], &[]), [0, 1]),
+            (ends(&[1], &[0]), [1, 2]),
         ];
-        Err(named.into_iter().chain(others).collect())
+        if let Some(named) = named {
+            all.swap(0, 1);
+            all.insert(0, (ends(&[], &[0, 1]), named));
+        }
+        Err(all)
     };
     // A third column whose name is seldom that of nodes is in the condition of the option that has it.
     let or_amount = Err(vec![(ends(&[1], &[]), [0, 1]), (ends(&[2], &[1]), [0, 2])]);
     // So is a first one of codes with a point.
     let of_codes = Err(vec![
         (ends(&[0], &[1]), [0, 2]),
-        (ends(&[1], &[0]), [1, 2]),
         (ends(&[0, 1], &[]), [0, 1]),
+        (ends(&[1], &[0]), [1, 2]),
     ]);
-    for (text, expected) in [
+    let cases = [
         // The first column counts from 0 or 1.
         ("Unnamed: 0,who,whom\n0,a,b\n1,b,c\n", Ok([1, 2])),
         ("Unnamed: 0,who,whom\n1,7,5\n2,5,3\n", Ok([1, 2])),
@@ -606,19 +697,36 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
         ),
         (",who,whom\n2026-01-05,a,b\n2026-01-06,b,c\n", first.clone()),
         (
-            // Three columns that may be none have no option.
+            // Three columns that may be none: each pair, that of the names first.
             ",icd_a,icd_b\nr,250.00,401.9\ns,401.9,272.4\n",
-            Err(Vec::new()),
+            Err(vec![
+                (ends(&[1, 2], &[0]), [1, 2]),
+                (ends(&[0, 1], &[]), [0, 1]),
+                (ends(&[0, 2], &[1]), [0, 2]),
+            ]),
         ),
         // An index of two levels, and a blank cell over nodes after one over the names of the rows.
         (
             "Unnamed: 0,Unnamed: 1,who,whom\nA,0,a,b\nA,1,b,c\nB,0,a,c\n",
             two(Some([2, 3])),
         ),
-        (",,friend,amount\nr1,a,b,0.5\nr2,b,c,1.5\n", Err(Vec::new())),
+        (
+            ",,friend,amount\nr1,a,b,0.5\nr2,b,c,1.5\n",
+            Err(vec![
+                (ends(&[0], &[1]), [0, 2]),
+                (ends(&[0, 1], &[]), [0, 1]),
+                (ends(&[1], &[0]), [1, 2]),
+                (ends(&[3], &[0, 1]), [2, 3]),
+            ]),
+        ),
         (
             "Unnamed: 0,Unnamed: 1,patients,ward\n3,250.00,401.9,a\n",
-            Err(Vec::new()),
+            Err(vec![
+                (ends(&[0], &[1, 2]), [0, 3]),
+                (ends(&[0, 1], &[]), [0, 1]),
+                (ends(&[1], &[0, 2]), [1, 3]),
+                (ends(&[2], &[0, 1]), [2, 3]),
+            ]),
         ),
         (",Unnamed: 0,friend\n3,a,b\n7,b,c\n", two(None)),
         // The first names the rows, and is passed over. The one after it is not the first: it is
@@ -630,7 +738,11 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
         ),
         (
             ",Unnamed: 0,icd_b,patients\n0,250.00,401.9,12\n",
-            Err(Vec::new()),
+            Err(vec![
+                (ends(&[1], &[2]), [1, 3]),
+                (ends(&[1, 2], &[]), [1, 2]),
+                (ends(&[2], &[1]), [2, 3]),
+            ]),
         ),
         // After a name, no value says what it is: a count, a relation, a node, numbers that count,
         // numbers with a fraction, codes with a point, dates.
@@ -655,8 +767,7 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
             "Section,Unnamed: 1,Pages\n1.2,3.4,17\n1.3,3.4,18\n",
             of_codes.clone(),
         ),
-        // Two of them after a name: the second is an end where the first has no nodes. With a third
-        // column that may be none there is no option.
+        // Two of them after a name: the second is an end where the first has no nodes.
         (
             "Name,Unnamed: 1,Unnamed: 2,Friend\nanna,3,bruno,carla\n",
             Err(vec![
@@ -667,7 +778,11 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
         ),
         (
             "Name,Unnamed: 1,Unnamed: 2,Amount\nanna,3,bruno,0.5\n",
-            Err(Vec::new()),
+            Err(vec![
+                (ends(&[1], &[]), [0, 1]),
+                (ends(&[2], &[1]), [0, 2]),
+                (ends(&[3], &[1, 2]), [0, 3]),
+            ]),
         ),
         // One that has no value is passed over, wherever it is.
         ("who,,whom\na,,b\n", Ok([0, 2])),
@@ -676,11 +791,21 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
         // in a table whose columns all have a name.
         (
             ",icd_a,icd_b,patients,year\n0,250.00,401.9,12,2010\n1,401.9,272.4,7,2011\n",
-            Err(vec![(ends(&[1, 2], &[]), [1, 2])]),
+            Err(vec![
+                (ends(&[1, 2], &[]), [1, 2]),
+                (ends(&[1], &[2]), [1, 3]),
+                (ends(&[2], &[1]), [2, 3]),
+                (ends(&[4], &[1, 2]), [3, 4]),
+            ]),
         ),
         (
             "icd_a,icd_b,patients,year,\n250.00,401.9,12,2010,\n401.9,272.4,7,2011,\n",
-            Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
+            Err(vec![
+                (ends(&[0, 1], &[]), [0, 1]),
+                (ends(&[0], &[1]), [0, 2]),
+                (ends(&[1], &[0]), [1, 2]),
+                (ends(&[3], &[0, 1]), [2, 3]),
+            ]),
         ),
         (
             ",user,score,item\n0,5,0.5,a\n1,6,0.7,b\n",
@@ -716,13 +841,16 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
             Ok([1, 2]),
         ),
         ("Unnamed: x,who,whom\na,b,c\n", Ok([0, 1])),
-    ] {
-        assert_eq!(read_by_names(text, &auto), expected.map(Some), "{text}");
-    }
-    // No answer has looked at a column after the 128th.
+    ];
+    assert_read(cases.map(|(text, expected)| (text, &auto, expected.map(Some))));
+    // Nothing is known of a column after the 128th but its name: it has nodes, unless this is blank.
     let line = |first: &str, last: &str| format!("{first}{}{last}\n", ",".repeat(128));
     let text = [line("name", ",friend"), line("anna", "3,bruno")].concat();
-    assert_eq!(read_by_names(&text, &auto), Err(Vec::new()));
+    let by_place = Err(vec![
+        (ends(&[], &[128]), [0, 129]),
+        (ends(&[128], &[]), [0, 128]),
+    ]);
+    assert_eq!(read_by_names(&text, &auto), by_place);
     // What the caller asks for is no question, as an end or as a weight.
     let asked = |source: Option<&str>, weight: Option<&str>| TextOptions {
         source: source.map(str::to_owned),
@@ -737,6 +865,37 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
         read_by_names(text, &asked(None, Some("2"))),
         Ok(Some([0, 2]))
     );
+}
+
+/// A refusal shows four tables and says how many more there are: that of the names is the first, and
+/// that of the first two columns is always one. Of too many questions it has no table.
+#[test]
+fn a_refusal_shows_the_first_of_many_tables_and_counts_the_others() {
+    let line = |blanks: usize, last: &str| format!("{}{last}\n", ",".repeat(blanks));
+    let row = |blanks: usize| {
+        let cells: Vec<String> = (0..blanks + 2).map(|at| (at + 5).to_string()).collect();
+        cells.join(",") + "\n"
+    };
+    for blanks in 1..12 {
+        let text = [line(blanks, "who,whom"), row(blanks)].concat();
+        let source = MemorySource::new(text.as_bytes());
+        let opened = TextReader::open_within(source, &TextOptions::default(), &Memory::unlimited());
+        let Err(TextError::Open(open)) = opened else {
+            panic!("{text} is of more than one table");
+        };
+        let ends: Vec<[usize; 2]> = open.readings.iter().map(|reading| reading.ends).collect();
+        if blanks > 8 {
+            assert_eq!(open.question, Question::TooMany(9), "{text}");
+            assert_eq!((ends.len(), open.more), (0, 0), "{text}");
+            continue;
+        }
+        // The names alone, each blank column with the first name, and each two blank ones.
+        let all = 1 + blanks + blanks * (blanks - 1) / 2;
+        assert_eq!(ends.len(), all.min(4), "{text}");
+        assert_eq!(ends.len() + open.more, all, "{text}");
+        assert_eq!(ends[0], [blanks, blanks + 1], "{text}");
+        assert!(ends.contains(&[0, 1]), "{text}: {ends:?}");
+    }
 }
 
 /// A column without a name in a table of two types of node: that the two ends are alike is no sign,
@@ -818,12 +977,10 @@ fn the_types_of_node_go_with_the_ends_of_each_answer() {
                 let types = layout.node_types.clone().unwrap();
                 Ok(([layout.source, layout.target], types.names))
             }
-            Err(TextError::Nameless { readings, .. }) => Err((readings.into_iter())
+            Err(TextError::Open(open)) => Err((open.readings.into_iter())
                 .map(|reading| {
-                    (
-                        [reading.source, reading.target],
-                        reading.node_types.unwrap(),
-                    )
+                    let types = reading.call.on(&options).node_types;
+                    (reading.ends, types.unwrap())
                 })
                 .collect::<Vec<_>>()),
             Err(error) => panic!("{text}: {error:?}"),
@@ -844,8 +1001,14 @@ fn the_types_of_node_go_with_the_ends_of_each_answer() {
 fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
     let auto = TextOptions::default();
     let beside = |ends, directed| vec![(ends, directed), ([0, 1], None)];
+    // A time is no more a node than the arrow is: each pair of them counts on what they have.
+    let after_time = |ends, others: Vec<[usize; 2]>| -> Vec<([usize; 2], Option<bool>)> {
+        let others = others.into_iter().map(|ends| (ends, None));
+        std::iter::once((ends, Some(true))).chain(others).collect()
+    };
     let around = |directed| Some((beside([0, 2], directed), ""));
     let by_place = |instead| Some((vec![([0, 1], None)], instead));
+    let mut wrong = String::new();
     for (text, expected) in [
         ("0 -> 1\n0 -> 2\n", around(Some(true))),
         (
@@ -876,15 +1039,16 @@ fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
         // Wherever it stands: after a time, and after the column of a program.
         (
             "10:30 anna -> bruno\n10:31 bruno -> carla\n",
-            Some((beside([1, 3], Some(true)), "")),
+            Some((after_time([1, 3], vec![[0, 1]]), "")),
         ),
         (
             "2020-01-03 10:30:05 a -> b\n2020-01-03 10:30:07 b -> c\n",
-            Some((beside([2, 4], Some(true)), "")),
+            Some((after_time([2, 4], vec![[0, 1], [0, 2], [1, 2]]), "")),
         ),
         (
+            // The mark of the line after the second node is no part of its name.
             "10:30:05 IP a.80 > b.443: Flags [S]\n10:30:06 IP b.443 > a.80: Flags [.]\n",
-            Some((beside([2, 4], Some(true)), "")),
+            Some((vec![([1, 2], None), ([0, 1], None)], "-:4")),
         ),
         (
             "x,anna,->,bruno\ny,bruno,->,carla\n",
@@ -913,14 +1077,17 @@ fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
         ),
         ("a->b->c 5\nb->c->d 6\n", by_place("")),
         ("a->b->c;5\nb->c->d;6\n", by_place("")),
-        // A blank does not make two columns of a word that the arrow only starts.
-        ("7 ->b 5\n8 ->c 6\n", by_place("")),
+        // A blank parts it from the name that it starts or ends.
+        ("7 ->b 5\n8 ->c 6\n", by_place(" ")),
+        ("7-> b 5\n8-> c 6\n", by_place(" ")),
         // The names of the columns are above it.
         ("edge,count\na->b,5\nb->c,6\n", by_place(",")),
         // The arrow is not in every row, is of no end, has no node beside it, has no name after it, or
         // is between two names of a direction, in whatever order.
         ("a->b 5\nc 6\n", None),
         ("TP53 d1 < 0.05\nMDM2 d2 < 0.01\n", None),
+        ("a b < 5\nb c < 6\n", None),
+        ("TP53 d1 > 5\nMDM2 d2 > 6\n", None),
         ("anna,bruno,a -> b\nbruno,carla,b -> c\n", None),
         ("from -> to\na -> b\n", None),
         ("to,mark,from\na,->,b\n", None),
@@ -930,31 +1097,36 @@ fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
     ] {
         let source = MemorySource::new(text.as_bytes());
         let found = match TextReader::open_within(source, &auto, &Memory::unlimited()) {
-            Err(TextError::Doubtful { doubt, .. }) => {
-                let reading =
-                    |reading: &Reading| ([reading.source, reading.target], reading.directed);
-                let instead: String = match &doubt.sign {
-                    NoEnd::Between {
-                        arrow,
-                        instead,
-                        is_in_first_line,
+            Err(TextError::Open(open)) => {
+                let is_of_a_mark = matches!(
+                    &open.question,
+                    Question::End {
+                        sign: NoEnd::Arrow { .. },
                         ..
-                    } => {
-                        let first = text.lines().next().unwrap();
-                        assert_eq!(*is_in_first_line, first.contains(arrow), "{text}");
-                        instead.iter().map(|&(mark, _)| char::from(mark)).collect()
                     }
-                    _ => String::new(),
+                ) || matches!(
+                    &open.question,
+                    Question::End { sign: NoEnd::Value(mark), .. } if mark == ":" || mark == "-"
+                );
+                assert!(is_of_a_mark, "{text}: {:?}", open.question);
+                let reading = |reading: &Reading| (reading.ends, reading.call.directed);
+                let edit = |(edit, _): &(Edit, Call)| match edit {
+                    Edit::InPlaceOfArrow(mark) => char::from(*mark).to_string(),
+                    Edit::CutCells { mark, .. } => format!("\"{}\"", char::from(*mark)),
+                    Edit::TakeOff(mark, at) => format!("-{}{at}", char::from(*mark)),
                 };
-                let readings: Vec<_> = doubt.readings.iter().map(reading).collect();
-                Some((readings, instead))
+                let readings: Vec<_> = open.readings.iter().map(reading).collect();
+                Some((readings, open.edits.iter().map(edit).collect::<String>()))
             }
             Err(e) => panic!("{text}: {e}"),
             Ok(_) => None,
         };
-        let expected = expected.map(|(readings, instead)| (readings, instead.to_owned()));
-        assert_eq!(found, expected, "{text}");
+        let expected = expected.map(|(readings, edits)| (readings, edits.to_owned()));
+        if found != expected {
+            write!(wrong, "\n{text}\n  is: {found:?}\n not: {expected:?}\n").unwrap();
+        }
     }
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 /// A column of names of one form, of which some are numbers to a reader, is an end by its place:
@@ -1001,11 +1173,8 @@ fn names_of_one_form_are_nodes_though_some_are_numbers_to_a_reader() {
 /// source of truth is the same section.
 #[test]
 fn an_end_that_only_its_place_says_may_be_none() {
-    use Nameless::Ends;
-    let ends = |with: &[usize], without: &[usize]| Ends {
-        with: with.to_vec(),
-        without: without.to_vec(),
-    };
+    use Claim::LastHasNoName as Last;
+    let ends = |with: &[usize], without: &[usize]| vec![nodes(with, without)];
     let asked = |source: Option<&str>, weight: Option<&str>| TextOptions {
         source: source.map(str::to_owned),
         weight: weight.map(str::to_owned),
@@ -1014,7 +1183,9 @@ fn an_end_that_only_its_place_says_may_be_none() {
     let auto = asked(None, None);
     let second = Err(vec![(ends(&[], &[1]), [0, 2]), (ends(&[1], &[]), [0, 1])]);
     let first = Err(vec![(ends(&[], &[0]), [1, 2]), (ends(&[0], &[]), [0, 1])]);
-    for (text, options, expected) in [
+    let (by_score, by_user) = (asked(None, Some("score")), asked(Some("user"), None));
+    let from_score = asked(Some("score"), None);
+    assert_read([
         ("user,score,item\n5,0.5,a\n6,0.7,b\n", &auto, second.clone()),
         (
             "user\tscore\titem\n5\t0.5\t7\n6\t1\t8\n",
@@ -1069,16 +1240,32 @@ fn an_end_that_only_its_place_says_may_be_none() {
             second.clone(),
         ),
         ("user,stars,item\n5,Inf,a\n6,low,b\n", &auto, second.clone()),
-        // Marks that are no arrow.
+        // A share, a time of the day, and a bound.
+        ("user,share,item\n5,5%,a\n6,7%,b\n", &auto, second.clone()),
         (
-            "\u{1f600},\u{1f601},1\n\u{1f601},\u{1f602},2\n",
+            "user,at,item\n5,10:30,a\n6,11:05,b\n",
             &auto,
-            Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
+            second.clone(),
         ),
+        (
+            "gene,p,drug\nTP53,<2e-16,a\nMDM2,<1e-9,b\n",
+            &auto,
+            second.clone(),
+        ),
+        // Marks that are no arrow; a picture is a name.
         (
             "+ - 1\n+ + 2\n",
             &auto,
-            Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
+            Err(vec![
+                (ends(&[0, 1], &[]), [0, 1]),
+                (ends(&[0], &[1]), [0, 2]),
+                (ends(&[1], &[0]), [1, 2]),
+            ]),
+        ),
+        (
+            "\u{1f600},\u{1f601},1\n\u{1f601},\u{1f602},2\n",
+            &auto,
+            Ok(None),
         ),
         // Names with the form of an amount, whole numbers beside a missing one, and forms that no
         // reader has.
@@ -1098,12 +1285,6 @@ fn an_end_that_only_its_place_says_may_be_none() {
             &auto,
             Ok(Some([0, 1])),
         ),
-        ("user,share,item\n5,5%,a\n6,7%,b\n", &auto, Ok(Some([0, 1]))),
-        (
-            "user,at,item\n5,10:30,a\n6,11:05,b\n",
-            &auto,
-            Ok(Some([0, 1])),
-        ),
         // A column of types beside its nodes, on either side.
         (
             "customer_type,customer,shop_type,shop\ngold,anna,food,s1\n",
@@ -1111,6 +1292,7 @@ fn an_end_that_only_its_place_says_may_be_none() {
             Err(vec![
                 (ends(&[], &[0, 2]), [1, 3]),
                 (ends(&[0], &[]), [0, 1]),
+                (ends(&[2], &[0]), [1, 2]),
             ]),
         ),
         ("user,User_Type,item\n5,a,7\n", &auto, second.clone()),
@@ -1130,9 +1312,9 @@ fn an_end_that_only_its_place_says_may_be_none() {
             &auto,
             Err(vec![
                 (ends(&[], &[0, 1]), [2, 3]),
+                (ends(&[0, 1], &[]), [0, 1]),
                 (ends(&[0], &[1]), [0, 2]),
                 (ends(&[1], &[0]), [1, 2]),
-                (ends(&[0, 1], &[]), [0, 1]),
             ]),
         ),
         (
@@ -1149,30 +1331,42 @@ fn an_end_that_only_its_place_says_may_be_none() {
             &auto,
             Err(vec![
                 (ends(&[], &[0, 1]), [2, 3]),
+                (ends(&[0, 1], &[]), [0, 1]),
                 (ends(&[0], &[1]), [0, 2]),
                 (ends(&[1], &[0]), [1, 2]),
-                (ends(&[0, 1], &[]), [0, 1]),
             ]),
         ),
         (
+            // The first four of seven.
             "Unnamed: 0,Unnamed: 1,score,who,whom\n5,3,4,a,b\n7,4,5,b,c\n",
             &auto,
-            Err(Vec::new()),
+            Err(vec![
+                (ends(&[], &[0, 1, 2]), [3, 4]),
+                (ends(&[0, 1], &[]), [0, 1]),
+                (ends(&[0], &[1, 2]), [0, 3]),
+                (ends(&[1], &[0, 2]), [1, 3]),
+            ]),
         ),
-        // Three columns that say no node, of which the pair that is left passes over all.
+        // Three columns that say no node. The first two are alike, which is a sign for them.
         (
             "id,when,who,score,whom\n1,2026-01-05,a,0.5,b\n2,2026-01-06,b,0.7,c\n",
             &auto,
             Err(vec![
                 (ends(&[0, 1], &[]), [0, 1]),
                 (ends(&[], &[0, 1, 3]), [2, 4]),
+                (ends(&[0], &[1]), [0, 2]),
+                (ends(&[1], &[0]), [1, 2]),
             ]),
         ),
         // Fewer than two columns are left without them: the pair is not surely the edge.
         (
             "lat,lon,city\n1.5,2.5,rome\n",
             &auto,
-            Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
+            Err(vec![
+                (ends(&[0, 1], &[]), [0, 1]),
+                (ends(&[0], &[1]), [0, 2]),
+                (ends(&[1], &[0]), [1, 2]),
+            ]),
         ),
         // So is one after the two ends: the table has another column than these.
         (
@@ -1191,18 +1385,45 @@ fn an_end_that_only_its_place_says_may_be_none() {
             Err(vec![(ends(&[2], &[]), [1, 2]), (ends(&[3], &[2]), [1, 3])]),
         ),
         ("user,score,\n5,0.5,\n6,0.7,\n", &auto, Ok(Some([0, 1]))),
-        // A mark ends each row, and a cell of the names is blank: no option would say what that
-        // column is.
+        // It names no row then, where a column after it may have no nodes.
+        (
+            "name,friend,note,amount\nr1,2.1.0,0.5,24,\nr2,2.2.1,1.5,10,\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        // The row of words over figures is no header, since the line above it is one.
+        (
+            "user|item|amount\nvan dam|dario||\nelena|de luca|1.5|\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        // A mark ends each row, and a cell of the names is blank: an answer to each of the two.
         (
             "user,score,,item\n5,0.5,x,a,\n6,0.7,y,b,\n",
             &auto,
-            Err(Vec::new()),
+            Err(vec![
+                (vec![ROWS, nodes(&[2, 3], &[1])], [2, 3]),
+                (vec![Last, nodes(&[], &[1, 2])], [0, 3]),
+                (vec![Last, nodes(&[1], &[])], [0, 1]),
+                (vec![Last, nodes(&[2], &[1])], [0, 2]),
+            ]),
         ),
-        ("user,score,\n5,0.5,x,\n6,0.7,y,\n", &auto, Err(Vec::new())),
+        (
+            "user,score,\n5,0.5,x,\n6,0.7,y,\n",
+            &auto,
+            Err(vec![
+                (vec![Last, nodes(&[1], &[])], [0, 1]),
+                (vec![Last, nodes(&[2], &[1])], [0, 2]),
+            ]),
+        ),
         (
             "user,score,item,\n5,0.5,x,a,\n6,0.7,y,b,\n",
             &auto,
-            second.clone(),
+            Err(vec![
+                (vec![ROWS, nodes(&[2], &[1])], [2, 3]),
+                (vec![Last, nodes(&[], &[1])], [0, 2]),
+                (vec![Last, nodes(&[1], &[])], [0, 1]),
+            ]),
         ),
         // A number with a letter is one where every value is a number.
         (
@@ -1224,32 +1445,20 @@ fn an_end_that_only_its_place_says_may_be_none() {
         (
             "who,score,whom\nanna,0.5,bruno,3\ncarla,0.7,dario,4\n",
             &auto,
-            Err(Vec::new()),
+            Err(vec![
+                (vec![ROWS, nodes(&[2], &[1])], [2, 3]),
+                (vec![Claim::TitleOrNoName, nodes(&[], &[1])], [0, 2]),
+                (vec![Claim::TitleOrNoName, nodes(&[1], &[])], [0, 1]),
+            ]),
         ),
         // The table has no other column, or a name or an option says the ends.
         ("user,score\n5,0.5\n6,0.7\n", &auto, Ok(Some([0, 1]))),
         ("from,to,x\n1.5,2.5,7\n", &auto, Ok(Some([0, 1]))),
         ("id,from,to\n1,5,7\n2,5,8\n", &auto, Ok(Some([1, 2]))),
-        (
-            "user,score,item\n5,0.5,a\n",
-            &asked(None, Some("score")),
-            Ok(Some([0, 2])),
-        ),
-        (
-            "score,user\n0.5,5\n",
-            &asked(Some("user"), None),
-            Ok(Some([1, 0])),
-        ),
-        (
-            "score,user,item\n0.5,5,7\n",
-            &asked(Some("score"), None),
-            Ok(Some([0, 1])),
-        ),
-        (
-            "user,score,item\n5,0.5,a\n",
-            &asked(Some("user"), None),
-            second.clone(),
-        ),
+        ("user,score,item\n5,0.5,a\n", &by_score, Ok(Some([0, 2]))),
+        ("score,user\n0.5,5\n", &by_user, Ok(Some([1, 0]))),
+        ("score,user,item\n0.5,5,7\n", &from_score, Ok(Some([0, 1]))),
+        ("user,score,item\n5,0.5,a\n", &by_user, second.clone()),
         // Identifiers that pandas wrote as decimals are integers.
         (
             "user,item,score\n5.0,7.0,0.5\n6.0,8.0,0.7\n",
@@ -1260,32 +1469,23 @@ fn an_end_that_only_its_place_says_may_be_none() {
         ("5,0.5,7\n", &auto, second.clone()),
         ("2026-01-05 a b\n2026-01-06 b c\n", &auto, first.clone()),
         ("5,7,0.5\n6,8,0.7\n", &auto, Ok(None)),
-    ] {
-        assert_eq!(read_by_names(text, options), expected, "{text}");
-    }
+    ]);
 }
 
 /// `Unnamed: 0` in a first line makes it a header, also over names of rows that have a digit as
-/// it has. The source of truth is the name that pandas gives a blank cell.
+/// it has: no edge is made of it, and no refusal takes it for a guess. The source of truth is the
+/// name that pandas gives a blank cell.
 #[test]
 fn the_name_that_pandas_gives_a_blank_cell_is_of_a_header() {
-    let auto = TextOptions::default;
-    for text in [
-        "Unnamed: 0;user;item\nr0;bruno;carla\nr7;carla;gina\n",
-        "\"user\" \"Unnamed: 1\"\n\"carla\" \"gina\"\n\"gina\" \"dario\"\n",
-    ] {
-        let source = MemorySource::new(text.as_bytes());
-        let layout = match TextReader::open_within(source, &auto(), &Memory::unlimited()) {
-            Ok(reader) => reader.layout().clone(),
-            Err(TextError::Nameless { layout, .. }) => *layout,
-            Err(error) => panic!("{text}: {error:?}"),
-        };
-        assert_eq!(
-            (layout.header.is_some(), layout.first_line),
-            (true, FirstLine::Sure),
-            "{text}"
-        );
-    }
+    let auto = TextOptions::default();
+    let (layout, ..) = read(b"\"user\" \"Unnamed: 1\"\n\"carla\" \"gina\"\n", &auto);
+    assert!(layout.header.is_some());
+    assert_eq!(layout.first_line, FirstLine::Sure);
+    let text = "Unnamed: 0;user;item\nr0;bruno;carla\nr7;carla;gina\n";
+    let open = open_question(text, &auto);
+    assert_eq!(open.question, Question::NoName);
+    let top = open.top.unwrap();
+    assert_eq!((top.is_header, top.known), (true, FirstLine::Sure));
 }
 
 /// A column without a name that is empty in the first rows, and passed over for that, is empty in
@@ -1304,4 +1504,76 @@ fn a_column_that_is_passed_over_for_it_has_no_value_is_empty_to_the_end() {
         assert_eq!(problems, [(302, ProblemKind::NoName)], "{names}");
         assert_same_everywhere(text.as_bytes(), &TextOptions::default());
     }
+}
+
+/// A line that a database client draws under the names is no row, by each mark that the client may
+/// have and wherever it is, and is counted; the same signs in quotes, or one alone, are values. The
+/// source of truth is the list of the rows.
+#[test]
+fn a_line_that_draws_a_rule_is_no_row_and_is_counted() {
+    let rows = "anna;bruno\nbruno;carla\n".repeat(100);
+    for (mark, rule, rules, others) in [
+        (" ", "---- --", 1, 0),
+        (" ", "==== ==", 1, 0),
+        (
+            " ",
+            "\u{2500}\u{2500}\u{2500}\u{2500} \u{2500}\u{2500}",
+            1,
+            0,
+        ),
+        (",", "----,--", 1, 0),
+        ("\t", "----\t--", 1, 0),
+        ("|", "----+--", 1, 0),
+        ("|", ":---|---:", 1, 0),
+        (" ", "\"----\" \"--\"", 0, 1),
+        (",", "-,-", 0, 0),
+    ] {
+        let rows = rows.replace(';', mark);
+        let text = format!("from{mark}to\n{rule}\n{rows}{rule}\n");
+        let (layout, edges, summary) = read(text.as_bytes(), &TextOptions::default());
+        let is_header = layout.header.is_some() && layout.first_line == FirstLine::Sure;
+        let found = (is_header, edges.len(), summary.remarks.rules);
+        assert_eq!(found, (true, 200 + 2 * others, 2 * rules), "{rule}");
+        let invalid = 2 * u64::from(rules == 0 && others == 0);
+        assert_eq!(summary.invalid_rows, invalid, "{rule}");
+        assert_same_everywhere(text.as_bytes(), &TextOptions::default());
+    }
+    // One among the rows alone, and each line has its number.
+    let text = "from,to\n1,2\n2,3\n----,----\n3,4\n3\n====,====\n";
+    let (_, edges, summary) = read(text.as_bytes(), &TextOptions::default());
+    let found = (edges.len(), summary.remarks.rules, summary.problems[0].line);
+    assert_eq!(found, (3, 2, 6));
+    assert_eq!(summary.remarks.first_rule, Some(4));
+    // The strands of DNA are no rules, and a table has a line that is none.
+    for (text, count) in [("from,to\n++,--\n--,++\n++,++\n", 3), ("----,----\n", 1)] {
+        let (_, edges, summary) = read(text.as_bytes(), &TextOptions::default());
+        let found = (edges.len(), summary.remarks.rules);
+        assert_eq!(found, (count, 0), "{text}");
+    }
+    // One above the names too.
+    let text = "---- --\n\nfrom to\n---- --\nanna bruno\nbruno\n";
+    let (layout, edges, summary) = read(text.as_bytes(), &TextOptions::default());
+    assert!(layout.header.is_some());
+    assert_eq!(
+        (edges.len(), summary.remarks.rules, summary.lines),
+        (1, 2, 6)
+    );
+    assert_eq!(summary.problems[0].line, 6);
+}
+
+/// The other call of a first line that is a guess leaves out the rows that are not valid then.
+#[test]
+fn the_other_first_line_may_be_a_row_that_is_not_valid() {
+    let text: &[u8] = b"anna,NA\nbruno,carla\ndan,elsa\n";
+    let source = MemorySource::new(text);
+    let memory = Memory::unlimited();
+    let reader = TextReader::open_within(source, &TextOptions::default(), &memory).unwrap();
+    let layout = reader.layout();
+    assert!(layout.header.is_some() && layout.first_line == FirstLine::Guessed);
+    let call = Call {
+        header: Some(false),
+        skip_invalid: true,
+        ..Call::default()
+    };
+    assert_eq!(layout.if_first.as_deref(), Some(&call));
 }

@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 
 use everygraph_engine::weights::Total;
 use everygraph_ingest::build::DirectedFrom;
-use everygraph_ingest::text::{FirstLine, Layout};
+use everygraph_ingest::text::Layout;
 use serde_json::{Value, json};
 
 use crate::build::Asked;
-use crate::message::{Warning, Way, if_last_has_no_name};
+use crate::message::{Warning, Way, on_one_line};
 use crate::render::Surface;
 use crate::text::{WIDTH, cut, printable, value};
 
@@ -22,6 +22,8 @@ const HEADER: &str = "read.header";
 const HEADER_FROM: &str = "read.header_from";
 const DIRECTED: &str = "directed";
 const DIRECTED_FROM: &str = "read.directed_from";
+const IF_FIRST: &str = "read.if_first";
+const IF_FIRST_IN_PYTHON: &str = "read.if_first.python";
 const IF_LAST: &str = "read.if_last";
 const IF_LAST_IN_PYTHON: &str = "read.if_last.python";
 
@@ -37,9 +39,12 @@ pub struct Reading {
     /// The names of the header, or what the first row is; `None` for a table whose format has
     /// the names of its columns.
     first_line: Option<String>,
-    /// How that is known ([`FirstLine::name`]).
+    /// How that is known ([`FirstLine::name`](everygraph_ingest::text::FirstLine::name)).
     header_from: String,
     has_header: bool,
+    /// Where that is a guess, the options that take it for the other, as Python takes them and as the
+    /// command does; `None` where that gives no graph.
+    if_first: Option<(String, String)>,
     directed: bool,
     /// How that is known ([`DirectedFrom::name`]).
     directed_from: String,
@@ -61,7 +66,6 @@ impl Reading {
         directed: bool,
         from: DirectedFrom,
     ) -> Self {
-        let if_last = layout.if_last.as_ref();
         // One character past those that are kept says that there are more.
         let names = layout.header.as_ref().map(|names| {
             let shown = names.iter().map(|name| match name.trim() {
@@ -78,13 +82,14 @@ impl Reading {
                 .map(|line| cut(&printable(&line), KEPT)),
             header_from: layout.first_line.name().to_owned(),
             has_header: layout.header.is_some(),
+            if_first: (layout.if_first.as_ref()).map(|call| on_one_line(asked, call)),
             directed,
             directed_from: from.name().to_owned(),
             comment: match from {
                 DirectedFrom::Comment(words) => Some(words),
                 _ => None,
             },
-            if_last: if_last.map(|(line, table)| if_last_has_no_name(asked, *line, table)),
+            if_last: (layout.other.as_ref()).map(|other| on_one_line(asked, &other.call)),
         }
     }
 
@@ -97,6 +102,7 @@ impl Reading {
             first_line: of(HEADER),
             header_from: of(HEADER_FROM).unwrap_or_default(),
             has_header: is("header"),
+            if_first: of(IF_FIRST_IN_PYTHON).zip(of(IF_FIRST)),
             directed: is(DIRECTED),
             directed_from: of(DIRECTED_FROM)?,
             comment: None,
@@ -109,19 +115,21 @@ impl Reading {
     pub(crate) fn record(&self, parameters: &mut BTreeMap<String, String>) {
         let header = self.first_line.clone().map(|line| (HEADER, line));
         let from = header.is_some().then(|| self.header_from.clone());
-        let (python, command) = self.if_last.clone().unzip();
+        let [first, last] = [&self.if_first, &self.if_last].map(|options| options.clone().unzip());
         let kept = [
             header,
             from.map(|from| (HEADER_FROM, from)),
             Some((DIRECTED_FROM, self.directed_from.clone())),
-            python.map(|python| (IF_LAST_IN_PYTHON, python)),
-            command.map(|command| (IF_LAST, command)),
+            first.0.map(|python| (IF_FIRST_IN_PYTHON, python)),
+            first.1.map(|command| (IF_FIRST, command)),
+            last.0.map(|python| (IF_LAST_IN_PYTHON, python)),
+            last.1.map(|command| (IF_LAST, command)),
         ];
         parameters.extend(kept.into_iter().flatten().map(|(k, v)| (k.to_owned(), v)));
     }
 
     /// The lines of the label `header`: what the first line was taken for, within `width`
-    /// characters, and where nothing said it, when it is the other and the option for that.
+    /// characters, and where nothing said it, when it is the other and the options for that.
     #[must_use]
     pub fn header(&self, surface: Surface, width: usize) -> Option<Said> {
         let line = self.first_line.as_ref()?;
@@ -129,18 +137,18 @@ impl Reading {
             true => cut(line, width),
             false => cut(&format!("none: the first row is {line}"), width),
         };
-        let guessed = self.header_from == FirstLine::Guessed.name();
-        let other = guessed.then(|| {
-            let option = header_option(!self.has_header, surface);
-            match self.has_header {
-                true => ("if this is a row", option),
-                false => ("if this names the columns", option),
-            }
+        let other = self.if_first.as_ref().map(|(python, command)| {
+            let when = match self.has_header {
+                true => "if this is a row",
+                false => "if this names the columns",
+            };
+            let options = match surface {
+                Surface::Python => python,
+                Surface::Command => command,
+            };
+            format!("{when}: {options}")
         });
-        Some((
-            line,
-            other.map(|(when, option)| format!("{when}: {option}")),
-        ))
+        Some((line, other))
     }
 
     /// The warning of a table that was read as the common one of two.

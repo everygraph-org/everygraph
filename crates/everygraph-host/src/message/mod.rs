@@ -14,6 +14,7 @@ mod input;
 mod memory;
 mod plan;
 mod query;
+mod tables;
 mod warning;
 
 pub(crate) use disk::will_not_keep;
@@ -22,7 +23,6 @@ pub use engine::{
     PlainCopy, PythonCall, Refused, because, call_error, cannot, opening, refusal, refused,
     refused_call, refused_document, refused_read, threads_note, unsupported,
 };
-pub(crate) use input::if_last_has_no_name;
 pub use input::{
     OtherName, busy, corrupt, internal, invalid_input, names_not_utf8, names_with_nul, no_files,
     no_format, no_node_type, no_order, nodes_of_text, not_converged, not_opened, one_text_column,
@@ -34,6 +34,7 @@ pub use memory::{
 };
 pub(crate) use plan::{read_because, regime_because, work};
 pub use query::{cut_at, cut_short, truncated, unknown_nodes};
+pub(crate) use tables::on_one_line;
 pub(crate) use warning::read_again;
 pub use warning::{AtCounts, Warning, of_plan};
 

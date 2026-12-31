@@ -10,7 +10,7 @@ import os
 import pathlib
 import time
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Literal
 
 from . import _errors, _native
@@ -188,9 +188,11 @@ def read(
     node_types: tuple[str, str] | None = None,
     source_type: str | int | None = None,
     target_type: str | int | None = None,
+    types: bool = True,
     header: bool | None = None,
     skip_lines: int = 0,
     separator: str | None = None,
+    missing: str | Sequence[str] | None = None,
     comments: bool = True,
     skip_invalid: bool = False,
     out: str | os.PathLike[str] | None = None,
@@ -241,10 +243,14 @@ def read(
 
         >>> g = eg.read("links.csv", source_type="from_kind", target_type="to_kind")
 
+    `types=False` reads the nodes as one set, whatever the file says of their types: a name that
+    two types have is one node.
+
     What the first lines do not say of a text is said here: whether the first names the
     columns (`header`), how many lines above the table to pass over (`skip_lines`), what is
-    between two columns (`separator`, one mark, `"tab"` or `"space"`), and the mark before
-    the decimals of the weight (`decimal`)::
+    between two columns (`separator`, one mark, `"tab"` or `"space"`), the mark before the
+    decimals of the weight (`decimal`), and the words for a cell with no value (`missing`): without
+    them, `NA` or `null` at an end is no node, but in a column of codes of its form, such as `ZA`::
 
         >>> g = eg.read("bank.csv", weight="amount", decimal=",", skip_lines=3)
 
@@ -277,6 +283,12 @@ def read(
                          f"not {time_format!r}")
     if separator is not None and not _native.is_separator(separator):
         raise ValueError(f"separator takes one mark, as ';' or ':', or 'tab' or 'space', not {separator!r}")
+    words = [missing] if isinstance(missing, str) else [] if missing is None else missing
+    if not isinstance(words, Sequence) or not all(isinstance(word, str) and word for word in words):
+        raise ValueError("missing takes the word of a cell that has no value, as 'NA', or a list of such words, "
+                         f"not {missing!r}")
+    if not _native.are_missing(list(words)):
+        raise ValueError("missing= takes words of 1,024 bytes in all at the most.")
     if node_types is not None:
         node_types = _node_types(node_types)
         if nodes is not None:
@@ -297,9 +309,12 @@ def read(
     temp, temp_from = temp_dir, "argument"
     if temp is None:
         temp, temp_from = os.environ.get("EVERYGRAPH_TEMP_DIR"), "environment"
-    for name, flag in (("comments", comments), ("skip_invalid", skip_invalid)):
+    for name, flag in (("types", types), ("comments", comments), ("skip_invalid", skip_invalid)):
         if not isinstance(flag, bool):
             raise TypeError(f"{name} takes True or False, not {flag!r}")
+    if not types and (node_types is not None or source_type is not None):
+        raise ValueError("types=False reads the nodes as one set, and node_types=, or source_type= and target_type=, "
+                         "give their types: give one of them.")
 
     # A position is written as on the command line: a name of the header that is that number
     # comes first there too.
@@ -334,6 +349,8 @@ def read(
         "node_types": node_types,
         "source_type": column("source_type", source_type),
         "target_type": column("target_type", target_type),
+        "types": types,
+        "missing": list(words),
         "comments": comments,
         "skip_invalid": skip_invalid,
         "threads": None if threads is None else pool,

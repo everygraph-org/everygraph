@@ -9,11 +9,13 @@ use everygraph_core::widen;
 use memchr::{memchr, memchr_iter, memrchr};
 
 use super::fast::FastRow;
+use super::layout::Cell;
+use super::missing::{Codes, Missing, Word, is_none};
 use super::output::type_of_node;
 use super::records::{End, Quote, Records};
 use super::tuning::Tuning;
 use super::{
-    Batch, Delimiter, IdType, Layout, LeadingZeros, Numbers, Problem, ProblemKind, Remarks,
+    Batch, ButFor, Delimiter, IdType, Layout, LeadingZeros, Numbers, Problem, ProblemKind, Remarks,
     TextOptions, Times, find, time,
 };
 use crate::ids::Keys;
@@ -178,6 +180,14 @@ impl Field {
         &line[self.start..self.end]
     }
 
+    /// Whether its text is `text`.
+    pub(super) fn is(self, text: &[u8], line: &[u8]) -> bool {
+        match self.escaped {
+            true => self.unescaped(line).eq(text.iter().copied()),
+            false => self.value(line) == text,
+        }
+    }
+
     /// Whether it is quoted with `""` inside.
     pub(super) const fn is_escaped(self) -> bool {
         self.escaped
@@ -204,6 +214,24 @@ impl Field {
             quote || !self.escaped || b != b'"'
         })
     }
+}
+
+/// Whether `line` draws a rule, as a database client writes one under the names of the columns,
+/// `---------- ----------` or `|---+---|`: it has two marks that draw a line side by side, and nothing
+/// but such marks, the `delimiter`, bars, colons and blanks. A cell in quotes draws none.
+pub(super) fn is_rule(line: &[u8], delimiter: Option<u8>) -> bool {
+    let draws = |c: char| "-=_~*+".contains(c) || matches!(c, '\u{2500}'..='\u{257f}');
+    let is_mark = |c: char| {
+        draws(c) || "|: \t".contains(c) || delimiter.is_some_and(|mark| char::from(mark) == c)
+    };
+    let first = line.iter().find(|&&b| !is_blank(b));
+    if first.is_none_or(u8::is_ascii_alphanumeric) {
+        return false;
+    }
+    str::from_utf8(line).is_ok_and(|text| {
+        let two = text.chars().zip(text.chars().skip(1));
+        text.chars().all(is_mark) && two.into_iter().any(|(one, next)| one == next && draws(one))
+    })
 }
 
 /// The lines of a record: a quoted cell may hold line breaks.
@@ -565,6 +593,14 @@ pub(super) struct Counts {
     pub(super) lines: u64,
     pub(super) invalid: u64,
     pub(super) leading_zeros: LeadingZeros,
+    pub(super) but_for: ButFor,
+    /// The invalid rows that have a word for no value at an end ([`ProblemKind::NoValue`]).
+    pub(super) without_value: u64,
+    /// Those that have nothing there ([`ProblemKind::Empty`]).
+    pub(super) empty: u64,
+    /// The cells of the columns used that have each value for none ([`Missing`]), of every line;
+    /// empty where there is none.
+    pub(super) missing_cells: Vec<u64>,
     pub(super) remarks: Remarks,
     pub(super) problems: Vec<Problem>,
 }
@@ -579,6 +615,8 @@ pub(super) struct Partial {
     fields: Vec<Field>,
     /// Whether the last line has a quote that nothing closes in it: its record may go on.
     open: bool,
+    /// The place of the value for none that each cell of the last line has, of the columns used.
+    missing: Vec<usize>,
     pub(super) counts: Counts,
     /// What its counts say beside the number of lines and rows.
     pub(super) say: Say,
@@ -588,7 +626,8 @@ impl Partial {
     /// Bytes held, with the room reserved.
     #[cfg(feature = "test-hooks")]
     pub(super) fn heap_bytes(&self) -> u64 {
-        heap_bytes(&self.batch) + widen(self.fields.capacity() * size_of::<Field>())
+        let missing = widen(self.missing.capacity() * size_of::<usize>());
+        heap_bytes(&self.batch) + widen(self.fields.capacity() * size_of::<Field>()) + missing
     }
 
     /// Whether the row of a line of `len` bytes fits the batch without a buffer growing:
@@ -618,6 +657,14 @@ pub(super) struct CompiledLayout {
     header: bool,
     /// How the identifiers of the source and of the target are read.
     ids: [IdType; 2],
+    /// The values that are asked to stand for none.
+    pub(super) missing: Missing,
+    /// Whether the lines that [draw a rule](is_rule) are passed over.
+    passes_rules: bool,
+    /// Whether every word is an identifier, `NA` too: the caller asked for text.
+    has_every_word: bool,
+    /// [`Layout::codes`].
+    codes: [Option<Codes>; 2],
     /// [`Layout::reads_zeros`].
     zeros: bool,
     /// Whether there may be something to say of a valid row ([`remark`](Self::remark)).
@@ -669,6 +716,10 @@ impl CompiledLayout {
             fields: layout.columns,
             header: layout.header.is_some(),
             ids,
+            missing: options.missing.clone(),
+            passes_rules: layout.rules.is_some(),
+            has_every_word: layout.ids_asked,
+            codes: layout.codes,
             zeros: layout.reads_zeros(),
             remarks: layout.weight.is_some()
                 || layout.times.is_some_and(|times| times != Times::Numbers)
@@ -687,7 +738,8 @@ impl CompiledLayout {
             kept: highest + 1,
             names: used.map(|i| (i, layout.column_name(i))).collect(),
             max_problems: options.max_problems,
-            fast: FastRow::new(layout),
+            fast: FastRow::new(layout)
+                .filter(|_| options.missing.is_empty() && layout.rules.is_none()),
         }
     }
 
@@ -716,10 +768,11 @@ impl CompiledLayout {
     }
 
     /// The most bytes the problems of a part of `lines` lines hold: each with its
-    /// excerpt and its column's name.
+    /// excerpt and its column's name; and its counts of the values for none.
     pub(super) fn problems_bytes(&self, lines: u64) -> u64 {
         let name = self.names.iter().map(|(_, n)| n.len()).max().unwrap_or(0);
         super::problems_bytes::<Problem>(lines, self.max_problems, EXCERPT + name)
+            + self.missing_bytes()
     }
 
     /// A part with room for `rows` rows and, in each column of strings, `bytes` bytes.
@@ -729,6 +782,7 @@ impl CompiledLayout {
             room: rows,
             fields: Vec::with_capacity(self.kept),
             open: false,
+            missing: Vec::with_capacity(self.missing_columns()),
             counts: Counts::default(),
             say: Say::All(None),
         }
@@ -739,7 +793,21 @@ impl CompiledLayout {
         let strings = self.string_columns();
         let numbers = 2 - self.text_ends() + self.weight.iter().count() + self.time.iter().count();
         let string = rows * size_of::<usize>() + bytes;
-        widen(strings * string + numbers * rows * 8 + self.kept * size_of::<Field>())
+        let missing = self.missing_columns() * size_of::<usize>();
+        widen(strings * string + numbers * rows * 8 + self.kept * size_of::<Field>() + missing)
+    }
+
+    /// The columns whose cells may have a value for none.
+    fn missing_columns(&self) -> usize {
+        match self.missing.is_empty() {
+            true => 0,
+            false => self.names.len(),
+        }
+    }
+
+    /// The bytes of the counts of a part for each value for none.
+    pub(super) fn missing_bytes(&self) -> u64 {
+        widen(self.missing.values().len() * size_of::<u64>())
     }
 
     /// The ends of the edges whose identifiers are text.
@@ -838,6 +906,12 @@ impl CompiledLayout {
                 if is_empty(line, self.delimiter) {
                     break raw;
                 }
+                if self.passes_rules && is_rule(line, self.delimiter) {
+                    let remarks = &mut part.counts.remarks;
+                    remarks.rules += 1;
+                    remarks.first_rule.get_or_insert(line_no);
+                    break raw;
+                }
                 if !part.fits(line.len()) {
                     return at;
                 }
@@ -852,6 +926,13 @@ impl CompiledLayout {
                         len = end;
                         continue;
                     }
+                }
+                for &value in &part.missing {
+                    let cells = &mut part.counts.missing_cells;
+                    if cells.is_empty() {
+                        *cells = vec![0; self.missing.values().len()];
+                    }
+                    cells[value] += 1;
                 }
                 match row {
                     Ok(()) if self.remarks => self.remark(line, part),
@@ -908,10 +989,13 @@ impl CompiledLayout {
         let (kind, column, span) = reject;
         let counts = &mut part.counts;
         counts.invalid += 1;
+        counts.without_value += u64::from(kind == ProblemKind::NoValue);
+        counts.empty += u64::from(kind == ProblemKind::Empty);
+        let but_for = self.but_for(column, text, &part.fields);
+        counts.but_for += but_for;
         let most = part.say.problems(self.max_problems);
         if counts.problems.len() < most {
             super::grow_within(&mut counts.problems, 1, most);
-            let row_without = self.row_without(column, text, &part.fields);
             let named = |i| self.names.iter().find(|&&(c, _)| c == i);
             // Of a record of several lines, the one where the fault is.
             let (before, rest) = text.split_at(span.as_ref().map_or(0, |span| span.start));
@@ -923,19 +1007,51 @@ impl CompiledLayout {
                 column: column.and_then(named).map(|(_, n)| n.clone()),
                 span: span.map(|span| span.start - start..span.end.min(end) - start),
                 excerpt: text[start..end.min(start + EXCERPT)].to_vec(),
-                row_without,
+                row_without: but_for.weight + but_for.time > 0,
             });
         }
     }
 
-    /// Whether `line`, whose field in `column` is what is wrong with it, is a row without that
-    /// column: the identifiers are read before the weight, and the weight before the time.
-    fn row_without(&self, column: Option<usize>, line: &[u8], fields: &[Field]) -> bool {
-        let time = |at: usize| time::parse(fields[at].value(line), self.times).is_ok();
-        match column {
-            None => false,
-            weight if weight == self.weight => self.time.is_none_or(time),
-            at => at == self.time,
+    /// What `line`, whose field in `column` is refused, is a row but for: the identifiers are read
+    /// first, then the weight, the time and the types.
+    fn but_for(&self, column: Option<usize>, line: &[u8], fields: &[Field]) -> ButFor {
+        let Some(column) = column else {
+            return ButFor::default();
+        };
+        let value = |at: usize| fields[at].value(line);
+        let has_weight = || {
+            let is_number = |at| {
+                self.numbers
+                    .plain(value(at))
+                    .and_then(|b| float(&b))
+                    .is_ok()
+            };
+            self.weight.is_none_or(is_number)
+        };
+        let has_time = || (self.time).is_none_or(|at| time::parse(value(at), self.times).is_ok());
+        let has_types = || {
+            let mut types = self.types.into_iter().flatten();
+            types.all(|at| type_of_node(value(at)).is_ok())
+        };
+        let ends = [self.source, self.target];
+        let (mut text, mut signed_ids) = (false, false);
+        if ends.contains(&column) && has_weight() && has_time() && has_types() {
+            text = ends.iter().all(|&at| !value(at).is_empty());
+            signed_ids = (ends.iter().zip(self.decimal_ids)).all(|(&at, is_decimal)| {
+                let field = match is_decimal {
+                    true => fields[at].integer(line),
+                    false => Ok(fields[at]),
+                };
+                field.is_ok_and(|field| signed(field.value(line), true).is_ok())
+            });
+        }
+        let is_it = |other: Option<usize>| other == Some(column);
+        ButFor {
+            text: text.into(),
+            signed: signed_ids.into(),
+            weight: (is_it(self.weight) && has_time() && has_types()).into(),
+            time: (is_it(self.time) && has_types()).into(),
+            types: (self.types.is_some_and(|types| types.contains(&column))).into(),
         }
     }
 
@@ -970,6 +1086,15 @@ impl CompiledLayout {
         if self.zeros {
             remarks.leading_zeros += self.leading_zeros(line, fields);
         }
+        if !self.has_every_word && self.codes != [None; 2] {
+            for column in [self.source, self.target] {
+                let id = fields[column].value(line);
+                if is_none(id) {
+                    remarks.missing_as_nodes += 1;
+                    remarks.first_missing.get_or_insert(Word::of(id));
+                }
+            }
+        }
         if self.text_ends() > 0 && !line.is_ascii() {
             let not_utf8 =
                 |ids, id: &[u8]| ids == IdType::String && std::str::from_utf8(id).is_err();
@@ -987,8 +1112,10 @@ impl CompiledLayout {
             batch,
             fields,
             open,
+            missing,
             ..
         } = part;
+        missing.clear();
         // The fields up to the highest column used, so that a line of many fields
         // holds no more: `fields` never grows past its first room.
         fields.clear();
@@ -1015,6 +1142,15 @@ impl CompiledLayout {
             };
             return Err((kind, None, None));
         }
+        if !self.missing.is_empty() {
+            for (column, field) in fields.iter_mut().enumerate() {
+                if let Some(value) = self.missing.place_of(*field, line) {
+                    field.end = field.start;
+                    let is_used = self.names.iter().any(|&(used, _)| used == column);
+                    missing.extend(is_used.then_some(value));
+                }
+            }
+        }
         let at = |column: usize, kind: ProblemKind| {
             let field = fields[column];
             (kind, Some(column), Some(field.start..field.end))
@@ -1033,8 +1169,8 @@ impl CompiledLayout {
                 true => fields[column].integer(line),
                 false => Ok(fields[column]),
             };
-            (field.and_then(|field| self.id(line, field, self.ids[end], ids)))
-                .map_err(|k| at(column, k))?;
+            (field.and_then(|field| self.id(line, field, end, ids)))
+                .map_err(|kind| at(column, kind))?;
         }
         if let (Some(c), Some(out)) = (self.weight, batch.weight.as_mut()) {
             let number = self.numbers.plain(fields[c].value(line));
@@ -1075,36 +1211,38 @@ impl CompiledLayout {
         )
     }
 
-    /// Appends the identifier in `field`, read as `read`, to `out`.
+    /// Appends the identifier in `field`, of the source or the target by `end`, to `out`.
     #[inline(always)]
-    fn id(
-        &self,
-        line: &[u8],
-        field: Field,
-        read: IdType,
-        out: &mut Ids,
-    ) -> Result<(), ProblemKind> {
+    fn id(&self, line: &[u8], field: Field, end: usize, out: &mut Ids) -> Result<(), ProblemKind> {
+        let id = field.value(line);
+        let no_value = |kind| match !id.is_empty() && is_none(id) {
+            true => ProblemKind::NoValue,
+            false => kind,
+        };
         match out {
-            Ids::Integer(ids) => ids.push(match read {
-                IdType::Hex => hex(field.value(line))?,
-                _ => {
-                    let id = field.value(line);
-                    unsigned(id, self.zeros).map_err(|e| match signed(id, self.zeros) {
-                        Ok(_) => ProblemKind::Negative,
-                        Err(ProblemKind::LeadingZero) => ProblemKind::LeadingZero,
-                        Err(_) => e,
-                    })?
-                }
+            Ids::Integer(ids) => ids.push(match self.ids[end] {
+                IdType::Hex => hex(id).map_err(no_value)?,
+                _ => unsigned(id, self.zeros).map_err(|e| match signed(id, self.zeros) {
+                    Ok(_) => ProblemKind::Negative,
+                    Err(ProblemKind::LeadingZero) => ProblemKind::LeadingZero,
+                    Err(_) => no_value(e),
+                })?,
             }),
-            Ids::Signed(ids) => ids.push(signed(field.value(line), self.zeros)?),
+            Ids::Signed(ids) => ids.push(signed(id, self.zeros).map_err(no_value)?),
             Ids::String(ids) => {
-                if field.start == field.end {
-                    return Err(ProblemKind::Empty);
+                if is_none(id) && !self.is_a_node(end, Cell::of(field, line)) {
+                    return Err(no_value(ProblemKind::Empty));
                 }
                 ids.push(line, field);
             }
         }
         Ok(())
+    }
+
+    /// Whether `cell`, a word for no value at the source or the target by `end`, is a node.
+    fn is_a_node(&self, end: usize, cell: Cell<'_>) -> bool {
+        let is_code = || self.codes[end].is_some_and(|codes| codes.has(cell));
+        !cell.value.is_empty() && (self.has_every_word || is_code())
     }
 }
 

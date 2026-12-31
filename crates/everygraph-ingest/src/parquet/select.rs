@@ -8,9 +8,9 @@ use everygraph_format::columns::MAX_NAME_BYTES;
 use super::meta::{Columns, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
-    ColumnNames, Doubt, IdType, Nameless, NoEnd, Reading, TimeUnit, Times, UnknownColumn,
-    column_at, column_of_nodes, ends_of_types, has_no_name, is_of_no_nodes, of_doubtful,
-    of_questions, of_whole, say_direction, source_and_target, types_before, types_by_role,
+    Answer, Answers, Call, Claim, ColumnNames, Has, IdType, NoEnd, Open, Passed, Question, Reading,
+    SHOWN, TimeUnit, Times, UnknownColumn, answers, column_at, column_of_nodes, ends_of_types,
+    has_no_name, is_of_no_nodes, say_direction, source_and_target, types_before, types_by_role,
     types_in_order,
 };
 
@@ -47,6 +47,9 @@ pub(super) struct Asked {
     pub(super) time: Option<Ask>,
     pub(super) types: Option<[Ask; 2]>,
     pub(super) node: Option<Ask>,
+    /// The folders whose names give dates, where a value of theirs that stands for none does not
+    /// say it.
+    pub(super) dates: Vec<String>,
 }
 
 impl Asked {
@@ -60,6 +63,7 @@ impl Asked {
             time: given(&options.time),
             types: options.types.clone().map(|types| types.map(Ask::Given)),
             node: given(&options.node_id),
+            dates: Vec::new(),
         }
     }
 }
@@ -197,20 +201,31 @@ impl<'a> Table<'a> {
         }
     }
 
-    /// How the time in column `at` is read, in the unit asked for.
-    fn time(self, at: usize, unit: Option<TimeUnit>) -> Result<Value<Time, Times>, ParquetError> {
+    /// How the time in column `at` is read, in the unit that `options` ask for; `dates` are the
+    /// folders of [`Asked::dates`].
+    fn time(
+        self,
+        at: usize,
+        options: &ParquetOptions,
+        dates: &[String],
+    ) -> Result<Value<Time, Times>, ParquetError> {
+        let unit = options.time_unit;
         if let Some((name, value)) = at
             .checked_sub(self.columns.leaves.len())
             .map(|at| &self.folders[at])
         {
-            let dates = crate::text::is_date(value.as_bytes());
+            let is_missing = options.missing.place(value).is_some();
+            let dates = match is_missing {
+                true => dates.contains(name),
+                false => crate::text::is_date(value.as_bytes()),
+            };
             let times = match unit {
                 Some(unit) => Times::Since1970(unit),
                 None if dates => Times::Dates,
                 None => Times::Numbers,
             };
-            return (crate::text::time_of(value.as_bytes(), times))
-                .map(|_| Value::Folder(times))
+            let is_one = is_missing || crate::text::time_of(value.as_bytes(), times).is_some();
+            return (is_one.then_some(Value::Folder(times)))
                 .ok_or_else(|| folder(name, value, "time"));
         }
         let role = "a time";
@@ -263,116 +278,133 @@ impl Table<'_> {
 
     /// The two ends, `asked` being those that `options` ask for, where the weight and the time are
     /// the columns `others`, and the types of the nodes are asked for in the columns `of_types`.
-    /// Where a column has no name, the rule is that of a text ([`of_whole`]). No value is read here,
-    /// and a type is no form of its list: no column is passed over, so that a column without a name
-    /// is an end only where two columns are all that is left, and the file is refused where one is
-    /// before an end. Where the types make a graph of no answer, the ends are those of the first,
-    /// whose types are then the refusal: it is what the file is without its columns that have no
-    /// name.
+    /// The rule is that of a text ([`answers`]). No value is read here, and a type is no form of its
+    /// list: no column is passed over, so that a column without a name is an end only where two
+    /// columns are all that is left, and the file is refused where one is before an end. Where the
+    /// types make a graph of no answer, the ends are those of the first, whose types are then the
+    /// refusal: it is what the file is without its columns that have no name.
     fn ends(
         self,
         asked: [Option<usize>; 2],
         (others, of_types): ([Option<usize>; 2], Option<[usize; 2]>),
         options: &ParquetOptions,
     ) -> Result<[usize; 2], ParquetError> {
-        let types = options.node_types.as_ref();
-        let is_asked = [options.source.is_some(), options.target.is_some()];
         let columns = self.columns.leaves.len();
         let names = self.names().take(columns);
         let has_role = |at: usize| {
             others.contains(&Some(at)) || of_types.is_some_and(|types| types.contains(&at))
         };
         let ends = |passed: &[usize]| source_and_target(asked, has_role, passed, names.clone());
-        let is_nameless: Vec<bool> = names.clone().map(has_no_name).collect();
-        let is_free =
-            |at: &usize| is_nameless[*at] && !asked.contains(&Some(*at)) && !has_role(*at);
-        let nameless: Vec<usize> = (0..columns).filter(is_free).collect();
-        if columns < 2 {
-            return Ok(ends(&[]));
+        let by_place = ends(&[]);
+        let name = |at: usize| names.clone().nth(at).unwrap_or_default();
+        let is_said = say_direction(name(by_place[0]), name(by_place[1]))
+            || asked.iter().all(Option::is_some);
+        if columns < 2 || is_said {
+            return Ok(by_place);
         }
+        // An end that only its place says may be none, where its name is seldom that of nodes; and it
+        // is none where no identifier has its type.
+        let has = |at: usize| match self.id(at, "an end") {
+            _ if asked.contains(&Some(at)) || has_role(at) => Has::ARole,
+            _ if has_no_name(name(at)) => Has::Question(NoEnd::Blank),
+            Err(ParquetError::WrongType { of, .. }) => Has::Question(NoEnd::Type(of)),
+            _ if is_of_no_nodes(|at| names.clone().nth(at), at) => Has::Question(NoEnd::Name),
+            _ => Has::Nodes,
+        };
         let passing = |passed: &[usize]| {
             let ends = ends(passed);
             let are_there = ends.iter().all(|&at| at < columns);
             are_there.then_some(ends).ok_or(())
         };
-        let reading = |(nameless, [source, target]): (Nameless, [usize; 2])| Reading {
-            nameless,
-            source,
-            target,
-            weight: others[0],
-            time: others[1],
-            directed: None,
-            node_types: types.map(|types| {
-                types_in_order(types, ([source, target], others), names.clone(), is_asked)
-            }),
-            types: of_types,
+        // Fewer than two columns are left: the refusal of the one that is not there says it.
+        let Ok(mut found) = answers(columns, has, Passed::default(), passing, |ends| *ends) else {
+            return Ok(by_place);
         };
-        let is_graph = |ends: &[usize; 2]| self.ids(*ends, types.is_some()).is_ok();
-        let name = |at: usize| names.clone().nth(at).unwrap_or_default();
-        // An end that only its place says may be none, where its name is seldom that of nodes; and it
-        // is none where no identifier has its type.
-        let sign = |at: usize| match self.id(at, "an end") {
-            Err(ParquetError::WrongType { of, .. }) => Some(NoEnd::Type(of)),
-            _ => is_of_no_nodes(|at| names.clone().nth(at), at).then_some(NoEnd::Name),
+        let is_graph = |ends: [usize; 2]| self.ids(ends, options.node_types.is_some()).is_ok();
+        let no_graph = |found: &Answers<[usize; 2]>| {
+            found.too_many.is_none() && !found.tables.iter().any(|one| is_graph(one.table))
         };
-        let is_free = |at: &usize| !asked.contains(&Some(*at)) && !has_role(*at);
-        let doubtful = (0..columns).filter(|at| is_free(at) && sign(*at).is_some());
-        let doubtful: Vec<usize> = doubtful.collect();
-        let is_doubted = |&[source, target]: &[usize; 2]| {
-            !say_direction(name(source), name(target))
-                && [source, target]
-                    .iter()
-                    .any(|at| doubtful.contains(at) && !nameless.contains(at))
-        };
-        let read = if nameless.is_empty() {
-            ends(&[])
-        } else {
-            match of_whole(&nameless, [&[], &[]], passing, |ends| *ends) {
-                Ok((tables, is_read))
-                    if is_read || !tables.iter().any(|(_, ends)| is_graph(ends)) =>
-                {
-                    tables[0].1
-                }
-                Ok((tables, _)) => {
-                    // A column with a name may be no end either: each answer then says what it is
-                    // too.
-                    let tables = if tables.iter().any(|(_, ends)| is_doubted(ends)) {
-                        let mut questions = [&nameless[..], &doubtful[..]].concat();
-                        questions.sort_unstable();
-                        questions.dedup();
-                        of_questions(&questions, &[], passing, |ends| *ends)
-                    } else {
-                        tables
-                    };
-                    let readings = tables.into_iter().map(reading).collect();
-                    return Err(ParquetError::Nameless(readings));
-                }
-                // Fewer than two columns are left: the refusal of the one that is not there says it.
-                Err(()) => return Ok(ends(&[])),
-            }
-        };
-        if say_direction(name(read[0]), name(read[1])) {
-            return Ok(read);
-        }
-        let mut passed = nameless;
-        passed.retain(|at| !read.contains(at));
-        let is_left = |at: &usize| read.contains(at) || is_free(at) && !passed.contains(at);
-        let is_only = (0..columns).filter(is_left).count() == 2;
-        let mut signs = read.into_iter().filter(|at| doubtful.contains(at));
-        let first = signs.find_map(|at| Some((self.name(at), sign(at)?)));
-        match of_doubtful(read, [&doubtful, &passed], is_only, passing, |ends| *ends) {
-            Err(tables) if tables.iter().any(|(_, ends)| is_graph(ends)) => {
-                let (column, sign) = first.expect("an end is doubtful");
-                let readings: Vec<_> = tables.into_iter().map(reading).collect();
-                Err(ParquetError::Doubtful(Box::new(Doubt {
-                    column,
-                    sign,
-                    names: ColumnNames::of_answers(names, &readings),
-                    readings,
-                })))
-            }
+        match found.question.clone() {
             // It is one table; or no answer is a graph by its types, and the ends are refused.
-            _ => Ok(read),
+            None => Ok(found.tables[0].table),
+            Some(_) if no_graph(&found) => {
+                Ok(found.tables.first().map_or(by_place, |one| one.table))
+            }
+            Some((at, sign)) => {
+                // A blank name over a column that makes a graph with no other is no question where
+                // another column is one.
+                found.tables.retain(|one| is_graph(one.table));
+                let ends: Vec<usize> = found.tables.iter().flat_map(|one| one.table).collect();
+                let is_asked = |at: &usize| !has_no_name(name(*at)) || ends.contains(at);
+                for one in &mut found.tables {
+                    if one.without.iter().any(is_asked) {
+                        one.without.retain(is_asked);
+                    }
+                }
+                let first = &found.tables[0];
+                let asks = Some(at).filter(is_asked).or(first.without.first().copied());
+                let question = match asks.map(|at| (at, has(at))) {
+                    Some((at, Has::Question(sign))) => (at, sign),
+                    _ => (at, sign),
+                };
+                let open = self.open(found, question, others, options);
+                Err(ParquetError::Open(Box::new(open)))
+            }
+        }
+    }
+
+    /// The tables that the file may be by the answers `found`, and what the first `question` asks.
+    fn open(
+        self,
+        found: Answers<[usize; 2]>,
+        (at, sign): (usize, NoEnd),
+        others: [Option<usize>; 2],
+        options: &ParquetOptions,
+    ) -> Open {
+        let fields = self.names().take(self.columns.leaves.len());
+        let counted = (found.tables.iter()).flat_map(|one| {
+            let said = one.with.iter().chain(&one.without);
+            said.chain(&one.table).copied()
+        });
+        let names = ColumnNames::of_all(fields.clone(), counted.collect());
+        let is_asked = [options.source.is_some(), options.target.is_some()];
+        let types = |ends: [usize; 2]| {
+            let given = options.node_types.as_ref()?;
+            let types = types_in_order(given, (ends, others), fields.clone(), is_asked);
+            (types != *given).then_some(types)
+        };
+        let reading = |one: &Answer<[usize; 2]>| Reading {
+            call: Call {
+                ends: one.table.map(|at| {
+                    let name = names.get(at).map(str::to_owned);
+                    Some(name.unwrap_or_else(|| (at + 1).to_string()))
+                }),
+                node_types: types(one.table),
+                ..Call::default()
+            },
+            ends: one.table,
+            counts_on: vec![Claim::of_nodes(&one.with, &one.without, |at| {
+                has_no_name(self.names().nth(at).unwrap_or_default())
+            })],
+            leaves_out: None,
+            asks_form: false,
+        };
+        let question = match (found.too_many, sign) {
+            (Some(columns), _) => Question::TooMany(columns),
+            (None, NoEnd::Blank) => Question::NoName,
+            (None, sign) => Question::End {
+                column: self.name(at),
+                sign,
+            },
+        };
+        let tables = found.tables.len();
+        Open {
+            question,
+            readings: found.tables.iter().take(SHOWN).map(reading).collect(),
+            more: tables.saturating_sub(SHOWN),
+            edits: Vec::new(),
+            names,
+            top: None,
         }
     }
 }
@@ -401,6 +433,7 @@ pub(super) fn edges(
     options: &ParquetOptions,
 ) -> Result<(Picked, Vec<usize>), ParquetError> {
     let find = |asked: &Option<Ask>| asked.as_ref().map(|asked| table.find(asked)).transpose();
+    let dates = &asked.dates;
     let weight = find(&asked.weight)?;
     let time = find(&asked.time)?;
     let types = asked.types.as_ref();
@@ -445,7 +478,8 @@ pub(super) fn edges(
     let types = types.or_else(|| {
         let found = types_before([source, target], table.names().take(of_fields));
         let is_free = |at: &usize| ![weight, time].contains(&Some(*at));
-        found.filter(|types| options.node_types.is_none() && types.iter().all(is_free))
+        let is_asked = options.node_types.is_some() || options.one_set;
+        found.filter(|types| !is_asked && types.iter().all(is_free))
     });
     for at in types.into_iter().flatten() {
         if table.id(at, TYPE)? != Role::Bytes {
@@ -456,7 +490,8 @@ pub(super) fn edges(
     // the types, and each column has identifiers of every one.
     let has_types = types.is_none()
         && (options.node_types.is_some()
-            || types_by_role([&table.name(source), &table.name(target)]).is_some());
+            || !options.one_set
+                && types_by_role([&table.name(source), &table.name(target)]).is_some());
     let ids = table.ids([source, target], has_types)?;
     for (at, (role, leaf)) in [source, target].into_iter().zip(ids) {
         if ![IdType::Auto, role.ids()].contains(&options.ids) {
@@ -469,8 +504,9 @@ pub(super) fn edges(
     let weighted = weight
         .map(|at| {
             if let Some((name, value)) = at.checked_sub(of_fields).map(|at| &table.folders[at]) {
-                return (crate::text::weight_of(value.as_bytes()))
-                    .map(|_| Value::Folder(()))
+                let is_one = options.missing.place(value).is_some()
+                    || crate::text::weight_of(value.as_bytes()).is_some();
+                return (is_one.then_some(Value::Folder(())))
                     .ok_or_else(|| folder(name, value, "weight"));
             }
             let leaf = table.leaf(at, "a weight")?;
@@ -481,9 +517,7 @@ pub(super) fn edges(
             }
         })
         .transpose()?;
-    let timed = time
-        .map(|at| table.time(at, options.time_unit))
-        .transpose()?;
+    let timed = time.map(|at| table.time(at, options, dates)).transpose()?;
 
     let mut read: Vec<usize> = Vec::new();
     let mut slot = |field: usize| {

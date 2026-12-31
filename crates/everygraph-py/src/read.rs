@@ -28,7 +28,7 @@ use everygraph_ingest::native::{
     self, Call, Held, Leftover, Output, ResumePoint, Spec, WriteError, Written,
 };
 use everygraph_ingest::text::{
-    Decimal, Delimiter, Header, IdType, OnInvalid, TextOptions, TimeFormat, TimeUnit,
+    Decimal, Delimiter, Header, IdType, Missing, OnInvalid, TextOptions, TimeFormat, TimeUnit,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -90,11 +90,13 @@ pub(crate) struct Arguments {
     node_types: Option<(String, String)>,
     source_type: Option<String>,
     target_type: Option<String>,
+    types: bool,
     time_format: Option<String>,
     header: Option<bool>,
     skip_lines: u64,
     separator: Option<String>,
     decimal: Option<String>,
+    missing: Vec<String>,
     comments: bool,
     skip_invalid: bool,
     threads: Option<NonZeroUsize>,
@@ -130,6 +132,8 @@ impl Arguments {
                 ids: IdType::named(&self.ids).unwrap_or_default(),
                 node_types: self.node_types.map(Into::into),
                 types: self.source_type.zip(self.target_type).map(Into::into),
+                one_set: !self.types,
+                missing: self.missing.into_iter().collect(),
                 comments: self.comments,
                 on_invalid: match self.skip_invalid {
                     true => OnInvalid::Skip,
@@ -162,6 +166,12 @@ impl Arguments {
 #[pyfunction]
 pub(crate) fn is_separator(name: &str) -> bool {
     Delimiter::named(name).is_some()
+}
+
+/// Whether a graph can keep `words`, the values for a cell that has none.
+#[pyfunction]
+pub(crate) fn are_missing(words: Vec<String>) -> bool {
+    words.into_iter().collect::<Missing>().fits()
 }
 
 /// Whether `eg.read` takes `source` and `target` as the names of two types of node.
@@ -659,7 +669,7 @@ fn make(
     let scratch_bytes = job.most_scratch();
     drop(job);
     // The reader gives back what it holds before the graph is opened.
-    let changes = render::changes(&report, input.reader.layout(), &ask.read.path);
+    let changes = render::changes(&report, input.reader.layout(), &ask.read, Surface::Python);
     drop(opened);
     let opener = run.opener(&ask.again, RefusedAt::Checkpoint);
     let graph = match written {

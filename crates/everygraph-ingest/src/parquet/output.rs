@@ -13,8 +13,8 @@ use crate::table;
 #[cfg(doc)]
 use crate::text::OnInvalid;
 use crate::text::{
-    CrossedType, Doubt, NOT_A_TYPE, Reading, UnknownColumn, beyond_columns, doubtful, nameless,
-    no_column_left, same_column, table_of_nodes,
+    CrossedType, NOT_A_TYPE, Open, UnknownColumn, beyond_columns, no_column_left, question,
+    same_column, table_of_nodes,
 };
 
 /// Why a row is not valid.
@@ -81,6 +81,8 @@ pub struct Summary {
     pub truncated_times: u64,
     /// Identifiers of the valid rows that are not UTF-8.
     pub not_utf8: u64,
+    /// As [`Remarks::missing_cells`](crate::text::Remarks::missing_cells).
+    pub missing_cells: Vec<(String, u64)>,
     /// The first [`ParquetOptions::max_problems`] problems, in row order.
     pub problems: Vec<Problem>,
     /// The names of the files that these are in ([`Files::name`]), in their order: of an error,
@@ -96,6 +98,9 @@ pub struct Tally {
     pub(super) rounded_weights: u64,
     pub(super) truncated_times: u64,
     pub(super) not_utf8: u64,
+    /// The cells that have each value for none, in the columns that are read; empty where there is
+    /// no such value.
+    pub(super) missing_cells: Vec<u64>,
     pub(super) problems: Vec<Problem>,
 }
 
@@ -173,10 +178,8 @@ pub enum ParquetError {
     /// Fewer than two of so many columns are left for the source and the target: the others
     /// were asked for in another role.
     NoColumnLeft(usize),
-    /// An end of the edges is one only by its place, and it seldom has nodes.
-    Doubtful(Box<Doubt>),
-    /// A column without a name may be an end of each edge, or not: the table by each.
-    Nameless(Vec<Reading>),
+    /// More than one table is possible: a column that is an end only by its place may have no nodes.
+    Open(Box<Open>),
     /// This column was asked for as the source and as the target: every row would be a
     /// self-loop.
     SameColumn(String),
@@ -258,8 +261,7 @@ impl fmt::Display for ParquetError {
                 position, columns, ..
             } => f.write_str(&beyond_columns(*position, *columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
-            Self::Doubtful(doubt) => f.write_str(&doubtful(doubt)),
-            Self::Nameless(_) => f.write_str(&nameless(None, 0)),
+            Self::Open(open) => f.write_str(&question(open)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::CrossedType(crossed) => crossed.fmt(f),
             Self::TypesAndNodes => f.write_str(

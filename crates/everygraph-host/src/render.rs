@@ -15,7 +15,7 @@ use everygraph_ingest::parquet::Place;
 use everygraph_ingest::text::{Comments, IdType, Layout, RowNames, TimeUnit, Times, TypesFrom};
 use serde_json::Value;
 
-use crate::build::{Asked, Prepared, types_option};
+use crate::build::{Asked, Prepared, missing_option, types_option};
 use crate::message::{LastLine, Warning, Way};
 use crate::progress::Reached;
 use crate::reading::{Reading, weight_text};
@@ -143,7 +143,7 @@ impl Input {
             let sign = (numbers.currency.as_ref()).map(|sign| format!("{sign} is left out"));
             example.into_iter().chain(sign).collect::<Vec<_>>()
         });
-        let one_set = layout.one_set.then(|| {
+        let one_set = layout.may_be_two_types.then(|| {
             // An identifier of each column, as the user would say it.
             let id = if layout.ids[0].read == IdType::String {
                 "\"a\""
@@ -174,7 +174,7 @@ impl Input {
                 false => format!("types of node from {source} and {target}"),
             }
         });
-        let types_to_name = layout.one_set.then(|| {
+        let types_to_name = layout.may_be_two_types.then(|| {
             let names = [layout.source, layout.target].map(|at| layout.column_name(at));
             match layout.header.is_some() && ids::are_types(&names) {
                 true => names,
@@ -193,6 +193,10 @@ impl Input {
         let ignored: Vec<String> = (0..layout.columns)
             .filter(|i| !used.contains(i))
             .map(|i| {
+                // The edges may be in a column that is passed over: `anna -> bruno`.
+                if let Some((_, arrow)) = layout.arrow.as_ref().filter(|(at, _)| *at == i) {
+                    return format!("{} (each value has {arrow})", column(layout, i));
+                }
                 // Why a column without a name is passed over.
                 let why = match (layout.row_names.filter(|_| i == 0), layout.is_nameless(i)) {
                     (Some(RowNames::Numbers), _) => " (it numbers the rows)",
@@ -411,12 +415,13 @@ pub fn left_out(columns: &[&str], nodes: u64, rows: u64) -> Vec<String> {
 const LOWERED: &str = "ids: read in lowercase: one address in two cases is one node";
 
 /// What the build of `report` left out of the graph, each with its count, and what it read
-/// otherwise than the `input`, of `layout`, has it, after the weights of the graph in figures:
-/// these are given last, when nothing of the input is held.
+/// otherwise than the input that was `asked` for, of `layout`, has it, after the weights of the
+/// graph in figures: these are given last, when nothing of the input is held.
 pub fn changes(
     report: &Report,
     layout: &Layout,
-    input: &Path,
+    asked: &Asked,
+    surface: Surface,
 ) -> impl FnOnce(Option<&Total>) -> (Vec<String>, Vec<String>) + use<> {
     let dropped = dropped(
         report.rejected,
@@ -428,7 +433,7 @@ pub fn changes(
     let (weight, time) = (of(layout.weight), of(layout.time));
     // The line of a text, and the program that converts it.
     let [one, first] = remarks.not_utf8_line.map_or_else(Default::default, |line| {
-        let file = input.display().to_string();
+        let file = asked.path.display().to_string();
         let convert = converted(&file, layout.compression, "iconv -f CP1252 -t UTF-8", "");
         [", at", ", the first at"].map(|at| format!("{at} line {line}; to convert: {convert}"))
     });
@@ -436,7 +441,43 @@ pub fn changes(
         Some(Times::Since1970(TimeUnit::Nanoseconds)) => "nanosecond",
         _ => "microsecond",
     };
+    let missing = remarks
+        .first_missing
+        .map_or_else(String::new, |word| word.as_str().to_owned());
+    let given = asked.text.missing.values();
+    let (python, command) = missing_option(&given.iter().chain([&missing]).cloned().collect());
+    let left_out = match surface {
+        Surface::Command => format!("{command} --skip-invalid"),
+        Surface::Python => format!("{python}, skip_invalid=True"),
+    };
+    let left_out = format!("; if {missing} means that there is no value: {left_out}");
+    // Said also where there is none: the value that was given may have a wrong letter.
+    let empty = remarks.missing_cells.iter().map(|(value, cells)| {
+        let value = printable(value);
+        let option = match surface {
+            Surface::Command => "--missing",
+            Surface::Python => "missing=",
+        };
+        match cells {
+            0 => {
+                format!("cells: 0 are {value}, a value of {option}, in the columns that were read")
+            }
+            1 => format!("cells: 1 is {value} and was read as empty"),
+            &n => format!("cells: {} are {value} and were read as empty", count(n)),
+        }
+    });
+    let line = count(remarks.first_rule.unwrap_or_default());
     let notes = [
+        (
+            remarks.rules,
+            format!("lines: 1 only draws a rule, line {line}, and was passed over"),
+            format!("lines: N only draw a rule, the first at line {line}, and were passed over"),
+        ),
+        (
+            remarks.missing_as_nodes,
+            format!("ids: 1 is {missing} and was read as a node{left_out}"),
+            format!("ids: N such as {missing} were read as nodes{left_out}"),
+        ),
         (
             remarks.leading_zeros,
             "ids: 1 starts with a zero and was read as the integer without it".to_owned(),
@@ -474,7 +515,7 @@ pub fn changes(
         .map(|(name, nodes)| format!("{} {name}", count(*nodes)))
         .collect();
     let nodes = (!types.is_empty()).then(|| format!("nodes: {}", types.join(", ")));
-    let read: Vec<String> = lowered.into_iter().chain(notes).collect();
+    let read: Vec<String> = empty.chain(lowered).chain(notes).collect();
     |weights| {
         let weights = weights.map(weight_text);
         let said = nodes.into_iter().chain(weights).chain(read);

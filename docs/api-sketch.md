@@ -360,6 +360,8 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   columns is one type, with one set of nodes. In the header that `export` writes, and in any where `X_type`
   is right before the column `X` of each end, they are found without the options. A value that cannot
   be the name of a type makes its row an invalid one.
+- **The types left out.** `types=False`, `--no-types`: the nodes are one set, whatever the file says of
+  their types. A name that two types have is then one node.
 - **In a graph with types of node:**
   - a node is `("film", 1)`, or `film:1` on the command line and in a file of nodes. The type
     may be left out where only one type has the identifier. Where two have it, the call is
@@ -774,10 +776,15 @@ def read(
     time: str | int | None = None,
     time_unit: Literal["s", "ms", "us", "ns"] | None = None,
     time_format: str | None = None,
+    node_types: tuple[str, str] | None = None,
+    source_type: str | int | None = None,
+    target_type: str | int | None = None,
+    types: bool = True,
     header: bool | None = None,
     skip_lines: int = 0,
     separator: str | None = None,
     decimal: Literal[".", ","] | None = None,
+    missing: str | Sequence[str] | None = None,
     directed: bool | None = None,
     self_loops: Literal["drop", "keep"] = "drop",
     duplicates: Literal["events", "collapse", "sum"] = "events",
@@ -834,16 +841,18 @@ understood, and the plan and the progress when the read is long.
 | `weight`, `time` | Optional columns, named in the same way. They become the weight and the time of the graph. The other columns are ignored, and listed (all of them: planned #839). |
 | `time_unit` | What the numbers of the time column count since 1970. Without it whole numbers stay as they are written, and a number with a fraction is refused. ISO 8601 dates take no unit. |
 | `time_format` | How dates that are not ISO 8601 are written: `"%d/%m/%Y"`, with `%d %m %b %B %Y %y %H %I %p %M %S %f %z` of `strptime`, the months in English. Without it such a column is refused, with each format that reads it. |
+| `node_types`, `source_type`, `target_type`, `types` | The types of node: the names of the two, or the columns that give the type of each end (§ 2.2). `types=False` reads the nodes as one set, whatever the file says of their types. |
 | `header` | Whether the first line has the names of the columns. `None`: by its words, and the summary says which, with the option for the opposite where they do not decide. |
 | `skip_lines` | The lines above the table that are passed over: a title. |
 | `separator` | The character between the columns, or `"tab"` or `"space"`. `None`: tab, comma, semicolon or `\|`, whichever makes a table, else blanks; where two may, the file is refused with each of them. |
 | `decimal` | The mark before the decimals of the weight, `"."` or `","`. `None`: as its numbers say; where they do not, `1.500`, the file is refused with both readings. |
+| `missing` | The word of a cell that has no value, `"NA"`, or a list of such words in any order, `["NA", "-"]`, of 1,024 bytes in all at the most, since the graph keeps them: such a cell is an empty one in every column that is read, so its row is invalid; the summary says how many there were of each, also 0. A column of numbers or of times in Parquet has the number or the time that the word is: `"999"`, `"9999-12-31"`. `None`: at an end `NA` or `null` is no value, but among codes of its form (`ZA`, `BW`), where it is a node and the summary counts it (`docs/spec/graph-semantics.md` § 2.3). |
 | `directed` | `None`: what a comment at the head says (`# Directed graph`, KONECT's `% asym`), else directed when the columns are named like a direction (the names above), else undirected. The summary and the graph say which, why, and the option for the opposite. |
 | `self_loops` | `"drop"` leaves out the edges from a node to itself and counts them. `"keep"` keeps them. |
 | `duplicates` | What to do with several edges between one pair (on an undirected graph `a,b` and `b,a` are one pair). `"events"` keeps each one, and the algorithms read the pair once with its weight. `"collapse"` keeps the first in input order, with its columns, and counts the others as dropped. `"sum"` keeps one edge with the sum of the weights, the number of edges (`edges`) and the first and last time. |
 | `ids` | How identifiers are read. `"auto"` chooses from the first rows (§ 2.2); a value that does not fit is an invalid row, reported with its line. `"uint64"` and `"int64"` read decimal integers, and count those that lose a zero at the start. `"string"` keeps each one as it is written. |
 | `comments` | `True` passes over the lines at the head that start with `#` or `%`, and says so. `False` reads them as rows. Parquet has no such lines, so it changes nothing there. |
-| `skip_invalid` | `False` refuses a file with an invalid row and shows the rows. `True` leaves them out and counts them. |
+| `skip_invalid` | `False` refuses a file with an invalid row and shows the rows. `True` leaves them out and counts them; a file with no valid row is refused all the same. |
 | `out` | Where the `.eg` goes. Left out: beside the input when it has 100 MB or more, else the graph stays in memory (§ 2.8). An existing file: § 2.7. |
 
 `memory`, `threads` and `temp_dir` given here, or to `eg.open`, become the defaults of
@@ -1719,6 +1728,7 @@ everygraph ingest FILE   [--nodes FILE [--node-id COLUMN]]
                          [--source COLUMN] [--target COLUMN]
                          [--weight COLUMN]
                          [--time COLUMN [--time-unit s|ms|us|ns]]
+                         [--node-types NAME,NAME | --source-type COLUMN --target-type COLUMN | --no-types]
                          [--directed | --undirected]
                          [--self-loops drop|keep]
                          [--duplicates events|collapse|sum]
@@ -1790,7 +1800,7 @@ An option means on every command what § 2.4 says of its parameter.
 
 | Command | Its own options |
 |---|---|
-| `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--time-format FORMAT`, `--header yes\|no`, `--skip-lines N`, `--separator C`, `--decimal .\|,`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
+| `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--time-format FORMAT`, `--node-types NAME,NAME`, `--source-type COLUMN`, `--target-type COLUMN`, `--no-types`, `--header yes\|no`, `--skip-lines N`, `--separator C`, `--decimal .\|,`, `--missing VALUE` (again for each other value), `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
 | `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, a set of nodes (§ 2.2) |
 | `run components` | `--strong` |
 | `run bfs` | `--direction out\|in\|both`, `--max-hops N` |
@@ -1812,7 +1822,9 @@ always makes: `.csv` (a header, RFC 4180 quotes, an empty field for a null), `.j
 of objects, one for each row; `null` also for a number that is not finite), `.parquet`, and
 `.arrow`, also `.feather` and `.ipc`. Another extension is a usage error, before any work.
 Identifiers are integers when the graph has integers, else text. A CSV field is quoted also when
-it is empty, or starts or ends with a blank: else ` x` and `x` would come back as one node.
+it is empty, or starts or ends with a blank: else ` x` and `x` would come back as one node. So is one
+that has neither a letter nor a digit: a line of such fields would come back as a rule (§ 2.3 of
+`docs/spec/graph-semantics.md`).
 
 Only in Python, because they need a session: the node sets that are not a node or the top
 hubs (`c[i]`, a selection, the result of `khop`), `c.of`, `m.highlight`, `m.selection`,
@@ -2423,10 +2435,10 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `overwrite=`, `--overwrite` | yes | — |
 | `out=`, `--out` | yes | 1, 6 |
 | `source=`, `target=`, `time=`, `time_unit=`, `directed=`, `comments=`, `skip_invalid=`; `--source`, `--target`, `--time`, `--time-unit`, `--directed`, `--undirected`, `--no-comments`, `--skip-invalid` | yes | 2 |
-| `time_format=`, `header=`, `skip_lines=`, `separator=`, `decimal=`; `--time-format`, `--header`, `--skip-lines`, `--separator`, `--decimal` | yes | — |
+| `time_format=`, `header=`, `skip_lines=`, `separator=`, `decimal=`, `missing=`; `--time-format`, `--header`, `--skip-lines`, `--separator`, `--decimal`, `--missing` | yes | — |
 | `self_loops=`, `duplicates=`, `ids=`; `--self-loops`, `--duplicates`, `--ids` | yes | — |
 | `weight=`, `--weight`, `--no-weight` | yes | 2 |
-| `node_types=`, `source_type=`, `target_type=`; `--node-types`, `--source-type`, `--target-type` | yes | — |
+| `node_types=`, `source_type=`, `target_type=`, `types=`; `--node-types`, `--source-type`, `--target-type`, `--no-types` | yes | — |
 | `sources=`, `--sources` of `reach` | planned #440 | — |
 | `damping=`, `tol=`, `max_iter=`, `precision=`; `--damping`, `--tol`, `--max-iter`, `--precision` | yes | — |
 | `personalize=`; `--personalize` | yes | — |
