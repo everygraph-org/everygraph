@@ -1538,7 +1538,19 @@ fn a_line_that_draws_a_rule_is_no_row_and_is_counted() {
         assert_eq!(summary.invalid_rows, invalid, "{rule}");
         assert_same_everywhere(text.as_bytes(), &TextOptions::default());
     }
-    // One above the names too, and each line has its number.
+    // One among the rows alone, and each line has its number.
+    let text = "from,to\n1,2\n2,3\n----,----\n3,4\n3\n====,====\n";
+    let (_, edges, summary) = read(text.as_bytes(), &TextOptions::default());
+    let found = (edges.len(), summary.remarks.rules, summary.problems[0].line);
+    assert_eq!(found, (3, 2, 6));
+    assert_eq!(summary.remarks.first_rule, Some(4));
+    // The strands of DNA are no rules, and a table has a line that is none.
+    for (text, count) in [("from,to\n++,--\n--,++\n++,++\n", 3), ("----,----\n", 1)] {
+        let (_, edges, summary) = read(text.as_bytes(), &TextOptions::default());
+        let found = (edges.len(), summary.remarks.rules);
+        assert_eq!(found, (count, 0), "{text}");
+    }
+    // One above the names too.
     let text = "---- --\n\nfrom to\n---- --\nanna bruno\nbruno\n";
     let (layout, edges, summary) = read(text.as_bytes(), &TextOptions::default());
     assert!(layout.header.is_some());
@@ -1547,4 +1559,21 @@ fn a_line_that_draws_a_rule_is_no_row_and_is_counted() {
         (1, 2, 6)
     );
     assert_eq!(summary.problems[0].line, 6);
+}
+
+/// The other call of a first line that is a guess leaves out the rows that are not valid then.
+#[test]
+fn the_other_first_line_may_be_a_row_that_is_not_valid() {
+    let text: &[u8] = b"anna,NA\nbruno,carla\ndan,elsa\n";
+    let source = MemorySource::new(text);
+    let memory = Memory::unlimited();
+    let reader = TextReader::open_within(source, &TextOptions::default(), &memory).unwrap();
+    let layout = reader.layout();
+    assert!(layout.header.is_some() && layout.first_line == FirstLine::Guessed);
+    let call = Call {
+        header: Some(false),
+        skip_invalid: true,
+        ..Call::default()
+    };
+    assert_eq!(layout.if_first.as_deref(), Some(&call));
 }

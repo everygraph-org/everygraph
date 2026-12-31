@@ -5,7 +5,6 @@
 use super::mark::named;
 use super::reading::{Call, Claim, Reading};
 use super::settled::Settled;
-use super::value::is_word;
 use super::{Held, Tell, Text, Verdict, may_be_table, settle};
 use crate::text::head::Head;
 use crate::text::parse::lines_of;
@@ -45,9 +44,9 @@ pub(super) struct Offer {
     pub(super) rows: [u64; 2],
     /// [`Reading::leaves_out`].
     pub(super) leaves_out: Option<[u64; 2]>,
-    /// Whether the first line that the call passes over has the form of a row, and whether one after
-    /// it has.
-    pub(super) passes_rows: [bool; 2],
+    /// The lines that the call passes over and that have the form of a row: the first, and those after
+    /// it.
+    pub(super) passed: [u64; 2],
 }
 
 /// What `call` gives beside the options `given`, `then` being what an opening with it settles: the one
@@ -58,7 +57,7 @@ pub(super) struct Offer {
 ///   text;
 /// - no row is refused: the call leaves out those that are not valid, and says how many;
 /// - the lines that it passes over have no row, but the first, which may be a title of that form, or
-///   above a line that surely has the names.
+///   above an empty line, or above one that surely has the names.
 pub(super) fn offer(
     text: &Text<'_>,
     given: &TextOptions,
@@ -101,24 +100,27 @@ pub(super) fn offer(
     let passed = &text.sample[..text.sample.len() - below.sample.len()];
     let first = super::records(passed, true, None, 1, text.tuning);
     let (above, others) = passed.split_at(first.first().map_or(0, |first| first.end));
-    let passes_rows = [
-        then.has_a_row(above, &below, &options, held)?,
-        then.has_a_row(others, &below, &options, held)?,
+    let of_passed = [
+        then.rows_among(above, &below, &options, held)?,
+        then.rows_among(others, &below, &options, held)?,
     ];
+    let is_apart = [&b"\n\n"[..], b"\n\r\n"]
+        .iter()
+        .any(|empty| passed.ends_with(empty));
     let layout = &then.layout;
     // By the name of a column that the call has the line of that name is a header.
     let has_name = |end: &String| end.parse::<usize>().is_err();
     let is_sure = layout.header.is_some()
         && layout.first_line == FirstLine::Sure
         && !call.ends.iter().flatten().any(has_name);
-    if passes_rows[1] && !is_sure {
+    if of_passed[1] > 0 && !is_sure && !is_apart {
         return Ok(None);
     }
     Ok(Some(Offer {
         call,
         rows,
         leaves_out: (invalid > 0).then_some([valid, invalid]),
-        passes_rows,
+        passed: of_passed,
         then,
     }))
 }
@@ -213,13 +215,6 @@ impl<'a> Text<'a> {
             head,
             ..self.clone()
         }
-    }
-
-    /// Whether the first line has a word: one of figures alone is no title above rows of them.
-    pub(super) fn starts_with_words(&self) -> bool {
-        let first = super::records(self.sample, self.complete, None, 1, self.tuning);
-        let line = first.first().map_or(&b""[..], |first| first.text);
-        line.split(u8::is_ascii_whitespace).any(is_word)
     }
 
     /// The lines of the file up to the end of the first record by `mark`.

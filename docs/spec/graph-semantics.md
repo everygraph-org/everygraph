@@ -229,7 +229,8 @@ at for a figure or a name; a field after them is a word where it has no digit.
 `~`, `*`, `+` or a character of the box drawing of Unicode), and nothing but such marks, the separator,
 `|`, `:` and blanks, is no row, where one of the first 100 lines is so. Every such line of the file is then
 passed over and counted, and the end of the ingest says how many. A line with one in quotes is a row, and
-so is `-,-`.
+so is `-,-`. So are the lines of a table of such marks, as the strands `++,--` and `--,++` of DNA: two that
+differ, one of which has no more than two marks in a cell.
 
 **Before the table.** `skip_lines=` / `--skip-lines N` passes over the first N lines, whatever they
 hold. A title is no header and no row, and the file is refused where the first line may be one:
@@ -242,7 +243,11 @@ hold. A title is no header and no row, and the file is refused where the first l
   over figures at both ends.
 
 The options are the N that reads what is below it, and the line as the names of the columns or as an
-edge, where the first lines are a table so. With `skip_invalid=True` no row that is not valid would refuse
+edge, where the first lines are a table so. The same options are looked for where a file is no table as it
+was asked for. Each of its first 40 lines, whatever it looks like, may be the first of the table. The
+options start with the line that leaves out the fewest rows. Where nothing says what that line is there are
+two, one with it as the names and one with it as an edge, and then those of the next line that may be the
+first. With `skip_invalid=True` no row that is not valid would refuse
 the file, and the title would be the one edge of it: so a file whose first line alone has its form, above
 more than two rows of another, is refused then too.
 
@@ -270,7 +275,9 @@ first column holds.
 **An option is tried on the first lines before it is offered,** in this refusal and in every other: the
 file read with it is that table, gives a graph, and leaves nothing open. Where rows of it are not valid the
 option has `--skip-invalid`, and its words say how many it leaves out: `1 of the first 9 rows is not valid,
-and left out`. Where no row is valid, or the call has that option already, it is not offered. An option
+and left out`, or `1 of the 300 rows` where the whole file was read. Where no row is valid, or the call has
+that option already, it is not offered. Of a file in Parquet with more rows after the first it is, and its
+words say `the first 20,000 rows have no edge, and are left out`. An option
 that passes over lines above the table names the line where the table starts.
 
 Where the first line has a name or a blank for each column, a column without a name is passed over only

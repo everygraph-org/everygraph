@@ -155,7 +155,7 @@ pub use options::{
 };
 pub(crate) use options::{column_at, column_name, has_no_name};
 pub use output::{
-    Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
+    Batch, ButFor, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
 pub(crate) use output::{
     NOT_A_TYPE, beyond_columns, no_column_left, question, same_column, table_of_nodes, type_of_node,
@@ -1609,6 +1609,7 @@ impl<T> Collector<T> {
         summary.rows += part.rows;
         summary.invalid_rows += counts.invalid;
         summary.leading_zeros += counts.leading_zeros;
+        summary.but_for += counts.but_for;
         summary.remarks.add(counts.remarks, base);
         add_cells(&mut summary.remarks.missing_cells, &counts.missing_cells);
         self.batches.extend(part.value);

@@ -14,9 +14,9 @@ use everygraph_ingest::build::{BuildError, Duplicates};
 use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
-    self as file, ColumnNames, Compression, Decimal, Delimiter, Failed, FirstLine, Format, IdType,
-    Layout, OnInvalid, Open, Problem, ProblemKind, Question, Summary, TextError, TextOptions,
-    TimeFormat, TimeUnit, Top, Unclear, UnknownColumn, integer_of,
+    self as file, ColumnNames, Compression, Decimal, Delimiter, Failed, FirstLine, Format, Header,
+    IdType, Layout, OnInvalid, Open, Problem, ProblemKind, Question, Summary, TextError,
+    TextOptions, TimeFormat, TimeUnit, Top, Unclear, UnknownColumn, integer_of,
 };
 use everygraph_kernels::operation::{Call, Literal, Value as Arg};
 use everygraph_kernels::result::{Fact, FactSpec};
@@ -304,19 +304,20 @@ struct Read<'a> {
     layout: Option<Layout>,
     /// Those of its first rows that are not valid, read so; `None` where they were refused.
     invalid: Option<u64>,
+    /// The rows of the whole file, where it was read to its end and refused for them.
+    rows: Option<&'a Summary>,
 }
 
 /// A call that a way forward asks for.
 struct Changed {
-    /// As Python takes it.
-    python: String,
+    asked: Asked,
     /// Of the first rows, those that are valid and those that are not, where it leaves these out and
     /// the call before did not.
     left_out: Option<[u64; 2]>,
 }
 
 impl<'a> Read<'a> {
-    fn of(asked: &'a Asked, budget: u64, e: &BuildError) -> Self {
+    fn of(asked: &'a Asked, budget: u64, e: &'a BuildError) -> Self {
         let settled = match e {
             BuildError::Text(TextError::NotATable { .. } | TextError::Format(..)) => None,
             BuildError::Text(e) => Settled::of(e).or_else(|| settled(asked, budget)),
@@ -334,6 +335,10 @@ impl<'a> Read<'a> {
             file: printable(&asked.path.display().to_string()),
             layout,
             invalid,
+            rows: match e {
+                BuildError::Text(TextError::InvalidRows(rows)) => Some(rows),
+                _ => None,
+            },
         }
     }
 
@@ -341,13 +346,14 @@ impl<'a> Read<'a> {
     /// not valid then, where these are fewer than before. `None` where it is no way: it is the same
     /// call; the file is then refused from its first lines, or for what an end may be, or has no row
     /// that is valid, or no more of them; or other columns are its source and its target, or its header
-    /// is a row or a row its header, so that the graph is another.
+    /// is a row or a row its header and it does not ask for that, so that the graph is another.
     fn changed_to(&self, change: impl FnOnce(&mut Asked)) -> Option<Changed> {
         let mut asked = self.asked.clone();
         change(&mut asked);
         let is_same = asked.text == self.asked.text && asked.duplicates == self.asked.duplicates;
         let then = settled(&asked, self.budget).filter(|then| !is_same && then.has_edge())?;
-        let table = |l: &Layout| (l.source, l.target, l.header.is_some());
+        let asks_header = asked.text.header != self.asked.text.header;
+        let table = |l: &Layout| (l.source, l.target, asks_header || l.header.is_some());
         let same = (self.layout.as_ref()).is_none_or(|layout| table(layout) == table(&then.layout));
         let is_fewer = || self.invalid.is_none_or(|before| then.invalid() < before);
         if !same || then.invalid() > 0 && !is_fewer() {
@@ -358,21 +364,51 @@ impl<'a> Read<'a> {
             asked.text.on_invalid = OnInvalid::Skip;
         }
         Some(Changed {
-            python: asked.again(),
+            asked,
             left_out: then.first_rows.filter(|_| skips),
         })
     }
 
+    /// The rows of the whole file that are valid as `asked`, and those that are not, where some are not
+    /// and were counted: those but for what it changes.
+    fn whole(&self, asked: &Asked) -> Option<[u64; 2]> {
+        let rows = self.rows?;
+        let [before, then] = [&self.asked.text, &asked.text];
+        let of = &rows.but_for;
+        let more = if before.ids != then.ids {
+            match then.ids {
+                IdType::String => of.text,
+                _ => of.signed,
+            }
+        } else if before.decimal != then.decimal {
+            of.weight
+        } else if before.one_set != then.one_set {
+            of.types
+        } else {
+            of.time
+        };
+        let invalid = rows.invalid_rows - more;
+        (invalid > 0).then_some([rows.rows + more, invalid])
+    }
+
     /// The way that adds the option `command` to a command, whose call is `change`d.
     fn adding(&self, command: &str, note: &str, change: impl FnOnce(&mut Asked)) -> Option<Way> {
-        let Changed { python, left_out } = self.changed_to(change)?;
-        Some(match left_out {
-            None => Way::new(command, &python, note),
-            Some(rows) => {
-                let note = format!("{note}; {}", tables::left_out(rows));
-                Way::new(&format!("{command} --skip-invalid"), &python, &note)
-            }
-        })
+        let Changed {
+            mut asked,
+            left_out,
+        } = self.changed_to(change)?;
+        let whole = self.whole(&asked).map(|rows| tables::left_out(rows, "the"));
+        let left_out = whole.or_else(|| left_out.map(|rows| tables::left_out(rows, "the first")));
+        let Some(left_out) = left_out else {
+            return Some(Way::new(command, &asked.again(), note));
+        };
+        let skip = match self.asked.text.on_invalid {
+            OnInvalid::Refuse => " --skip-invalid",
+            OnInvalid::Skip => "",
+        };
+        asked.text.on_invalid = OnInvalid::Skip;
+        let note = format!("{note}; {left_out}");
+        Some(Way::new(&format!("{command}{skip}"), &asked.again(), &note))
     }
 
     /// The way that reads the values of a column in another form, by the option `name` with
@@ -1211,7 +1247,22 @@ impl<'a> Read<'a> {
                 .and_then(|span| problem.excerpt.get(span));
             let value = String::from_utf8_lossy(value.unwrap_or(b"such a word"));
             let note = format!("read them as text: {value} is then a node");
-            ways.extend(self.ids_with(IdType::String, &note));
+            match self.ids_with(IdType::String, &note) {
+                Some(way) => ways.push(way),
+                // The first line, a guess, is then the other of the two.
+                None => ways.extend([true, false].iter().filter_map(|&is_header| {
+                    let (option, header, what) = match is_header {
+                        true => ("yes", Header::Present, "names the columns"),
+                        false => ("no", Header::Absent, "is an edge"),
+                    };
+                    let option = format!("--header {option} --ids string");
+                    let note = format!("if the first line {what}: {note}");
+                    self.adding(&option, &note, |asked| {
+                        asked.text.header = header;
+                        asked.text.ids = IdType::String;
+                    })
+                })),
+            }
         } else if summary.leading_zeros.rows > 0 || has(&no_integers) {
             ways.extend(self.as_text(summary));
         } else if has(&[ProblemKind::LostDigits]) {

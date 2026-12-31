@@ -3519,8 +3519,10 @@ Nothing was written.
   Each way is the read that was asked for with one change, and in Python the whole call,
   `memory=` and `overwrite=` included. It is offered only where that read, tried on the first
   lines, has the same source, target and header, gives a graph, and has fewer rows that are not
-  valid. Where some are left it has `--skip-invalid` too, and its words end with what that leaves
-  out: `2 of the first 98 rows are not valid, and left out`. `--header`, `--skip-lines` and
+  valid. Where some are left, in the first lines or after them, it has `--skip-invalid` too, and its
+  words end with what that leaves out: `2 of the 300 rows are not valid, and left out`. Where `--ids
+  string` alone would read a first line that is a guess as the other of the two, there is one way with
+  `--header yes` and one with `--header no`. `--header`, `--skip-lines` and
   `--separator` make another table: each is offered where the first lines are one by it, by the
   same rule.
 - **M-14** What a file leaves open is refused before the read, with an option for each table that it may

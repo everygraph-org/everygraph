@@ -4,9 +4,10 @@
 //! printed, ends with a graph, and its edges are the rows of the table that the generator wrote, but
 //! those that its words name.
 //!
-//! The tables have what an option may stumble on: a title over rows without a header, cells without a
-//! value and `NA`, ends that have no value at all, a rule under the names, the print of a data frame,
-//! and options that are given already. The source of truth is the list of the rows.
+//! The tables have what an option may stumble on: a title of words, of a number or of two lines over
+//! rows without a header, cells without a value and `NA`, ends that have a value in no row or in the
+//! first alone, a rule under the names or among the rows, the print of a data frame, and options that
+//! are given already. The source of truth is the list of the rows.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -62,8 +63,10 @@ fn nodes(rng: &mut SplitMix64, rows: usize) -> Vec<String> {
     let none = one_of(rng, &["", "", "NA", "-", "?"]);
     let has_none = kind > 2;
     let are_none = kind == 5 && rng.chance(400);
+    let is_first_alone = has_none && rng.chance(100);
     let mut cell = |at: usize| match kind % 3 {
-        _ if are_none || has_none && (at == 0 || rng.chance(250)) => none.to_owned(),
+        _ if are_none || is_first_alone && at > 0 => none.to_owned(),
+        _ if has_none && !is_first_alone && (at == 0 || rng.chance(250)) => none.to_owned(),
         0 => one_of(
             rng,
             &["anna", "bruno", "carla", "de luca", "TP53", "Rossi, Ada"],
@@ -73,8 +76,10 @@ fn nodes(rng: &mut SplitMix64, rows: usize) -> Vec<String> {
         _ => format!("u{}", rng.below(90)),
     };
     let mut cells: Vec<_> = (0..rows).map(&mut cell).collect();
-    let at = below(rng, rows);
-    cells.swap(0, at);
+    if !is_first_alone {
+        let at = below(rng, rows);
+        cells.swap(0, at);
+    }
     cells
 }
 
@@ -131,11 +136,19 @@ fn table(rng: &mut SplitMix64) -> Table {
             "Export of the network\n",
             "Export of the network\n\n",
             "Payments 2026\n\n",
+            "5\n",
+            "2026\n",
+            "Our friends of 2026\nmade by Anna\n\n",
             "# exported today\n",
         ],
     );
     // One with a word for each column, or for each and the index, has the form of their names.
-    let words = title.split_whitespace().count();
+    let words = title
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .count();
     let is_like_names = words == columns.len() || is_frame && words == columns.len() + 1;
     let title = match mark.is_none() && is_like_names {
         true => "",
@@ -192,8 +205,12 @@ fn table(rng: &mut SplitMix64) -> Table {
                 text += &(rule.join(&between) + "\n");
             }
         }
+        let drawn = rng.chance(100).then(|| below(rng, rows));
         for at in 0..rows {
             text += &line(columns.iter().map(|cells| &cells[at]).collect());
+            if drawn == Some(at) {
+                text += &(vec!["----"; columns.len()].join(&between) + "\n");
+            }
         }
     }
     Table {
@@ -502,7 +519,20 @@ impl Table {
             let names = self.names.as_ref().map(|names| ends(names));
             let is_line = said.lines[0]
                 .is_some_and(|line| self.on_line(line).is_none_or(|cells| ends(cells) == *edge));
+            // The second line of a title may have as many words as the table has columns. The table that
+            // starts there, as the option says, has it and the names below it.
+            let top = self.top(asked.text.skip_lines);
+            let title = self
+                .text
+                .lines()
+                .nth(1)
+                .filter(|_| (2..self.names_line).contains(&top));
+            let of_title = title.is_some_and(|line| {
+                let words: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+                ends(&words) == *edge || names.as_ref() == Some(edge)
+            });
             is_line
+                || of_title
                 || (read.is_guessed || asked.text.header == Header::Absent)
                     && names.as_ref().is_none_or(|names| names == edge)
         };
@@ -671,7 +701,54 @@ fn a_refusal_prints_the_options_that_give_a_graph() {
         }
     }
     let many = format!("user,manager\n{}", "anna,NA\n".repeat(200));
-    let cases: [(&str, &str, &[&str]); 9] = [
+    // A row of another form after the first 100: the option of the others leaves it out.
+    let late = |other: &str| {
+        let row = |at| match at {
+            115 => format!("{other}\n"),
+            200 => "8,9,x\n".to_owned(),
+            _ => format!("{at},{at}\n"),
+        };
+        format!("from,to\n{}", (0..300).map(row).collect::<String>())
+    };
+    let (word, negative) = (late("7,NA"), late("-5,3"));
+    let two_lines = "Our friends of 2026\nmade by Anna\n\nwho whom city\nanna p1 Rome\nn/a p2 Oslo\n\
+                     carla p3 n/a\ndan n/a Rome\n";
+    let either = ["--header yes --ids string", "--header no --ids string"];
+    let cases: [(&str, &str, &[&str]); 17] = [
+        // Whatever the line above it looks like, a table starts where the rows have one form.
+        ("5\n1,2\n2,3\n3,4\n", "", &["--skip-lines 1"]),
+        ("2026\n1 2\n2 3\n3 4\n", "", &["--skip-lines 1"]),
+        (
+            two_lines,
+            "",
+            &[
+                "--skip-lines 1 --header yes --skip-invalid",
+                "--skip-lines 1 --header no --skip-invalid",
+                "--skip-lines 3 --header yes --skip-invalid",
+                "--skip-lines 3 --header no --skip-invalid",
+            ],
+        ),
+        // Text makes the first line a row, or not.
+        ("u1,u2\nu3,NA\nu4,NA\nu5,NA\n", "", &either),
+        (
+            "Two lines\nof a title\n\ngina@x.it;carla@x.it\nNaN;ada@x.it\nNaN;bruno@x.it\n",
+            "",
+            &[
+                "--skip-lines 3 --header yes --ids string",
+                "--skip-lines 3 --header no --ids string",
+            ],
+        ),
+        (
+            &word,
+            "",
+            &["--ids string --skip-invalid", "--skip-invalid"],
+        ),
+        (
+            &negative,
+            "",
+            &["--ids int64 --skip-invalid", "--skip-invalid"],
+        ),
+        (&word, "--ids string", &["--skip-invalid"]),
         (
             "user,manager\nanna,NA\nbruno,NA\ncarla,NA\n",
             "",
@@ -699,4 +776,39 @@ fn a_refusal_prints_the_options_that_give_a_graph() {
         let options = options.iter().map(|&option| option.to_owned()).collect();
         assert_eq!(printed(text, call), Some(options), "{text} {call}");
     }
+}
+
+/// A file in Parquet whose first rows have no edge: the option is printed, and its words say it.
+#[test]
+fn an_option_says_that_the_first_rows_have_no_edge() {
+    let path = file("late.parquet");
+    let schema = [
+        ("user", Type::I64(true)),
+        ("score", Type::I64(true)),
+        ("item", Type::I64(true)),
+    ];
+    let out = fs::File::create(&path).unwrap();
+    let mut table =
+        TableWriter::create(out, Format::Parquet, &schema, &[], &Memory::unlimited()).unwrap();
+    for part in 0..5 {
+        let ids: Vec<_> = (0..10_000).map(|at| Some(10_000 * part + at)).collect();
+        let items: Vec<_> = ids.iter().map(|id| id.filter(|_| part == 4)).collect();
+        let none = vec![None; ids.len()];
+        let columns = [Values::I64(&ids), Values::I64(&none), Values::I64(&items)];
+        table.write(&columns).unwrap();
+    }
+    table.finish().unwrap();
+    let asked = Asked {
+        path,
+        ..Asked::default()
+    };
+    let error = read(&asked).err().unwrap();
+    let ways = invalid_input(&error, &asked, BUDGET).unwrap().ways;
+    let way = (ways.iter())
+        .find(|way| way.command == "--source user --target item --skip-invalid")
+        .unwrap_or_else(|| panic!("{ways:?}"));
+    let said = "rows have no edge, and are left out";
+    assert!(way.note.contains(said), "{}", way.note);
+    let edges = read(&with(&asked, &way.command).unwrap()).unwrap().edges;
+    assert_eq!(edges.len(), 10_000);
 }
