@@ -172,6 +172,8 @@ test("a page that is loaded again after the map lost its layer has the colour of
     await expect(page.locator(".notices .said")).toHaveText(NOTICE.noColour + NOTICE.dismiss);
     await expect(choice(page).locator("option:checked")).toHaveText(COLOUR.level(1));
     await expect(page.locator(".panel h2")).toHaveText("3 groups");
+    // A moment after it is at rest the page writes its own entry, over any that is written before.
+    await expect.poll(() => page.evaluate(() => (history.state as { colour: unknown }).colour)).toBe(1);
   };
   await isOfGroups();
   // A level that the map does not have, too.
