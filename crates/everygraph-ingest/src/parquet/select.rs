@@ -10,7 +10,7 @@ use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
     Answer, Answers, Call, Claim, ColumnNames, Has, IdType, NameTwice, NoColumn, NoEnd, Open,
     Passed, Question, Reading, SHOWN, TimeUnit, Times, UnknownColumn, answers, check_only,
-    column_at, column_named, column_of_nodes, ends_of_types, has_no_name, is_of_no_nodes,
+    column_at, column_named, column_of_nodes, ends_of_types, has_no_name, is_of_no_nodes, only,
     say_direction, source_and_target, types_before, types_by_role, types_in_order,
 };
 
@@ -41,7 +41,14 @@ pub(super) enum Ask {
         is_exact: bool,
     },
     /// By its place in the first file, where it must have the same name.
-    At(Place, String),
+    At {
+        /// The place.
+        place: Place,
+        /// The name.
+        name: String,
+        /// [`ParquetError::OtherName::others`].
+        others: Vec<usize>,
+    },
 }
 
 /// A place, from 0.
@@ -94,12 +101,27 @@ impl Asked {
 pub(super) fn again(option: &'static str, at: usize, (names, columns): (&[String], usize)) -> Ask {
     let name = &names[at];
     let may_be = names.iter().take(may_be(option, columns, names.len()));
-    if is_twice(may_be.clone().map(String::as_str), name) || name.trim().is_empty() {
+    let same = may_be
+        .clone()
+        .enumerate()
+        .filter(|(_, other)| *other == name);
+    let all = names.iter().map(String::as_str);
+    let twice = only(same.map(|(at, _)| at), (name, Some(option)), all).err();
+    if twice.is_some() || name.trim().is_empty() {
+        let others = twice.map_or_else(Vec::new, |twice| {
+            let mut others = twice.positions.clone();
+            others.retain(|&other| other != at + 1 && twice.option_at(other).is_some());
+            others
+        });
         let place = match at.checked_sub(columns) {
             None => Place::Column(at),
             Some(at) => Place::Folder(at),
         };
-        Ask::At(place, name.clone())
+        Ask::At {
+            place,
+            name: name.clone(),
+            others,
+        }
     } else {
         let mut same = may_be.filter(|other| other.eq_ignore_ascii_case(name));
         Ask::Named {
@@ -208,7 +230,11 @@ impl<'a> Table<'a> {
                 (found.filter(is_it))
                     .ok_or_else(|| ParquetError::NotAsFirst(UnknownColumn::of(name, names)))
             }
-            Ask::At(place, first) => {
+            Ask::At {
+                place,
+                name: first,
+                others,
+            } => {
                 let (at, columns) = match *place {
                     Place::Column(at) => (at, own),
                     Place::Folder(at) => (own + at, all),
@@ -220,6 +246,8 @@ impl<'a> Table<'a> {
                         position: at + 1,
                         name: name.to_owned(),
                         first: first.clone(),
+                        option,
+                        others: others.clone(),
                     }),
                 }
             }

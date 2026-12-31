@@ -989,9 +989,25 @@ impl<'a> Read<'a> {
                         .why(vec![names_of(unknown, "Its columns are")])
                         .ways(vec![one_name()]);
                 }
-                ParquetError::OtherName { position, .. } => {
+                ParquetError::OtherName {
+                    position,
+                    first,
+                    option,
+                    others,
+                    ..
+                } => {
+                    let named = match first.trim() {
+                        "" => "without a name".to_owned(),
+                        _ => format!("named {}", cut(&printable(first), 40)),
+                    };
+                    let note = format!("another column {named}, in all the files");
+                    let other = |&at: &usize| {
+                        let (_, command) = column_option(option, &at.to_string());
+                        self.adding(&command, &note, |asked| ask_for(asked, option, at))
+                    };
+                    let others = others.iter().filter_map(other);
                     return (self.cannot(e).key("column", format!("column {position}")))
-                        .ways(vec![one_name()]);
+                        .ways(others.chain([one_name()]).collect());
                 }
                 ParquetError::InvalidRows(rows) => return self.invalid_parquet_rows(rows),
                 ParquetError::Changed => return self.changed(),

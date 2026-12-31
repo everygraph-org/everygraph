@@ -844,7 +844,10 @@ fn a_name_of_two_columns_is_refused_with_the_call_for_each() {
             path: path.to_owned(),
             ..Asked::default()
         };
-        let asked = with(&asked, call).unwrap();
+        let asked = match call {
+            "" => asked,
+            _ => with(&asked, call).unwrap(),
+        };
         let error = read(&asked).err().expect(call);
         let message = invalid_input(&error, &asked, BUDGET).unwrap();
         let ways = message.ways.into_iter();
@@ -917,6 +920,50 @@ fn a_name_of_two_columns_is_refused_with_the_call_for_each() {
         assert_eq!(commands, [option], "{text}");
     }
 
+    // Below a title the words of each way say which columns it asks for, each of them once.
+    let twice = "Report\nfrom,to,to,w,w\nanna,bruno,carla,1,2\nbruno,carla,dario,3,4\n";
+    let both = "Report\na,a\n1,2\n2,3\n";
+    for (text, call, options) in [
+        (
+            twice,
+            "",
+            &[
+                ("--target 2", "column 2 is the first named to"),
+                ("--target 3", "column 3 is the second named to"),
+            ][..],
+        ),
+        (
+            twice,
+            "--target 3 --weight w",
+            &[
+                ("--weight 4", "column 4 is the first named w"),
+                ("--weight 5", "column 5 is the second named w"),
+            ],
+        ),
+        (
+            both,
+            "--source 1 --target a --weight a",
+            &[
+                (
+                    "--target 2 --weight 1",
+                    "column 1 is the first named a; column 2 is the second named a",
+                ),
+                ("--target 2 --weight 2", "column 2 is the second named a"),
+            ],
+        ),
+    ] {
+        fs::write(&path, text).unwrap();
+        let (_, ways) = refused(&path, call);
+        let ways: Vec<_> = (ways.into_iter())
+            .map(|[command, _, note]| (command, note))
+            .collect();
+        let expected = options.iter().map(|(option, column)| {
+            let note = format!("its table starts on line 2; {column}");
+            (format!("--skip-lines 1 {option}"), note)
+        });
+        assert_eq!(ways, expected.collect::<Vec<_>>(), "{text}{call}");
+    }
+
     // The folders on the path of a file in Parquet come after its columns.
     let folder = |name: &str, folders: &str, columns: &[&str]| {
         let folder = file(name);
@@ -964,6 +1011,68 @@ fn a_name_of_two_columns_is_refused_with_the_call_for_each() {
             );
         }
         assert_eq!(ways.len(), notes.len(), "{ways:?}");
+    }
+    // One of them has another name in the next file: each other one that reads the folder has an option.
+    let naming = "give that column one name in all the files";
+    for (name, call, [first, second], options) in [
+        (
+            "other-name",
+            "",
+            [("", &["a", "b", "b"][..]), ("", &["a", "x", "b"][..])],
+            &[("--target 3", "named b")][..],
+        ),
+        (
+            "other-name-asked",
+            "--target 2",
+            [("", &["a", "b", "b", "b"]), ("", &["a", "x", "b", "b"])],
+            &[("--target 3", "named b"), ("--target 4", "named b")],
+        ),
+        (
+            "other-no-name",
+            "--weight 4",
+            [("", &["a", "b", "", ""]), ("", &["a", "b", "", "x"])],
+            &[("--weight 3", "without a name")],
+        ),
+        (
+            "other-folder",
+            "--weight 3",
+            [("w=1", &["a", "b", "w"]), ("w=2", &["a", "b", "x"])],
+            &[("--weight 4", "named w")],
+        ),
+        // None of that name is in both, or its number is the name of another column.
+        (
+            "other-names",
+            "",
+            [("", &["a", "b", "b"]), ("", &["a", "x", "y"])],
+            &[],
+        ),
+        (
+            "other-place",
+            "",
+            [("", &["a", "b", "b", "y"]), ("", &["a", "y", "x", "b"])],
+            &[],
+        ),
+        (
+            "other-number",
+            "",
+            [("", &["a", "b", "b", "3"]), ("", &["a", "x", "b", "3"])],
+            &[],
+        ),
+    ] {
+        let path = folder(name, first.0, first.1);
+        let own = path.join(second.0);
+        fs::create_dir_all(&own).unwrap();
+        integers(&own.join("part2.parquet"), second.1);
+        let (_, ways) = refused(&path, call);
+        let expected = options.iter().map(|(option, column)| {
+            let note = format!("another column {column}, in all the files");
+            [(*option).to_owned(), note]
+        });
+        let expected: Vec<_> = (expected.chain([[naming.to_owned(), String::new()]])).collect();
+        let printed: Vec<_> = (ways.into_iter())
+            .map(|[command, _, note]| [command, note])
+            .collect();
+        assert_eq!(printed, expected, "{name}");
     }
     // The identifiers of a table of nodes.
     integers(&nodes, &["id", "id"]);

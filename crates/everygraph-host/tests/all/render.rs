@@ -296,6 +296,8 @@ fn refused_parquet() -> Vec<BuildError> {
                 position: 5,
                 name: String::new(),
                 first: column.clone(),
+                option: "target",
+                others: vec![2, 7],
             },
             ParquetError::BeyondColumns {
                 position: 7,
@@ -569,6 +571,14 @@ fn open(name: &str) -> Vec<Open> {
         vec![Claim::TitleAbove(2)],
         vec![Claim::TitleAbove(4), Claim::IsHeader(4)],
         vec![Claim::IsEdge(2)],
+        vec![
+            Claim::StartsAt(12),
+            Claim::OneOfName {
+                column: 2,
+                which: 1,
+                name: column(),
+            },
+        ],
         Vec::new(),
     ];
     let call = TableCall {

@@ -151,8 +151,15 @@ pub(super) fn of_open(asked: &Asked, open: &Open, is_text: bool) -> Vec<Way> {
 fn condition(reading: &file::Reading, names: &ColumnNames) -> String {
     let left_out = reading.leaves_out.map(|rows| left_out(rows, "the first"));
     let form = (reading.asks_form).then(|| "the form of its numbers or times is asked then".into());
-    let counts_on = Some(claims(&reading.counts_on, names)).filter(|claims| !claims.is_empty());
-    let all: Vec<String> = counts_on.into_iter().chain(left_out).chain(form).collect();
+    let is_of_name = |claim: &&Claim| matches!(claim, Claim::OneOfName { .. });
+    let (columns, counts_on): (Vec<_>, Vec<_>) = reading.counts_on.iter().partition(is_of_name);
+    let counts_on = Some(claims(&counts_on, names)).filter(|claims| !claims.is_empty());
+    let columns = columns.into_iter().map(|claim| said(claim, names));
+    let all: Vec<String> = (counts_on.into_iter())
+        .chain(columns)
+        .chain(left_out)
+        .chain(form)
+        .collect();
     all.join("; ")
 }
 
@@ -169,10 +176,10 @@ pub(super) fn left_out([valid, invalid]: [u64; 2], the: &str) -> String {
 }
 
 /// The claims `counts_on` of a file whose columns have these `names`.
-fn claims(counts_on: &[Claim], names: &ColumnNames) -> String {
+fn claims(counts_on: &[&Claim], names: &ColumnNames) -> String {
     match counts_on {
         [] => String::new(),
-        [one @ (Claim::Columns(..) | Claim::StartsAt(_))] => said(one, names),
+        [one] if matches!(one, Claim::Columns(..) | Claim::StartsAt(_)) => said(one, names),
         all => {
             let all: Vec<_> = all.iter().map(|claim| said(claim, names)).collect();
             format!("if {}", all.join(" and "))
@@ -215,6 +222,15 @@ fn said(claim: &Claim, names: &ColumnNames) -> String {
         Claim::TitleAbove(line) => format!("the lines above line {line} are a title"),
         Claim::IsHeader(line) => format!("line {line} names the columns"),
         Claim::IsEdge(line) => format!("line {line} is an edge"),
+        Claim::OneOfName {
+            column,
+            which,
+            name,
+        } => {
+            let which = ["first", "second"].get(*which).unwrap_or(&"third");
+            let name = cut(&printable(name), 40);
+            format!("column {} is the {which} named {name}", column + 1)
+        }
     }
 }
 

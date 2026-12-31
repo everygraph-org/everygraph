@@ -172,6 +172,11 @@ pub enum ParquetError {
         name: String,
         /// The name in the first file.
         first: String,
+        /// The parameter of a read that asks for the column.
+        option: &'static str,
+        /// The positions, from 1, by which it asks for another column of the first file that has that
+        /// name: those of the first three.
+        others: Vec<usize>,
     },
     /// A column was asked for by a position the schema does not have.
     BeyondColumns {
@@ -267,6 +272,7 @@ impl fmt::Display for ParquetError {
                 position,
                 name,
                 first,
+                ..
             } => {
                 let [name, first] = [name, first].map(|name| match name.trim() {
                     "" => "without a name",

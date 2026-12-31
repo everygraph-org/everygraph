@@ -3602,7 +3602,13 @@ Nothing was written.
     Where none is left, as where two names are those of two columns, the way is `give each of them a name
     of its own, or ask for every column by its position`. A position that is also the name of a column has
     no option: the number asks for that one. Below a title the option of the title and that of the
-    position are one way: `--skip-lines 1 --target 2`.
+    position are one way, and its words say which column it is: `--skip-lines 1 --target 2`, `its table
+    starts on line 2; column 2 is the first named to`. The search ends with the fourth of these tables, or
+    after 32 calls, so no number of more tables is given.
+  - **A column that the first file of a folder has twice** and that has another name in a later file,
+    `column 2 is branch, and account in the first file`, has an option for each other one of that name
+    that reads the folder: `--target 3`, `another column named account, in all the files`. The last way is
+    `give that column one name in all the files`.
   - **The headline names only what makes a table:** the separators of the options, and not one that a
     title alone has.
 

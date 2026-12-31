@@ -148,6 +148,7 @@ pub use layout::{
 pub(crate) use missing::add_cells;
 pub use missing::{Codes, Missing, Word};
 pub(crate) use names::name_bytes;
+pub(crate) use names::only;
 pub use names::{ColumnNames, NameTwice, UnknownColumn};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{

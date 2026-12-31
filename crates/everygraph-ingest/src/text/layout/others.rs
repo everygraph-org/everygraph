@@ -3,8 +3,10 @@
 //! The tables that a text may be by another mark or below another line, where it is none as it was
 //! asked for, or nothing says which it is.
 
+use std::collections::BTreeSet;
+
 use super::mark::named;
-use super::reading::{Call, Claim, Open, Question, Tables, Top};
+use super::reading::{Call, Claim, Open, Question, SHOWN, Tables, Top};
 use super::settled::{First, Settled};
 use super::tried::{Offer, is_table, offer, offered};
 use super::{Held, Tell, Text, Verdict, excerpt, settle, settle_mark};
@@ -45,10 +47,73 @@ impl Found {
     }
 }
 
+/// The most calls that are tried for the names that two columns have: each name in one more option
+/// asks for up to three times as many.
+const TRIED: usize = 32;
+
 /// The tables of `text` with `call`; `None` where it is none so. Each has what `claims` says of the
 /// one that is read, or of those of a question. Where two columns have the name that one is looked for
-/// by, there is a table for the position of each.
+/// by, there is a table for the position of each, until there are as many as a refusal shows.
 pub(super) fn tables_of(
+    text: &Text<'_>,
+    given: &TextOptions,
+    call: &Call,
+    claims: &dyn Fn(Option<&Settled>) -> Claim,
+    held: &mut Held<'_>,
+) -> Result<Option<Found>, TextError> {
+    let mut all: Option<Found> = None;
+    // The last one is the next, with the columns of such a name that it asks for.
+    let mut calls = vec![(call.clone(), BTreeSet::new())];
+    for _ in 0..TRIED {
+        let is_full = |all: &Found| all.tables.readings.len() >= SHOWN;
+        let next = calls.pop().filter(|_| !all.as_ref().is_some_and(is_full));
+        let Some((call, columns)) = next else {
+            break;
+        };
+        match by_call(text, given, &call, claims, held) {
+            Ok(None) => {}
+            Ok(Some(mut found)) => {
+                let says = |(column, which, name): &(usize, usize, String)| Claim::OneOfName {
+                    column: *column,
+                    which: *which,
+                    name: name.clone(),
+                };
+                for reading in &mut found.tables.readings {
+                    reading.counts_on.extend(columns.iter().map(says));
+                }
+                all = Some(match all {
+                    Some(all) => all.and(found),
+                    None => found,
+                });
+            }
+            Err(TextError::NameTwice(twice)) => {
+                for (which, &position) in twice.positions.iter().enumerate().rev() {
+                    let option = twice.option_at(position);
+                    let call = option.and_then(|option| call.asking(given, option, position));
+                    // One column is not both ends, whatever the other options ask for.
+                    let is_loop = |call: &Call| {
+                        let options = call.on(given);
+                        options.source.is_some() && options.source == options.target
+                    };
+                    if let Some(call) = call.filter(|call| !is_loop(call)) {
+                        let mut columns = columns.clone();
+                        columns.insert((position - 1, which, twice.name.clone()));
+                        calls.push((call, columns));
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(all)
+}
+
+/// [`tables_of`] by the `call` alone.
+///
+/// # Errors
+///
+/// [`TextError::NameTwice`] where two columns have the name of one that is looked for.
+fn by_call(
     text: &Text<'_>,
     given: &TextOptions,
     call: &Call,
@@ -134,22 +199,7 @@ pub(super) fn tables_of(
                 first,
             }))
         }
-        Err(TextError::NameTwice(twice)) => {
-            let mut all: Option<Found> = None;
-            for &position in &twice.positions {
-                let option = twice.option_at(position);
-                let call = option.and_then(|option| call.asking(given, option, position));
-                let Some(call) = call else { continue };
-                if let Some(found) = tables_of(text, given, &call, claims, held)? {
-                    all = Some(match all {
-                        Some(all) => all.and(found),
-                        None => found,
-                    });
-                }
-            }
-            Ok(all)
-        }
-        Err(e @ TextError::Budget(_)) => Err(e),
+        Err(e @ (TextError::Budget(_) | TextError::NameTwice(_))) => Err(e),
         _ => Ok(None),
     }
 }
@@ -520,4 +570,59 @@ pub(in crate::text) fn others(
     }
     let by_mark = by_one_of(b":^~;,|\t", text, options, held)?;
     Ok(by_mark.unwrap_or(guessed))
+}
+
+#[cfg(test)]
+mod tests {
+    use everygraph_core::{Memory, MemorySource};
+
+    use super::{Failed, Held, TextOptions, others};
+    use crate::text::tuning::TUNING;
+    use crate::text::{Start, Tables};
+
+    /// The tables below a title whose columns, all of the name `a`, have the `cell` of each column in
+    /// two rows, where the first `asked` options ask for `a`; and how often something is reserved for
+    /// them, which each call that is tried does.
+    fn of_one_name(cell: fn(u32) -> String, asked: usize) -> (Tables, u32) {
+        let row: Vec<String> = (1..=8).map(cell).collect();
+        let row = row.join(",");
+        let text = format!("Report\na,a,a,a,a,a,a,a\n{row}\n{row}\n");
+        let asks = |at: usize| (at < asked).then(|| "a".to_owned());
+        let options = TextOptions {
+            source: asks(0),
+            target: asks(1),
+            weight: asks(2),
+            time: asks(3),
+            types: asks(4).map(|of| [of.clone(), asks(5).unwrap_or("8".to_owned())]),
+            ..TextOptions::default()
+        };
+        let source = MemorySource::new(text.as_bytes());
+        let start = Start::read(&source, &options, TUNING, &Memory::unlimited(), Some(false));
+        let mut count = 0;
+        let mut reserve = |_| {
+            count += 1;
+            Ok(())
+        };
+        let mut held = Held::new(&mut reserve, 4096);
+        let start = start.unwrap();
+        let tables = others(&start.text(&TUNING), &options, Failed::First, &mut held).unwrap();
+        (tables, count)
+    }
+
+    /// Six options that ask for a name of three columns have 3^6 calls. The search ends with the tables
+    /// that are shown, and where there are none it does not grow with the options.
+    #[test]
+    fn a_name_in_many_options_is_looked_for_in_a_few_calls() {
+        for asked in 2..=6 {
+            let (tables, _) = of_one_name(|at| at.to_string(), asked);
+            assert_eq!((tables.readings.len(), tables.more), (4, 0), "{asked}");
+        }
+        let [few, many] = [3, 6].map(|asked| {
+            // No weight is a word.
+            let (tables, count) = of_one_name(|at| format!("n{at}"), asked);
+            assert_eq!(tables, Tables::default(), "{asked}");
+            count
+        });
+        assert!(0 < few && many <= 2 * few, "{few} and {many}");
+    }
 }

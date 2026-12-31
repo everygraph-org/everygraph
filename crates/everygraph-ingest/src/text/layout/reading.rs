@@ -165,6 +165,16 @@ pub enum Claim {
     IsHeader(u64),
     /// It is an edge.
     IsEdge(u64),
+    /// More than one column has the name that is looked for, and the call asks for this one. It comes
+    /// after what says which table it is.
+    OneOfName {
+        /// The column.
+        column: usize,
+        /// Which one of those with the name it is, from 0.
+        which: usize,
+        /// The name.
+        name: String,
+    },
 }
 
 impl Claim {
