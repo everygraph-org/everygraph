@@ -994,6 +994,7 @@ mod tests {
         for (name, text) in [
             (&b"al\xff"[..], r"al\xff"),
             (br"al\xff", r"al\\xff"),
+            (b"\xff\xfexff", r"\xff\xfexff"),
             (b"a\\\xff", r"a\\\xff"),
             (br"\\srv\x", r"\\srv\x"),
             (br"C:\temp\xfiles", r"C:\temp\xfiles"),
