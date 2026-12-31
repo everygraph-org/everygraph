@@ -1538,9 +1538,13 @@ fn a_line_that_draws_a_rule_is_no_row_and_is_counted() {
         assert_eq!(summary.invalid_rows, invalid, "{rule}");
         assert_same_everywhere(text.as_bytes(), &TextOptions::default());
     }
-    // One above the names too.
-    let text = "---- --\nfrom to\n---- --\nanna bruno\nbruno carla\n";
+    // One above the names too, and each line has its number.
+    let text = "---- --\n\nfrom to\n---- --\nanna bruno\nbruno\n";
     let (layout, edges, summary) = read(text.as_bytes(), &TextOptions::default());
     assert!(layout.header.is_some());
-    assert_eq!((edges.len(), summary.remarks.rules), (2, 2));
+    assert_eq!(
+        (edges.len(), summary.remarks.rules, summary.lines),
+        (1, 2, 6)
+    );
+    assert_eq!(summary.problems[0].line, 6);
 }

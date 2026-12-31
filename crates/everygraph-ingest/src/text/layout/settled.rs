@@ -254,7 +254,8 @@ pub(super) fn settle(
         && may_share_ids(body, roles.ends, layout.ids[0].read);
     let fault = read_values(text, body, options, &mut layout).err();
     let above = body.first.checked_sub(1).and_then(|at| body.grid.row(at));
-    let lines_above = above.map_or(0, |row| lines_of(row.record.text));
+    // With those above it that are no record: a rule, and lines of blanks.
+    let lines_above = above.map_or(0, |row| widen(row.record.line) + lines_of(row.record.text));
     Ok(Settled {
         layout,
         fault,
