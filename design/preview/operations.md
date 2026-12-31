@@ -1,6 +1,6 @@
 # Idea: the next operations, and which rows come first
 
-`distances`, `reach` and `eigenvector` are not built (#440). This page sketches their names, their
+`distances`, `reach` and `eigenvector` are not built (#52). This page sketches their names, their
 parameters and what they print at the edges, which rows `--top N` shows for every operation, a
 result that is not kept, the cases of a plan that said something untrue, and what `degrees` counts
 in each direction. A direction, not an obligation. The figures of O1 to O4 and O7 to O10 are
@@ -88,7 +88,7 @@ Nothing was changed. Exit status 6.
 
 The kernel repeats a step until the values change by less than `tol`. That is not the same as
 being right to `tol`: on a path of 32 nodes the last change was 8.2e-7 and the error 6.5e-4
-(#440). `pagerank` does not have this problem: its damping bounds the error by the change.
+(#52). `pagerank` does not have this problem: its damping bounds the error by the change.
 
 So `tol` is compared with an estimate of the error that the changes give, and the summary prints
 it with that word. It is no proof: when the two largest eigenvalues are equal to rounding, the
@@ -150,7 +150,7 @@ With scratch the words stay: `up to 9.1 MB more, then 33.9 MB of scratch`. The d
 A call can find all that it needs in what its session keeps, or its result in the graph's file. The
 plan then says `the edges (0 B) fit the memory budget`, which is said of nothing. In place of it
 (#1027,
-#837), the second `g.triangles(keep=False)` on com-youtube:
+#1027), the second `g.triangles(keep=False)` on com-youtube:
 
 ```text
 Plan for triangles() on com-youtube.eg
@@ -200,7 +200,7 @@ An ingest that the budget keeps on fewer threads says so (`docs/ux-contract.md`,
 says nothing: `run pagerank big.eg --memory 110MB --threads 16` works on 12 threads and nobody
 knows why it is slow. The same words serve it: `12 of 16 · all 16 need 118 MB` on the plan's
 `threads` line, and `ran on 12 of 16 threads: all 16 need 118 MB` under the result, on standard
-error, only when the budget is the reason. Issue #837.
+error, only when the budget is the reason. Issue #1027.
 
 When another cause lowers the threads, the plan says both numbers and the cause: `1 of 16 · the
 input is small`. The run says nothing.
@@ -303,7 +303,7 @@ g.top("in_edges", 3)
 
 A dry run does not decompress its input: it counts four bytes of text for each compressed one, and
 15 for each row. The dry run of com-orkut fits in 60 MB, and the run is refused there. It ends with
-that (#1022):
+that (#1027):
 
 ```text
 Dry run: nothing was written.
@@ -588,7 +588,7 @@ This run went on, and ended with 33 communities.
 
 `communities` adds its weights as whole numbers, so that every run gives the same groups. A weight
 that is very small beside the sum of all rounds to 0 and joins nobody. The run counts them and says
-nothing (#837). Three triangles that share no node, of payments of 1e20 in one and of 1 in the others:
+nothing (#298). Three triangles that share no node, of payments of 1e20 in one and of 1 in the others:
 
 ```text
 $ everygraph run communities three.eg

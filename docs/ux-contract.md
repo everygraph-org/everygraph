@@ -399,7 +399,7 @@ The facts of a run (`meta.run`, `docs/api-sketch.md` § 5.3) say how it read
 
 `regime.resident_share` is the share of the edge bytes that a streamed operation holds in
 memory across passes, from 0 to 1. It is 0 today. A share above 0, set after the first pass
-from the rates measured in it, is `planned #434`: such a change happens only at a pass
+from the rates measured in it, is `planned #435`: such a change happens only at a pass
 boundary, never changes a result, and is listed in `measured.changes`.
 
 - **P-6** The reason of a regime always carries its arithmetic: `the graph is 4.6× the
@@ -629,8 +629,8 @@ a `,` or a `;` and goes on under its value.
   | Linux on x86-64, kernel 6.12, cgroup v2, pages of 4 KiB, ext4; the process alone in a control group whose hard limit is the budget | No OOM kill at a budget that a plan names | enforced | The no-OOM suite (`crates/everygraph-memtest/tests/cgroup.rs`); 10 graphs on 1 to 16 threads, `20261201T095800Z-runner-reserve-host-linux-x86_64`; com-friendster, a file of 10.7 GB read cold, `20261209T124652Z-stream-smallest-linux-x86_64` |
   | Linux on the GitHub runners `ubuntu-24.04` (x86-64) and `ubuntu-24.04-arm`, kernel 7.0, cgroup v2, pages of 4 KiB; the same limit | The same | enforced | 10 small graphs on 1 to 4 threads, no file read cold: `20261201T103000Z-runner-reserve-ubuntu-24.04` and `-ubuntu-24.04-arm` |
   | Windows Server 2025 (`windows-latest`); a job object whose memory limit is the budget | The peak commit charge within the budget, and no commit refused | enforced, in the matrix | 10 small graphs on 1 to 4 threads: `20261201T103000Z-runner-reserve-windows-latest` |
-  | macOS on arm64, Darwin 25.6, pages of 16 KiB (`macos-latest`) | The peak footprint within the budget; nothing enforces it | measured | 3 small graphs on 1 and 3 threads: `20261206T152248Z-runner-footprint-macos-latest`. The footprint beyond the ledger, 2 to 22 MiB, has no known cause (#966) |
-  | Any other Linux system under a hard limit: another kernel, file system or page size, cgroup v1 | The same reserve. A monitor that stops a run which holds more than its reserve outside the ledger, with a refusal that names a budget, is `planned #1028` | watched | None; rows for more systems are #525 |
+  | macOS on arm64, Darwin 25.6, pages of 16 KiB (`macos-latest`) | The peak footprint within the budget; nothing enforces it | measured | 3 small graphs on 1 and 3 threads: `20261206T152248Z-runner-footprint-macos-latest`. The footprint beyond the ledger, 2 to 22 MiB, has no known cause (#1227) |
+  | Any other Linux system under a hard limit: another kernel, file system or page size, cgroup v1 | The same reserve. A monitor that stops a run which holds more than its reserve outside the ledger, with a refusal that names a budget, is `planned #1226` | watched | None; rows for more systems are #866 |
   | A control group or a job shared with other processes; the engine inside Python or another program; a system that reports no memory figure | Nothing about the process: the first statement alone | the engine only | — |
 
   A system enters an enforced or a measured row only by a green run of the validation
@@ -779,7 +779,7 @@ lines above it are unchanged:
 ```
 
 A line `changes  from pass 2, kept 2.1 GB of the edges in memory, not re-read` comes with
-the changes at a pass boundary: `planned #434`.
+the changes at a pass boundary: `planned #435`.
 
 - **P-12** When something already computed will be reused, the plan says so in place of the
   work: the phase is listed with `kept` (§ 4.3) and its counted work is zero.
@@ -995,7 +995,7 @@ its budget of 150 MB.
   ran on 12 of 16 threads: all 16 need 118 MB
 ```
 
-  The same two lines for a run on a graph are `planned #837`. An ingest that knows only the
+  The same two lines for a run on a graph are `planned #1027`. An ingest that knows only the
   least of its stages says so in the note: `the least it needs (1 thread); the per-node state
   needs more, by the input`.
 
@@ -3643,7 +3643,7 @@ Nothing was written.
 | `read-only` | A result cannot be kept in the graph file, for its disk or because it cannot be written: said before the work when the plan knows it (P-5), else after it. The result is returned, and computed again next time. In Python it is a `RuntimeWarning`. | both |
 | `low-disk` | An output, or the scratch of an ingest, may take more than its disk has free: `rows.csv takes up to 12 GB, and 8.0 GB are free on its disk.` An ingest says what is likely: `ingest writes about 9.2 GB of scratch in /tmp, and 8.0 GB are free there.`, and once its work has begun `ingest still writes about …`. Then `The work starts, and stops if the disk fills.`, or `The work goes on, …` (P-5). | the command line's `run --out`, `query --out`, `export` and `compact`; an ingest on both; `Table.write` |
 | `old-scratch` | Another stopped run left scratch in the same place (R-10). | the command line's `ingest` |
-| `slow-gzip`: `planned #1112` | A gzip input is read on one core of several. | — |
+| `slow-gzip`: `planned #439` | A gzip input is read on one core of several. | — |
 | `read-again` | The edges do not fit in the memory that is free beside a run on the memory map, so it reads the file again and again (P-23). Said before the work, or at a count that makes it so. | both |
 | `memory-open` | At a count, a run with another ahead: its budget holds what it needs at least and not what is enough (P-22). | both |
 | `begins-again` | At a count, what was counted fits the budget only on fewer threads, or without what the session keeps beside the run, which begins again so (P-22). | both |
@@ -3722,7 +3722,7 @@ Python:
   Continuing with this run.
 ```
 
-**A gzip input**, `planned #1112`, or retired if gzip is decompressed on several cores. It
+**A gzip input**, `planned #439`, or retired if gzip is decompressed on several cores. It
 predicts no time (P-19): it states the count of cores. The faster way is offered only if the
 disk has room for it.
 
@@ -3974,7 +3974,7 @@ stand for `everygraph-cli` and so on.
 | S-3, M-13 | `progress=False` writes nothing to either stream; `progress=f` gives `f` the events and writes nothing. A run that did not converge records one `ConvergenceWarning` at the calling line. | `py/tests/test_progress.py`, `py/tests/test_kernels.py` |
 | M-12 | The same for a `khop` stopped at its limit: one `TruncatedWarning`, silent when it is ignored, raised under `"error"`, and the footer that says it. | `py/tests/test_queries.py` |
 | S-4, P-4 | Every command runs to completion with standard input closed. | `cli/tests/all/support/mod.rs` |
-| S-5 | The same command under two locales prints identical bytes. | `planned #467` |
+| S-5 | The same command under two locales prints identical bytes. | `planned #1027` |
 | S-6 – S-9, W-1 – W-6, G-14, N-1, N-2 | Recorded events are rendered for each surface, style and width, and compared with the words of the previews and with golden files. The formatters are tested on a table of inputs and strings. | `host/tests/all/render.rs`, `host/tests/all/text.rs`, `cli/tests/golden/` |
 | S-10 | A long command in a pseudo-terminal with `TERM=dumb`, and with `--progress=plain`, writes one line per finished phase, with no carriage return and no bar. | `cli/tests/all/commands.rs`, `py/tests/test_progress.py` |
 | P-1, P-5, P-16 – P-18 | A refused operation writes nothing. Each check of P-5 fails in turn and gives its refusal. With a fake probe: a budget above the machine is a usage error before any plan; one above the free memory runs, with the second `budget` line. With scratch in `/dev/shm`, an ingest of a compressed input followed through the budgets that its refusals name completes, with the same figures on both surfaces. | `cli/tests/all/ingest.rs`, `cli/tests/all/disk.rs`, `py/tests/test_surfaces.py` |
@@ -3990,15 +3990,15 @@ stand for `everygraph-cli` and so on.
 | P-23, G-24 | A graph under a limit below and above what holds its edges beside the run, and a small budget with much free memory: the plan says it, or says nothing. Under a hard limit, a run with the memory that was named reads the edges from the disk once, and with less it reads them again. The recorded events of each. | `host/tests/all/counts.rs`, `host/tests/all/progress.rs`, `memtest/tests/cgroup.rs`, `py/tests/test_progress.py` |
 | M-5, G-15 – G-17, G-19 | Every document that a test produces is validated against the schemas of this document and of `docs/api-sketch.md` § 5.3, read from the documents themselves. On recorded streams: `plan` first, exactly one final event, one final `phase` event per phase, one `job` in all. | `py/tests/conftest.py`, `py/tests/test_progress.py`, `everygraph-fixtures/src/schema.rs` |
 | G-1, G-2, G-21 | Every phase name of the registry matches `^[a-z]{1,11}$`, and the phases of a run are those of its plan. In every phase `done` never goes down and reaches the total before the final event. | `py/tests/test_progress.py`, `py/tests/test_kernels.py` |
-| G-5 – G-10 | The detail of a running line on stated counts. The same properties on every recorded stream, and the redraws under a fake clock, are `planned #1028`. | `host/tests/all/progress.rs` |
+| G-5 – G-10 | The detail of a running line on stated counts. The same properties on every recorded stream, and the redraws under a fake clock, are `planned #1027`. | `host/tests/all/progress.rs` |
 | G-3, G-4, G-11 – G-13 | A run that continues, a kept result, and a result block with each of its lines, whose counts add up to the rows read. | `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs` |
 | G-22, G-23, G-25 | A file with one of each: the lines on each surface, and the counts in the documents and in `info`. The weights of the tables that programs save, against their edges. Six graphs, exported: the line, and `left_out` in the document. | `cli/tests/all/ingest.rs`, `cli/tests/all/tables.rs`, `cli/tests/all/export.rs` |
 | G-18, C-5, C-6 | A callback that raises: the exception propagates after a `stopped` event, and C-2 and C-3 hold. An interrupt during a call yields the stop block and a plain `KeyboardInterrupt`, after which the graph still answers. | `py/tests/test_read.py`, `ingest/tests/all/resume.rs` |
 | R-1 – R-10, C-1 – C-3, C-7 – C-9 | At each phase of an ingest: a stop, then what is on the disk is what the stop block names; the same command again with other threads and another budget gives the same bytes. A crash is put between every write step. Each row of R-7 has its line. A failure in each phase leaves the scratch gone, or exactly what the error's last line says. | `ingest/tests/all/resume.rs`, `ingest/tests/all/crash.rs`, `ingest/tests/all/faults.rs`, `cli/tests/all/ingest.rs` |
-| C-4 | The work between two checks stays within the bounds in every kernel, and the 2 s bound is measured on an idle machine: `planned #1028`. The build has its test. | `ingest/tests/all/resume.rs` |
+| C-4 | The work between two checks stays within the bounds in every kernel, and the 2 s bound is measured on an idle machine: `planned #298`. The build has its test. | `ingest/tests/all/resume.rs` |
 | M-1 – M-4, M-6 – M-9 | Each kind of error and warning on each surface. The corpus of malformed inputs gives `file:line` locations that are checked against its own index. | `host/tests/all/render.rs`, `ingest/tests/all/corpus.rs`, `cli/tests/all/words.rs` |
 | M-10, M-11 | A query stopped at its limit exits with 0 and has `"truncated"` in its document. | `cli/tests/all/queries.rs` |
-| T-2 – T-5, T-7, T-8 | A lint over the catalogue: forbidden words, exclamation marks, full stops, ways forward, one meaning for a word: `planned #467`. Today every refusal of an operation and every usage error is tested for its ways. | `engine/tests/planner/registry.rs`, `cli/tests/all/commands.rs` |
+| T-2 – T-5, T-7, T-8 | A lint over the catalogue: forbidden words, exclamation marks, full stops, ways forward, one meaning for a word: `planned #1027`. Today every refusal of an operation and every usage error is tested for its ways. | `engine/tests/planner/registry.rs`, `cli/tests/all/commands.rs` |
 | T-1, T-6 | Not mechanical: read in review, where each new message shows in a golden file. | — |
 
 Two checks read this document. `docs/tools/check_transcripts.py`: every code block is within

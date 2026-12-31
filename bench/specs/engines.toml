@@ -16,7 +16,7 @@
 schema = 1
 name = "engines"
 description = "Embedded graph engines on lj point queries"
-reference = "#95; docs/FINDINGS.md, Other tools"
+reference = "#100; docs/FINDINGS.md, Other tools"
 # Every row records the SHA-256 of the interpreter and of the runner.
 binaries = ["{py}", "{repo}/bench/runners/run.py"]
 
@@ -84,11 +84,11 @@ name = "duckpgq"
 group = "queries"
 dataset_path = "export/lj"
 command = ["true"]
-unavailable = "DuckPGQ parses only on DuckDB 1.3.2 (parser error on 2.0.1), while bench/runners pins DuckDB 2.0.1 for the ingest of `baselines`; one uv project cannot hold both. It also downloads its extension from the community repository at run time. It needs a second locked project (#1030)."
+unavailable = "DuckPGQ parses only on DuckDB 1.3.2 (parser error on 2.0.1), while bench/runners pins DuckDB 2.0.1 for the ingest of `baselines`; one uv project cannot hold both. It also downloads its extension from the community repository at run time. It needs a second locked project (#104)."
 
 [[benchmark]]
 name = "neo4j"
 group = "queries"
 dataset_path = "export/lj"
 command = ["true"]
-unavailable = "Neo4j 5.26 Community + GDS is a server, not a library: Java 21 is installed, but the runner would have to download the server tarball and the GDS plugin, run an offline import, start the server bound to 127.0.0.1, query it over Bolt and stop it by its PID, all inside one measured process. No runner does this yet (#1030)."
+unavailable = "Neo4j 5.26 Community + GDS is a server, not a library: Java 21 is installed, but the runner would have to download the server tarball and the GDS plugin, run an offline import, start the server bound to 127.0.0.1, query it over Bolt and stop it by its PID, all inside one measured process. No runner does this yet (#104)."

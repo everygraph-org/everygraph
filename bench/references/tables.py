@@ -131,7 +131,7 @@ def case_table(rows, validation, times):
 
 
 # The issue that works on the gap of each kernel.
-GAPS = {"pr64": "#438", "cc": "#838", "kcore": "#670", "bfs": "#670", "sssp": "#670"}
+GAPS = {"pr64": "#438", "cc": "#438", "kcore": "#438", "bfs": "#438", "sssp": "#438"}
 # The kernels that the spec does not compare, and why.
 NOT_COMPARED = {
     "triangles": "Everygraph's count is not in the validation yet (#100)",

@@ -4,7 +4,7 @@ What a person meets with their own data. A direction, not an obligation; the fig
 D11 are invented, those of D12 to D16 are from runs of today on small tables, but for the sizes and
 times of what is not built, which are examples. The structure of an error is M-1 of
 `docs/ux-contract.md`. The numbers D8 and D10 to D16 are those that the issues cite. (D1 to D7 are
-in the page on the disk of #1022.)
+in the page on the disk of #1027.)
 
 ## D8. Data in memory, in Python
 

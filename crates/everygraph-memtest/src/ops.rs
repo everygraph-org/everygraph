@@ -610,7 +610,7 @@ pub enum Op {
     /// runs it, in a regime its entry supports.
     Call(Called, Regime),
     /// The shortest distances from node 0, by the kernel: SSSP has no entry yet
-    /// (#440).
+    /// (#52).
     Sssp(Regime),
     /// `everygraph verify --deep`.
     Verify,

@@ -2,8 +2,8 @@
 
 - **Status:** accepted
 - **Open:** #1034, the map of a graph of 10^9 edges inside one budget
-- **Open:** #1052, a tree that costs less than its communities, with a top level found on the quotient graph
-- **Open:** #456, how strong each level and each split is
+- **Open:** #259, a tree that costs less than its communities, with a top level found on the quotient graph
+- **Open:** #78, how strong each level and each split is
 - **Open:** #78, weak levels shown as weak on the map
 
 ## Context
@@ -54,7 +54,7 @@ The communities without an edge are one aggregate under the root.
 drawn and labelled as what they are.
 
 **A weak split stays, and is labelled.** A region that is a weak partition stays on the map,
-because the user needs it to zoom. The label comes from a measure of strength (#456), not from a
+because the user needs it to zoom. The label comes from a measure of strength (#78), not from a
 threshold tuned on some graphs.
 
 **What a map shows of the tree is stored beside it:** exact measures of the regions and of their
@@ -93,7 +93,7 @@ Record: `3ee50142d:bench/results/hierarchy-shaping/`.
 - The super level has a lower modularity than T, and it appears at a threshold: a small change of
   the graph can add it.
 - To build the tree reads the graph several times. On some graphs it takes longer than the
-  communities (#1052).
+  communities (#259).
 
 ## What would change it
 

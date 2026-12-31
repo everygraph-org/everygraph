@@ -115,7 +115,7 @@ $ everygraph map transfers.eg --out shared.egmap --reveal full
 ## M5. `open`: no map, an older map, a shared folder
 
 `everygraph open GRAPH` serves the map on this computer only (`docs/ux-contract.md` § 6.3).
-Issues #722, #75.
+Issues #1033, #75.
 
 **No map yet: `open` refuses and names the command.** It never starts minutes of work that
 nobody asked for, and the plan of `map` is seen before it runs.
@@ -166,7 +166,7 @@ Map of transfers.eg · 6 zoom levels · 83 regions at the top level
 
 ## M8. `map`: the plan, the phases, the end
 
-Issue #722.
+Issue #1033.
 
 ```console
 $ everygraph map com-youtube.eg

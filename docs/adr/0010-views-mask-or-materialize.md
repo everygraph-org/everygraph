@@ -3,7 +3,7 @@
 - **Status:** accepted
 - **Open:** #1037, views on the command line and in Python, and the measurement that decides the
   planner's rule
-- **Open:** #93, views that are saved, and views that skip whole lists
+- **Open:** #1037, views that are saved, and views that skip whole lists
 
 ## Context
 

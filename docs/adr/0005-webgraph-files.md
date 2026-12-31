@@ -1,7 +1,7 @@
 # ADR 0005: WebGraph files are read by our own code, and are never the storage
 
 - **Status:** accepted
-- **Open:** #720, the reader; it is not built
+- **Open:** #85, the reader; it is not built
 
 ## Context
 
@@ -45,7 +45,7 @@ All figures are of one shared host and exploratory.
 ## Consequences
 
 - Every operation runs on the default storage, after an import.
-- The product has no archival form that is smaller than its own. #173 asks if one is worth it.
+- The product has no archival form that is smaller than its own. #500 asks if one is worth it.
 - Until the reader is built, a graph that exists only as BVGraph must be turned into a list of
   edges by another tool.
 
@@ -54,4 +54,4 @@ All figures are of one shared host and exploratory.
 - On the validation matrix (ADR 0030), the size of web graphs costs a user more than the time to
   decode them: the storage is then looked at again.
 - A graph too large to pass through a text, or a form of our own that is not small enough for an
-  archive of web graphs (#173): the format is then written too.
+  archive of web graphs (#500): the format is then written too.

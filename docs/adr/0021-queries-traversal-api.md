@@ -2,7 +2,7 @@
 
 - **Status:** accepted
 - **Open:** #1043, one shortest path between two nodes
-- **Open:** #91, all shortest paths, the `k` shortest, and paths with limits
+- **Open:** #1043, all shortest paths, the `k` shortest, and paths with limits
 - **Open:** #110, the trial of a small language for shapes, and the language
 
 ## Context
@@ -24,7 +24,7 @@ build, and the strength of this engine is a kernel in the process of the user.
   of its own above `everygraph-query`, with one entry in the registry, and changes no kernel.
 - **The trial decides if it is built** (#110): ten questions of real use, each in SQL on DuckDB, in
   calls of the API, and in the language, with the lines, the time and the memory. If SQL is enough,
-  the recipes of #95 are the answer, and this record says so.
+  the recipes of #99 are the answer, and this record says so.
 
 ## Why
 

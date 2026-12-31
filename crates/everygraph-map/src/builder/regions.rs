@@ -94,7 +94,7 @@ impl Regions {
             Level {
                 modularity: Some(if all > 0.0 { modularity } else { 0.0 }),
                 baseline: None,
-                // Nothing computes it yet (#456).
+                // Nothing computes it yet (#78).
                 weak: None,
             }
         };

@@ -303,8 +303,8 @@ version 3 that is shorter than its length, or whose counts break a rule of § 5,
 The planner reads `max_degree`, `lists` and `bucket_entries` for the memory that a call
 declares, and `in_max_degree` and `in_data_bytes` for the in-lists that a directed file does not
 hold and a call builds. `verify` compares `loops` with the provenance. `gap_bits`, `hubs` and
-`hub_groups` are for the offer of a reorder (#179) and `range_entries` for partition-centric
-layouts (#22): nothing reads them yet.
+`hub_groups` are for the offer of a reorder (#438) and `range_entries` for partition-centric
+layouts (#1057): nothing reads them yet.
 
 The record does not repeat what the file already holds: the bytes of each section are in the
 table of contents, the events are in § 3.1, and the largest multiplicity is the provenance

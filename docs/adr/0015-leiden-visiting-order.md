@@ -1,9 +1,9 @@
 # ADR 0015: how Leiden runs: the order of its visits, its result and its memory
 
 - **Status:** accepted
-- **Open:** #1134, what refinement reads on com-friendster at three budgets
+- **Open:** #60, what refinement reads on com-friendster at three budgets
 - **Open:** #60, Leiden out of core
-- **Open:** #61, our quality against the reference tools on six families of graphs
+- **Open:** #259, our quality against the reference tools on six families of graphs
 - **Open:** #259, where the time goes
 
 ## Context
@@ -329,5 +329,5 @@ long on a graph with few communities.
   spread between seeds on a family, or reads clearly less from the disk.
 - The default falls below the best reference tool by more than the spread, and by 0.0002 or more, on
   a family.
-- The reads of refinement do not follow the model on com-friendster (#1134).
+- The reads of refinement do not follow the model on com-friendster (#60).
 - A graph where the wide rows take more time than all the others.

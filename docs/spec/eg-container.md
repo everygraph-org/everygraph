@@ -532,7 +532,7 @@ record once.
 ### Typed values
 
 A section of kind 10 is the section, or a typed part, of a result with parts (below). Whether
-these move to columns as every other result is open (#1059). It holds:
+these move to columns as every other result is open (#1131). It holds:
 
 ```
 offset  size  field
@@ -577,7 +577,7 @@ The build writes on the record of an adjacency's sections:
 An operation writes `seed`, the seed of a randomized run, and the fact `run.weight_scale`, the
 exponent of its fixed-point weights (`eg-communities.md` § 1). Reserved, and written by nothing
 yet, are `numerics` and `libm`, the versions of the rules and of the maths library of
-`numerics.md` (#451).
+`numerics.md` (#1131).
 
 Counts and seeds are written in decimal. A floating-point value is the shortest decimal that reads
 back to the same bits (Rust's `{}`), never one with a fixed number of digits.

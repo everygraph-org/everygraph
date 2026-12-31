@@ -1,7 +1,7 @@
 # ADR 0003: node ids are dense u32 inside, and u64-capable outside
 
 - **Status:** accepted
-- **Open:** #114, a build for graphs with 2^32 nodes or more
+- **Open:** #500, a build for graphs with 2^32 nodes or more
 
 ## Context
 

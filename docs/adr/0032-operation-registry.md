@@ -1,7 +1,7 @@
 # ADR 0032: an operation is one declaration beside its kernel, and everything else is derived
 
 - **Status:** accepted
-- **Open:** #641, what still names an operation by hand: its reference page, the checks of
+- **Open:** #866, what still names an operation by hand: its reference page, the checks of
   communities, the LDBC test, one driver for outputs of one value for each link
 
 ## Context

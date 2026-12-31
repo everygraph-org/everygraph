@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The no-OOM promise as the kernel sees it (issue #53): each operation runs in a child
+//! The no-OOM promise as the kernel sees it (issue #866): each operation runs in a child
 //! process inside `systemd-run --user --scope -p MemoryMax=budget -p MemorySwapMax=0`,
 //! with its buffers from the page backend and its ledger the budget less the reserve, as
 //! the command line runs it (`docs/ux-contract.md` P-21). The scope also holds the
@@ -660,7 +660,7 @@ fn a_child_ingests() {
 }
 
 /// The nightly matrix: larger graphs of four families, budgets across each operation's
-/// peak and the fixed budgets of issue #53 from 0.5 to 8 GiB, and the ingest of text
+/// peak and the fixed budgets of issue #866 from 0.5 to 8 GiB, and the ingest of text
 /// identifiers at 1 to 16 threads, directed too ([`INGESTS`]).
 #[test]
 #[ignore = "an hour, gigabytes: cargo test --release -p everygraph-memtest --test cgroup -- --ignored"]

@@ -1,7 +1,7 @@
 # Idea: what an ingest counts while it runs
 
 The line of a running phase of `ingest` and of `eg.read`, for a text file of 40 GB with weights. The
-figures are invented. The finished lines do not change. Issue #1022.
+figures are invented. The finished lines do not change. Issue #1027.
 
 ## Today
 

@@ -1,7 +1,7 @@
 # ADR 0012: one edge-map framework, and each kernel written once
 
 - **Status:** accepted
-- **Open:** #434, the resident share as a part of the compressed source
+- **Open:** #435, the resident share as a part of the compressed source
 
 ## Context
 

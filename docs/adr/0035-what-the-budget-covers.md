@@ -1,9 +1,9 @@
 # ADR 0035: what the budget covers: exact inside, bounded outside, and where it is verified
 
 - **Status:** accepted
-- **Open:** #1028, a run that stops with its cause when the system is about to kill it
+- **Open:** #1226, a run that stops with its cause when the system is about to kill it
 - **Open:** #298, what a kernel holds that its registry entry does not count yet
-- **Open:** #525, the validation matrix on graphs of 2^29 nodes and on a slow drive
+- **Open:** #866, the validation matrix on graphs of 2^29 nodes and on a slow drive
 
 ## Context
 
@@ -86,7 +86,7 @@ dropped.
   the slab. They are for who reads a failed run. No check compares one of them with a term.
 - **The stop rule.** When the process is alone in a control group with a hard limit, and the group
   holds more than the reserve outside the ledger, the monitor stops the run with its cause and
-  names a budget that holds the excess. **This is not built** (#1028): the monitor of today gives
+  names a budget that holds the excess. **This is not built** (#1226): the monitor of today gives
   back the kept blocks and what the system allocator keeps.
 
 macOS and Windows have no monitor.
@@ -185,7 +185,7 @@ stays mapped.
   bound there. The largest measured then holds everywhere.
 - The kernel limits the index of the page cache by the memory of the control group. That term then
   becomes a share of the budget.
-- The stop rule (#1028) stops a run on a verified system, or a kill comes before it: the cause
+- The stop rule (#1226) stops a run on a verified system, or a kill comes before it: the cause
   gets a term, or the rule changes. If it stops runs that would have ended, it goes.
 - Runs on the map read their file again, and a direct stream would have finished sooner: then a
   run can change its regime between two passes.

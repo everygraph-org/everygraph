@@ -5,7 +5,7 @@
 - **Open:** #1025, data in memory, in Python
 - **Open:** #1201, JSON, Arrow and Excel, and results in Excel
 - **Open:** #1144, DIMACS, METIS, N-Triples and N-Quads
-- **Open:** #720, the reader of WebGraph files
+- **Open:** #85, the reader of WebGraph files
 - **Open:** #839, every column of the table in the graph and in its export
 
 ## Context
@@ -44,14 +44,14 @@ ones are worth it.
 | DIMACS | #1144 | no | roads and challenges |
 | METIS | #1144 | #1144 | programs that cut a graph into equal parts |
 | N-Triples, N-Quads | #1144 | no | knowledge graphs (Wikidata, DBpedia): the predicate is the type of the link |
-| WebGraph (BVGraph) | #720 | no | public web graphs ([ADR 0005](0005-webgraph-files.md)) |
+| WebGraph (BVGraph) | #85 | no | public web graphs ([ADR 0005](0005-webgraph-files.md)) |
 | `.eg`, `.egmap` | today | today | our own, with an open specification |
 
 ## Why
 
 - **GML and Pajek are read only.** Who reads them reads GraphML too, which holds more.
 - **DIMACS is read only.** The next steps of its files are paths and flow, which are operations
-  here (#440, #494).
+  here (#52, #494).
 - **METIS is written.** To cut a graph into equal parts is not an operation here, and the programs
   that do it (KaHIP, METIS) read nothing else. Names, direction and weights that are not whole
   numbers do not fit it: they are refused or said.
@@ -71,7 +71,7 @@ it.
 - A form that is read and not written has no test out and back. It is compared with the same graph
   in a form that is.
 - A database (SQLite, PostgreSQL) has no reader of its own: DuckDB reads it and gives its table
-  (#95).
+  (#1025).
 
 ## What would change it
 

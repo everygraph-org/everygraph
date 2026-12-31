@@ -1,7 +1,7 @@
 # ADR 0038: one graph model, and what stays outside it
 
 - **Status:** accepted
-- **Open:** #459, the type of a node in the map file
+- **Open:** #985, the type of a node in the map file
 
 ## Context
 

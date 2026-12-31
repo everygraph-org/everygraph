@@ -1,7 +1,7 @@
 # ADR 0040: every link of a map has one mark, at every zoom
 
 - **Status:** accepted
-- **Open:** #1145, the rule tried on large real maps
+- **Open:** #1034, the rule tried on large real maps
 - **Open:** #77, the distances between lines on a software renderer and on large screens
 
 ## Context

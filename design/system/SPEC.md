@@ -192,7 +192,7 @@ A reader must always tell apart what was found and what was made for the picture
   are not drawn yet, a dashed line of 1 px stands 5 px inside its outline. The caption and the
   panel say it. A dash is the usual sign of "uncertain"; the lighter fill tells it from a
   subdivision. Dots were not readable on small circles. Today the caption and the panel say it,
-  and no map has the numbers yet (#456).
+  and no map has the numbers yet (#78).
 
 ### Fill
 

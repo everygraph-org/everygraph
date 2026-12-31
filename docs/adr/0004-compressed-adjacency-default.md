@@ -2,10 +2,10 @@
 
 - **Status:** accepted
 - **Open:** #438, lists streamed from the file, runs under a budget, weights and events
-- **Open:** #525, the size of the files, and a processor without SSSE3
-- **Open:** #834, compressed against raw on web, weighted and directed graphs, and when a decoded
+- **Open:** #866, the size of the files, and a processor without SSSE3
+- **Open:** #438, compressed against raw on web, weighted and directed graphs, and when a decoded
   copy pays
-- **Open:** #840, whether point queries need a flat index
+- **Open:** #100, whether point queries need a flat index
 
 ## Context
 
@@ -137,7 +137,7 @@ Records: `3ee50142d:docs/adr/0042-lines.md`, `af90ff49ec6f:lab/lines/`.
   block to check in each 2 MB of data.
 - *A check that is asked for.* Who has a damaged file does not know it.
 
-Not tried: short lists coded by gaps (#1056), and other codings of long lists (#173).
+Not tried: short lists coded by gaps (#1131), and other codings of long lists (#500).
 
 ## Consequences
 

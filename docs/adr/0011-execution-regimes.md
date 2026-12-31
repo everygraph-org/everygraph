@@ -1,11 +1,11 @@
 # ADR 0011: how a run reads a graph that may not fit in memory
 
 - **Status:** accepted
-- **Open:** #448, streams that read only the lists of the active nodes, for frontier kernels
-- **Open:** #434, a resident share of a streamed file, and the rule that sizes it
+- **Open:** #435, streams that read only the lists of the active nodes, for frontier kernels
+- **Open:** #435, a resident share of a streamed file, and the rule that sizes it
 - **Open:** #60, Leiden out of core
-- **Open:** #585, advice to the operating system that does what it says
-- **Open:** #525, a slow drive, and files that are not on a local block device
+- **Open:** #435, advice to the operating system that does what it says
+- **Open:** #866, a slow drive, and files that are not on a local block device
 
 ## Context
 
@@ -50,7 +50,7 @@ place what is already in memory.
 
 **Only a file on a local block device is mapped.** One on a network, on a removable drive or
 behind FUSE is read with positional reads. An error of the device under a map ends the process
-with `SIGBUS`, where a read returns an error that the engine can say. **This is not built** (#525):
+with `SIGBUS`, where a read returns an error that the engine can say. **This is not built** (#298):
 today every file is mapped in the same way.
 
 **Advice belongs to a phase, not to a run.** Before a phase that reads at random, with a working
@@ -99,8 +99,8 @@ drive, unless a line says otherwise. Record:
 **A resident share** is not built. With direct reads, part of the edges could stay in memory
 between passes. Its best size is `max(0, 1 − C·B/S)`, with C the time a pass computes, B the
 speed of the reads and S the bytes of a pass. It is 0 for PageRank on Friendster, 0.09 on
-europe-osm and 0.53 on sk-2005. #434 builds the simpler rule, "always fill the budget", and
-measures it against none. #447 builds this one only if the simpler one loses somewhere.
+europe-osm and 0.53 on sk-2005. #435 builds the simpler rule, "always fill the budget", and
+measures it against none. #1057 builds this one only if the simpler one loses somewhere.
 
 ## Consequences
 

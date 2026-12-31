@@ -89,7 +89,9 @@ fn graphs(part: Part) -> Vec<(usize, String, Stored)> {
 }
 
 /// Every kernel on each graph of `part` at the configurations of the grid: on the large graphs
-/// all but the communities, which [`leiden_on`] runs there at the same configurations.
+/// all but the communities, which [`leiden_on`] runs there at the same configurations. So no
+/// large graph has them with `quality=high`, or with the Constant Potts Model without weights:
+/// the small ones do.
 fn kernels_on(part: Part) {
     let but = (part != Part::Small).then_some("communities");
     let mut runs = 0;

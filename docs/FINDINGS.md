@@ -106,12 +106,12 @@ roadNet-CA.
 | Kernel | com-orkut | com-livejournal | rmat-20-a570 | web-google | roadNet-CA | Issue |
 |---|--:|--:|--:|--:|--:|---|
 | PageRank, one iteration on the graph file, 16 threads | 0.97 | 1.3 | 1.4 | | 3.4 | #438 |
-| Triangles, 16 threads | 0.81 | 1.37 | 1.05 | 1.26 | 8.7 | #838 |
-| Shortest paths, 16 threads | | | 1.84 | 1.29 | 2.29 | #670 |
+| Triangles, 16 threads | 0.81 | 1.37 | 1.05 | 1.26 | 8.7 | #438 |
+| Shortest paths, 16 threads | | | 1.84 | 1.29 | 2.29 | #438 |
 
 Shortest paths are level with GAP on one thread (0.83 to 1.03 times its time on five graphs).
 BFS on plain arrays takes 1.15 to 1.83 times GAP's time on 16 threads. What is left on small
-graphs and on road graphs is the fixed cost of a round (#670, #1054).
+graphs and on road graphs is the fixed cost of a round (#438).
 
 ### The file against plain arrays
 
@@ -216,11 +216,11 @@ The present format, lines of 48 nodes, and its own measurements are in
   that do not fit: PageRank 1.2 to 1.9 times faster, components and BFS on com-friendster 5.4 to
   8.8 times.
 - **A web graph can be much smaller, at a price in access time.** uk-2005, bits an entry: byte
-  codes 11.4, BVGraph 2.1, byte codes with zstd 2.4 at 44 µs a random list (#173). Social graphs
+  codes 11.4, BVGraph 2.1, byte codes with zstd 2.4 at 44 µs a random list (#500). Social graphs
   take 13.5 to 23.2 bits with each codec tried.
 - **The mean of the logarithm of the gaps predicts the size** of the lists (Pearson 0.998). A
   trial of an order does not need the encoder.
-- **No order of the nodes is the best everywhere,** so ingest keeps the order of the file (#61).
+- **No order of the nodes is the best everywhere,** so ingest keeps the order of the file (#438).
   Size against that order:
 
   | Order | com-livejournal | com-orkut | twitter-2010 | com-friendster |
@@ -236,13 +236,13 @@ The present format, lines of 48 nodes, and its own measurements are in
   core numbers, PageRank and triangles gain nothing.
 - **A path between two nodes takes 0.16 to 0.56 ms at the median** on com-livejournal and
   twitter-2010, with a search from both ends on one thread. The slowest hundredth, through hubs,
-  takes 27 to 32 ms (#91, #1043).
+  takes 27 to 32 ms (#1043).
 - **Weights lie beside the targets.** To reach a weight through the number of its edge makes
   weighted PageRank 1.7 to 2.1 times slower.
 - **A filter as a mask or as a copy.** With a mask, an iteration of PageRank on com-orkut takes
   0.91 to 2.09 times the time without a filter. On a copy of the edges that pass, it is faster at
   each share measured (1 to 90 %): 0.09 at 1 %. The copy takes 47 to 135 ms to make. So the
-  number of passes decides (#834).
+  number of passes decides (#438).
 
 ### The check of the blocks
 
@@ -320,7 +320,7 @@ and F3-05.
   on com-livejournal and com-orkut, one iteration. In the deterministic mode it does not
   ([below](#the-order-of-the-visits)). So the blocks of nodes are visited in an order
   drawn from the seed, which takes 1.4 to 1.6 times the time. An order that follows the locality
-  of the graph loses 0.5 to 1 point against it on com-orkut (#61).
+  of the graph loses 0.5 to 1 point against it on com-orkut (#259).
 - **Refinement takes the best gain among the well-connected.** Against that, the random choice of
   the original algorithm is on no family better by more than the noise
   ([below](#the-default-of-the-communities)).
@@ -398,7 +398,7 @@ seeds 11 to 17, and instructions as a ratio (`20261228-ending-rule`, `-counter`,
 
 ### Communities below the memory of the graph
 
-**The reads of level 0, and of the first quotient graph** (#1134). In stores, the bytes read over
+**The reads of level 0, and of the first quotient graph** (#60). In stores, the bytes read over
 the size of the data: direct reads of windows of 256 KiB, 16 threads, cold, a limit of 2 GiB, one
 iteration, seed 11. "Before" draws a sub-round of refinement for each node. The model of a sweep
 reads each block of the schedule once, in whole pages of 4 KiB. (`20261228-reads-after` and
@@ -420,7 +420,7 @@ reads each block of the schedule once, in whole pages of 4 KiB. (`20261228-reads
 - **The bytes do not follow the budget:** refinement reads the same within 0.04 stores at 1 GiB
   and 512 MiB, and each run that ends has the hash of the run in memory. These budgets are above
   what level 0 holds on these graphs (0.05 to 0.18 GB). A tight one is not tried: com-friendster
-  at 16, 8 and 4 GiB has not run, nor twitter-2010 (#1134).
+  at 16, 8 and 4 GiB has not run, nor twitter-2010 (#60).
 - **The first quotient graph is the largest read of a run.** It is built from the lists of the
   members of each community, so nearly every list costs a page of its own. Its model walks the
   members and counts those pages. For com-friendster it says at most 27 stores for one walk.
@@ -526,7 +526,7 @@ three cases, all with one iteration: roadnet-ca at random by 0.0002 and by bisec
 wiki-clickstream by bisection by 0.0007. So an ingest does not number the nodes again for the sake
 of the communities.
 
-com-orkut, europe-osm, twitter-2010 and com-friendster are not measured this way (#61).
+com-orkut, europe-osm, twitter-2010 and com-friendster are not measured this way (#259).
 
 ## The default of the communities
 
@@ -1082,12 +1082,12 @@ Exploratory; record: `3ee50142d:docs/FINDINGS.md`, sections M1-05 to M1-12 and M
 - **The map of a changed graph is not the same map.** With 1 % of the edges removed, the
   agreement (adjusted Rand index) of the communities is 0.575 on com-livejournal and 0.696 on
   com-orkut, and one level deeper 0.377 and 0.540. A constant Potts model inside the regions is
-  more stable and makes four times as many regions (#1048).
+  more stable and makes four times as many regions (#1057).
 - **A region takes the square root of its share of the nodes as its size.** With a size by its
   depth alone, the depth and not the graph sets the median length of an edge.
 - **Against published layouts** the map is ahead on what is near (neighbours, communities) and
   behind on what is far: the distances on the map and in the graph hardly agree. A stress step
-  for each parent costs 1.8 times the processor time of the solver and helps com-orkut (#1048).
+  for each parent costs 1.8 times the processor time of the solver and helps com-orkut (#1057).
 - **Other layout tools do not reach these sizes.** The FM³ layout of OGDF and sfdp of Graphviz
   were killed at 16 to 24 GB on com-livejournal.
 - **The edges between the children of a parent are kept exactly.** They take 1.1 to 1.25 % of
@@ -1210,7 +1210,7 @@ Where a force layout is better, the reason is one of these:
   while more neighbours are kept near: NP₁ is 0.58 in the mean, and 0.35 and 0.44 there.
 - **A graph without groups is still cut.** Leiden finds groups in a random graph, in one of
   Barabási and Albert and in a tree. Links between the parts then cross. The random graph has 39 %
-  more crossings than with a force layout. #456 is to say how weak such groups are.
+  more crossings than with a force layout. #78 is to say how weak such groups are.
 - **A clique has its nodes on an even ring with one in the middle.** Each of the 8 cliques of 8
   then has 56 crossings. A force layout puts 2 to 4 of the 8 inside, and has 38 to 49. The two
   cliques of 12 are within 1 %.
@@ -1525,7 +1525,7 @@ killed, and no anonymous peak is above the budget, on 1 to 16 threads.
 - **k-core reads its lists 91 to 204 times** through the map at its smallest budget on one
   thread, because each miss reads 128 KiB. With `MADV_RANDOM` it reads 10 to 34 times. The times
   do not decide between the two (0.34 to 1.39 on one graph); paired runs on an idle host are
-  #448's. With 240 MB more, com-orkut reads its lists 37 times, in 41 s in place of 223.
+  #435's. With 240 MB more, com-orkut reads its lists 37 times, in 41 s in place of 223.
 
 ### Copies and fills
 
@@ -1545,7 +1545,7 @@ Exploratory; record: `3ee50142d:docs/FINDINGS.md`, section F2.
 
 - **One shortest path on com-livejournal, 3 threads:** Neo4j 6.4 ms, igraph 291 ms, LadybugDB
   2,550 ms, rustworkx 4,785 ms; DuckPGQ ran out of memory. The versions of DuckPGQ and LadybugDB
-  are old: run them again before a comparison is published (#95).
+  are old: run them again before a comparison is published (#100).
 - **NetworkX with a faster backend spends its time in the conversion:** 23.4 s for
   com-livejournal. With the conversion counted, a fast PageRank gains 2.0 times over plain
   NetworkX, and components nothing (0.92) (#86).

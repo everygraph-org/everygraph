@@ -1,9 +1,9 @@
 # ADR 0034: one per-node array type, with its placement
 
 - **Status:** accepted
-- **Open:** #114, u64 ids inside
-- **Open:** #309, interleaved and replicated placement, and huge pages
-- **Open:** #613, one allocation on every target
+- **Open:** #500, u64 ids inside
+- **Open:** #500, interleaved and replicated placement, and huge pages
+- **Open:** #1226, one allocation on every target
 
 ## Context
 

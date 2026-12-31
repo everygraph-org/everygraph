@@ -1315,7 +1315,7 @@ hexadecimal. A label (§ 3.4) has the short form of the name.
 
 **The strength of a split**, optional, the three together: of each region with children, whether
 what its links say is too little for the split (ADR 0016). A map without them does not say that its
-splits are strong: nobody computed it, and a reader says that. No writer writes them yet (#456).
+splits are strong: nobody computed it, and a reader says that. No writer writes them yet (#78).
 
 | Name | Element | Count | Values |
 |---|---|---|---|
@@ -1497,7 +1497,7 @@ inside its siblings, and their own rows have the amounts.
 **No zoom of a line is stored.** From which zoom a link or a band shows is the viewer's to
 compute, from the amounts and the discs, by § 3.8.
 
-The names `attributes.*` (#79) are reserved: no writer writes them yet.
+The names `attributes.*` (#1061) are reserved: no writer writes them yet.
 
 ### 5.4 Second-level tables
 
@@ -1621,7 +1621,7 @@ does not know, and says so. The whole-file check refuses a map where, for any ot
 A statistic that cannot be merged exactly (a quantile, a distinct count) is stored only
 with `"approximate": true` in the layer's description, and a reader says so.
 
-**Time** is reserved, not built (#79): `time.*` arrays in the `time` second-level table hold
+**Time** is reserved, not built (#1061): `time.*` arrays in the `time` second-level table hold
 per-region counts of events in time buckets, chunked by region, with the bucket definition in
 the metadata key `time`, whose keys are not defined yet: a reader leaves both out of what it
 shows. Buckets are half-open.

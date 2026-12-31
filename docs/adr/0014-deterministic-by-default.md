@@ -1,9 +1,9 @@
 # ADR 0014: the same question has the same answer, whatever runs it
 
 - **Status:** accepted
-- **Open:** #54, two budgets through the planner, the larger graphs, and full results in WebAssembly
+- **Open:** #866, two budgets through the planner, the larger graphs, and full results in WebAssembly
 - **Open:** #60, Leiden out of core with the same result as in memory
-- **Open:** #93, a view that is saved
+- **Open:** #1037, a view that is saved
 - **Open:** #259, the normal mode of communities near the fast one
 
 ## Context
@@ -34,7 +34,7 @@ platform, for any memory budget, and whichever way the planner runs it.**
   community detection that the caller asks for; and an algorithm of point 3, of which the product
   has none today.
 - **The input is the stored graph with its stored order.** The same graph with other ids
-  (`compact --order`, #179) is another input, and its communities may differ.
+  (`compact --order`, #438) is another input, and its communities may differ.
 - **A kernel that keeps only a part of the promise narrows it by an ADR,** never in silence.
 
 **How it holds:**
@@ -67,7 +67,7 @@ in this order, each step by an ADR with its measurement:
 No other kernel has a ladder.
 
 **Float scans: order-free sums first.** Before a layout is fixed that pins the order of the
-additions for each node (#22, #477), sums of scaled integers are tried. They do not depend on the
+additions for each node (#1057, #500), sums of scaled integers are tried. They do not depend on the
 order. If they cost less than a pinned order, they are the rule.
 
 ## Reproducibility
@@ -80,10 +80,10 @@ a path is given.
 | The same call again, and any number of threads | yes | `suite.rs`: 1, 2, 3, 8 and 32 threads, for the build, every kernel and Leiden |
 | Any cut of the work into tasks and batches | yes | `suite.rs`; `everygraph-kernels/tests/framework.rs` |
 | In memory, mapped, streamed buffered or direct | yes for the build and the kernels | `suite.rs`; `everygraph-engine/tests/planner/bits.rs`. Leiden out of core is #60 |
-| Any budget | yes | `suite.rs` for the build; `everygraph-community/tests/all/weights.rs` for Leiden; #54 for the planner |
+| Any budget | yes | `suite.rs` for the build; `everygraph-community/tests/all/weights.rs` for Leiden; #866 for the planner |
 | x86-64 and arm64; Linux, macOS and Windows | yes | `read_modes.rs`: recorded hashes of every kernel and of the communities, in CI |
-| WebAssembly | yes for PageRank, components and BFS | `tools/check_wasm_toy.py`; the others are #54 |
-| A view as a mask or built | yes | `views.rs` and `leiden_views.rs`. A saved view is #93 |
+| WebAssembly | yes for PageRank, components and BFS | `tools/check_wasm_toy.py`; the others are #866 |
+| A view as a mask or built | yes | `views.rs` and `leiden_views.rs`. A saved view is #1037 |
 | The numbers of the communities | yes | a community is numbered by its smallest node, so equal partitions have equal bits |
 | Nodes without edges | they change no community | `leiden_views.rs` |
 | A map built again after a change of the graph | no | it depends on the map before it (ADR 0016) |

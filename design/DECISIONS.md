@@ -131,7 +131,7 @@ am I, and what do I look at. The page answers them before any click.
   as wide as the circle, which then said nothing at the first view of web-google.
 - **What nobody computed is said, not guessed.** The first sentence of the panel ends with `The
   strength of the groups and of their splits was not computed.` until the numbers are there
-  (#456). With them it says of the whole map, and of a group, whether its split is weak and how
+  (#78). With them it says of the whole map, and of a group, whether its split is weak and how
   many bits describe the links with it and without. The caption says how many groups on the screen
   have a weak split.
 
@@ -259,7 +259,7 @@ Which lines the map draws is ADR 0040. In the panel, for what is selected:
 
 ## The keyboard and the screen reader
 
-The full description and the table of the siblings are not built (#197).
+The full description and the table of the siblings are not built (#77).
 `preview/map-states.html` draws them.
 
 - **The arrows move the focus through the structure:** down into a region, up to its parent, sideways
@@ -314,13 +314,13 @@ where there is one.** Not a banner over an empty map: that reads as a map of not
 
 None is built. Each one gets a page in `preview/` first.
 
-- **A local view of a node's surroundings, laid out by its own links** (#312): the first to come.
+- **A local view of a node's surroundings, laid out by its own links** (#74): the first to come.
   The places of the map follow the groups, and a tree or a small neighbourhood reads better by its
   links. A test decides if it is worth it.
-- **A histogram of a measure for the selection,** with a brush that becomes a clause (#1127).
+- **A histogram of a measure for the selection,** with a brush that becomes a clause (#1061).
 - **The matrix of a region's parts, and an icicle of the region tree** (#504). The icicle is the
-  tree that a screen reader walks (#197).
-- **Two partitions side by side**: a table first, and a picture if a trial says yes (#64).
+  tree that a screen reader walks (#77).
+- **Two partitions side by side**: a table first, and a picture if a trial says yes (#1197).
 - **Each node where the data says:** airports, roads, an embedding (#985). A road network without its
   geography looks wrong to everybody. A trial decides the form: what a region is, what a tile leaves
   out, which keys say the axes. To move groups by hand stays out: a place on the map says who is near
@@ -456,7 +456,7 @@ the opposite. The page is D11 of `preview/own-data.md`.
 - **A name that is not UTF-8 is written `\xff` where a person or a pipe reads it, and is refused in a
   table.** A table has text alone, so two such names could become one. The refusal says what converts the
   input, and says `if they are in CP1252`: the bytes do not say which encoding they have. `run` and
-  `query` do not refuse it yet with `--out` and with `--json` (#837).
+  `query` do not refuse it yet with `--out` and with `--json` (#1027).
 - **Numbered rows without a sign of their program are read with a warning.** `write.table(quote=FALSE)`
   of R is common, and a last name that is missing (`source,target` over `1,2,1217567877`) is seldom: a
   refusal would take the first from many, and silence would give the second a wrong graph. So the read

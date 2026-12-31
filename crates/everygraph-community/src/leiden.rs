@@ -149,7 +149,7 @@ impl Objective {
 }
 
 /// What a benchmark asks of a run and no interface exposes: only the `arms` feature lets a
-/// caller set it (#1134).
+/// caller set it (#60).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Arms {
     /// Stop after the refinement of level 0 and return its communities: all that a run

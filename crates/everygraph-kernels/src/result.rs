@@ -689,7 +689,7 @@ pub struct RunFacts {
     pub regime: Option<Regime>,
     /// How its data part was read: mapped, or streamed buffered or direct.
     pub read_mode: Option<ReadMode>,
-    /// The share of the data part that was resident in memory when it began (#434).
+    /// The share of the data part that was resident in memory when it began (#435).
     pub resident_share: Option<f64>,
     /// The threads it ran on.
     pub threads: Option<u32>,
