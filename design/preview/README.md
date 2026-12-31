@@ -25,4 +25,4 @@ that owns it.
 | [`own-data.md`](own-data.md) | a table in memory and what is refused; a dataset in Parquet, a table of nodes, more than one file; the type of an edge; rows left out; DECIMAL | #1025, #839, #33 |
 | [`release.md`](release.md) | the page of a release: the names of the programs to download, how to check one, what macOS and Windows show | #1125 |
 | [`ingest-progress.md`](ingest-progress.md) | what an ingest counts while it runs | #1022 |
-| [`refusals.md`](refusals.md) | two drives; a graph that the budget does not open; an ingest with no memory figure, or with its scratch in memory; memory that the system does not give; a container; `EVERYGRAPH_MEMORY`; a file in use; a wide table | #1027, #874, #298, #1022 |
+| [`refusals.md`](refusals.md) | two drives; a graph that the budget does not open; an ingest with no memory figure, or with its scratch in memory; memory that the system does not give; a container; `EVERYGRAPH_MEMORY`; a file in use; a wide table; names that are not UTF-8; rounded weights | #1027, #874, #298, #1022, #837, #839 |
