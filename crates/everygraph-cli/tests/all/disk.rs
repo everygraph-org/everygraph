@@ -249,7 +249,7 @@ fn a_small_disk_is_told_before_the_work() {
     let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
         return;
     };
-    let disk = disk.as_path();
+    let disk = disk.path();
     // Pairs of integers: components of many digits, and an output that takes more than the
     // rounding to blocks.
     let edges: String = (1..2000)
@@ -346,7 +346,7 @@ fn a_disk_too_small_for_a_table_or_a_copy_is_told_before_the_work() {
     let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
         return;
     };
-    let disk = disk.as_path();
+    let disk = disk.path();
     // Identifiers of one digit and of ten: the least of an export is far from its most.
     let edges: String = (0..8000)
         .map(|i| format!("{} {}\n", i % 10, 4_000_000_000_u64 + i))
@@ -404,7 +404,7 @@ fn an_answer_is_written_where_its_disk_may_be_too_small() {
     let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
         return;
     };
-    let disk = disk.as_path();
+    let disk = disk.path();
     let edges: String = (0..5000)
         .map(|i| format!("7 {}\n", 4_000_000_000_u64 + i))
         .collect();
@@ -549,7 +549,7 @@ fn an_ingest_checks_its_scratch_before_it_reads_and_at_its_cut() {
     let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
         return;
     };
-    let disk = disk.as_path();
+    let disk = disk.path();
     let home = dir("disk", "scratch-checked");
     // Few names in many rows, with weights: most of the scratch is of the rows.
     let name = |i: u32| format!("a-name-of-some-length-{}", i % 300);
@@ -640,7 +640,7 @@ fn an_ingest_checks_its_graph_file_alone_and_with_its_scratch() {
     let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
         return;
     };
-    let disk = disk.as_path();
+    let disk = disk.path();
     let home = dir("disk", "graph-checked");
     let rows: String = (0..5000)
         .map(|i| format!("{} {} {}.5\n", i % 700, (i * 37 + 5) % 700, i % 9))
@@ -767,7 +767,7 @@ fn an_ingest_checks_its_disk_again_once_it_has_its_plain_copy() {
     let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
         return;
     };
-    let disk = disk.as_path();
+    let disk = disk.path();
     let home = dir("disk", "copy-checked");
     let write = |rows: &str| {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());

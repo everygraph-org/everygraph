@@ -4,12 +4,13 @@
 //! them: a random tile that passes § 4.3 (here), what is drawn of a tree of regions and its
 //! labels ([`tree`], [`labels`]), whole maps with their arrays ([`map`]), the same files laid
 //! out byte by byte with what the writer refuses to write ([`raw`]), the search of the nodes
-//! ([`search`]), and the fixtures that
-//! every reader opens or refuses ([`fixtures`], [`framing`]).
+//! ([`search`]) and what the examples say of it ([`found`]), and the fixtures that every reader
+//! opens or refuses ([`fixtures`], [`framing`]).
 
 #![allow(dead_code)]
 
 pub mod fixtures;
+pub mod found;
 pub mod framing;
 pub mod hues;
 pub mod labels;

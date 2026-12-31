@@ -8,7 +8,8 @@
 //! For each it prints `{"map": NAME, "error": …}` when the open refuses the map, or else as
 //! `tiles` the payload at each place and as `arrays` the bytes of each array, all in
 //! hexadecimal digits. `null` is an item that it refuses, and an empty text a tile that it
-//! says is not there. A map with a search has as `search` each name with its node.
+//! says is not there. A map with a search has as `search` each name with its node and the
+//! type of it.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -19,10 +20,14 @@
     clippy::cast_possible_truncation
 )]
 
+#[path = "../tests/support/found.rs"]
+mod found;
+
 use std::fmt::Write;
 
 use everygraph_core::MemorySource;
 use everygraph_map::egmap::{EgmapError, MapReader, Section};
+use found::found;
 use serde_json::{Value, json};
 
 fn hex(bytes: Result<Vec<u8>, EgmapError>) -> Option<String> {
@@ -48,18 +53,11 @@ fn items(bytes: Vec<u8>, places: &[Value]) -> Result<Value, EgmapError> {
         (s.name.clone(), json!(hex(bytes)))
     };
     let mut out = json!({
-        "count": map.tile_count(),
         "tiles": places.iter().map(tile).collect::<Vec<_>>(),
         "arrays": map.sections().iter().map(array).collect::<serde_json::Map<_, _>>(),
     });
-    if let Some(mut search) = map.search() {
-        let names = search.names(0..map.info().nodes).ok();
-        let names = names.map(|all| {
-            all.into_iter()
-                .map(|n| (n.text, n.node))
-                .collect::<Vec<_>>()
-        });
-        out["search"] = json!(names);
+    if let Some(found) = found(&map) {
+        out["search"] = json!(found.ok());
     }
     Ok(out)
 }

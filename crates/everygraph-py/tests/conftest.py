@@ -11,6 +11,7 @@ import random
 import re
 import subprocess
 import sys
+import tempfile
 
 import networkx as nx
 import pytest
@@ -62,22 +63,22 @@ def small(request, tmp_path):
 
 
 @pytest.fixture
-def on_a_small_disk(tmp_path):
+def on_a_small_disk(tmp_path, tmp_path_factory):
     """Runs a program in a process of its own, for its disk, of 256 KiB, is one that only that process sees: the disk
-    is its first argument and `tmp_path` its second. Gives the disk and the JSON that the program printed."""
+    is its first argument and `tmp_path` its second. On the disk that CI names, which its tests take one after the other,
+    it is a directory that goes with the program. Gives the disk and the JSON that the program printed."""
     if sys.platform != "linux":
         pytest.skip("needs a small disk")
 
     def run(program: str):
-        disk = os.environ.get("EVERYGRAPH_TEST_SMALL_DISK")
+        named = os.environ.get("EVERYGRAPH_TEST_SMALL_DISK")
         call = [sys.executable, "-c", program]
-        if disk is None:
-            disk = str(tmp_path / "disk")
-            os.mkdir(disk)
-            mounted = 'mount -t tmpfs -o size=256k none "$1" || exit 77; shift; exec "$@"'
-            call = ["unshare", "--user", "--map-root-user", "--mount", "sh", "-c", mounted, "sh", disk, *call]
-        ran = subprocess.run([*call, disk, str(tmp_path)], capture_output=True, encoding="utf-8", check=False)
-        if disk == str(tmp_path / "disk") and ran.returncode != 0 and "Traceback" not in ran.stderr:
+        with tempfile.TemporaryDirectory(dir=named or tmp_path_factory.mktemp("disk")) as disk:
+            if named is None:
+                mounted = 'mount -t tmpfs -o size=256k none "$1" || exit 77; shift; exec "$@"'
+                call = ["unshare", "--user", "--map-root-user", "--mount", "sh", "-c", mounted, "sh", disk, *call]
+            ran = subprocess.run([*call, disk, str(tmp_path)], capture_output=True, encoding="utf-8", check=False)
+        if named is None and ran.returncode != 0 and "Traceback" not in ran.stderr:
             pytest.skip(f"no small disk here: {ran.stderr}")
         assert ran.returncode == 0, ran.stderr
         return disk, json.loads(ran.stdout)

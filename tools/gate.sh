@@ -19,7 +19,8 @@
 #                             result: the tests, the doctests, the golden transcripts, the
 #                             Python package and readers; and, when what they read
 #                             differs, the tests of these tools, the canary (the compiler,
-#                             tools/lints.toml) and the viewer's checks.
+#                             tools/lints.toml), the viewer's checks and the readers of a
+#                             graph file and of a map file on the fuzz corpora.
 #                             Run it on the result of a merge, with --oracle and --seeded
 #                             when the change reaches what that half builds. On a tree that
 #                             `changed` passed, `nextest` leaves out the packages whose tests
@@ -30,7 +31,8 @@
 #                             When only documents differ from origin/dev ($EVERYGRAPH_BASE),
 #                             `merge` and `changed` run the document checks and the tests that
 #                             read a document that differs (tools/changed_crates.py
-#                             --documents), and `merge` the viewer's checks when they read one.
+#                             --documents), and `merge` the viewer's checks and
+#                             `fuzz-readers` when their conditions name one.
 #   tools/gate.sh full [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]]
 #                             `merge` and every other Linux x86_64 check of `ci-ok` and of
 #                             docs.yml (release build, i686 and wasm targets, the canary,
@@ -71,7 +73,9 @@
 # the doctests, the fuzz comparisons), because a build with other features writes the
 # same paths, and the Miri runs, which use every core. The oracle, and the readers with the
 # Python package, build in a target directory of their own for the same reason, so that
-# they do not wait for nextest; the viewer takes its fixtures from that of the readers. The
+# they do not wait for nextest; the viewer takes its fixtures from that of the readers.
+# `fuzz-readers` is with them in `merge`. In `full` it takes its turn with the comparisons,
+# whose builds it uses: the few cores of a CI runner have no room for one lane more. The
 # oracle's two parts, as CI splits them, have a lane each. The fuzz replay builds in one of
 # its own too: it shares no build with the other steps, and so does not wait for their cargo
 # locks.
@@ -191,10 +195,16 @@ touched() { ! git diff --quiet "$fork" -- "$@" || [ -n "$(git ls-files --others 
 differs() { touched "$@" || ! touched .; }
 
 # In `merge`, what has a condition below runs only when what it reads differs: the canary, the
-# lints it probes or the compiler; the checks of the viewer; the tests of the tools.
+# lints it probes or the compiler; the checks of the viewer; the readers of a graph file
+# and of a map file on the fuzz corpora; the tests of the tools.
 canary_changed() { [ "$mode" = full ] || differs rust-toolchain.toml tools/lints.toml; }
 viewer_changed() {
   [ "$mode" = full ] || differs viewer design/system crates/everygraph-map crates/everygraph-host/src/phases crates/everygraph-host/src/serve docs/spec/egmap.md tools/egmap.py
+}
+corpora_changed() {
+  [ "$mode" = full ] || differs crates/everygraph-map crates/everygraph-format crates/everygraph-io/examples \
+    viewer/src/format viewer/src/source viewer/tests/corpus.ts viewer/tests/unit/{agrees.ts,expected.ts,expected.py} \
+    tools/egmap.py tools/eg_container.py tools/check_fuzz_readers.py tools/fuzz-harness docs/spec/egmap.md
 }
 tools_changed() {
   [ "$mode" = full ] || differs tools docs/tools bench/references .config .github docs/checks.md
@@ -276,7 +286,8 @@ s() {
   if [[ $1 == if:* ]]; then cond=${1#if:}; shift; fi
   if [ "$1" = locked ]; then lock=1; shift; fi
   case $job in
-    test,build | gate,test | doctests | fuzz-release | sanitizers | miri-core) lane=tests ;;
+    fuzz-release) lane=tests; [ "$name:$mode" != fuzz-readers:merge ] || lane=readers ;;
+    test,build | gate,test | doctests | sanitizers | miri-core) lane=tests ;;
     oracle) lane=$name ;;
     i686-engine) lane=i686 ;;
     *) lane=${job%%,*} ;;
@@ -288,10 +299,10 @@ s() {
   esac
   if [ $documents = 1 ]; then
     case $tier,$job,$name in
-      changed,* | *,docs,* | *,viewer,* | *,host-paths | *,nextest-build | *,nextest | oracle,* | seeded,* | miri,*) ;;
+      changed,* | *,docs,* | *,viewer,* | *,fuzz-readers | *,host-paths | *,nextest-build | *,nextest | oracle,* | seeded,* | miri,*) ;;
       *) return 0 ;;
     esac
-    [ "$mode" = merge ] || case $name in nextest* | viewer*) return 0 ;; esac
+    [ "$mode" = merge ] || case $name in nextest* | viewer* | fuzz-readers) return 0 ;; esac
   elif [ "$mode" = changed ] && [ "$tier" != changed ] && [ "$tier" != seeded ]; then
     return 0
   fi
@@ -399,10 +410,12 @@ s full wasm clippy-map-wasm cargo clippy -p everygraph-map --target wasm32-unkno
 s full wasm clippy-query-wasm cargo clippy -p everygraph-query --target wasm32-unknown-unknown --locked -- -D warnings
 s full wasm wasm-toy python3 tools/check_wasm_toy.py
 s full wasm wasm-codec python3 tools/check_wasm_codec.py
+corpora_target=$target/readers; [ "$mode" != full ] || corpora_target=$target
 s merge readers container env CARGO_TARGET_DIR="$target/readers" python3 tools/check_container_python.py
 s merge readers adjacency-python env CARGO_TARGET_DIR="$target/readers" python3 tools/check_adjacency_python.py
 s merge readers columns-python env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_columns_python.py
 s merge readers egmap-readers env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_egmap_readers.py
+s merge fuzz-release fuzz-readers if:corpora_changed env CARGO_TARGET_DIR="$corpora_target" python3 tools/check_fuzz_readers.py
 s merge readers python-package env CARGO_TARGET_DIR="$target/readers" tools/check_python_package.sh
 s merge viewer viewer-chromium if:viewer_changed env CARGO_TARGET_DIR="$target/readers" viewer/check.sh
 s merge viewer viewer-firefox if:viewer_display env CARGO_TARGET_DIR="$target/readers" viewer/check.sh firefox
@@ -421,7 +434,6 @@ s full fuzz-replay fuzz-replay env CARGO_TARGET_DIR="$target/fuzz" tools/fuzz.sh
 s full fuzz-release fuzz-compare-format tools/fuzz.sh compare adjacency container columns hierarchy egmap
 s full fuzz-release fuzz-compare-ingest tools/fuzz.sh compare text parquet ids
 s full fuzz-release fuzz-compare-engine tools/fuzz.sh compare stats
-s full fuzz-release fuzz-readers python3 tools/check_fuzz_readers.py
 
 s miri sanitizers miri-io-allocation cargo "+$nightly" miri test -p everygraph-io --test allocation_failure --locked
 s miri sanitizers miri-io-pages-lib cargo "+$nightly" miri test -p everygraph-io --lib --locked -- pages:: heap::
