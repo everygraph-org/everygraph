@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // The section table, the second-level tables, and the chunks of an array (§ 5.1, § 5.2, § 5.4).
 
-import { CAP, formatAt, hasMagic, isZero, need, needFormat, needInFile, u64, viewOf, type Span } from "./bytes.ts";
+import { CAP, crc32, formatAt, hasMagic, isZero, need, needFormat, needInFile, u64, viewOf, type Span } from "./bytes.ts";
 
 /** The element types by their code; code 0 is none. */
 const ELEMENTS = [
@@ -51,16 +51,35 @@ export interface SectionTable extends Entries {
 }
 
 const TABLE_BYTES = 48;
+/** Where the table has the checksum of the head. */
+const CHECKSUM = 44;
 const ENTRY_BYTES = 64;
 const NAME_BYTES = 32;
 
 const MAGIC = "EGMAPTBL";
 
-/** Asks the version of the section table at `start`, if it is there, before the header has other rules. */
-export function needTableFormat(first: Uint8Array, start: number): void {
-  if (hasMagic(first, start, MAGIC) && first.length >= start + 12) {
-    needFormat(formatAt(viewOf(first), start + 8), "section table");
-  }
+/** Where the section table at `start` ends, in the first bytes of a file of `size` bytes. */
+function endOfTable(first: Uint8Array, start: number, size: number): number {
+  const needTo = (end: number): void => need(end <= first.length,
+    "the section table does not end within the first 16 KiB", first.length < size ? "broken" : "cut");
+  needTo(start + TABLE_BYTES);
+  const end = start + TABLE_BYTES + ENTRY_BYTES * viewOf(first).getUint32(start + 12, true);
+  needTo(end);
+  return end;
+}
+
+/**
+ * Asks that the head with a section table at `start`, if it is there, is of this format, and then
+ * that it is as it was written, before it has other rules (§ 5.1, § 8).
+ */
+export function checkHead(first: Uint8Array, start: number, size: number): void {
+  if (!hasMagic(first, start, MAGIC) || first.length < start + 12) return;
+  const view = viewOf(first);
+  needFormat(formatAt(view, start + 8), "section table");
+  const end = endOfTable(first, start, size);
+  const [before, after] = [first.subarray(0, start + CHECKSUM), first.subarray(start + CHECKSUM + 4, end)];
+  need(view.getUint32(start + CHECKSUM, true) === crc32(after, crc32(new Uint8Array(4), crc32(before))),
+    "the checksum of the header, the root directory and the section table is wrong");
 }
 
 /** Asks that the first bytes of a file have a section table at `start`, as far as they go. */
@@ -70,18 +89,13 @@ export function needTableMagic(first: Uint8Array, start: number): void {
 
 /** Reads the section table, of this format, at `start` of the first bytes of a file of `size` bytes. */
 export function readSectionTable(first: Uint8Array, start: number, size: number): SectionTable {
-  const needTo = (end: number): void => need(end <= first.length,
-    "the section table does not end within the first 16 KiB", first.length < size ? "broken" : "cut");
   needTableMagic(first, start);
-  needTo(start + TABLE_BYTES);
+  const end = endOfTable(first, start, size);
   const view = viewOf(first.subarray(start));
   const nodes = u64(view, 16);
   const regions = u64(view, 24);
-  need(view.getUint32(44, true) === 0, "section table: reserved bytes not zero");
   need(regions >= 1, "the section table counts no region");
   need(nodes < 2 ** 32 && regions < 2 ** 32, "section table: more nodes or regions than 32 bits number");
-  const end = start + TABLE_BYTES + ENTRY_BYTES * view.getUint32(12, true);
-  needTo(end);
   return {
     nodes, regions, edges: view.getBigUint64(32, true), summary: view.getUint32(40, true), end,
     ...readEntries(first.subarray(start + TABLE_BYTES, end), null, size),

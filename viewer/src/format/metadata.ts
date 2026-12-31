@@ -109,7 +109,7 @@ export interface Metadata {
   };
   /** Those that this reader knows, in the order of the file: the first is the one to show. */
   readonly measures: readonly Measure[];
-  /** Whether the first is the file's main one, for which `regions.partner` was made. */
+  /** Whether the first is the file's main one, of which the file has the links. */
   readonly mainIsKnown: boolean;
   readonly levels: readonly Level[];
   /** Those that this reader knows, by name. */

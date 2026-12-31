@@ -13,7 +13,7 @@ use everygraph_community::map::measure::Counted;
 use everygraph_community::map::{MapOptions, SuperLevel};
 use everygraph_core::{
     Budget, ByteSource, InsufficientBudget, Memory, MemoryAccountant, MemoryKind, MemorySource,
-    Pages, par,
+    NodeArray, Pages, par,
 };
 use everygraph_format::columns::ColumnType;
 use everygraph_io::faults::{FaultPlan, Faults, Faulty};
@@ -328,7 +328,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0x36F9_A35A_7D7B_D128, 0xDCB5_4159_E30D_358E];
+    let expected = [0x44F3_EE98_7442_6B7D, 0x3E62_6900_A83C_1210];
     assert_eq!([false, true].map(of), expected);
     // And with layers and names, of which one has fractions.
     let (m, label) = (
@@ -352,7 +352,7 @@ fn a_map_holds_the_same_on_each_platform() {
         build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
         sink.into_inner()
     });
-    assert_eq!(digest(made), 0x3D49_0A2C_5DDC_8533);
+    assert_eq!(digest(made), 0x2DDF_C922_A837_117D);
 }
 
 /// What is stored for one graph is not taken for another, and an error gives its cause.
@@ -697,8 +697,13 @@ fn a_build_stays_within_its_plan_and_its_budget() {
         for workers in [1, 4] {
             m.asked(which, |request| {
                 let least = least(request, workers);
-                let tight = Memory::from(Arc::new(Budget::new(least - 1)));
-                Plan::new(request, &tight, workers).unwrap_err();
+                let within = |budget| Memory::from(Arc::new(Budget::new(budget)));
+                Plan::new(request, &within(least - 1), workers).unwrap_err();
+                // The links are in the memory as soon as they have their room.
+                let planned = |budget| Plan::new(request, &within(budget), workers).unwrap();
+                let held = links(&mut planned(u64::MAX)).bytes();
+                assert_eq!(planned(held).ranges, 1);
+                assert!(planned(held - 1).ranges > 1);
                 for budget in [least, least + 300_000, u64::MAX] {
                     let ledger = Arc::new(Budget::new(budget));
                     let memory = Memory::from(ledger.clone());
@@ -960,6 +965,40 @@ fn a_measure_with_a_sum_past_its_type_is_left_out_and_named() {
     }
 }
 
+/// A stored measure with one region or one pair of siblings more than the map tree is refused: its
+/// amounts are of other pairs.
+#[test]
+fn a_measure_of_another_map_tree_is_refused() {
+    let rows = random(50, 90, 2);
+    let made = |part: usize| {
+        let m = Mapped::new(Graph::new(50, false, &rows), None, &small());
+        let events = m.counted[2].clone();
+        let m = m.remeasured(&events, |measure| {
+            for (name, amounts) in &mut measure.parts {
+                if (*name == "matrix") == (part == 1) {
+                    let more = |i| amounts.get(i).copied().unwrap_or(1);
+                    let len = amounts.len() + 1;
+                    *amounts =
+                        NodeArray::try_from_fn(&Memory::unlimited(), "amounts", len, more).unwrap();
+                }
+            }
+        });
+        m.asked(&[2], |request| {
+            let memory = Memory::unlimited();
+            let plan = Plan::new(request, &memory, 1).unwrap();
+            let mut sink = Mem::new(Vec::new());
+            build(request, &memory, &plan, &mut sink, None::<&mut Mem>).map(drop)
+        })
+    };
+    for part in [0, 1] {
+        let said = made(part).unwrap_err().to_string();
+        assert!(
+            said.ends_with("a stored measure of another map tree"),
+            "{said}"
+        );
+    }
+}
+
 /// The layer of the column `name` of the nodes.
 fn of_column(name: &str) -> Layer<'_> {
     Layer {
@@ -1057,18 +1096,19 @@ impl MemoryAccountant for Stages {
 }
 
 /// Each stage holds what the plan says, in each of its parts; and the plan counts no array of a
-/// region or a node that is not there. The first tree has more regions than nodes, the second few.
+/// region or a node that is not there. The first tree has more regions than nodes, the second few,
+/// and the third so many pairs of siblings that the matrix takes more than the table of the tree.
 ///
-/// Of one part of a stage the plan is not exact, so that a byte a region too few does not fail: of
-/// the matrix, which is more than the table of the tree only under a parent of thousands of
-/// children. What the plan has for the stored sibling graph is there up to two bytes a region more
-/// than its index takes. And of the names of the nodes: the bytes that their pages take follow from
-/// what they share, which the plan bounds.
+/// Of two parts of a stage the plan is not exact. What it has for the stored sibling graph is up to
+/// two bytes a region more than its index takes, so that a byte a region too few for the matrix does
+/// not fail. And the bytes that the pages of the names of the nodes take follow from what they share,
+/// which the plan bounds.
 /// Where each array is of whole pages, the plan has room for these.
 #[test]
 fn each_stage_holds_what_the_plan_says() {
     let n = 4_100;
-    for (leaf, partition) in [(1, None), (n, Some((0..n).map(|v| v / 400).collect()))] {
+    let groups = |of: u32| Some((0..n).map(|v| v / of).collect());
+    for (leaf, partition) in [(1, None), (n, groups(400)), (n, groups(41))] {
         for directed in [false, true] {
             let rows = random(n, 3 * n, 11);
             let o = MapOptions { leaf, ..small() };
@@ -1118,7 +1158,7 @@ fn each_stage_holds_what_the_plan_says() {
                     let planned = [state, stage.workers, stage.part, of_tiles];
                     assert!(held.iter().zip(planned).all(|(&h, p)| h <= p), "{what}");
                     // A byte a region, or an eighth of one a node, too many or too few fails in one of
-                    // the two trees.
+                    // the trees.
                     let spare = held[0] + no_leaves..held[0] + no_leaves + u64::from(n / 8);
                     let is_exact = !paged && stage.name != "names";
                     assert!(
@@ -1127,6 +1167,44 @@ fn each_stage_holds_what_the_plan_says() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// The tiles and what they hold stay within any room, which they are cut to, and the map is the
+/// same: here one that the plan gives only to the tiles of far more nodes. The first tree has the
+/// most tiles for a node, and in the second a tile holds the most.
+#[test]
+fn the_tiles_stay_within_their_room() {
+    let n = 4_100;
+    for (leaf, partition) in [(1, None), (n, Some((0..n).map(|v| v / 400).collect()))] {
+        let graph = Graph::new(n, false, &random(n, 3 * n, 11));
+        let m = Mapped::new(graph, partition, &MapOptions { leaf, ..small() });
+        let made = |room: Option<u64>| {
+            let ledger = Arc::new(Stages::default());
+            let map = m.asked(&[1], |request| {
+                let memory = Memory::new(ledger.clone());
+                let mut plan = Plan::new(request, &memory, 3).unwrap();
+                let mut tiles = plan.stages.iter_mut().filter(|stage| stage.name == "tiles");
+                let part = &mut tiles.next().unwrap().part;
+                *part = room.unwrap_or(*part);
+                let mut sink = Mem::new(Vec::new());
+                build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
+                sink.into_inner()
+            });
+            (map, ledger.peaks()[6][2])
+        };
+        let (whole, all) = made(None);
+        for room in [1 << 13, 1 << 14] {
+            let (map, held) = made(Some(room));
+            assert!(
+                map == whole,
+                "{room} bytes for the tiles of a leaf of {leaf}"
+            );
+            assert!(
+                held <= room && room < all,
+                "{held} of {room} bytes, or {all}"
+            );
         }
     }
 }

@@ -39,9 +39,9 @@ const _: () = assert!(size_of::<RegionKind>() == 2);
 const REGION_ORDER: u64 = 4;
 /// In that of the links: the end of its outer row.
 const REGION_LINKS: u64 = 8;
-/// In that of the measures: the end of its part of the matrix (8) and its partner (4). Then, in
-/// the room of these and of the sibling graph, the table of the tree.
-const REGION_MEASURES: u64 = 12;
+/// In that of the measures: the end of its part of the matrix (8). Then, in the room of these and of
+/// the sibling graph, the table of the tree.
+const REGION_MEASURES: u64 = 8;
 const REGION_TABLE: u64 = 20;
 /// In that of the labels: its disc (12), the radius of its nodes (4), its zooms (3), its main
 /// members (12), its colour (1), its place in the order and that of its main node (8), the widths
@@ -217,7 +217,7 @@ impl Plan {
                 0,
             ),
             links.stage,
-            sizes.measures(&shape, siblings, reader),
+            sizes.measures(siblings, reader),
             sizes.labels(&shape),
             sizes.tiles(&shape),
             sizes.stage(
@@ -389,13 +389,12 @@ impl Sizes {
 
     /// The stage of the measures: `siblings` are the bytes of a table of the matrix, and `reader`
     /// those that read it.
-    fn measures(&self, shape: &Shape, siblings: u64, reader: u64) -> Stage {
-        let table = siblings + widen(size_of::<[Wide; 2]>()) * u64::from(shape.widest());
+    fn measures(&self, siblings: u64, reader: u64) -> Stage {
         self.stage(
             "measures",
             REGION_MEASURES,
             NODE_MEASURES,
-            table.max((REGION_TABLE - REGION_MEASURES) * self.regions),
+            siblings.max((REGION_TABLE - REGION_MEASURES) * self.regions),
             reader + 2 * widen(8 * VALUES),
         )
     }

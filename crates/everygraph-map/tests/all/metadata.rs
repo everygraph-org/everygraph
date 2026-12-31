@@ -220,10 +220,7 @@ fn names_to_come_are_left_out_and_said() {
             "measure m9: arrays without a description",
         ]
     );
-    // The partners follow the main measure, which is not known: they are not used, and
-    // the first measure that is known is shown.
-    assert!(reader.section("regions.partner").is_some());
-    assert!(reader.partners().is_none());
+    // The main measure is not known: the first that is known is shown.
     assert_eq!(m.main_measure().unwrap().kind, MeasureKind::Pairs);
     // What it shows of them.
     let text: serde_json::Value = serde_json::from_str(&m.to_text()).unwrap();
@@ -232,8 +229,6 @@ fn names_to_come_are_left_out_and_said() {
     assert_eq!(source["layout"], layout);
     let from = json!({"digest": 7, "from": "federation"});
     assert_eq!(source["hierarchy"], from);
-    // A map whose main measure is known uses them.
-    assert!(open(fixture("full")).unwrap().partners().is_some());
 }
 
 #[test]

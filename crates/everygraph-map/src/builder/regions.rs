@@ -101,7 +101,7 @@ impl Regions {
         Ok((1..=deepest).map(level).collect())
     }
 
-    /// Writes the region table but for the partners and the main members.
+    /// Writes the region table but for the main members.
     pub(super) fn write<K: ByteSink>(
         &self,
         writer: &mut MapWriter<K>,
@@ -398,20 +398,16 @@ pub(super) struct Matrix {
     without: Vec<Range<u64>>,
 }
 
-/// Writes `matrix.pairs`, `matrix.offsets` and `regions.partner`, from the sibling graph and
-/// the main measure.
+/// Writes `matrix.pairs` and `matrix.offsets`, from the sibling graph.
 pub(super) fn matrix<S: ByteSource + Sync, K: ByteSink>(
     tree: &StoredMap<'_, S>,
     regions: &Regions,
-    (main, stored): (&Kind, &StoredMeasure<'_, S>),
     window: usize,
     memory: &Memory,
     writer: &mut MapWriter<K>,
 ) -> Result<Matrix, BuildError> {
     let count = regions.count();
     let mut offsets = array(memory, "map matrix", count + 1, |_| 0_u64)?;
-    let mut partner = array(memory, "map partners", count, |_| 0_u32)?;
-    let mut amounts = stored.of_pairs(main, memory)?;
     let mut all = Matrix {
         pairs: 0,
         without: Vec::new(),
@@ -420,33 +416,16 @@ pub(super) fn matrix<S: ByteSource + Sync, K: ByteSink>(
     if with_rows {
         writer.begin_array("matrix.pairs", Element::U32, chunk(Element::U32))?;
     }
-    // The most that joins each child of the parent `of` to a sibling.
-    let mut of = 0;
-    let mut best: SegVec<[Wide; 2]> = SegVec::new(memory, "map partners");
     let mut row = |a: u32, list: &[u32]| -> Result<(), BuildError> {
         let after = &list[list.partition_point(|&b| b <= a)..];
         let parent = regions.parent[a as usize];
         let children = regions.children(parent as usize);
-        if parent != of || best.is_empty() {
-            of = parent;
-            best.clear();
-            best.try_resize(children.len(), [Wide::default(); 2])?;
-        }
         let first = all.pairs;
         let ranked = children.len() <= MAX_RANKS;
         let mut ranks = Vec::new();
         for &b in after {
             if !children.contains(&(b as usize)) {
                 return Err(invalid("a pair of the sibling graph that are no siblings"));
-            }
-            let joined = joined(main, &mut amounts)?;
-            for (x, other) in [(a, b), (b, a)] {
-                let best = &mut best[x as usize - children.start];
-                let more =
-                    joined[0].above(best[0]) || (joined[0] == best[0] && joined[1].above(best[1]));
-                if partner[x as usize] == 0 || more {
-                    (*best, partner[x as usize]) = (joined, other);
-                }
             }
             if ranked {
                 let rank = |x: u32| x - id(children.start) + 1;
@@ -486,9 +465,6 @@ pub(super) fn matrix<S: ByteSource + Sync, K: ByteSink>(
     if let Some(e) = failed {
         return Err(e);
     }
-    if all.pairs != stored.pairs {
-        return Err(invalid("a stored measure of another map tree"));
-    }
     if with_rows {
         writer.end_array()?;
         let mut sum = 0;
@@ -500,29 +476,7 @@ pub(super) fn matrix<S: ByteSource + Sync, K: ByteSink>(
         writer.write_values(Values::U64(whole(&offsets)))?;
         writer.end_array()?;
     }
-    column(writer, "regions.partner", count, |g| partner[g])?;
     Ok(all)
-}
-
-/// The amount between the siblings of the next pair, both directions added exactly: two
-/// numbers of which the first decides, and between equals the second.
-fn joined<S: ByteSource>(
-    kind: &Kind,
-    amounts: &mut [Column<'_, S>],
-) -> Result<[Wide; 2], BuildError> {
-    let (one, other) = both_of(kind, amounts)?;
-    let Some(other) = other else {
-        return Ok([one, Wide::default()]);
-    };
-    if !kind.float() {
-        return Ok([one.plus(other), Wide::default()]);
-    }
-    // The float nearest to the sum, and exactly what it leaves out (Knuth's two-sum).
-    let (a, b) = (one.float(), other.float());
-    let sum = a + b;
-    let part = sum - a;
-    let rest = (a - (sum - part)) + (b - part);
-    Ok([sum, rest].map(Wide::of_float))
 }
 
 /// The amounts of the next pair: of a directed graph those of both directions.

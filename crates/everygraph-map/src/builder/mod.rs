@@ -12,7 +12,7 @@
 //! 4. `links`: the lists of the graph in map order, from one pass over them (two for a directed
 //!    graph), through a scratch space where they do not fit the memory; and `outer`: what joins
 //!    each region to those around it, from the same records.
-//! 5. `regions`: the matrix, the partners and the measures, from the tree's sibling graph and
+//! 5. `regions`: the matrix and the measures, from the tree's sibling graph and
 //!    the stored measures; then the main members.
 //! 6. `frame`: the discs and the places on the map, from the layout.
 //! 7. `shown` and `labels`: from which zoom each thing is drawn, and has its name; `given` has the
@@ -471,14 +471,12 @@ impl<S: ByteSource + Sync> Build<'_, S> {
         Ok((degrees, of_nodes, of_regions))
     }
 
-    /// Writes the matrix, the partners and the arrays of the measures. Gives the least and the
+    /// Writes the matrix and the arrays of the measures. Gives the least and the
     /// largest amounts between two siblings.
     fn measures<K: ByteSink>(&self, writer: &mut MapWriter<K>) -> Result<Sums, BuildError> {
         let (tree, regions, memory) = (&self.stored.tree, self.regions, self.memory);
         let kinds = &self.amounts.kinds;
-        let main = StoredMeasure::open(self.request, &kinds[0].counted)?;
-        let of = (&kinds[0], &main);
-        let matrix = regions::matrix(tree, regions, of, plan::WINDOW, memory, writer)?;
+        let matrix = regions::matrix(tree, regions, plan::WINDOW, memory, writer)?;
         let of = |(place, kind): (usize, &amounts::Kind)| {
             go_on(self.request.stop)?;
             let stored = StoredMeasure::open(self.request, &kind.counted)?;
