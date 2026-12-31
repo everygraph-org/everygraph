@@ -22,12 +22,12 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use everygraph_community::hierarchy::{self, PairWeight};
 use everygraph_community::map::measure::{self, Counted};
 use everygraph_community::map::{self, MapOptions, StoredMap};
-use everygraph_community::{EdgeWeights, Mode, Options, leiden, leiden_weighted};
+use everygraph_community::{EdgeWeights, Mode, Objective, Options, leiden, leiden_weighted};
 use everygraph_core::{Memory, MemorySource, Pages};
 use everygraph_fixtures::encoded;
 use everygraph_fixtures::file::undirected;
@@ -171,6 +171,68 @@ fn leiden_holds_no_heap_beyond_its_reservations() {
             }
         }
     });
+}
+
+/// The writing of a hierarchy, with weights and without, holds no heap beyond its reservations: the
+/// lists of a window, and those of its weights, are the largest buffers sized by a rule of their
+/// own. The graph is random and its communities have two nodes or three, so the window is long.
+#[test]
+fn a_hierarchy_being_stored_holds_no_heap_beyond_its_reservations() {
+    let (n, pairs) = sparse_planted(1, 1 << 13, 120, 0, 7);
+    let lists = Plain::from_pairs(n, &pairs);
+    let (csr, settings, free) = (lists.csr(), Settings::default(), Memory::unlimited());
+    let options = Options {
+        objective: Objective::Cpm,
+        ..Options::default()
+    };
+    let mut graph = undirected(&lists.offsets, &lists.targets);
+    graph.commit().unwrap();
+    let of = graph.graph_identity().unwrap();
+    // Both entries of a pair have its weight.
+    let ends = (0..n).zip(lists.offsets.windows(2));
+    let from = ends.flat_map(|(u, at)| (at[0]..at[1]).map(move |_| u));
+    let ends = from.zip(&lists.targets);
+    let fine: Vec<f64> = ends
+        .map(|(u, &v)| 1.0 + f64::from((u + v) % 1021) / 1021.0)
+        .collect();
+    let graph = graph.into_sink().into_inner();
+    // With weights also the exact sums of at most 64 parts of the column.
+    for (what, weights, most) in [
+        ("without weights", EdgeWeights::Unit, OF_THE_FILE),
+        (
+            "with weights",
+            EdgeWeights::Pairs(&fine),
+            OF_THE_FILE + (36 << 10),
+        ),
+    ] {
+        let found = leiden_weighted(&csr, weights, &free, settings, &options).unwrap();
+        assert!(found.count > n / 4, "{what}: {}", found.count);
+        let key = match weights {
+            EdgeWeights::Unit => hierarchy::key(of, &options),
+            _ => hierarchy::weighted_key(of, &options, PairWeight::Edges),
+        };
+        let key = key.unwrap();
+        // The file has all its room before the count.
+        let mut file = Vec::with_capacity(graph.len() + (32 << 20));
+        file.extend_from_slice(&graph);
+        let file = Mutex::new(Some(file));
+        counting::scope_of_pool(NonZeroUsize::MIN, || {
+            let ledger = Arc::new(ledger::Ledger::new(None, Pages::HEAP, None));
+            let memory = Memory::from(Arc::clone(&ledger));
+            let file = file.lock().unwrap().take().unwrap();
+            let mut w = Writer::update(MemorySource::new(file)).unwrap();
+            let g = (&csr, weights);
+            counting::start();
+            hierarchy::store_weighted(&mut w, &key, &about(), g, &memory, settings, &found)
+                .unwrap();
+            for (phase, bytes) in counting::untracked_by_phase() {
+                assert!(
+                    bytes <= most,
+                    "{what}: {bytes} B beyond the ledger in {phase:?}"
+                );
+            }
+        });
+    }
 }
 
 /// The checks of a stored hierarchy and of a map tree, and a measure of the tree, hold no

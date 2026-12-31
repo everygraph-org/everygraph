@@ -23,6 +23,7 @@ use std::alloc::Global;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use everygraph_community::hierarchy::{HierarchyError, PairWeight};
@@ -31,7 +32,7 @@ use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{EdgeWeights, Options, leiden};
 use everygraph_core::{
     Budget, ByteSink, ByteSource, InsufficientBudget, Memory, MemoryAccountant, MemoryError,
-    MemoryKind, MemorySource, Pages, Rounding, par,
+    MemoryKind, MemorySource, Pages, ReadError, Rounding, par,
 };
 use everygraph_fixtures::counted::Counted;
 use everygraph_fixtures::file;
@@ -1040,6 +1041,111 @@ fn a_tree_whose_pairs_are_not_counted_is_refused() {
     let mut w = Writer::update(MemorySource::new(m.bytes.clone())).unwrap();
     let refused = work(&m, &mut w, &Memory::unlimited(), 1).unwrap_err();
     assert!(refused.to_string().contains("not counted yet"), "{refused}");
+}
+
+/// A measure of the pairs that is not one of this tree is refused by name: one of another number of
+/// regions, one with fewer values than it says, and two whose values are not counts: one that says so.
+#[test]
+fn a_measure_that_is_not_of_the_tree_is_refused() {
+    let m = linked_cliques();
+    let key = measure::key(m.tree.graph(), &m.tree, &Pairs).unwrap();
+    let file = Container::open(MemorySource::new(&m.bytes[..])).unwrap();
+    let root = file.find_result(&key).unwrap().unwrap();
+    let mut head = [0_u64; 5];
+    root.read(0, &mut head).unwrap();
+    let regions = head[0];
+    let with = |regions: u64, values: u64, float: bool, code: u64| {
+        let mut w = Writer::update(MemorySource::new(m.bytes.clone())).unwrap();
+        let [_, siblings, directed, _, scale] = head;
+        let head = [regions, siblings, directed, code, scale];
+        w.add_result(&key, &about(), &head).unwrap();
+        let part = "internal";
+        match float {
+            true => w.add_result_part(&key, part, (0..values).map(|_| 0.0_f64)),
+            false => w.add_result_part(&key, part, 0..values),
+        }
+        .unwrap();
+        w.commit().unwrap();
+        let bytes = w.into_sink().into_inner();
+        let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+        let tree = StoredMap::find(&file, &m.tree).unwrap().unwrap();
+        Plan::new(&tree, &Memory::unlimited(), 1, 0, WINDOW).map(drop)
+    };
+    let (count, sum) = (head[3], 3);
+    with(regions, regions, false, count).unwrap();
+    for (what, regions, values, float, code) in [
+        ("cannot be", regions + 1, regions + 1, false, count),
+        ("cannot be", regions - 1, regions - 1, false, count),
+        ("cannot be", regions, regions - 1, false, count),
+        ("cannot be", regions, regions, false, sum),
+        ("values of another type", regions, regions, true, count),
+    ] {
+        let refused = with(regions, values, float, code).unwrap_err().to_string();
+        assert!(refused.contains(what), "{regions}, {values}: {refused}");
+    }
+}
+
+/// Each read of the counts that fails, of those that a plan makes, is its error: no leaf has the
+/// room of none.
+#[test]
+fn a_plan_whose_pairs_cannot_be_read_is_an_error() {
+    /// Bytes of which one read that starts in a range fails, after so many that do not.
+    struct Failing<'a>(MemorySource<&'a [u8]>, std::ops::Range<u64>, AtomicU64);
+    impl ByteSource for Failing<'_> {
+        fn len(&self) -> u64 {
+            self.0.len()
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+            let counts = self.1.contains(&offset) && !buf.is_empty();
+            let fails = counts && self.2.fetch_sub(1, Relaxed) == 0;
+            self.0.read_at(if fails { self.len() } else { offset }, buf)
+        }
+    }
+    let m = linked_cliques();
+    let key = measure::key(m.tree.graph(), &m.tree, &Pairs).unwrap();
+    let name = format!("{}/internal", key.section_name().unwrap());
+    let file = Container::open(MemorySource::new(&m.bytes[..])).unwrap();
+    let part = file.get(&name).unwrap();
+    let mut before = 0;
+    loop {
+        let range = part.offset..part.offset + part.len;
+        let source = Failing(MemorySource::new(&m.bytes[..]), range, before.into());
+        let file = Container::open(source).unwrap();
+        let tree = StoredMap::find(&file, &m.tree).unwrap().unwrap();
+        let plan = Plan::new(&tree, &Memory::unlimited(), 1, 0, WINDOW);
+        let failed = file.source().2.load(Relaxed) > before;
+        assert_eq!(plan.is_err(), failed, "after {before} reads: {plan:?}");
+        if !failed {
+            break;
+        }
+        before += 1;
+    }
+    assert!(before > 2, "{before} reads");
+}
+
+/// The room of a leaf is that of its nodes and of the words of its pairs, no pair more: a star, one
+/// leaf at any size, has its pairs as a list, and a clique as a bit for each two nodes.
+#[test]
+fn a_leaf_has_the_room_of_its_pairs_to_the_byte() {
+    let star: Vec<(u32, u32)> = (1..101).map(|v| (0, v)).collect();
+    let clique: Vec<_> = (0..64)
+        .flat_map(|v| (v + 1..64).map(move |w| (v, w)))
+        .collect();
+    // The number of pairs, then two nodes each; or 64 rows of 64 bits. And 40 bytes a node.
+    for (name, nodes, pairs, bytes) in [
+        ("star", 101, star, 8 * (1 + 2 * 100) + 40 * 101),
+        ("clique", 64, clique, 8 * 64 + 40 * 64),
+    ] {
+        let lists = Plain::from_pairs(nodes, &pairs);
+        let one = vec![0; nodes as usize];
+        let m = Mapped::new(name, lists, Some(one), &MapOptions::default());
+        let plan = m.laid(&Memory::unlimited(), 1).1;
+        assert_eq!(
+            (plan.pairs, plan.stages[2].least_batch),
+            (bytes, bytes),
+            "{name}"
+        );
+    }
 }
 
 /// The direction of a pair is ignored, and a loop is no pair: lists that hold each pair in

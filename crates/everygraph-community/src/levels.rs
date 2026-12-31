@@ -149,3 +149,30 @@ impl Levels {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 255 levels are held, and one more is refused: its number is the mark of a node that leads.
+    /// Kills a run of levels whose last ones are taken for that mark or for the first ones.
+    #[test]
+    fn the_levels_are_at_most_255() {
+        let memory = Memory::unlimited();
+        // Each level joins the last node that is left to the first one.
+        let maps: Vec<Vec<u32>> = (0..256_u32)
+            .map(|level| (0..300 - level).map(|v| v % (299 - level)).collect())
+            .collect();
+        let of = |levels: usize| {
+            let maps: Vec<&[u32]> = maps[..levels].iter().map(Vec::as_slice).collect();
+            Levels::of(300, &maps, &memory)
+        };
+        let levels = of(255).unwrap();
+        assert_eq!(levels.len(), 255);
+        for (level, map) in maps[..255].iter().enumerate() {
+            assert_eq!(levels.map(level, &memory).unwrap().whole(), &map[..]);
+        }
+        let refused = of(256).unwrap_err().to_string();
+        assert!(refused.contains("too many levels"), "{refused}");
+    }
+}

@@ -18,6 +18,7 @@
 //! product scales exactly), so weights that are all 1.0 give the bits of an unweighted
 //! run.
 
+use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 
 use everygraph_core::{ExactSum, par};
@@ -107,6 +108,10 @@ pub(crate) struct Scaled<'a> {
     pub(crate) rounded_to_zero: u64,
 }
 
+/// The most parts that a column is summed in: an exact sum has about half a KiB, and those of the
+/// parts are held together, outside every budget.
+const PARTS: usize = 64;
+
 /// The integer weights of `weights` on `source`.
 ///
 /// # Errors
@@ -134,7 +139,8 @@ pub(crate) fn scaled<'a, S: Source>(
         if column.len() as u64 != source.entries() {
             return Err(Error::Invalid("weights: not one per entry"));
         }
-        let parts = par::map_ranges(column.len(), GRAIN, |r| {
+        let grain = NonZeroUsize::new(column.len().div_ceil(PARTS)).map_or(GRAIN, |g| g.max(GRAIN));
+        let parts = par::map_ranges(column.len(), grain, |r| {
             let mut sum = ExactSum::new();
             for e in r {
                 let w = column[e];

@@ -128,8 +128,9 @@ fn csr_nodes(offsets: &[u64]) -> u32 {
     u32::try_from(offsets.len() - 1).unwrap()
 }
 
-/// The hierarchy of `c` on `csr` in a new container, encoded `window` entries at a time.
-fn stored(csr: &Raw<'_>, c: &crate::Communities, window: u64) -> Vec<u8> {
+/// The hierarchy of `c` on `csr` in a new container, whose quotient graphs are encoded `window`
+/// entries at a time.
+fn stored(csr: &Raw<'_>, c: &crate::Communities, window: fn(u64, u64) -> u64) -> Vec<u8> {
     use everygraph_core::MemorySource;
     use everygraph_format::container::{Provenance, Writer};
 
@@ -142,6 +143,7 @@ fn stored(csr: &Raw<'_>, c: &crate::Communities, window: u64) -> Vec<u8> {
         w: crate::level::Weights::Unit,
         source: csr,
         memory: &memory,
+        outer: &memory,
         settings: Settings::default(),
         window,
     };
@@ -160,14 +162,12 @@ fn the_encoding_window_does_not_change_the_bytes() {
         let (offsets, targets) = lists(&Projection::new(&e.graph));
         let csr = Raw::new(&offsets, &targets).unwrap();
         let c = leiden(&csr, &memory, Settings::default(), &Options::default()).unwrap();
-        if c.levels.is_empty() {
-            continue;
-        }
-        let whole = stored(&csr, &c, u64::MAX);
-        for window in [1, 3] {
+        let whole = stored(&csr, &c, |_, entries| entries);
+        let of: [fn(u64, u64) -> u64; 2] = [|_, _| 1, |_, _| 3];
+        for (window, entries) in of.into_iter().zip([1, 3]) {
             assert!(
                 stored(&csr, &c, window) == whole,
-                "{}: window {window}",
+                "{}: window {entries}",
                 e.graph.name
             );
         }
