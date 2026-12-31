@@ -158,7 +158,7 @@ Plan for components() on g.eg
     result, at its peak                                        18.9 MB
       graph indexes                                             5.1 kB
       result                                                <= 32.8 kB
-      rows                                                      2.2 kB
+      rows                                                      2.1 kB
       outside the ledger         reserve                       18.9 MB
 
   why      8 nodes x 29 bytes = 232 B of state
@@ -198,7 +198,7 @@ Plan for communities() on g.eg
     result, at its peak                                        18.9 MB
       graph indexes                                             5.1 kB
       result                                                <= 32.8 kB
-      rows                                                      2.2 kB
+      rows                                                      2.1 kB
       outside the ledger         reserve                       18.9 MB
 
   why      2.6 kB of state, counted per holder above
