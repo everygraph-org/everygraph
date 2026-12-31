@@ -22,32 +22,34 @@ The owner's word of 30 December in the evening, by the monitor session: the deve
 pauses. There is no date any more. Each theme below is finished in its final form, with its review and its
 merge; a lane that ends takes no next theme, and no new agent takes its place.
 
-- **To finish:** #1216 (the layout of a text, #1248), and #722 (the map from the command line, #1250).
-- **Then one theme more: no wrong result with nothing said.** One lane, one pull request, after #1216 and #722, on the same
-  files: of #839 two columns of one name, a position read by name in the other files of a Parquet folder, and the
-  weight 9007199254740993; of #837 `run --out` that writes U+FFFD, and the weights that round to 0 in communities when
-  a small graph shows it. What needs the design of the columns of #839 is left out, and the monitor session is told.
+- **To finish:** #1216 (the layout of a text, #1248), #722 (the map from the command line, #1250), and one theme more: **no
+  wrong result with nothing said,** on top of #1248. It is cut in two (31 December). What is finished enters as one pull
+  request right after #1248, and does not wait for #1250: a name that two columns have, the weights that are rounded, the
+  names that are not UTF-8. What needs the phases of #1250 is not written now: it is a line of the common driver, in #839.
 - **Not to start:** #839, #837, #1025, #1027, the rest of #298, #1022, #450 and #840, the stages of #1226, and every
-  other issue. A theme that shows a need which is new and large stops at a point that is whole, and the monitor session
-  is told.
+  other issue.
 - **A red run, or a wrong result in `dev`, is still repaired at once.** `main` reaches `dev` before the pause.
 - **Then what is not good is written again,** code and tests: the owner's word of 31 December, by the monitor session. New
   features stay stopped. No code of it before the baseline, which is what proves that the results, the time and the memory
   are the same or better.
-  - Meanwhile, on paper: when the pages of a zone are there, one design page for it says what the zone owns, its types and
-    functions, what is deleted, and which tests hold its promises from outside. The monitor session reads it before any code.
-  - The first zone is the common base: one place that opens a graph, one driver for an ingest, a call and a map (the phases
-    of #1250 are its first user), one planner, typed errors and plans in place of JSON inside. Then from the worst zone to
-    the best. A zone is code and tests, and is done when the old form is gone.
-  - The defects that the readers find are boxes, tried right after the baseline. The two of the graph file (#1131: a commit can
-    be lost after a sync that failed; a damaged newest header block) are then repaired first, in one pull request with a test
-    for each. The two of the ledger (#298: the page tables of what is kept; the records of kept results) are repaired in the
-    design of the common base.
-- **The reading of the code has begun** (31 December), beside the last lanes. Its guide is
-  `scratch/monitor-newuser/pausa/READING.md`; the brief of the readers, their pages and the notes are in
-  `scratch/window/reading/`, on a fixed tree (`scratch/reading-tree`, 93993b23c). Readers run nothing and change nothing. Part 0
-  (the whole) is accepted. Now 6, 7, 8a (core) and 10a (the edge map); then 8b (io), 10b (the kernels), 18, 17, 19, 21 and 22,
-  at most four at once; the parts that an open lane touches (1 to 5, 9, 11 to 16) after it is in; 20, and 23 last.
+  - **The method** is `scratch/monitor-newuser/pausa/METHOD.md`: what everything stands on has one writer, elsewhere at most
+    two write; a page before the code, which says what is deleted; the old form goes in the same change.
+  - **The rules become one file.** The owner said yes on 31 December, in this session: after the baseline, `docs/WORK.md` takes the
+    place of `CLAUDE.md` (which stays as a few lines that load it), of the roles in `.claude/agents/` (two stay, `writer` and
+    `reviewer`), of `docs/WORKER.md`, `docs/checks.md` and `docs/close.md`. The reviewer may repair what is small, only on the
+    branch under review. The text is `scratch/window/rules/WORK.md`; `MISSING.md` beside it says what moves where. No permission
+    changes. Until then the rules of today are in force.
+  - **The order after the baseline** (`scratch/window/reading/decisions.md`): the two repairs of #1131 (the commit that a failed
+    sync can lose; one `Output` for all that writes a file); one way for the tests to call the product, on `everygraph-host`;
+    the format and the opening of a graph; the ledger and the planner, with the boxes of #298; the one driver of an ingest, a
+    call and a map; the words and the two surfaces. Then from the worst zone to the best. Each has its page, which the monitor
+    session reads before the code.
+  - The defects that the readers find are boxes, tried right after the baseline: #1131, #298, #840, #835, #525.
+- **The reading of the code** goes on beside the last lanes. Its guide is `scratch/monitor-newuser/pausa/READING.md`; the
+  brief of the readers, their pages, the notes and the checks are in `scratch/window/reading/`, on a fixed tree
+  (`scratch/reading-tree`, 93993b23c). Readers run nothing and change nothing, at most four at once. Ready: 0, 6, 7, 8a, 8b, 10a,
+  10b and 18. At work: 17a and 17b (the bench), 19 (tools and workflows), 22a (the plan, first half). Then 22b and 21 (roadmap,
+  `design/`, README files); the parts that an open lane touches (1 to 5, 9, 11 to 16) after it is in; 20, and 23 last.
   Tell the monitor session when only the last pull request is left.
 - **The baseline** (parts 0, 1 and 2 of `scratch/window/base/RUNS.md`, whose scripts are beside it) runs on one commit where
   `dev` and `main` are the same and green. The monitor session wants only the numbers that change, before the first run.
@@ -66,17 +68,13 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 
 - **`main`** is at b49a2f676 (#1256), green on every system. `gate (wasm)` of `dev` was red after #1249, by a program of the
   checks outside the workspace; #1258 repairs it, and `main` moves with the next green run.
-- **#1248** (the layout of a text in one form, `text/layout/`) is approved. One last repair is in work, of what the check
-  found on its lines: one search for the start of a table. Then it enters.
-- **The last theme** (no wrong result with nothing said) is on the branch `839-every-column-of-the-table-reaches`, on top of
-  #1248, in local commits: what does not need the files of #1250 is done. The words for a weight that is rounded still say
-  "above 2^53", so the branch does not go out before they change.
+- **#1248** (the layout of a text in one form, `text/layout/`) is approved. One last repair is in work: one search for the
+  start of a table. Its diff is read, then it enters.
+- **The last theme** is on the branch `839-every-column-of-the-table-reaches`, on top of #1248, in local commits.
 - **#450:** its first part is in (#1232), and the licences are in the wheels of every system.
 - **The previews** of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
-- **#722**, the map from the command line: the engine side is in (#1249: a run of communities keeps its levels, a map of a
-  graph with weights has a layout). The commands `map` and `open`, the server on 127.0.0.1 and the page inside the program
-  (the draft #1250) are in their fix round; its must-fix is that another user could open the map first, by the address in
-  the arguments of the browser.
+- **#722**, the map from the command line: the engine side is in (#1249). The commands `map` and `open`, the server on 127.0.0.1
+  and the page inside the program are #1250. Its fix round is done, and the reviewer checks the fixes.
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
   as the first run of the baseline (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until
   then a trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
