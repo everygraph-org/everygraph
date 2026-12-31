@@ -191,7 +191,8 @@ fn check(name: &str, lists: &Lists, p: Option<&Projection>, c: &Communities, o: 
     // Every level is a partition of connected communities: refinement joins along edges
     // into a community that holds its seed.
     let mut prefix: Vec<u32> = (0..n).collect();
-    for (k, level) in c.levels.iter().enumerate() {
+    for k in 0..c.levels.len() {
+        let level = c.levels.map(k, &Memory::unlimited()).unwrap();
         for x in &mut prefix {
             *x = level[*x as usize];
         }
@@ -201,9 +202,7 @@ fn check(name: &str, lists: &Lists, p: Option<&Projection>, c: &Communities, o: 
             "{name}: level {k} disconnected"
         );
     }
-    if !c.levels.is_empty() {
-        assert_eq!(prefix, m, "{name}: the levels compose to the membership");
-    }
+    assert_eq!(prefix, m, "{name}: the levels compose to the membership");
 }
 
 fn corpus() -> Vec<(String, Projection, Lists)> {
@@ -327,10 +326,10 @@ fn modularity_is_within_the_gates_of_networkx_and_igraph() {
 }
 
 fn hash(c: &Communities) -> u64 {
-    c.levels
-        .iter()
-        .flat_map(NodeArray::iter)
-        .fold(0xCBF2_9CE4_8422_2325, |h, &x| {
+    let level = |l| c.levels.map(l, &Memory::unlimited()).unwrap();
+    (0..c.levels.len())
+        .flat_map(|l| level(l).iter().copied().collect::<Vec<_>>())
+        .fold(0xCBF2_9CE4_8422_2325, |h, x| {
             (h ^ u64::from(x)).wrapping_mul(0x0000_0100_0000_01B3)
         })
 }

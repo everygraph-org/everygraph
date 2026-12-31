@@ -48,6 +48,7 @@ use crate::level::{
     Ctx, LevelGraph, Moving, Ranks, Refining, Schedule, Strengths, Weights, local_move, refine,
     split, strengths,
 };
+use crate::levels::Levels;
 use crate::quality::{CommunityTable, Worth, tally};
 use crate::table::Tables;
 use crate::weights::{EdgeWeights, Scaled, power_of_two, scaled};
@@ -267,10 +268,10 @@ pub struct Communities {
     pub weight_scale: Option<i32>,
     /// The entries whose weight is above 0 and was rounded to 0, so counted as no edge.
     pub rounded_to_zero: u64,
-    /// The levels of the last iteration: `levels[0]` maps the nodes to the nodes of
-    /// level 1 (refined communities), and so on; the last maps to the communities, and
-    /// `membership` is their composition.
-    pub levels: Vec<NodeArray<u32>>,
+    /// The levels of the last iteration: the first groups the nodes into the nodes of
+    /// level 1 (refined communities), and so on; the last gives the communities, and
+    /// `membership` is their composition. None on a graph without an edge.
+    pub levels: Levels,
     /// The mode that produced it.
     pub mode: Mode,
     /// Iterations run.
@@ -594,6 +595,7 @@ pub(crate) fn leiden_with<S: Source>(
         u32::try_from(v).expect("a node id")
     })?;
     let total = k0.total;
+    let levels = Levels::new(if ledger.levels { n } else { 0 }, outer)?;
     let mut result = Communities {
         membership,
         count: n,
@@ -601,7 +603,7 @@ pub(crate) fn leiden_with<S: Source>(
         quality: 0.0,
         weight_scale,
         rounded_to_zero,
-        levels: Vec::new(),
+        levels,
         mode: options.mode,
         iterations: 0,
         stats: Vec::new(),
@@ -694,7 +696,7 @@ impl<S: Source> Run<'_, S> {
                     }
                 });
                 if self.ledger.levels {
-                    result.levels.push(map);
+                    result.levels.push(map.whole())?;
                 }
             }
             let Some((q, kq, bound)) = out.next.take() else {

@@ -102,7 +102,8 @@ fn every_level_has_the_modularity_of_its_quotient() {
             let c = leiden_weighted(&csr, w, &memory, s, &Options::default()).unwrap();
             let name = format!("{}, {:?}", e.graph.name, c.weight_scale);
             let mut prefix: Vec<u32> = (0..csr_nodes(&offsets)).collect();
-            for level in &c.levels {
+            for level in 0..c.levels.len() {
+                let level = c.levels.map(level, &memory).unwrap();
                 for x in &mut prefix {
                     *x = level[*x as usize];
                 }
@@ -144,8 +145,7 @@ fn stored(csr: &Raw<'_>, c: &crate::Communities, window: u64) -> Vec<u8> {
         settings: Settings::default(),
         window,
     };
-    let maps: Vec<&[u32]> = c.levels.iter().map(Whole::whole).collect();
-    write::store_with(&mut w, &k, &Provenance::default(), &run, &maps).unwrap();
+    write::store_with(&mut w, &k, &Provenance::default(), &run, &c.levels).unwrap();
     w.commit().unwrap();
     w.into_sink().into_inner()
 }
