@@ -160,8 +160,8 @@ fn by_mark(
 
 /// The tables of a text that one of `marks` separates, and nothing says which: by the mark itself, or
 /// below a title that has no column by it. A mark that finds the table further down than another reads
-/// a header as a title too, and one that leaves rows that are not valid is of the title and not of
-/// the table.
+/// a header as a title too, and one that leaves out as many rows as the title has lines is of the title
+/// and not of the table.
 pub(super) fn by_marks(
     text: &Text<'_>,
     options: &TextOptions,
@@ -183,7 +183,7 @@ pub(super) fn by_marks(
         }
     }
     let first = below.iter().map(|(lines, ..)| *lines).min();
-    whole.retain(|&(invalid, ..)| invalid == 0 || first.is_none());
+    whole.retain(|&(invalid, ..)| first.is_none_or(|lines| invalid < lines));
     below.retain(|&(lines, ..)| Some(lines) == first);
     let found: Vec<_> = whole.into_iter().chain(below).collect();
     let is_found = |mark: &Option<u8>| found.iter().any(|(_, by, _)| by == mark);
