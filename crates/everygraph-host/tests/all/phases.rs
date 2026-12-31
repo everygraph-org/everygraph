@@ -11,7 +11,7 @@ use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use everygraph_core::{Budget, Memory, MemorySource, par};
@@ -88,13 +88,13 @@ fn rows(groups: u32, size: u32, degree: u32, row: impl Fn(u32, u32) -> String) -
 }
 
 /// The rows of a graph of 20,000 nodes and so many edges, between any two (xorshift).
-fn random(edges: u32) -> String {
+fn random(nodes: u64, edges: u32) -> String {
     let mut x = 1_u64;
     let mut node = || {
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
-        x % 20_000
+        x % nodes
     };
     (0..edges)
         .map(|_| format!("n{},n{}\n", node(), node()))
@@ -117,12 +117,18 @@ struct Told<'a> {
     read: Mutex<Vec<Phase>>,
     /// What the plan says that the graph's file grows by.
     grows: AtomicU64,
+    /// The threads that the plan takes.
+    threads: AtomicUsize,
+    /// The times that a call began to read the graph.
+    begun: AtomicUsize,
     watch: Arc<par::Watch>,
 }
 
 impl Follow for Told<'_> {
     fn planned(&self, planned: &Planned<'_>) -> bool {
         self.grows.store(planned.grows, Ordering::Relaxed);
+        let threads = planned.plan.map_or(0, |plan| plan.threads().get());
+        self.threads.store(threads, Ordering::Relaxed);
         assert_eq!(planned.plan.is_some(), planned.keeps.len() < 2);
         !self.dry
     }
@@ -140,6 +146,7 @@ impl Follow for Told<'_> {
     }
 
     fn reads(&self, _: &planner::Phase, _: u64) {
+        self.begun.fetch_add(1, Ordering::Relaxed);
         let mut read = self.read.lock().unwrap();
         read.extend(*self.at.lock().unwrap());
         read.dedup();
@@ -695,57 +702,92 @@ fn a_map_that_did_not_end_says_what_the_file_keeps() {
     assert_eq!(kept(0o644), Phase::ALL[..3]);
 }
 
-/// The tree, and what is counted in it, have no plan of all that they hold: in a budget that is
-/// enough on one thread they end on however many were asked for, and the map is the same.
+/// A map in `budget` on `threads` threads.
+fn within<'a>((graph, out): (&'a Path, &'a Path), budget: u64, threads: usize) -> Asked<'a> {
+    Asked {
+        memory: Some((budget, Origin::Argument)),
+        threads: NonZeroUsize::new(threads).map(|threads| (threads, Origin::Argument)),
+        ..asked(graph, out)
+    }
+}
+
+/// Whether a map that is `asked` for comes to where `told` stops it.
+fn comes_to(asked: &Asked<'_>, told: &Told<'_>) -> bool {
+    catch_unwind(AssertUnwindSafe(|| run(asked, told))).is_err()
+}
+
+/// The least budget below a gigabyte that `does`, or a little more.
+fn least(does: impl Fn(u64) -> bool) -> u64 {
+    let (mut no, mut yes) = (1, 1 << 30);
+    while yes - no > 50_000 {
+        let middle = u64::midpoint(no, yes);
+        *(if does(middle) { &mut yes } else { &mut no }) = middle;
+    }
+    yes
+}
+
+/// What is counted in the tree has no plan: in a budget that is enough on one thread it ends on
+/// however many were asked for.
 #[test]
-fn a_phase_without_a_plan_falls_to_the_threads_that_fit() {
-    let dir = directory("threads");
+fn a_count_falls_to_the_threads_that_fit() {
+    let dir = directory("count");
     let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
     // Without any structure: its groups have the most links.
-    let text = format!("a,b\n{}", random(100_000));
+    let text = format!("a,b\n{}", random(20_000, 100_000));
     graph(&path, &text, false);
-    // The file with the communities, and with the tree that is not counted.
-    let before = [true, false].map(|is_tree| {
-        let stopped = Told {
-            stop: is_tree.then_some(Phase::Hierarchy),
-            stops_at_counts: !is_tree,
+    let counts = Told {
+        stops_at_counts: true,
+        ..Told::default()
+    };
+    assert!(comes_to(&asked(&path, &out), &counts));
+    let file = std::fs::read(&path).unwrap();
+    let ends = |budget, threads| {
+        std::fs::write(&path, &file).unwrap();
+        // The layout is not of this test.
+        let counted = Told {
+            stop: Some(Phase::Layout),
             ..Told::default()
         };
-        let ran = catch_unwind(AssertUnwindSafe(|| run(&asked(&path, &out), &stopped)));
-        assert!(ran.is_err());
-        std::fs::read(&path).unwrap()
-    });
-    for (file, is_tree) in before.iter().zip([true, false]) {
-        let ends = |budget, threads| {
-            std::fs::write(&path, file).unwrap();
-            let asked = Asked {
-                memory: Some((budget, Origin::Argument)),
-                threads: NonZeroUsize::new(threads).map(|threads| (threads, Origin::Argument)),
-                ..asked(&path, &out)
-            };
-            // The tree ends where its groups are counted, for that has a peak of its own, and the
-            // count where the layout begins.
-            let told = Told {
-                stop: Some(Phase::Layout),
-                stops_at_counts: is_tree,
-                ..Told::default()
-            };
-            catch_unwind(AssertUnwindSafe(|| run(&asked, &told)))
-        };
-        // The least budget on one thread, within the last step.
-        let (mut no, mut yes) = (1, 1 << 30);
-        while yes - no > 50_000 {
-            let middle = u64::midpoint(no, yes);
-            match ends(middle, 1) {
-                Err(_) => yes = middle,
-                Ok(_) => no = middle,
-            }
-        }
-        for threads in [2, 16] {
-            let ended = ends(yes, threads);
-            assert!(ended.is_err(), "{threads} threads in {yes}: {ended:?}");
-        }
+        comes_to(&within((&path, &out), budget, threads), &counted)
+    };
+    let budget = least(|budget| ends(budget, 1));
+    for threads in [2, 16] {
+        assert!(ends(budget, threads), "{threads} threads in {budget}");
     }
+}
+
+/// The tree is planned as the communities are. Of a graph that is large enough it holds more, and
+/// where the plan takes one more thread nothing is left for that: it starts again on fewer.
+#[test]
+fn a_tree_falls_to_the_threads_that_fit() {
+    let dir = directory("tree");
+    let (path, out) = (dir.join("g.eg"), dir.join("g.egmap"));
+    let text = format!("a,b\n{}", random(200_000, 1_000_000));
+    graph(&path, &text, false);
+    let found = Told {
+        stop: Some(Phase::Hierarchy),
+        ..Told::default()
+    };
+    assert!(comes_to(&asked(&path, &out), &found));
+    let file = std::fs::read(&path).unwrap();
+    let two = least(|budget| {
+        let dry = Told {
+            dry: true,
+            ..Told::default()
+        };
+        let planned = run(&within((&path, &out), budget, 16), &dry).is_ok();
+        planned && dry.threads.into_inner() > 1
+    });
+    let begun = [two, 1 << 30].map(|budget| {
+        std::fs::write(&path, &file).unwrap();
+        let made = Told {
+            stops_at_counts: true,
+            ..Told::default()
+        };
+        assert!(comes_to(&within((&path, &out), budget, 16), &made));
+        made.begun.into_inner()
+    });
+    assert!(begun[0] > begun[1], "{begun:?} in {two}");
 }
 
 /// The graph's file does not grow by more than the plan says, also for a graph without any structure,
@@ -759,8 +801,8 @@ fn a_plan_says_the_most_that_the_file_grows_by() {
         .map(|v| format!("n{},n{}\n", 2 * v, 2 * v + 1))
         .collect();
     for (what, rows) in [
-        ("sparse", random(30_000)),
-        ("random", random(100_000)),
+        ("sparse", random(20_000, 30_000)),
+        ("random", random(20_000, 100_000)),
         ("path", path_of),
         ("pairs", pairs),
         ("small", "n1,n2\n".into()),
