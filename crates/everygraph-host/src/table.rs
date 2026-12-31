@@ -18,7 +18,7 @@ use everygraph_engine::run::{self, Validity};
 use everygraph_format::columns::TimeUnit;
 use everygraph_format::container::{Container, Provenance};
 use everygraph_ingest::ids::{
-    Dictionary, DictionaryError, IdColumnType, KeyKind, Named, OwnedKey, shown,
+    Dictionary, DictionaryError, IdColumnType, KeyKind, Named, OwnedKey, as_text, shown,
 };
 use everygraph_io::table::{
     self, FileSize, Format, TableError, TableWriter, TimeForm, Type, Values,
@@ -103,12 +103,12 @@ impl Ids {
         types.chain([self.keys.values()])
     }
 
-    /// Row `j` of each of its columns, as text; empty for none.
-    pub fn text(&self, j: usize) -> impl Iterator<Item = String> {
+    /// Row `j` of each of its columns, for a person to read ([`shown`]); empty for none.
+    pub fn shown(&self, j: usize) -> impl Iterator<Item = String> {
         let types = self.types.iter();
         types
             .map(move |types| types[j].clone().unwrap_or_default())
-            .chain([self.keys.text(j)])
+            .chain([self.keys.written(j, shown)])
     }
 
     /// Row `j` of each of its columns, as a pipe gets it ([`escaped`]); empty for none.
@@ -116,7 +116,7 @@ impl Ids {
         let types = self.types.iter();
         types
             .map(move |types| escaped(types[j].as_deref().unwrap_or_default().as_bytes()))
-            .chain([self.keys.piped(j)])
+            .chain([self.keys.written(j, escaped)])
     }
 
     /// Row `j` of each of its columns, as JSON: a number for integers.
@@ -149,21 +149,15 @@ impl Keys {
         }
     }
 
-    fn text(&self, j: usize) -> String {
+    /// Row `j`, whose bytes are text as `write` writes them; empty for none.
+    fn written(&self, j: usize, write: fn(&[u8]) -> String) -> String {
         match self {
             Self::Unsigned(v) => v[j].map_or_else(String::new, |x| x.to_string()),
             Self::Signed(v) => v[j].map_or_else(String::new, |x| x.to_string()),
-            Self::Text(v, _) => v[j].clone().unwrap_or_default(),
-        }
-    }
-
-    fn piped(&self, j: usize) -> String {
-        match self {
             Self::Text(v, bytes) => match bytes.binary_search_by_key(&j, |(row, _)| *row) {
-                Ok(at) => escaped(&bytes[at].1),
-                Err(_) => escaped(v[j].as_deref().unwrap_or_default().as_bytes()),
+                Ok(at) => write(&bytes[at].1),
+                Err(_) => write(v[j].as_deref().unwrap_or_default().as_bytes()),
             },
-            _ => self.text(j),
         }
     }
 
@@ -422,7 +416,7 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
     fn text(&self, id: u32) -> Result<(String, Option<Vec<u8>>), DictionaryError> {
         Ok(match self.dictionary.key(NodeId::new(id))? {
             OwnedKey::Text(text) => (text, None),
-            OwnedKey::NotUtf8(bytes) => (shown(&bytes).into_owned(), Some(bytes)),
+            OwnedKey::NotUtf8(bytes) => (as_text(&bytes).into_owned(), Some(bytes)),
             key => (key.to_string(), None),
         })
     }

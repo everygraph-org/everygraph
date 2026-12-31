@@ -251,7 +251,8 @@ fn a_column_and_a_folder_of_one_name_are_two_and_never_the_one_for_the_other() {
 }
 
 /// The name of a folder is no end of an edge and no identifier of a node: where a column of the file
-/// has the same one, in whatever place, it is that column, asked for or not.
+/// has the same one, in whatever place, it is that column, asked for or not. A file without the column
+/// that the first one has is refused for that, also where its folder has the name.
 #[test]
 fn a_folder_with_the_name_of_an_end_or_of_an_identifier_leaves_the_column_to_it() {
     let held = folder("ends");
@@ -292,6 +293,15 @@ fn a_folder_with_the_name_of_an_end_or_of_an_identifier_leaves_the_column_to_it(
             let there = [(1, 1), (1, 2), (2, 3)].map(of);
             assert!(ends.eq(there), "{names:?}, {target:?}");
         }
+    }
+    let fewer = &integers(&[("from", 1), ("x", 2)]);
+    write(&edges.join("to=9/id=5/c.parquet"), fewer);
+    match table(&edges, false, None) {
+        Err(ParquetError::InFile { cause, .. }) => {
+            let said = "it has no column named to, as the first file has";
+            assert_eq!(cause.to_string(), said);
+        }
+        other => panic!("{:?}", other.map(drop)),
     }
 }
 

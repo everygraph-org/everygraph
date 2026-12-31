@@ -6,7 +6,8 @@
 //! same number to a person as long as it comes back as it was, that is, written again with as many
 //! digits. So 0.1 is kept, and 9007199254740993 is not.
 
-/// The digits that every number comes back with, unless it is as near to 0 as a float can be.
+/// The digits that every number comes back with, unless it is as near to 0 as a float can be, or above
+/// the largest.
 const KEPT: usize = 15;
 
 /// The most digits that a float has.
@@ -27,10 +28,11 @@ const FIVES: [u128; 56] = {
 };
 
 /// Whether `written`, a number read as the weight `value`, has more digits than that keeps. The zeros
-/// after its last digit are none of them: `1.10` is kept as `1.1` is.
+/// after its last digit are none of them: `1.10` is kept as `1.1` is. Where the float is halfway between
+/// two numbers of so many digits, programs write either, and each is kept.
 pub(super) fn is_rounded(written: &[u8], value: f64) -> bool {
-    let is_near_zero = value.abs() < f64::MIN_POSITIVE;
-    let kept = if is_near_zero { 0 } else { KEPT };
+    let is_in_range = (f64::MIN_POSITIVE..=f64::MAX).contains(&value.abs());
+    let kept = if is_in_range { KEPT } else { 0 };
     if written.len() <= kept {
         return false;
     }
@@ -58,12 +60,27 @@ pub(super) fn is_rounded(written: &[u8], value: f64) -> bool {
             return !is_nearest;
         }
     }
-    if count > MOST {
+    if count > MOST || value.is_infinite() {
         return true;
     }
-    let again = format!("{:.*e}", count - 1, value.abs());
-    let again = again.bytes().filter(u8::is_ascii_digit).map(|c| c - b'0');
-    !digits.eq(again.take(count))
+    let digits: Vec<u8> = digits.collect();
+    if digits == first_digits(value, count) {
+        return false;
+    }
+    // Halfway that is the one with an even last digit, and the other has an odd one.
+    let mut other = first_digits(value, count + 1);
+    let is_halfway = other.pop() == Some(5);
+    other[count - 1] |= 1;
+    let is_other = is_halfway && digits == other;
+    // All the digits of a float take long: they are for the few that may be halfway.
+    !(is_other && (first_digits(value, MOST).iter().skip(count + 1)).all(|&digit| digit == 0))
+}
+
+/// The first `count` digits of `value`, rounded once.
+fn first_digits(value: f64, count: usize) -> Vec<u8> {
+    let written = format!("{:.*e}", count - 1, value.abs());
+    let digits = written.bytes().filter(u8::is_ascii_digit);
+    digits.map(|c| c - b'0').take(count).collect()
 }
 
 /// The power of 10 that the digit at `at` of a number counts, with its point at `point`.
@@ -77,8 +94,7 @@ fn place_of(at: usize, point: usize, exponent: &[u8]) -> Option<i32> {
 }
 
 /// Whether no number with its last digit at the power `place` of 10 is nearer to `value` than the one
-/// that has these `digits`. `None` where 128 bits do not hold the three: always near 0, and never when
-/// `value` is halfway between two such numbers, of which programs write either.
+/// that has these `digits`. `None` where 128 bits do not hold the three: always near 0.
 fn is_nearest(digits: u128, place: i32, value: f64) -> Option<bool> {
     let bits = value.abs().to_bits();
     let mantissa = bits & ((1 << 52) - 1) | 1 << 52;

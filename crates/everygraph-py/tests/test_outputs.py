@@ -63,11 +63,11 @@ def test_a_name_that_is_not_utf_8_is_in_no_table(tmp_path: pathlib.Path) -> None
     the command, before anything is written. What Python shows has each name apart, and a table
     without nodes leaves as before. The table of a shell has the bytes of each name."""
     edges = tmp_path / "names.csv"
-    edges.write_bytes(b"from,to\nal\xff,bob\nal\xfe,bob\n")
+    edges.write_bytes(b"from,to\nal\xff,bob\nal\xfe,bob\nal\\xff,bob\n")
     g = eg.read(edges, out=tmp_path / "names.eg", progress=False)
     degrees = g.degrees()
-    assert "│ al\\xff │" in repr(degrees)
-    assert "│ al\\xfe │" in repr(degrees)
+    for name in ("al\\xff ", "al\\xfe ", "al\\\\xff "):
+        assert repr(degrees).count(f"│ {name}") == 1, name
     out = tmp_path / "degrees.csv"
     ways: list[Callable[[], object]] = [
         degrees.to_arrow, degrees.to_pandas, degrees.top(1).to_arrow, degrees.__arrow_c_stream__,
@@ -84,13 +84,26 @@ def test_a_name_that_is_not_utf_8_is_in_no_table(tmp_path: pathlib.Path) -> None
     assert not out.exists()
     assert g.components().sizes().to_arrow().num_rows == 1
 
-    # The command of a shell comes first, where the graph is in a file.
-    for graph, commands in [(g, ["everygraph run degrees "]), (eg.read(edges, progress=False), [])]:
+    # The command of a shell comes first, where the graph is in a file: it runs once it has the nodes
+    # that the call has.
+    for result, command, nodes in [
+        (degrees, "run degrees", []),
+        (g.bfs("bob"), "run bfs", ["NODE"]),
+        (g.neighbors("bob"), "query neighbors", ["NODE..."]),
+        (g.khop("bob", k=1), "query khop", ["NODE..."]),
+        (g.common_neighbors(b"al\xff", b"al\xfe"), "query common-neighbors", ["NODE..."]),
+        (g.edges_between("bob", b"al\xfe"), "query edges-between", ["NODE..."]),
+    ]:
         with pytest.raises(eg.Unsupported) as refused:
-            graph.degrees().to_arrow()
-        *piped, last = (way.python for way in refused.value.ways_forward)
-        assert [way[: len("everygraph run degrees ")] for way in piped] == commands
-        assert convert in last
+            result.to_arrow()
+        piped, last = refused.value.ways_forward
+        words = piped.python.split()
+        assert (" ".join(words[:3]), words[4:]) == (f"everygraph {command}", [*nodes, ">", "FILE"])
+        assert ("with the nodes and the options" in piped.note) == bool(nodes)
+        assert convert in last.python
+    with pytest.raises(eg.Unsupported) as refused:
+        eg.read(edges, progress=False).degrees().to_arrow()
+    assert [convert in way.python for way in refused.value.ways_forward] == [True]
     assert [g.neighbors(name).num_rows for name in (b"al\xff", b"al\xfe")] == [1, 1]
 
 

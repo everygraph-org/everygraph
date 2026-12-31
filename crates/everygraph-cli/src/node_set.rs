@@ -151,25 +151,22 @@ pub(crate) fn read<S: ByteSource>(
     };
     let (file, graph) = (path.display().to_string(), graph_at.display().to_string());
     // The first unknown identifier, what it is by the other rule, its line, and how many there are.
-    let mut unknown: Option<(String, Option<message::OtherName>, u64, u64)> = None;
+    let mut unknown: Option<(Vec<u8>, Option<message::OtherName>, u64, u64)> = None;
     // The first that is one node with its escapes turned back and another as it is written, and
     // whether each backslash is of an escape.
-    let mut two: Option<(String, message::OtherName, u64)> = None;
+    let mut two: Option<(Vec<u8>, message::OtherName, u64)> = None;
     let mut all_escapes = true;
     let mut given = 0;
     while let Some((line, node)) = lines.next()? {
         given += 1;
         let (of_type, name) = (node.of_type.as_deref(), &*node.name);
         all_escapes &= node.is_whole;
-        let text = |name: &[u8]| {
-            let name = shown(name);
-            match of_type {
-                Some(of_type) => format!("{}:{name}", shown(of_type)),
-                None => name.into_owned(),
-            }
+        let whole = |name: &[u8]| match of_type {
+            Some(of_type) => [of_type, name].join(&b':'),
+            None => name.to_vec(),
         };
         let other = |other: &Escaped| message::OtherName {
-            name: text(&other.name),
+            name: whole(&other.name),
             is_as_written: other.is_as_written,
         };
         let found = find(of_type, name)?;
@@ -178,7 +175,7 @@ pub(crate) fn read<S: ByteSource>(
                 Found::Node(id) => Some(id.get()),
                 _ => None,
             };
-            let id = asked.count(id, || text(name));
+            let id = asked.count(id, || shown(&whole(name)));
             ids.try_push(id).map_err(refused)?;
         }
         match (found, &mut unknown) {
@@ -187,19 +184,20 @@ pub(crate) fn read<S: ByteSource>(
                 if let Some(escaped) = node.escaped.as_ref().filter(|_| two.is_none())
                     && !matches!(find(of_type, &escaped.name)?, Found::Unknown)
                 {
-                    two = Some((text(name), other(escaped), line));
+                    two = Some((whole(name), other(escaped), line));
                 }
                 if let Read::Set(set) = &mut read {
                     set.insert(id.get());
                 }
             }
             (Found::Several(types), _) => {
-                let several = message::several_in_file(&text(name), (&file, line), &graph, &types);
+                let several =
+                    message::several_in_file(&shown(&whole(name)), (&file, line), &graph, &types);
                 return Err(Failure::of(several, failure::USAGE).on_existing_file());
             }
             (Found::Unknown, Some((_, _, _, more))) => *more += 1,
             (Found::Unknown, unknown) => {
-                *unknown = Some((text(name), node.escaped.as_ref().map(other), line, 1));
+                *unknown = Some((whole(name), node.escaped.as_ref().map(other), line, 1));
             }
         }
     }

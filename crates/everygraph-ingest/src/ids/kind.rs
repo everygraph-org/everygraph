@@ -220,9 +220,10 @@ pub enum OwnedKey {
     Bytes(Vec<u8>),
 }
 
-/// The text `name` for a person to read: each byte that is not UTF-8 is written `\xff`.
+/// `name` as text: each byte that is not UTF-8 is written `\xff`. A backslash is itself, so it may be
+/// the text of another name too.
 #[must_use]
-pub fn shown(name: &[u8]) -> Cow<'_, str> {
+pub fn as_text(name: &[u8]) -> Cow<'_, str> {
     if let Ok(text) = std::str::from_utf8(name) {
         return text.into();
     }
@@ -234,13 +235,47 @@ pub fn shown(name: &[u8]) -> Cow<'_, str> {
     text.into()
 }
 
+/// `name` for a person to read: as [`as_text`], but each backslash before such an escape, or before
+/// what reads as one, is written twice. So two names are never one.
+#[must_use]
+pub fn shown(name: &[u8]) -> String {
+    let is_escape = |rest: &str| {
+        matches!(
+            rest.as_bytes(),
+            [
+                b'x',
+                b'8'..=b'9' | b'a'..=b'f',
+                b'0'..=b'9' | b'a'..=b'f',
+                ..,
+            ]
+        )
+    };
+    let (mut text, mut backslashes) = (String::with_capacity(name.len() + 3), 0);
+    for chunk in name.utf8_chunks() {
+        let valid = chunk.valid();
+        for (at, c) in valid.char_indices() {
+            if is_escape(&valid[at..]) {
+                text.push_str(&"\\".repeat(backslashes));
+            }
+            backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+            text.push(c);
+        }
+        for byte in chunk.invalid() {
+            text.push_str(&"\\".repeat(backslashes));
+            text.push_str(&format!("\\x{byte:02x}"));
+            backslashes = 0;
+        }
+    }
+    text
+}
+
 impl fmt::Display for OwnedKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Int(v) => v.fmt(f),
             Self::UInt(v) => v.fmt(f),
             Self::Text(t) => t.fmt(f),
-            Self::NotUtf8(name) => shown(name).fmt(f),
+            Self::NotUtf8(name) => as_text(name).fmt(f),
             Self::Bytes(b) => {
                 for byte in b {
                     write!(f, "{byte:02x}")?;
@@ -934,6 +969,39 @@ mod tests {
             .expect("accepted")
             .to_vec();
         kind.render(column, &bytes)
+    }
+
+    /// Each name has its own text for a person, also beside what an escape looks like: of all the names
+    /// of up to seven of these bytes, no two are one. A backslash that reads as none is itself.
+    #[test]
+    fn two_names_are_never_shown_as_one() {
+        let mut names: Vec<Vec<u8>> = vec![Vec::new()];
+        let mut from = 0;
+        for _ in 0..7 {
+            let longest = names.len();
+            for at in from..longest {
+                for byte in *b"\\xf8" {
+                    names.push([&names[at][..], &[byte]].concat());
+                }
+                names.push([&names[at][..], b"\xf8"].concat());
+            }
+            from = longest;
+        }
+        let shown_as: std::collections::HashSet<String> = names.iter().map(|n| shown(n)).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(shown_as.len(), names.len());
+        for (name, text) in [
+            (&b"al\xff"[..], r"al\xff"),
+            (br"al\xff", r"al\\xff"),
+            (b"a\\\xff", r"a\\\xff"),
+            (br"\\srv\x", r"\\srv\x"),
+            (br"C:\temp\xfiles", r"C:\temp\xfiles"),
+            (br"\x41 \xFF \x7f", r"\x41 \xFF \x7f"),
+            ("\u{e9}".as_bytes(), "\u{e9}"),
+        ] {
+            assert_eq!(shown(name), text);
+        }
     }
 
     const ADDRESS: &str = "0x28C6c06298d514Db089934071355E5743bf21d60";

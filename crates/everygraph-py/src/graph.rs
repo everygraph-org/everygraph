@@ -32,7 +32,7 @@ use everygraph_host::explain::explain;
 use everygraph_host::message::{self, Message, PythonCall, Way};
 use everygraph_host::render::Surface;
 use everygraph_host::table::Nodes;
-use everygraph_host::text::{command, python_string};
+use everygraph_host::text::python_string;
 use everygraph_host::{FileError, GraphFile, MapError, Opens};
 use everygraph_ingest::graph::Graph as Opened;
 use everygraph_ingest::ids::{
@@ -361,6 +361,20 @@ impl Shared {
         })
     }
 
+    /// The names of `ids`, which are text, for a person to read; `None` for [`NULL`].
+    pub(crate) fn shown(
+        &self,
+        ids: impl Iterator<Item = u32>,
+    ) -> Result<Vec<Option<String>>, DictionaryError> {
+        let nodes = Nodes::new(self.file().dictionary(&self.memory)?);
+        let ids: Vec<Option<u32>> = ids.map(|id| (id != NULL).then_some(id)).collect();
+        let names = nodes.ids(ids.iter().copied())?;
+        let rows = ids.iter().enumerate();
+        Ok(rows
+            .map(|(j, id)| id.and_then(|_| names.shown(j).last()))
+            .collect())
+    }
+
     /// What `work` gives of the `given` nodes of the call `operation` in its budget `memory`, which
     /// takes all that they need beside the graph before any of them is looked up: as `rows`, 4 bytes
     /// each, else a set.
@@ -461,17 +475,14 @@ impl Shared {
             return Ok(None);
         };
         let path = self.path().map(|path| path.display().to_string());
-        let entries = everygraph_engine::operations();
-        let entry = entries.into_iter().find(|entry| entry.name == operation);
-        let piped = entry.zip(path.as_deref()).map(|(entry, path)| {
-            let verb = if entry.is_query() { "query" } else { "run" };
-            command(&format!("{verb} {operation}"), path, &[])
-        });
+        let mut entries =
+            (everygraph_engine::operations().into_iter()).chain(everygraph_engine::queries());
+        let entry = entries.find(|entry| entry.name == operation);
         Ok(Some(message::names_not_utf8(
             (operation, path.as_deref().unwrap_or("this graph")),
             &record.inputs,
             (&first, count),
-            piped.as_deref().map(|command| (Surface::Python, command)),
+            entry.zip(path.as_deref()),
         )))
     }
 

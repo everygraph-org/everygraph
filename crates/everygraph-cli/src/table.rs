@@ -37,9 +37,9 @@ use crate::render::{Style, WIDTH, count};
 
 /// Bytes reserved per row of a batch, beside the text of its identifiers. A batch holds
 /// for each row its number (4 bytes) and a holder of each of its identifiers (16 or 24
-/// bytes); written to a file (`write_rows`), also a copy of each column (an `Option` of at
-/// most 16 bytes). The rest is room for the cells of the one row being
-/// printed, its values as text.
+/// bytes, and 32 more for a name that is not UTF-8); written to a file (`write_rows`), also
+/// a copy of each column (an `Option` of at most 16 bytes). The rest is room for the cells
+/// of the one row being printed, its values as text.
 const ROW_BYTES: u64 = 256;
 /// Rows shown on a terminal without `--top` (§ 5.3).
 pub(crate) const SHOWN: usize = 10;
@@ -287,7 +287,7 @@ impl Shown<'_> {
         let id = batch.ids[j] as usize;
         let names = |ids: &Ids| -> Vec<String> {
             match human {
-                Some(_) => ids.text(j).map(|name| printable(&name)).collect(),
+                Some(_) => ids.shown(j).map(|name| printable(&name)).collect(),
                 None => ids.piped(j).collect(),
             }
         };

@@ -1240,19 +1240,26 @@ fn a_column_that_cannot_take_its_role_is_refused_with_a_sentence_that_names_it()
     }
 }
 
-/// A position is that of a column of the first file, and the other files have that column where
-/// their own order puts it: the source of truth is the value of each cell, which says its column. A
-/// file that has it under another name is refused. A name that is blank, or that two columns of the
-/// first file have, does not say the column in another file: it is then at the same position in each,
-/// under the same name. It fails when a position is read as that position in every file, which gives
-/// the edges of a file with another order the wrong way round.
+/// A column of the first file, asked for by its name or its position or by no one, is in the other
+/// files where their own order puts it: the source of truth is the value of each cell, which says its
+/// column. It has the same name there, or that name in another case where no other column has it so, and
+/// a file without it is refused. A name that is blank, or that two columns of the first file have, does
+/// not say the column in another file: it is then at the same position in each, under the same name. It
+/// fails when a position is read as that position in every file, which gives the edges of a file with
+/// another order the wrong way round, and when the only column of a name is taken for one of the two that
+/// the first file has.
 #[test]
-fn a_position_is_a_column_of_the_first_file_and_the_name_of_it_in_the_others() {
-    let options = |[source, target, weight]: [&str; 3]| ParquetOptions {
-        source: Some(source.into()),
-        target: Some(target.into()),
-        weight: Some(weight.into()),
-        ..ParquetOptions::default()
+fn a_column_of_the_first_file_is_the_same_one_in_each_of_the_others() {
+    // What is asked for; an empty one is not.
+    let options = |asked: [&str; 3]| {
+        let [source, target, weight] =
+            asked.map(|asked| Some(asked.to_owned()).filter(|asked| !asked.is_empty()));
+        ParquetOptions {
+            source,
+            target,
+            weight,
+            ..ParquetOptions::default()
+        }
     };
     // The columns of the second file by their places in the first one, or why it is refused.
     let other = |position, name: &str, first: &str| {
@@ -1291,6 +1298,31 @@ fn a_position_is_a_column_of_the_first_file_and_the_name_of_it_in_the_others() {
             &["from", "to", "fee"],
             ["1", "2", "4"],
             not_there("amount"),
+        ),
+        // In another case, and in two cases in the first file.
+        (
+            ["from", "to", "fee", "W"],
+            &["TO", "w", "from"],
+            ["", "", "4"],
+            Ok([2, 0, 1]),
+        ),
+        (
+            ["from", "to", "w", "W"],
+            &["from", "to", "W", "w"],
+            ["1", "2", "3"],
+            Ok([0, 1, 3]),
+        ),
+        (
+            ["from", "to", "w", "W"],
+            &["from", "to", "x", "W"],
+            ["1", "2", "3"],
+            not_there("w"),
+        ),
+        (
+            ["from", "to", "x", "W"],
+            &["from", "to", "w", "w"],
+            ["1", "2", "4"],
+            Err("it has more than one column named W".to_owned()),
         ),
         // Two columns of one name in the first file, and none has it.
         (
@@ -1335,6 +1367,31 @@ fn a_position_is_a_column_of_the_first_file_and_the_name_of_it_in_the_others() {
             ["1", "2", "4"],
             Err("it has 3 columns, so there is no column 4".to_owned()),
         ),
+        // The same, where no one asked for them: the only one of the name may be the other.
+        (
+            ["iban", "account", "account", "w"],
+            &["w", "account", "iban"],
+            ["", "", "w"],
+            Ok([2, 1, 0]),
+        ),
+        (
+            ["iban", "account", "account", "w"],
+            &["iban", "account", "x", "w"],
+            ["", "", "w"],
+            Ok([0, 1, 3]),
+        ),
+        (
+            ["iban", "account", "account", "w"],
+            &["iban", "branch", "account", "w"],
+            ["", "", "w"],
+            other(2, "branch", "account"),
+        ),
+        (
+            ["account", "account", "amount", "w"],
+            &["amount", "bank", "account", "w"],
+            ["3", "", "w"],
+            other(2, "bank", "account"),
+        ),
         // Two in the second only: no position tells them apart.
         (
             ["s", "t", "x", "w"],
@@ -1371,50 +1428,6 @@ fn a_position_is_a_column_of_the_first_file_and_the_name_of_it_in_the_others() {
             }
             Err(e) => panic!("{said}: {e}"),
         }
-    }
-}
-
-/// The columns that no one asked for are found by their names in each file: where two have that
-/// name, the files are refused, in the order of the first or in another, since the position of the
-/// first file may be another column there. It fails when they are taken by their position. The
-/// first file alone, or positions that are given, say which one it is.
-#[test]
-fn default_columns_of_one_name_are_no_columns_of_the_next_file() {
-    let file = |[a, b, c]: [&str; 3], first: i64| {
-        let names = [(a, first), (b, first * 2), (c, first * 3)];
-        MemorySource::new(integers(&names))
-    };
-    let open = |files: Vec<_>, options: &ParquetOptions| {
-        ParquetTable::open(files, options, &Memory::unlimited())
-    };
-    let first = || file(["x", "x", "y"], 1);
-    let none = ParquetOptions::default();
-    match open(vec![first(), file(["y", "x", "x"], 10)], &none) {
-        Err(ParquetError::InFile { cause, .. }) => match *cause {
-            ParquetError::NameTwice(twice) => {
-                assert_eq!(
-                    (&twice.positions[..], twice.option),
-                    (&[2, 3][..], Some("source"))
-                );
-            }
-            other => panic!("{other:?}"),
-        },
-        other => panic!("{other:?}"),
-    }
-    assert!(open(vec![first(), first()], &none).is_err());
-    let given = ParquetOptions {
-        source: Some("1".into()),
-        target: Some("2".into()),
-        ..ParquetOptions::default()
-    };
-    for (files, options, want) in [
-        (vec![first()], &none, vec![(1, 2)]),
-        (vec![first(), first()], &given, vec![(1, 2), (1, 2)]),
-    ] {
-        let (rows, _) = rows_of_blocks(&open(files, options).unwrap()).unwrap();
-        let ends = rows.into_iter().map(|row| (row.source, row.target));
-        let want = want.into_iter();
-        assert!(ends.eq(want.map(|(s, t)| (Key::Signed(s), Key::Signed(t)))));
     }
 }
 
@@ -1485,13 +1498,41 @@ fn each_role_takes_the_columns_named_for_it() {
 }
 
 /// Without a choice the identifiers of a table of nodes are in its column `id`, else `node`, in
-/// any case, else in the first; a table with two of that name is refused.
+/// any case, else in the first; a table with two of that name is refused. Another table of the same
+/// nodes has the column of the first one, and not the only one of a name that two have there.
 #[test]
 fn the_identifiers_of_nodes_are_in_the_column_named_for_them() {
     let edges = columns(
         "message t { required int64 a; required int64 b; }",
         &[Values::Int64(vec![1]), Values::Int64(vec![2])],
     );
+    let open = |tables: &[[&str; 3]]| {
+        let nodes = tables.iter().map(|names| {
+            let fields = names.map(|name| format!("required int64 {name};"));
+            empty(&format!("message t {{ {} }}", fields.concat()))
+        });
+        let files = nodes.chain([edges.clone()]).map(MemorySource::new);
+        let options = ParquetOptions {
+            node_files: tables.len(),
+            ..ParquetOptions::default()
+        };
+        ParquetTable::open(files.collect::<Vec<_>>(), &options, &Memory::unlimited())
+    };
+    for (second, said) in [
+        (["x", "x", "y"], None),
+        (["x", "y", "z"], None),
+        (
+            ["y", "x", "z"],
+            Some("column 1 is y, and x in the first file"),
+        ),
+    ] {
+        let found = open(&[["x", "x", "y"], second]);
+        let found = found.map(drop).map_err(|e| match e {
+            ParquetError::InFile { cause, .. } => cause.to_string(),
+            e => panic!("{e:?}"),
+        });
+        assert_eq!(found.err().as_deref(), said, "{second:?}");
+    }
     for (names, id) in [
         (["kind", "ID", "x"], Ok(1)),
         (["Node", "x", "Id"], Ok(2)),
@@ -1501,15 +1542,7 @@ fn the_identifiers_of_nodes_are_in_the_column_named_for_them() {
         (["x", "id", "ID"], Err(vec![2, 3])),
         (["x", "x", "y"], Ok(0)),
     ] {
-        let fields = names.map(|name| format!("required int64 {name};"));
-        let nodes = empty(&format!("message t {{ {} }}", fields.concat()));
-        let files = vec![MemorySource::new(nodes), MemorySource::new(edges.clone())];
-        let options = ParquetOptions {
-            node_files: 1,
-            ..ParquetOptions::default()
-        };
-        let table = ParquetTable::open(files, &options, &Memory::unlimited());
-        match (table, id) {
+        match (open(&[names]), id) {
             (Ok(table), Ok(id)) => {
                 assert_eq!(table.layout().nodes.as_ref().unwrap().id, id, "{names:?}");
             }
@@ -1593,7 +1626,10 @@ fn a_parquet_file_is_known_by_its_name_or_by_its_magic_at_both_ends() {
 /// The places of the source, the target and the weight of a table of `columns` that `asked` gives,
 /// or what is said when there is none, and the name that two have: the same from a text and from
 /// Parquet.
-fn places(columns: &[&str], asked: &TextOptions) -> Result<Places, (String, Option<NameTwice>)> {
+fn places(
+    columns: &[&str],
+    asked: &TextOptions,
+) -> Result<Places, (String, Option<Box<NameTwice>>)> {
     let row = ["1"].repeat(columns.len()).join(",");
     let text = format!("{}\n{row}\n", columns.join(","));
     let options = TextOptions {
@@ -1605,7 +1641,7 @@ fn places(columns: &[&str], asked: &TextOptions) -> Result<Places, (String, Opti
     let of_text = TextReader::open_within(text, &options, &Memory::unlimited())
         .map(|r| of(r.layout()))
         .map_err(|e| match e {
-            TextError::NameTwice(twice) => (twice.to_string(), Some(*twice)),
+            TextError::NameTwice(twice) => (twice.to_string(), Some(twice)),
             e => (e.to_string(), None),
         });
 
@@ -1624,7 +1660,7 @@ fn places(columns: &[&str], asked: &TextOptions) -> Result<Places, (String, Opti
     let of_table = support::parquet::open(empty_of(&typed.collect::<Vec<_>>()), &options)
         .map(|r| of(r.layout()))
         .map_err(|e| match e {
-            ParquetError::NameTwice(twice) => (twice.to_string(), Some(*twice)),
+            ParquetError::NameTwice(twice) => (twice.to_string(), Some(twice)),
             e => (e.to_string(), None),
         });
     assert_eq!(of_text, of_table, "{columns:?}, {asked:?}");
@@ -1677,10 +1713,11 @@ fn a_name_that_two_columns_have_is_refused_with_their_positions() {
             positions: positions.iter().copied().take(3).collect(),
             folders: Vec::new(),
             option,
+            names: Vec::new(),
         };
         Err((
             format!("it has more than one column named {name}"),
-            Some(twice),
+            Some(Box::new(twice)),
         ))
     };
     for (columns, options, found) in [
@@ -1708,7 +1745,12 @@ fn a_name_that_two_columns_have_is_refused_with_their_positions() {
         (
             &["a", "b", "4", "w", "w"],
             weight("w"),
-            twice("w", &[4, 5], None),
+            // The number 4 asks for the column of that name.
+            twice("w", &[4, 5], Some("weight")).map_err(|(said, twice)| {
+                let names = vec![4];
+                let twice = twice.map(|twice| Box::new(NameTwice { names, ..*twice }));
+                (said, twice)
+            }),
         ),
         (
             &["from", "to", "to", "w"],
@@ -2072,27 +2114,38 @@ fn an_empty_identifier_makes_its_row_invalid() {
 }
 
 /// An identifier that is not UTF-8 is kept as its bytes and counted each time a valid row has
-/// it, whether its column has a dictionary or not.
+/// it, whether its column has a dictionary or not, and also where it is the only such one of the file,
+/// as a source or as a target.
 #[test]
 fn identifiers_that_are_not_utf8_are_counted() {
     let of = |values: [&[u8]; 4]| values.iter().map(|v| Some(v.to_vec())).collect();
-    let table = Table {
-        ids: TableIds::Strings(
-            of([b"\xe9a", "\u{e9}".as_bytes(), b"\xe9a", b"a"]),
-            of([b"b", b"\xff", b"\xe9a", b""]),
+    let utf8 = "\u{e9}".as_bytes();
+    for (source, target, count) in [
+        (
+            [b"\xe9a", utf8, b"\xe9a", b"a"],
+            [b"b", &b"\xff"[..], b"\xe9a", b""],
+            4,
         ),
-        weight: None,
-        time: None,
-        types: None,
-        optional: false,
-    };
-    for dictionary in [true, false] {
-        let file = table.write(&Writing {
-            dictionary,
-            ..Writing::default()
-        });
-        let (rows, summary) = read(file, &options_for(&table), (3, 0)).unwrap();
-        assert_eq!((rows.len(), summary.not_utf8), (3, 4), "{dictionary}");
+        ([b"\xe9a", utf8, b"a", b"a"], [b"b", b"b", b"b", b""], 1),
+        ([b"a", utf8, b"a", b"a"], [b"b", b"\xff", b"b", b""], 1),
+        ([b"a", utf8, b"a", b"\xff"], [b"b", b"b", b"b", b""], 0),
+    ] {
+        let table = Table {
+            ids: TableIds::Strings(of(source), of(target)),
+            weight: None,
+            time: None,
+            types: None,
+            optional: false,
+        };
+        for dictionary in [true, false] {
+            let file = table.write(&Writing {
+                dictionary,
+                ..Writing::default()
+            });
+            let (rows, summary) = read(file, &options_for(&table), (3, 0)).unwrap();
+            let found = (rows.len(), summary.not_utf8);
+            assert_eq!(found, (3, count), "{target:?}, {dictionary}");
+        }
     }
 }
 

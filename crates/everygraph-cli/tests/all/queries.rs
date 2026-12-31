@@ -175,7 +175,7 @@ fn the_nodes_of_a_question_come_from_a_file_or_a_pipe() {
 
 /// A name that is not UTF-8 is one name in what a pipe gets, and the node of it in the next question:
 /// each node asked from there has its own neighbour, also beside a name with the same letters. A
-/// terminal shows it with the same escapes, and gets no control character of a name.
+/// terminal and a message tell the two apart too, and a terminal gets no control character of a name.
 #[test]
 fn a_name_that_is_not_utf_8_is_its_own_node_in_a_pipe() {
     let dir = dir("queries", "not-utf-8");
@@ -205,6 +205,26 @@ fn a_name_that_is_not_utf_8_is_its_own_node_in_a_pipe() {
         let i = i.to_string();
         assert_eq!(asked[1..], [[*written, &i, "1"]], "{written}");
     }
+    // The name that may be either: a graph that has both, and one that has the bytes alone.
+    let edges = b"from,to\nal\xff,bob\n";
+    std::fs::write(dir.join("one.csv"), edges).unwrap();
+    assert!(run(&dir, &["ingest", "one.csv"]).status.success());
+    std::fs::write(dir.join("list.txt"), "node\nal\\xff\n").unwrap();
+    for (graph, said) in [
+        (
+            "n.eg",
+            r"al\xff, on line 2 of list.txt, may be two nodes of n.eg: al\\xff and al\xff.",
+        ),
+        (
+            "one.eg",
+            r"it is al\\xff, and with its escapes turned back al\xff.",
+        ),
+    ] {
+        let args = ["run", "pagerank", graph, "--personalize", "list.txt"];
+        let words = stderr(&run(&dir, &args));
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(said), "{words}");
+    }
     // The first column alone is a list, read as it is written; its refusal names what does work.
     let columns = |count: usize| -> String {
         let cut = |row: &str| row.split('\t').take(count).collect::<Vec<_>>().join("\t") + "\n";
@@ -225,7 +245,9 @@ fn a_name_that_is_not_utf_8_is_its_own_node_in_a_pipe() {
     let Some(shown) = in_terminal(&dir, &["run", "degrees", "n.eg"], &[]) else {
         return;
     };
-    assert!(shown.contains(r"al\xfe  "), "{shown}");
+    for name in [r"al\xfe ", r"al\xff ", r"al\\xff "] {
+        assert_eq!(shown.matches(name).count(), 1, "{name}: {shown}");
+    }
     assert!(shown.contains(r"\u{1b}[31m\xc3"), "{shown}");
     assert!(!shown.contains("\u{1b}[31m"), "{shown}");
 }

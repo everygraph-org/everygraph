@@ -459,7 +459,8 @@ Nothing was written.
 ## R21. Names that a table cannot hold
 
 A name that is not UTF-8 is a node of its own. `export` and the tables of Python refuse such a graph.
-A pipe and a terminal write `al\xff`, and `\\` for a backslash. `run` and `query` write `al\xff` with
+A pipe, a terminal and the table that Python shows write `al\xff`. A backslash of a name is `\\` in a
+pipe, and in the other two where the name would read as such a byte. `run` and `query` write `al\xff` with
 `--out` and with `--json` too, but a backslash is itself there: the file has the name of another node, or
 of none, and nothing says it. Issue #837:
 

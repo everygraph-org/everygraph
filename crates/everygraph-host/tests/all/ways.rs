@@ -732,7 +732,38 @@ fn a_refusal_prints_the_options_that_give_a_graph() {
     let two_lines = "Our friends of 2026\nmade by Anna\n\nwho whom city\nanna p1 Rome\nn/a p2 Oslo\n\
                      carla p3 n/a\ndan n/a Rome\n";
     let either = ["--header yes --ids string", "--header no --ids string"];
-    let cases: [(&str, &str, &[&str]); 17] = [
+    let twice = "from,to,to,w,w\nanna,bruno,carla,1,2\nbruno,carla,dario,3,4\n";
+    let (report, payments) = (
+        format!("Report\n{twice}"),
+        format!("Payments, 2026\n{twice}"),
+    );
+    let cases: [(&str, &str, &[&str]); 21] = [
+        // Of a name that two columns have, each has an option, also below a title.
+        (
+            &report,
+            "",
+            &["--skip-lines 1 --target 2", "--skip-lines 1 --target 3"],
+        ),
+        (
+            &report,
+            "--target 3 --weight w",
+            &["--skip-lines 1 --weight 4", "--skip-lines 1 --weight 5"],
+        ),
+        (
+            &report,
+            "--weight w",
+            &[
+                "--skip-lines 1 --target 2 --weight 4",
+                "--skip-lines 1 --target 3 --weight 4",
+                "--skip-lines 1 --target 2 --weight 5",
+                "--skip-lines 1 --target 3 --weight 5",
+            ],
+        ),
+        (
+            &payments,
+            "",
+            &["--skip-lines 1 --target 2", "--skip-lines 1 --target 3"],
+        ),
         // Whatever the line above it looks like, a table starts where the rows have one form.
         ("5\n1,2\n2,3\n3,4\n", "", &["--skip-lines 1"]),
         ("2026\n1 2\n2 3\n3 4\n", "", &["--skip-lines 1"]),
@@ -849,17 +880,35 @@ fn a_name_of_two_columns_is_refused_with_the_call_for_each() {
             [format!("--{option} 4"), python, "the second".to_owned()]
         );
     }
-    // One of them has no number; and a number that is a name asks for the column of that name.
+    // One of them has no number; a number that is a name asks for the column of that name, and not for
+    // the one at that position; and where one option is not enough, the way says that more are asked for.
     let naming = "give each of them a name of its own";
-    for (text, options) in [
-        ("a,b,when,when\n1,2,3,late\n", ["--weight 3"]),
-        ("a,b,when,when\n1,2,,late\n", [naming]),
-        ("a,b,3,when,when,4\n1,2,3,4,5,6\n", [naming]),
+    let asking = format!("{naming}, or ask for every column by its position");
+    for (text, call, option) in [
+        ("a,b,when,when\n1,2,3,late\n", "--weight when", "--weight 3"),
+        ("a,b,when,when\n1,2,,late\n", "--weight when", &*asking),
+        (
+            "a,b,3,when,when,4\n1,2,3,4,5,6\n",
+            "--weight when",
+            "--weight 5",
+        ),
+        ("a,b,when,when,3,4\n1,2,3,4,5,6\n", "--weight when", naming),
+        (
+            "2,dst,dst\nanna,bruno,carla\n",
+            "--source dst",
+            "--source 3",
+        ),
+        ("from,to,to,w,w\n1,2,3,4,5\n", "--weight w", &*asking),
+        (
+            "qty,user,item,item\n1,2,3,4\n",
+            "--node-types user,item",
+            &*asking,
+        ),
     ] {
         fs::write(&path, text).unwrap();
-        let (_, ways) = refused(&path, "--weight when");
+        let (_, ways) = refused(&path, call);
         let commands: Vec<_> = ways.iter().map(|[command, ..]| command).collect();
-        assert_eq!(commands, options, "{text}");
+        assert_eq!(commands, [option], "{text}");
     }
 
     // The folders on the path of a file in Parquet come after its columns.

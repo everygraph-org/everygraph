@@ -791,9 +791,10 @@ fn identifiers_that_are_not_utf_8_are_counted() {
 }
 
 /// A weight that has more digits than a 64-bit float keeps is counted, whatever its length and its
-/// form: written again with as many, the float is another number. One that comes back is not, though
-/// the float is another number than it, nor is one for its zeros at the end. The numbers are those that
-/// Python writes for them, `f"{float(weight):.{digits - 1}e}"`, and the other of two that are as near.
+/// form: written again with as many, the float is another number, and so is an infinite one. One that
+/// comes back is not, though the float is another number than it, nor is one for its zeros at the end.
+/// The numbers are those that Python writes for them, `f"{float(weight):.{digits - 1}e}"`, and the other
+/// of two that are as near.
 #[test]
 fn a_weight_that_is_rounded_is_counted() {
     let options = with(|o| (o.weight, o.ids) = (Some("3".into()), IdType::Integer));
@@ -845,6 +846,16 @@ fn a_weight_that_is_rounded_is_counted() {
         ("2.22044604925031308084726333618164062e-16", false),
         ("2.22044604925031308084726333618164063e-16", false),
         ("2.22044604925031308084726333618164064e-16", true),
+        ("1.667716631459370546508580446243286132811e-9", true),
+        ("1.667716631459370546508580446243286132812e-9", false),
+        ("1.667716631459370546508580446243286132813e-9", false),
+        ("1.667716631459370546508580446243286132814e-9", true),
+        // Above the largest float there is none.
+        ("1.7976931348623157e308", false),
+        ("1.8e308", true),
+        ("-1e400", true),
+        ("1.00e400", true),
+        ("1.2345678901234567e400", true),
         ("1e300", false),
         ("1.2345678901234568e-300", false),
         ("1.2345678901234567e-300", true),
@@ -862,6 +873,7 @@ fn a_weight_that_is_rounded_is_counted() {
         (&format!("1.{}1", "0".repeat(66_000)), true),
         (&format!("1.5{}", "0".repeat(66_000)), false),
         ("inf", false),
+        ("-Infinity", false),
     ] {
         // Of an invalid row nothing is counted.
         let text = format!("1,2,{weight}\n1,2,5\n1,x,{weight}\n");
@@ -872,7 +884,9 @@ fn a_weight_that_is_rounded_is_counted() {
 }
 
 /// A float written with any number of digits comes back as it was, so none is counted; a number that is
-/// read as the same float is, with a last digit that is two or more from the one written.
+/// read as the same float is, with a last digit that is two or more from the one written. All the digits
+/// of a float with a fraction end in 5: without it, the float is halfway between two numbers, and
+/// neither is counted.
 #[test]
 fn a_float_that_is_written_is_a_weight_that_comes_back() {
     let options = with(|o| o.weight = Some("3".into()));
@@ -882,6 +896,8 @@ fn a_float_that_is_written_is_a_weight_that_comes_back() {
     };
     let mut rng = SplitMix64::new(839);
     let mut others = 0;
+    // Of the digits that 128 bits hold, and of more.
+    let mut halfway = [0_u64; 2];
     for case in 0..4_000 {
         let bits = rng.next_u64();
         // Any float, and one of the size that weights have, from 2^-40 to 2^87.
@@ -906,7 +922,19 @@ fn a_float_that_is_written_is_a_weight_that_comes_back() {
             others += 1;
             assert_eq!(rounded(&other), 1, "{other} is {value:e}");
         }
+        let exact = format!("{value:.766e}");
+        let (number, exponent) = exact.split_once('e').unwrap();
+        if let Some(below) = number.trim_end_matches('0').strip_suffix('5') {
+            let (rest, last) = below.split_at(below.len() - 1);
+            let last: u8 = last.parse().unwrap_or(9);
+            for last in [last, last + 1].into_iter().filter(|&last| last < 10) {
+                let near = format!("{rest}{last}e{exponent}");
+                halfway[usize::from(below.len() > 39)] += u64::from(near.parse() == Ok(value));
+                assert_eq!(rounded(&near), 0, "{near} is {value:e}");
+            }
+        }
     }
+    assert!(halfway.iter().all(|&count| count > 500), "{halfway:?}");
     assert!(others > 2_000, "{others}");
 }
 

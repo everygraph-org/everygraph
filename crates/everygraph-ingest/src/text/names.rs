@@ -124,6 +124,17 @@ pub struct NameTwice {
     pub folders: Vec<String>,
     /// The parameter of a read that asks for one of them by its position; `None` where none does.
     pub option: Option<&'static str>,
+    /// Those of these positions that are also the name of a column, which the number asks for.
+    pub names: Vec<usize>,
+}
+
+impl NameTwice {
+    /// The parameter of a read that asks for the column at `position` by its number; `None` where none
+    /// does.
+    #[must_use]
+    pub fn option_at(&self, position: usize) -> Option<&'static str> {
+        self.option.filter(|_| !self.names.contains(&position))
+    }
 }
 
 impl fmt::Display for NameTwice {
@@ -141,7 +152,7 @@ impl fmt::Display for NameTwice {
 pub(crate) fn only<'n>(
     found: impl Iterator<Item = usize> + Clone,
     (name, option): (&str, Option<&'static str>),
-    mut names: impl Iterator<Item = &'n str>,
+    names: impl Iterator<Item = &'n str>,
 ) -> Result<Option<usize>, Box<NameTwice>> {
     let mut places = found.clone();
     let first = places.next();
@@ -149,14 +160,15 @@ pub(crate) fn only<'n>(
         return Ok(first);
     }
     let positions: Vec<usize> = found.clone().take(PLACES).map(|at| at + 1).collect();
-    // A number that is a name asks for the column of that name.
-    let is_name = names.any(|name| position(name).is_some_and(|at| positions.contains(&at)));
+    let names = names.filter_map(position);
+    let names = names.filter(|at| positions.contains(at)).collect();
     Err(Box::new(NameTwice {
         name: start(name),
         columns: found.count(),
         positions,
         folders: Vec::new(),
-        option: option.filter(|_| !is_name),
+        option,
+        names,
     }))
 }
 

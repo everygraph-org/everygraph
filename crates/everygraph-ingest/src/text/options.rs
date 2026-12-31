@@ -122,26 +122,34 @@ pub(crate) fn column_at<'n>(
     names: impl Iterator<Item = &'n str> + Clone,
     columns: usize,
 ) -> Result<usize, NoColumn> {
-    let named = |same: fn(&str, &str) -> bool| {
-        let found = names.clone().enumerate();
-        let found = found.filter(move |(_, name)| same(name, asked));
-        only(
-            found.map(|(at, _)| at),
-            (asked, Some(option)),
-            names.clone(),
-        )
-    };
-    let found = match named(|a, b| a == b)? {
-        None => named(str::eq_ignore_ascii_case)?,
-        exact => exact,
-    };
-    if let Some(at) = found {
+    if let Some(at) = column_named((asked, Some(option)), names)? {
         return Ok(at);
     }
     match position(asked) {
         Some(position) if position <= columns => Ok(position - 1),
         Some(position) => Err(NoColumn::Beyond(position)),
         None => Err(NoColumn::Unknown),
+    }
+}
+
+/// The column whose name in the header, `names`, is `name`, exactly or else in any case, as `option`
+/// asks for it; `None` without one.
+///
+/// # Errors
+///
+/// [`NameTwice`] where two have that name.
+pub(crate) fn column_named<'n>(
+    (name, option): (&str, Option<&'static str>),
+    names: impl Iterator<Item = &'n str> + Clone,
+) -> Result<Option<usize>, Box<NameTwice>> {
+    let named = |same: fn(&str, &str) -> bool| {
+        let found = names.clone().enumerate();
+        let found = found.filter(move |(_, other)| same(other, name));
+        only(found.map(|(at, _)| at), (name, option), names.clone())
+    };
+    match named(|a, b| a == b)? {
+        None => named(str::eq_ignore_ascii_case),
+        exact => Ok(exact),
     }
 }
 

@@ -1844,8 +1844,9 @@ One result has three forms, chosen as `docs/ux-contract.md` § 2.2 says:
 - **Piped**: every row, separated by tabs, with a header row, plain numbers, full identifiers
   and no footer. A tab, a newline, a carriage return or a backslash inside a value is written
   `\t`, `\n`, `\r` or `\\`, as PostgreSQL's `COPY` does, so that each row is one line. A byte
-  that is not UTF-8 is written `\xff`, so that two names are never one, and a terminal and the
-  table that Python shows write it so too. A known limit: `run` and `query` write it so with
+  that is not UTF-8 is written `\xff`, so that two names are never one. A terminal and the table
+  that Python shows write it so too, and there a backslash is `\\` only where a name has `\xff`
+  as four characters. A known limit: `run` and `query` write it so with
   `--out` and with `--json` too, where a backslash is itself: it cannot be told from a name
   that has those four characters (#837). A value that starts or ends with a blank, or starts
   with a `"`, is in quotes, with `""` for each quote in it, so that the file gives the same

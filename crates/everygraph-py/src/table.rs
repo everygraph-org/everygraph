@@ -222,6 +222,16 @@ pub(crate) enum Ids {
     Some(Arc<dyn Index<usize, Output = u32> + Send + Sync>),
 }
 
+impl Ids {
+    /// The dense id of row `i`.
+    fn id(&self, i: usize) -> u32 {
+        match self {
+            Self::All => row(i),
+            Self::Some(ids) => ids[i],
+        }
+    }
+}
+
 /// A column of a table: values, or the nodes named by dense ids; and whether a row of it
 /// may have none.
 #[derive(Clone)]
@@ -387,14 +397,8 @@ impl Table {
                     }
                 }
             }
-            Column::Ids(ids, _) => match ids {
-                Ids::All => self.graph.keys((start..end).map(row)),
-                Ids::Some(ids) => self.graph.keys((start..end).map(|i| ids[i])),
-            },
-            Column::Types(ids, _) => match ids {
-                Ids::All => self.graph.types((start..end).map(row)),
-                Ids::Some(ids) => self.graph.types((start..end).map(|i| ids[i])),
-            },
+            Column::Ids(ids, _) => self.graph.keys((start..end).map(|i| ids.id(i))),
+            Column::Types(ids, _) => self.graph.types((start..end).map(|i| ids.id(i))),
         }
     }
 
@@ -799,7 +803,7 @@ impl Table {
         let batch = self
             .batch(&schema, start, stop)
             .map_err(|e| self.unread(py, e))?;
-        let values = |c: &ArrayRef| match cells(std::slice::from_ref(c)) {
+        let values = |(column, c): (&Column, &ArrayRef)| match cells(std::slice::from_ref(c)) {
             // A time as text, alike in every row.
             Ok(Cells::Time(form, read)) => (0..c.len())
                 .map(|i| {
@@ -807,13 +811,21 @@ impl Table {
                     Ok(text.into_pyobject(py)?.unbind())
                 })
                 .collect(),
-            // A name moves no cursor of the terminal.
-            _ if let Some(names) = c.as_string_opt::<i32>() => (names.iter())
-                .map(|name| Ok(name.map(printable).into_pyobject(py)?.unbind()))
-                .collect(),
+            // A name moves no cursor of the terminal, and is that of one node.
+            _ if let Some(names) = c.as_string_opt::<i32>() => {
+                let names: Vec<Option<String>> = match column {
+                    Column::Ids(ids, _) => (self.graph.shown((start..stop).map(|i| ids.id(i))))
+                        .map_err(|e| self.graph.unread(e).into_err(py))?,
+                    _ => names.iter().map(|name| name.map(str::to_owned)).collect(),
+                };
+                let names = names.iter().map(|name| name.as_deref().map(printable));
+                names
+                    .map(|name| Ok(name.into_pyobject(py)?.unbind()))
+                    .collect()
+            }
             _ => (0..c.len()).map(|i| scalar(py, c.as_ref(), i)).collect(),
         };
-        let columns: Vec<Vec<Py<PyAny>>> = (batch.columns().iter())
+        let columns: Vec<Vec<Py<PyAny>>> = (self.columns.iter().zip(batch.columns()))
             .map(values)
             .collect::<PyResult<_>>()?;
         let rows = (0..stop - start).map(|i| {

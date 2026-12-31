@@ -407,25 +407,17 @@ fn asked_again(options: &ParquetOptions, layout: &Layout, files: &impl Files) ->
     let own = |names: &[String], file| names.len() - files.folders(file).len();
     let names = layout.header.as_deref().unwrap_or_default();
     let columns = (names, own(names, options.node_files));
-    let again =
-        |option, asked: &Option<String>, at| select::again((option, asked.as_ref()), at, columns);
-    let nodes = layout.nodes.as_ref();
+    let again = |option, at| select::again(option, at, columns);
     Asked {
-        source: Some(again("source", &options.source, layout.source)),
-        target: Some(again("target", &options.target, layout.target)),
-        weight: layout.weight.map(|at| again("weight", &options.weight, at)),
-        time: layout.time.map(|at| again("time", &options.time, at)),
-        types: layout.types.map(|[source, target]| {
-            let asked = options.types.as_ref().map(<[String; 2]>::each_ref);
-            let [of_source, of_target] = asked.map_or([None; 2], |asked| asked.map(Some));
-            [
-                select::again(("source_type", of_source), source, columns),
-                select::again(("target_type", of_target), target, columns),
-            ]
-        }),
-        node: nodes.map(|nodes| {
+        source: Some(again("source", layout.source)),
+        target: Some(again("target", layout.target)),
+        weight: layout.weight.map(|at| again("weight", at)),
+        time: layout.time.map(|at| again("time", at)),
+        types: (layout.types)
+            .map(|[source, target]| [again("source_type", source), again("target_type", target)]),
+        node: layout.nodes.as_ref().map(|nodes| {
             let columns = (&nodes.columns[..], own(&nodes.columns, 0));
-            select::again(("node_id", options.node_id.as_ref()), nodes.id, columns)
+            select::again("node_id", nodes.id, columns)
         }),
         dates: (layout.time.filter(|_| layout.times == Some(Times::Dates)))
             .map(|at| names[at].clone())

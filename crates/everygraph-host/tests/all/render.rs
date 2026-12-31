@@ -77,7 +77,7 @@ fn shortfall(machine: Option<u64>, scratch_in_memory: bool) -> Shortfall<'static
 /// The messages of the catalogue, each as a document.
 fn messages() -> Vec<message::Message> {
     let other = |is_as_written| message::OtherName {
-        name: "a\\\\nb".to_owned(),
+        name: b"a\\\\nb".to_vec(),
         is_as_written,
     };
     let call = Call("g.pagerank()".to_owned());
@@ -121,16 +121,21 @@ fn messages() -> Vec<message::Message> {
         .unwrap(),
         message::corrupt("g.eg", "the table of contents is cut short", Some("toc")),
         message::unknown_node("zz", "g.eg", Some((2, 3))),
-        message::unknown_in_file(("zz", None), ("seeds.txt", 3), "g.eg", (2, 4)),
+        message::unknown_in_file((b"zz", None), ("seeds.txt", 3), "g.eg", (2, 4)),
         message::unknown_in_file(
-            ("a\nb", Some(&other(true))),
+            (b"a\nb", Some(&other(true))),
             ("seeds.txt", 3),
             "g.eg",
             (1, 4),
         ),
-        message::unknown_in_file(("a\\nb", Some(&other(false))), ("s.txt", 3), "g.eg", (2, 4)),
-        message::two_names_in_file("a\nb", &other(true), ("seeds.txt", 3), "g.eg"),
-        message::two_names_in_file("a\\nb", &other(false), ("seeds.txt", 3), "g.eg"),
+        message::unknown_in_file(
+            (b"a\\nb", Some(&other(false))),
+            ("s.txt", 3),
+            "g.eg",
+            (2, 4),
+        ),
+        message::two_names_in_file(b"a\nb", &other(true), ("seeds.txt", 3), "g.eg"),
+        message::two_names_in_file(b"a\\nb", &other(false), ("seeds.txt", 3), "g.eg"),
         message::no_files(Path::new(".")),
         message::no_files(Path::new("day=*/*.parquet")),
         message::nodes_of_text(Path::new("people.csv")),
@@ -235,6 +240,7 @@ fn name_twice(columns: usize, option: Option<&'static str>) -> Box<NameTwice> {
         positions: [3, 4, 9][..columns.min(3)].to_vec(),
         folders: Vec::new(),
         option,
+        names: Vec::new(),
     })
 }
 
