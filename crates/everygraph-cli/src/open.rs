@@ -79,12 +79,12 @@ fn run(args: &Args) -> Result<u8, Failure> {
     stop::handle().map_err(|e| failure::internal(&format!("Cannot handle signals: {e}.")))?;
     let server = Server::new(map.file).map_err(|e| no_server(&e))?;
     let (url, port) = (server.url(), server.port());
-    // The other users of this computer can read the arguments of the browser.
+    // Its own address, for the other users of this computer can read the arguments of a browser.
     let once = server.url_once().map_err(|e| no_server(&e))?;
     let answers = move || server.run();
     let started = thread::Builder::new().name("server".into()).spawn(answers);
     started.map_err(|e| no_server(&e))?;
-    let opened = (!args.json).then(|| browse(&once));
+    let opened = (!args.json).then(|| once.is_some_and(|once| browse(&once)));
     let mut text = message::serving(&url, port, opened);
     if map.is_current == Some(false) {
         text.push_str(&message::older_map(&args.file.display().to_string()));

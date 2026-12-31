@@ -471,5 +471,6 @@ server and opens the page itself. No browser is opened then:
 - `current` is `false` for a map older than its graph, and `null` where a map file was given: its
   graph is not known then.
 - Not `--no-browser`: who wants no browser is a program, and a program takes `--json`.
-- The browser is started with another address, which leads to the page once: the other users of the
-  computer can list the arguments of a program.
+- The browser is started with another address, which leads to the page once, and only a program of the
+  user who started the server: the other users of the computer can list the arguments of a program.
+  Where the system does not say whose program asks, no browser is started, as over SSH.

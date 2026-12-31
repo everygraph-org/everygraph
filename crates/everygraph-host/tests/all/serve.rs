@@ -8,6 +8,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::thread;
+use std::time::{Duration, UNIX_EPOCH};
 
 use everygraph_host::serve::Server;
 
@@ -25,7 +26,12 @@ struct At {
 fn serve(name: &str, bytes: &[u8]) -> (PathBuf, At) {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("serve-{name}.egmap"));
     std::fs::write(&path, bytes).unwrap();
-    let server = Server::new(File::open(&path).unwrap()).unwrap();
+    let at = started(Server::new(File::open(&path).unwrap()).unwrap());
+    (path, at)
+}
+
+/// Runs `server`.
+fn started(server: Server) -> At {
     let url = server.url();
     thread::spawn(move || server.run());
     let (host, page) = url
@@ -34,7 +40,7 @@ fn serve(name: &str, bytes: &[u8]) -> (PathBuf, At) {
         .split_once('/')
         .unwrap();
     let (host, page) = (host.to_owned(), format!("/{page}"));
-    (path, At { host, page })
+    At { host, page }
 }
 
 struct Got {
@@ -268,8 +274,15 @@ fn the_address_that_a_browser_is_started_with_leads_to_the_page_once() {
     std::fs::write(&path, SECRET).unwrap();
     let server = Server::new(File::open(&path).unwrap()).unwrap();
     let page = |url: String| format!("/{}", url.splitn(4, '/').last().unwrap());
-    let (real, before) = (page(server.url()), page(server.url_once().unwrap()));
-    let once = page(server.url_once().unwrap());
+    let next = || {
+        page(
+            server
+                .url_once()
+                .unwrap()
+                .expect("whose program asks is known"),
+        )
+    };
+    let (real, before, once) = (page(server.url()), next(), next());
     let host = format!("127.0.0.1:{}", server.port());
     assert!(real != once && once != before && real.len() == once.len());
     thread::spawn(move || server.run());
@@ -408,8 +421,91 @@ fn a_server_is_on_this_computer_alone_and_takes_the_next_free_port() {
     }
 }
 
-/// Connections that ask for nothing do not add up: one past the most is closed, and has a place
-/// once another ends.
+/// Another user opens more connections than the server has places for, and sends the head of a
+/// request on each without its end. A browser that comes later has its answer, and one that was
+/// there before still has its connection.
+#[test]
+fn who_does_not_know_the_address_keeps_nobody_out() {
+    let At { host, page } = serve("strangers", b"map").1;
+    let request = format!("GET {page}map.egmap HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let asks = |stream: &mut TcpStream| {
+        stream.write_all(request.as_bytes()).unwrap();
+        assert_eq!(read(stream).body, b"map");
+    };
+    let mut first = TcpStream::connect(&host).unwrap();
+    asks(&mut first);
+    let strangers = (0..200).map(|_| {
+        let mut stranger = TcpStream::connect(&host).unwrap();
+        stranger.write_all(b"GET / HTTP/1.1\r\nHost: ").unwrap();
+        stranger
+    });
+    let _strangers: Vec<TcpStream> = strangers.collect();
+    asks(&mut TcpStream::connect(&host).unwrap());
+    asks(&mut first);
+}
+
+/// The answers tell a browser what to keep from others. A body, which nothing here asks for, is not
+/// read as the next request.
+#[test]
+fn an_answer_keeps_the_page_to_itself_and_a_body_is_no_request() {
+    let at = serve("headers", b"map").1;
+    for path in ["", "?map=map.egmap", "map.egmap"] {
+        let got = ask(&at, &format!("GET /PAGE/{path} HTTP/1.1\nHost: HOST\n\n"));
+        let policy = got.header("Content-Security-Policy").unwrap();
+        let rules: Vec<&str> = policy.split("; ").collect();
+        for rule in [
+            "default-src 'none'",
+            "connect-src 'self'",
+            "frame-ancestors 'none'",
+            "form-action 'none'",
+            "base-uri 'none'",
+        ] {
+            assert!(rules.contains(&rule), "{path}: {policy}");
+        }
+        for (name, value) in [
+            ("Referrer-Policy", "no-referrer"),
+            ("Cache-Control", "no-store"),
+            ("Cross-Origin-Opener-Policy", "same-origin"),
+            ("Cross-Origin-Resource-Policy", "same-origin"),
+            ("X-Content-Type-Options", "nosniff"),
+        ] {
+            assert_eq!(got.header(name), Some(value), "{path}");
+        }
+    }
+    let At { host, page } = at;
+    let inner = format!("GET {page}map.egmap HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    for body in [
+        format!("Content-Length: {}", inner.len()),
+        "Transfer-Encoding: chunked".to_owned(),
+    ] {
+        let mut stream = TcpStream::connect(&host).unwrap();
+        let request = format!("GET /none HTTP/1.1\r\nHost: {host}\r\n{body}\r\n\r\n{inner}");
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut said = String::new();
+        stream.read_to_string(&mut said).unwrap();
+        assert!(said.starts_with("HTTP/1.1 404 "), "{body}: {said}");
+        assert_eq!(said.matches("HTTP/1.1 ").count(), 1, "{body}: {said}");
+    }
+}
+
+/// A page that is open on a map finds that another of the same length took its place.
+#[test]
+fn a_map_of_another_time_has_another_tag() {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("serve-tag.egmap");
+    let tag = |text: &str, seconds: u64| {
+        std::fs::write(&path, text).unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+        let at = started(Server::new(File::open(&path).unwrap()).unwrap());
+        let got = ask(&at, "GET /PAGE/map.egmap HTTP/1.1\nHost: HOST\n\n");
+        got.header("ETag").unwrap().to_owned()
+    };
+    assert_ne!(tag("one", 1_000_000), tag("two", 1_000_001));
+}
+
+/// Connections do not add up: where each has shown that it knows the address, one more is closed,
+/// and has a place once another ends.
 #[test]
 fn a_connection_past_the_most_is_closed_until_another_ends() {
     let At { host, page } = serve("many", b"map").1;

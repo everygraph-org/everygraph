@@ -189,16 +189,24 @@ fn a_map_says_its_name_and_its_source() {
 
 #[cfg(unix)]
 mod signals {
-    use std::io::{BufRead, BufReader, Lines, Read, Write as _};
-    use std::net::TcpStream;
+    use std::io::{BufRead, BufReader, Lines, Read};
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Child, ChildStderr, Stdio};
 
     use super::*;
     use crate::support::{self, command};
 
-    /// A command that runs, and the lines that it prints on standard error.
+    /// A command that runs, and the lines that it prints on standard error. It ends with the test,
+    /// also with one that fails.
     struct Running(Child, Lines<BufReader<ChildStderr>>);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            // Both do nothing to one that has ended and was waited for.
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 
     impl Running {
         fn new(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
@@ -233,7 +241,7 @@ mod signals {
 
         /// Its status, what else it said, and its standard output.
         fn end(mut self) -> (Option<i32>, String, String) {
-            let rest: Vec<String> = self.1.map(Result::unwrap).collect();
+            let rest: Vec<String> = self.1.by_ref().map(Result::unwrap).collect();
             let mut out = String::new();
             self.0
                 .stdout
@@ -400,8 +408,10 @@ mod signals {
     }
 
     /// The answer of the server at `address` to a request for `path`: its status line and the rest.
+    #[cfg(target_os = "linux")]
     fn ask(address: &str, path: &str) -> (String, String) {
-        let mut stream = TcpStream::connect(address).unwrap();
+        use std::io::Write as _;
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
         let request =
             format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
         stream.write_all(request.as_bytes()).unwrap();
@@ -413,6 +423,7 @@ mod signals {
     }
 
     /// The server and the path of an address.
+    #[cfg(target_os = "linux")]
     fn parts(url: &str) -> (&str, String) {
         let (address, path) = (url.strip_prefix("http://").unwrap().split_once('/')).unwrap();
         (address, format!("/{path}"))
@@ -420,8 +431,10 @@ mod signals {
 
     /// M5 and M11: the map of a graph and a map file are served until Ctrl-C, whose status is 0; an
     /// older map says so; a port that is taken gives the next; and the browser is started with an
-    /// address that leads there once, for the others who use the computer see it.
+    /// address that leads there once, for the others who use the computer see it. On Linux alone:
+    /// macOS has no `BROWSER`, and would show the page to who sits there.
     #[test]
+    #[cfg(target_os = "linux")]
     fn open_serves_a_map_until_it_is_stopped() {
         let dir = support::dir("map", "open");
         ingested(&dir, "pay", &rows(4, 10), &[]);

@@ -10,8 +10,10 @@
 //!   127.0.0.1 too, and knows the address only from who has it. It is in the path, so the page's
 //!   request for the map has it with no code there, and `Referrer-Policy` keeps it from what a link
 //!   leads to.
-//! - **A browser is started with another address, which leads to the page once.** The other users of
-//!   this computer can list the arguments of a program, and a browser has them until it ends.
+//! - **A browser is started with another address, which leads to the page once,** and only a program
+//!   of the user who started the server: on Linux the other users of this computer can list the
+//!   arguments of a program. Where the system does not say whose program asks, no browser is
+//!   started (`led.rs`).
 //! - **Two paths have an answer, the page and the map.** They are compared as they are written and
 //!   never become the name of a file: the map is a file that was open before the first request.
 //! - **A request names this computer as its `Host`.** A site that points a name of its own to
@@ -23,25 +25,28 @@
 //!
 //! All that is refused has one answer, a 404 that says nothing of why.
 //!
-//! Ranges, `ETag` and `Content-Range` are those of RFC 9110. A connection has a thread, of which
-//! there are at most `CONNECTIONS`, and holds the head of a request and one piece of the map.
+//! Ranges, `ETag` and `Content-Range` are those of RFC 9110. A connection has a thread, and holds the
+//! head of a request and one piece of the map. There are at most `CONNECTIONS`: one more takes the
+//! place of the oldest that has not shown the secret, so who does not know it keeps nobody out.
 
 mod browser;
+mod led;
 
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use everygraph_core::{ByteSource, widen};
 use everygraph_io::FileSource;
 
 pub use browser::browse;
+use led::Led;
 
 /// The page: `viewer/dist/viewer.html`, which `viewer/check.sh page` writes here.
 const PAGE: &str = include_str!("viewer.html");
@@ -54,15 +59,16 @@ const SHOWN: &str = "?map=map.egmap";
 const PORT: u16 = 7461;
 const PORTS: u16 = 100;
 
-/// Connections at once, more than all windows of a browser open to one server. One more is closed.
+/// Connections at once, more than all windows of a browser open to one server.
 const CONNECTIONS: usize = 64;
 /// The bytes of the head of a request, and its headers, at the most.
 const HEAD: usize = 16 << 10;
 const HEADERS: usize = 64;
 /// The bytes of a map that are read at once.
 const PIECE: usize = 64 << 10;
-/// How long a connection may send nothing, or take nothing.
-const IDLE: Duration = Duration::from_secs(60);
+/// How long a connection has to send the whole head of its next request, and how long it may take
+/// nothing of an answer.
+const LIMIT: Duration = Duration::from_secs(60);
 
 /// What every answer says. The page has its code, its styles and its fonts in itself, and makes its
 /// worker and its figures from them; it reads the map from here.
@@ -120,8 +126,8 @@ impl fmt::Debug for Secret {
 #[derive(Debug)]
 struct Map {
     secret: Secret,
-    /// What leads to the page once.
-    once: Mutex<Option<Secret>>,
+    /// What leads to the page once, and whom.
+    once: Mutex<Option<(Secret, Led)>>,
     file: FileSource,
     /// Its length and the time of its last change: a page that was open on another map sees that
     /// this is not the one.
@@ -129,13 +135,15 @@ struct Map {
 }
 
 impl Map {
-    fn once(&self) -> MutexGuard<'_, Option<Secret>> {
+    fn once(&self) -> MutexGuard<'_, Option<(Secret, Led)>> {
         self.once.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether `path` is the address that leads to the page once, which it then no longer does.
-    fn leads_once(&self, path: &str) -> bool {
-        let is_it = |once: &mut Secret| once.within(path) == Some("");
+    /// Whether `path` is the address that leads the other end of `stream` to the page once, which it
+    /// then no longer does. It still does after another user asked.
+    fn leads_once(&self, path: &str, stream: &TcpStream) -> bool {
+        let is_it =
+            |(once, led): &mut (Secret, Led)| once.within(path) == Some("") && led.takes(stream);
         self.once().take_if(is_it).is_some()
     }
 }
@@ -175,17 +183,21 @@ impl Server {
         format!("http://{}/{}/", self.address, self.map.secret.0)
     }
 
-    /// An address for the arguments of a program: it leads to the page once, and is then none. One
-    /// that was given before leads nowhere from now on.
+    /// An address for [`browse`]: it leads to the page once, and is then none. One that was given
+    /// before leads nowhere from now on. `None` where other users of this computer could read it and
+    /// be led there.
     ///
     /// # Errors
     ///
     /// The system gives no random bits.
-    pub fn url_once(&self) -> io::Result<String> {
+    pub fn url_once(&self) -> io::Result<Option<String>> {
+        let Some(led) = Led::of(self.address) else {
+            return Ok(None);
+        };
         let secret = Secret::new()?;
         let url = format!("http://{}/{}/", self.address, secret.0);
-        *self.map.once() = Some(secret);
-        Ok(url)
+        *self.map.once() = Some((secret, led));
+        Ok(Some(url))
     }
 
     /// Its port.
@@ -196,20 +208,18 @@ impl Server {
 
     /// Answers every request, until the process ends.
     pub fn run(&self) -> ! {
-        let open = Arc::new(AtomicUsize::new(0));
+        let open = Arc::<Open>::default();
         loop {
             let Ok((stream, _)) = self.listener.accept() else {
                 // The process has no room for another file: one that closes makes some.
                 thread::sleep(Duration::from_millis(50));
                 continue;
             };
-            let turn = Turn::take(&open);
             let map = Arc::clone(&self.map);
-            if let Some(turn) = turn {
+            if let Some(seat) = Open::seat(&open, stream) {
                 let answers = move || {
-                    let _turn = turn;
                     // A browser that goes away ends its connection, and nothing else.
-                    let _ = converse(&stream, &map);
+                    let _ = converse(&seat.0, &map, LIMIT);
                 };
                 let _ = thread::Builder::new().name("serve".into()).spawn(answers);
             }
@@ -227,29 +237,59 @@ fn listen(ports: Range<u16>) -> io::Result<TcpListener> {
         .unwrap_or_else(|| on(0))
 }
 
-/// A connection among those that are open.
-struct Turn(Arc<AtomicUsize>);
+/// A connection.
+struct Connection {
+    stream: TcpStream,
+    /// Whether it has shown the secret.
+    knows: AtomicBool,
+}
 
-impl Turn {
-    fn take(open: &Arc<AtomicUsize>) -> Option<Self> {
-        let turn = Self(Arc::clone(open));
-        (open.fetch_add(1, Ordering::Relaxed) < CONNECTIONS).then_some(turn)
+/// Those that are open, the oldest first.
+#[derive(Default)]
+struct Open(Mutex<Vec<Arc<Connection>>>);
+
+impl Open {
+    fn all(&self) -> MutexGuard<'_, Vec<Arc<Connection>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The place of `stream` among those that are `open`: where all are taken, that of the oldest
+    /// that has not shown the secret; `None`, and it is closed, where each has.
+    fn seat(open: &Arc<Self>, stream: TcpStream) -> Option<Seat> {
+        let mut all = open.all();
+        if all.len() == CONNECTIONS {
+            let is_unknown = |of: &Arc<Connection>| !of.knows.load(Ordering::Relaxed);
+            let oldest = all.iter().position(is_unknown)?;
+            // Its thread finds the end of it, and ends.
+            let _ = all.remove(oldest).stream.shutdown(Shutdown::Both);
+        }
+        let connection = Arc::new(Connection {
+            stream,
+            knows: AtomicBool::new(false),
+        });
+        all.push(Arc::clone(&connection));
+        Some(Seat(connection, Arc::clone(open)))
     }
 }
 
-impl Drop for Turn {
+/// The place of a connection, free once this is dropped.
+struct Seat(Arc<Connection>, Arc<Open>);
+
+impl Drop for Seat {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.1.all().retain(|of| !Arc::ptr_eq(of, &self.0));
     }
 }
 
-/// Answers the requests of a connection one after the other, until one of the two ends it.
-fn converse(mut stream: &TcpStream, map: &Map) -> io::Result<()> {
-    stream.set_read_timeout(Some(IDLE))?;
-    stream.set_write_timeout(Some(IDLE))?;
+/// Answers the requests of a connection one after the other, until one of the two ends it: each has
+/// `limit` for its head.
+fn converse(connection: &Connection, map: &Map, limit: Duration) -> io::Result<()> {
+    let mut stream = &connection.stream;
+    stream.set_write_timeout(Some(limit))?;
     stream.set_nodelay(true)?;
     let mut held = [0; HEAD];
     let mut len = 0;
+    let mut since = Instant::now();
     loop {
         let mut headers = [httparse::EMPTY_HEADER; HEADERS];
         let mut request = httparse::Request::new(&mut headers);
@@ -257,14 +297,17 @@ fn converse(mut stream: &TcpStream, map: &Map) -> io::Result<()> {
             Ok(httparse::Status::Complete(end)) => {
                 let is_last = is_last(&request);
                 let with_body = request.method != Some("HEAD");
-                answer(&request, map).send(stream, map, with_body, is_last)?;
+                answer(&request, connection, map).send(stream, map, with_body, is_last)?;
                 if is_last {
                     return Ok(());
                 }
                 held.copy_within(end..len, 0);
                 len -= end;
+                since = Instant::now();
             }
             Ok(httparse::Status::Partial) if len < HEAD => {
+                // No time at all is an error, and the end.
+                stream.set_read_timeout(Some(limit.saturating_sub(since.elapsed())))?;
                 let more = stream.read(&mut held[len..])?;
                 if more == 0 {
                     return Ok(());
@@ -302,17 +345,19 @@ fn is_last(request: &httparse::Request<'_, '_>) -> bool {
         || has_body("Transfer-Encoding")
 }
 
-/// What `request` gets: the page, the map, or the one answer of all that is refused.
-fn answer(request: &httparse::Request<'_, '_>, map: &Map) -> Answer {
+/// What `request` gets on its `connection`: the page, the map, or the one answer of all that is
+/// refused.
+fn answer(request: &httparse::Request<'_, '_>, connection: &Connection, map: &Map) -> Answer {
     let refused = || Answer::said("404 Not Found");
     let asked = request.path.unwrap_or_default();
     let Some(path) = map.secret.within(asked) else {
         let is_asked = request.method == Some("GET") && is_from_here(request, false);
-        return match is_asked && map.leads_once(asked) {
+        return match is_asked && map.leads_once(asked, &connection.stream) {
             true => Answer::said("302 Found").with("Location", &format!("/{}/", map.secret.0)),
             false => refused(),
         };
     };
+    connection.knows.store(true, Ordering::Relaxed);
     let reads = matches!(request.method, Some("GET" | "HEAD"));
     if !reads || !is_from_here(request, path == MAP) {
         return refused();
@@ -475,4 +520,120 @@ fn copy(file: &FileSource, mut part: Range<u64>, mut stream: &TcpStream) -> io::
         part.start += widen(len);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server of a file, whose connections the test takes itself.
+    fn server() -> Server {
+        let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        Server::new(file.unwrap()).unwrap()
+    }
+
+    /// The two ends of a new connection to `server`: the client's, and the server's.
+    fn connect(server: &Server) -> (TcpStream, Connection) {
+        let client = TcpStream::connect(server.address).unwrap();
+        let (stream, _) = server.listener.accept().unwrap();
+        let knows = AtomicBool::new(false);
+        (client, Connection { stream, knows })
+    }
+
+    /// All that the server says to `request`, the last of its connection.
+    fn said(server: &Server, path: &str) -> String {
+        let (mut client, connection) = connect(server);
+        let head = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        client.write_all(head.as_bytes()).unwrap();
+        converse(&connection, &server.map, LIMIT).unwrap();
+        drop(connection);
+        let mut said = String::new();
+        client.read_to_string(&mut said).unwrap();
+        said
+    }
+
+    /// Another user reads the arguments of the browser and asks before it, as often as it wants: it
+    /// learns nothing, and the browser still gets the page.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_address_of_the_browser_leads_its_own_user_alone() {
+        let server = server();
+        let url = server
+            .url_once()
+            .unwrap()
+            .expect("the owner of a socket is known");
+        let path = &url[url.rfind(':').unwrap()..];
+        let path = &path[path.find('/').unwrap()..];
+        let led = server.map.once().as_ref().unwrap().1;
+        let Led::User(user) = led else {
+            panic!("{led:?}")
+        };
+        let secret = &server.map.secret.0;
+        server.map.once().as_mut().unwrap().1 = Led::User(user + 1);
+        for _ in 0..3 {
+            let stranger = said(&server, path);
+            assert_eq!(stranger, said(&server, "/"));
+            assert!(stranger.starts_with("HTTP/1.1 404 ") && !stranger.contains(&**secret));
+        }
+        server.map.once().as_mut().unwrap().1 = led;
+        assert!(said(&server, path).contains(&format!("\r\nLocation: /{secret}/\r\n")));
+        assert!(said(&server, path).starts_with("HTTP/1.1 404 "));
+    }
+
+    /// The owner of a socket is found in the table of the system, whichever of the two protocols it
+    /// is of, and only as long as its program has it open.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_owner_of_a_connection_is_known_while_it_is_open() {
+        use std::os::unix::fs::MetadataExt as _;
+        let server = server();
+        let ours = Led::User(std::fs::metadata("/proc/self").unwrap().uid());
+        assert_eq!(Led::of(server.address), Some(ours));
+        let other = Led::User(u32::MAX);
+        let mapped = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+        let of_both = [
+            SocketAddr::from((Ipv4Addr::LOCALHOST, server.port())),
+            SocketAddr::from((mapped, server.port())),
+        ];
+        for to in of_both {
+            let client = TcpStream::connect(to).unwrap();
+            let (stream, _) = server.listener.accept().unwrap();
+            assert!(ours.takes(&stream) && !other.takes(&stream), "{to}");
+            drop(client);
+            assert!(!ours.takes(&stream) && !Led::User(0).takes(&stream), "{to}");
+        }
+    }
+
+    /// A head that comes a byte at a time has no more time than one that does not come, and an
+    /// answer that nobody takes ends too.
+    #[test]
+    fn a_connection_that_does_not_go_on_ends() {
+        let limit = Duration::from_millis(300);
+        let server = server();
+        let ends = |connection: Connection| {
+            let since = Instant::now();
+            assert!(converse(&connection, &server.map, limit).is_err());
+            assert!(since.elapsed() >= limit);
+        };
+        let (_silent, connection) = connect(&server);
+        ends(connection);
+        let (mut slow, connection) = connect(&server);
+        let sends = thread::spawn(move || {
+            // Longer than the limit, and each byte well within it.
+            let sent = (0..100).take_while(|_| {
+                thread::sleep(limit / 10);
+                slow.write_all(b"G").is_ok()
+            });
+            sent.count()
+        });
+        ends(connection);
+        assert!(sends.join().unwrap() < 100);
+        let (mut takes_nothing, connection) = connect(&server);
+        // The page again and again: more than the system holds between the two ends.
+        let page = format!("/{}/?", server.map.secret.0);
+        let head = format!("GET {page} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let all = head.repeat((64 << 20) / PAGE.len());
+        takes_nothing.write_all(all.as_bytes()).unwrap();
+        ends(connection);
+    }
 }

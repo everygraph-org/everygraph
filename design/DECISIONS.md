@@ -360,9 +360,17 @@ others at each start (M11 of [`preview/map.md`](preview/map.md)).
   beside itself, so its code knows nothing of the secret. The page sends no `Referer`, so a link out
   of it does not say the address.
 - **The browser is started with another address, which leads to the page once** and is then a 404 too:
-  the other users of a computer can list the arguments of a program, and a browser has its own until
-  it ends. A file that leads there, as in Jupyter, is not read by a browser that sees no temporary
-  files, as the packaged ones of some systems.
+  on Linux the other users of a computer can list the arguments of a program, and may ask before the
+  browser does. So the address leads only a program of the user who started the server, by the owner
+  of its socket as the system says it. Another user gets the 404, and does not use the address up.
+  On macOS the browser gets it through the input of `osascript`, which nobody can list; on Windows no
+  user reads the arguments of another's programs.
+- **Where the system does not say whose program asks, no browser is started,** and the address is
+  printed as over SSH: a table of the sockets that is hidden, and the Linux of Windows, whose browser
+  comes through a program of root.
+- **Not a file that leads there,** as in Jupyter: a browser that sees no temporary files, as the
+  packaged ones of some systems, cannot read it, and the server would have to take a request that
+  comes from another site.
 - **The address has a line of its own,** for it is 55 characters long.
 
 # What a call does to the graph's file
