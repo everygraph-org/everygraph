@@ -715,7 +715,7 @@ fn a_phase_without_a_plan_falls_to_the_threads_that_fit() {
         assert!(ran.is_err());
         std::fs::read(&path).unwrap()
     });
-    for file in &before {
+    for (file, is_tree) in before.iter().zip([true, false]) {
         let ends = |budget, threads| {
             std::fs::write(&path, file).unwrap();
             let asked = Asked {
@@ -723,9 +723,11 @@ fn a_phase_without_a_plan_falls_to_the_threads_that_fit() {
                 threads: NonZeroUsize::new(threads).map(|threads| (threads, Origin::Argument)),
                 ..asked(&path, &out)
             };
-            // The layout is not of this test.
+            // The tree ends where its groups are counted, for that has a peak of its own, and the
+            // count where the layout begins.
             let told = Told {
                 stop: Some(Phase::Layout),
+                stops_at_counts: is_tree,
                 ..Told::default()
             };
             catch_unwind(AssertUnwindSafe(|| run(&asked, &told)))

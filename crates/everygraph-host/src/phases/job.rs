@@ -706,7 +706,8 @@ mod tests {
     }
 
     /// The communities that a tree is made of, and what is written to the graph's file, are held in
-    /// the memory of the phase: where that is nothing, both are refused.
+    /// the memory of the phase: where that is nothing, both are refused. A step has the most threads
+    /// that fit, and in the ledger of those what the open file leaves.
     #[test]
     fn what_a_phase_reads_and_writes_is_in_its_memory() {
         let graph = std::env::current_exe().unwrap();
@@ -719,7 +720,7 @@ mod tests {
             no_weight: false,
             again: false,
             memory: None,
-            threads: None,
+            threads: NonZeroUsize::new(5).map(|five| (five, Origin::Argument)),
             texts: Texts::default(),
         };
         let job = Job {
@@ -737,5 +738,14 @@ mod tests {
         let mut writer = job.writer(&nothing).unwrap();
         let wrote = writer.add_section("results/x", Kind::RESULT, b"x", None);
         assert!(matches!(wrote, Err(ContainerError::Memory(_))));
+        let step = |memory: &Memory, workers| match workers {
+            ..=3 => Ok(memory.available()),
+            _ => Err(InsufficientBudget::new("step", 1, 0).into()),
+        };
+        let (left, _, workers) = job.fitting(&opened, step).unwrap();
+        assert_eq!(workers, 3);
+        let held = opened.budget.used();
+        assert!(held > 0);
+        assert_eq!(held + left, ledger_within(job.budget(), 3, opened.files));
     }
 }
