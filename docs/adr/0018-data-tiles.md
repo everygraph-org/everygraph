@@ -1,7 +1,6 @@
 # ADR 0018: a map is one file of data tiles, with every link beside them
 
 - **Status:** accepted
-- **Open:** #722, the command that builds a map
 - **Open:** #1034, the map of a 1.8-billion-edge graph under a budget, and what the scratch
   costs
 - **Open:** #77, the viewer on integrated graphics and on other browsers

@@ -94,6 +94,21 @@ impl Shortage {
     }
 }
 
+/// The file at `path` grows by about `most` bytes at the most, and its disk has `free`.
+pub(crate) fn may_not_grow(path: &Path, most: u64, free: u64) -> Warning {
+    let (most, free) = needed_and_free(most, free);
+    let file = path.display().to_string();
+    Warning {
+        code: "low-disk",
+        message: format!(
+            "{} grows by up to about {most}, and {free} are free on its disk.",
+            base_name(&file)
+        ),
+        continuing: "The work starts, and stops if the disk fills.".to_owned(),
+        ..Warning::default()
+    }
+}
+
 /// Files that surely have no room on their disk: made of what was counted alone, never of an
 /// estimate. It refuses the step that writes them.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -18,7 +18,8 @@ use everygraph_engine::planner::{
     self, Force, GraphFacts, Machine, Origin, Plan, RefusedAt, Regime, Request, Tier,
 };
 use everygraph_engine::run::{
-    Call, Column, FileAdjacency, Follow, RunError, Session, Table, execute_then, store, stored,
+    Call, Column, FileAdjacency, Follow, RunError, Session, Table, execute_then, execute_with,
+    store, stored,
 };
 use everygraph_engine::weights::{BadWeights, PairColumn, PairColumns};
 use everygraph_format::adjacency::EventPlaces;
@@ -27,7 +28,8 @@ use everygraph_ingest::build::{self, BuildOptions, Duplicates, GraphOptions, Sel
 use everygraph_ingest::graph::Graph as Opened;
 use everygraph_ingest::ids::MemoryScratch;
 use everygraph_ingest::text::{Header, TextOptions, TextReader};
-use everygraph_kernels::operation::Value;
+use everygraph_kernels::edge_map::Error;
+use everygraph_kernels::operation::{Runs, Value};
 use everygraph_kernels::result::Fact;
 use everygraph_oracle::compare::tolerance;
 use everygraph_oracle::corpus::{Tier as Corpus, specs};
@@ -289,6 +291,13 @@ impl<S: ByteSource + Sync> File<S> {
         memory: &Memory,
         follow: &Follow<'_>,
     ) -> Result<Table, RunError> {
+        self.lent(plan, |lists| {
+            execute_then(plan, lists, memory, &mut Session::new(), follow, Ok)
+        })
+    }
+
+    /// What `run` gives of the lists of the file, as a run of `plan` takes them.
+    fn lent<T>(&self, plan: &Plan, run: impl FnOnce(&FileAdjacency<'_, S>) -> T) -> T {
         let graph = &self.graph;
         let held = Memory::unlimited();
         let (data, back) = (graph.data().unwrap(), graph.in_data().ok());
@@ -319,7 +328,7 @@ impl<S: ByteSource + Sync> File<S> {
             pairs: Some(&self.pairs),
             directed: graph.directed(),
         };
-        execute_then(plan, &lists, memory, &mut Session::new(), follow, Ok)
+        run(&lists)
     }
 
     /// The run of `call`, and the entries it read.
@@ -340,6 +349,11 @@ pub(crate) fn column(table: &Table, name: &str) -> Vec<u64> {
         .columns()
         .find(|(spec, ..)| spec.name == name)
         .unwrap_or_else(|| panic!("no column {name}"));
+    bits(column)
+}
+
+/// The values of `column` as bits.
+fn bits(column: &Column) -> Vec<u64> {
     match column {
         Column::Node(v) | Column::U32(v) => v.iter().map(|&x| u64::from(x)).collect(),
         Column::U64(v) => v.iter().copied().collect(),
@@ -648,6 +662,80 @@ fn a_weighted_run_gives_the_same_bits_in_every_plan() {
         }
     }
     assert!(checked > 1000 && refused > 100, "{checked} {refused}");
+}
+
+/// A kernel in the place of that of a call has all that the plan gives to the call's own: on
+/// each tier the lists, the projection and the weights, within the memory that it counts. It is shown by the call's own kernel, whose bits are those of the call. A
+/// plan that runs no kernel refuses it.
+///
+/// It fails when the weights, the in-lists or what the plan builds are left out.
+#[test]
+fn a_kernel_in_the_place_of_that_of_a_call_reads_what_the_call_reads() {
+    let watch = Arc::default();
+    let follow = Follow {
+        stop: None,
+        begin: &|_, _| {},
+        counted: &|_, _| {},
+        clock: None,
+        watch: &watch,
+    };
+    let mut ran = 0;
+    for g in graphs().into_iter().step_by(7) {
+        let file = file(&g, true);
+        for call in calls(&g).iter().filter(|call| call.deterministic()) {
+            let Runs::Kernel(own) = call.entry().runs else {
+                continue;
+            };
+            for (tier, threads) in [(Tier::Compressed, 1), (Tier::Raw, 3)] {
+                let force = Force {
+                    tier: Some(tier),
+                    threads: NonZeroUsize::new(threads),
+                    ..Force::default()
+                };
+                let what = format!(
+                    "{} {} {:?} {tier:?}",
+                    g.name,
+                    call.name(),
+                    call.parameters()
+                );
+                let expected = match file.run_forced(call, force) {
+                    // The raw copy is of the out-lists alone.
+                    Err(RunError::Refused(r)) if r.error == "Unsupported" => continue,
+                    expected => expected.unwrap_or_else(|e| panic!("{what}: {e}")),
+                };
+                let plan = file.plan(call, 1 << 40, force);
+                let memory = Memory::from(Arc::new(Budget::new(plan.run_bytes())));
+                let output = file
+                    .lent(&plan, |lists| {
+                        execute_with(&plan, lists, &memory, &mut Session::new(), &follow, own)
+                    })
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                for (name, got) in &output.columns {
+                    assert_eq!(bits(got), column(&expected, name), "{what}: {name}");
+                }
+                let facts: Vec<_> = expected.facts().map(|(s, f)| (s.name, f)).collect();
+                assert_eq!(output.facts, facts, "{what}");
+                ran += 1;
+            }
+        }
+    }
+    assert!(ran > 100, "{ran}");
+    let g = graph("a question", true, &[(0, 1), (1, 2)]);
+    let file = file(&g, true);
+    let asked = everygraph_engine::call(
+        "has_edge",
+        [("source", Value::Node(0)), ("target", Value::Node(1))],
+    );
+    let plan = file.plan(&asked.unwrap(), 1 << 40, Force::default());
+    let pagerank = everygraph_engine::call("pagerank", []).unwrap();
+    let Runs::Kernel(own) = pagerank.entry().runs else {
+        panic!("pagerank is a kernel");
+    };
+    let refused = file.lent(&plan, |lists| {
+        let memory = Memory::unlimited();
+        execute_with(&plan, lists, &memory, &mut Session::new(), &follow, own)
+    });
+    assert!(matches!(refused, Err(RunError::Kernel(Error::Invalid(_)))));
 }
 
 /// In-lists that a run builds have neither events nor columns: a call that weighs a pair by

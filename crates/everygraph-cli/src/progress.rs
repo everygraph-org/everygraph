@@ -116,6 +116,11 @@ impl Phase {
         }
     }
 
+    /// The phase `name`, which does not say how far it is.
+    pub(crate) fn alone(name: &'static str) -> Self {
+        Self::told(name, "", None)
+    }
+
     /// The phase `name` of a calculation that makes `passes`, if their number is set, each
     /// over `pass` entries that `watch` counts.
     pub(crate) fn read(

@@ -142,20 +142,6 @@ fn refused(path: &Path, lost: &Lost) -> Failure {
         .on_existing_file()
 }
 
-/// The refusal of the file at `path`, to which another program writes, or `may` write; with the
-/// `more` ways than to wait for it.
-fn written(path: &Path, may: &str, more: Vec<(String, String)>) -> Failure {
-    let wait = "run the same command again once it has finished";
-    Failure::new(
-        "EverygraphError",
-        format!("Another program {may} writing {}.", path.display()),
-        failure::FAILED,
-    )
-    .about(path)
-    .ways([vec![(wait.into(), String::new())], more].concat())
-    .on_existing_file()
-}
-
 fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
     let started = Instant::now();
     let out = elsewhere(path, common)?;
@@ -212,13 +198,7 @@ fn elsewhere<'a>(path: &Path, common: &'a Common) -> Result<Option<&'a Path>, Fa
 
 /// The file at `path`, to which no other program writes.
 fn hold(path: &Path) -> Result<FileSink, Failure> {
-    FileSink::open(path).map_err(|e| {
-        if e.kind() == io::ErrorKind::ResourceBusy {
-            written(path, "is", Vec::new())
-        } else {
-            failure::unwritten("compact", path, &e).on_existing_file()
-        }
-    })
+    FileSink::open(path).map_err(|e| failure::unwritten("compact", path, &e).on_existing_file())
 }
 
 /// Whether another program may be writing to the file at `path`, whose copy then has not what it
@@ -233,7 +213,7 @@ fn unsettled(path: &Path, drop_lost: bool, held: Option<&FileSink>) -> Result<bo
         Newest::Unsettled if held.is_some() => {
             let left = "copy what the file reads as now, if no program writes it";
             let more = vec![("--drop-lost".into(), left.into())];
-            Err(written(path, "may be", more))
+            Err(failure::busy(path, "may be", more))
         }
         newest => Ok(newest == Newest::Unsettled),
     }

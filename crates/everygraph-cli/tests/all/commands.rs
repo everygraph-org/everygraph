@@ -2797,7 +2797,7 @@ fn progress_is_plain_in_a_terminal_under_term_dumb_and_with_progress_plain() {
 /// `text` with what changes from run to run masked: times, dates and ages; and in
 /// `info` the size of a kept result, which holds the figures of its run (the threads,
 /// the memory, the nanoseconds) in as many digits as they take.
-fn masked(text: &str) -> String {
+pub(crate) fn masked(text: &str) -> String {
     let mut out = String::new();
     let mut computed = false;
     for line in text.lines() {
@@ -2874,7 +2874,7 @@ const PREAMBLE: &str = "# Golden transcripts of the command\n\nWritten by `tests
 
 /// The page the transcripts' plans count: macOS arm64's, the largest of the platforms,
 /// set on every one, so that no transcript holds a figure of the host it ran on.
-const PAGE: (&str, &str) = (everygraph_host::TEST_PAGE_VARIABLE, "16384");
+pub(crate) const PAGE: (&str, &str) = (everygraph_host::TEST_PAGE_VARIABLE, "16384");
 
 #[test]
 fn golden_transcripts() {

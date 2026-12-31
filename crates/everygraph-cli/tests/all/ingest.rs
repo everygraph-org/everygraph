@@ -79,12 +79,13 @@ fn ingest_writes_a_graph_and_says_so() {
     );
     let text = stderr(&out);
     assert!(text.contains("ok edges.eg | "), "{text}");
+    only(&dir, &["edges.eg", "edges.txt"]);
     // The hint is a command that runs (G-13).
     let next = text
         .lines()
         .find_map(|l| l.strip_prefix("  next: everygraph "))
         .unwrap_or_else(|| panic!("{text}"));
-    assert_eq!(next, "info edges.eg");
+    assert_eq!(next, "map edges.eg");
     let hinted = run(&dir, &next.split(' ').collect::<Vec<_>>());
     assert_eq!(hinted.status.code(), Some(0), "{}", stderr(&hinted));
     // Its phases are said where they are asked for: the operation is short (P-3).
@@ -105,7 +106,6 @@ fn ingest_writes_a_graph_and_says_so() {
         assert!(stderr(&asked).contains(&line), "{}", stderr(&asked));
     }
     assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
-    only(&dir, &["edges.eg", "edges.txt"]);
     assert!(!graph_sections(&dir.join("edges.eg")).is_empty());
 
     // With --json, standard output is one file document (S-2, G-20).

@@ -14,6 +14,8 @@ on:
       - viewer/**
       - design/system/**
       - crates/everygraph-map/**
+      - crates/everygraph-host/src/phases/**
+      - crates/everygraph-host/src/serve/**
       - docs/spec/egmap.md
       - tools/egmap.py
       - .github/workflows/viewer.yml
