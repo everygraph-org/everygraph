@@ -149,20 +149,23 @@ pub(super) fn of_open(asked: &Asked, open: &Open, is_text: bool) -> Vec<Way> {
 /// What is true of the file where the table `reading` is the right one, and what its call leaves out or
 /// asks then. What the file says by itself is no condition.
 fn condition(reading: &file::Reading, names: &ColumnNames) -> String {
-    let left_out = reading.leaves_out.map(left_out);
+    let left_out = reading.leaves_out.map(|rows| left_out(rows, "the first"));
     let form = (reading.asks_form).then(|| "the form of its numbers or times is asked then".into());
     let counts_on = Some(claims(&reading.counts_on, names)).filter(|claims| !claims.is_empty());
     let all: Vec<String> = counts_on.into_iter().chain(left_out).chain(form).collect();
     all.join("; ")
 }
 
-/// What a call leaves out that passes over the first rows that are not valid, of so many that are and
-/// that are not.
-pub(super) fn left_out([valid, invalid]: [u64; 2]) -> String {
+/// What a call leaves out that passes over the rows that are not valid: `the first` rows, or `the` rows
+/// of the file, are so many that are and that are not.
+pub(super) fn left_out([valid, invalid]: [u64; 2], the: &str) -> String {
     let are = if invalid == 1 { "is" } else { "are" };
     let rows = counted(valid + invalid, "row", "rows");
+    if valid == 0 {
+        return format!("{the} {rows} have no edge, and are left out");
+    }
     let what = count(invalid);
-    format!("{what} of the first {rows} {are} not valid, and left out")
+    format!("{what} of {the} {rows} {are} not valid, and left out")
 }
 
 /// The claims `counts_on` of a file whose columns have these `names`.

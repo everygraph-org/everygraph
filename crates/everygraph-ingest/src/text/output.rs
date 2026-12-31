@@ -372,6 +372,32 @@ impl std::ops::AddAssign for LeadingZeros {
     }
 }
 
+/// The invalid rows that are valid but for one thing, by what that is: an option reads it otherwise, or
+/// leaves it out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ButFor {
+    /// Their identifiers, which text takes.
+    pub text: u64,
+    /// The same, which signed integers take.
+    pub signed: u64,
+    /// Their weight.
+    pub weight: u64,
+    /// Their time.
+    pub time: u64,
+    /// The types of their nodes.
+    pub types: u64,
+}
+
+impl std::ops::AddAssign for ButFor {
+    fn add_assign(&mut self, other: Self) {
+        self.text += other.text;
+        self.signed += other.signed;
+        self.weight += other.weight;
+        self.time += other.time;
+        self.types += other.types;
+    }
+}
+
 /// What a read must say of the rows that it took: what it gave otherwise than it is
 /// written, or cannot show in every form.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -436,6 +462,8 @@ pub struct Summary {
     pub invalid_rows: u64,
     /// Of the invalid rows, those refused for an identifier that starts with a zero.
     pub leading_zeros: LeadingZeros,
+    /// The same of those that are valid but for one thing.
+    pub but_for: ButFor,
     /// What there is to say of the valid rows.
     pub remarks: Remarks,
     /// The first [`TextOptions::max_problems`] problems, in line order.

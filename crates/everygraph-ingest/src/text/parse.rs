@@ -16,7 +16,7 @@ use super::records::{End, Quote, Records};
 use super::rounded::is_rounded;
 use super::tuning::Tuning;
 use super::{
-    Batch, Delimiter, IdType, Layout, LeadingZeros, Numbers, Problem, ProblemKind, Remarks,
+    Batch, ButFor, Delimiter, IdType, Layout, LeadingZeros, Numbers, Problem, ProblemKind, Remarks,
     TextOptions, Times, find, time,
 };
 use crate::ids::Keys;
@@ -564,6 +564,7 @@ pub(super) struct Counts {
     pub(super) lines: u64,
     pub(super) invalid: u64,
     pub(super) leading_zeros: LeadingZeros,
+    pub(super) but_for: ButFor,
     /// The invalid rows that have a word for no value at an end ([`ProblemKind::NoValue`]).
     pub(super) without_value: u64,
     /// Those that have nothing there ([`ProblemKind::Empty`]).
@@ -961,10 +962,11 @@ impl CompiledLayout {
         counts.invalid += 1;
         counts.without_value += u64::from(kind == ProblemKind::NoValue);
         counts.empty += u64::from(kind == ProblemKind::Empty);
+        let but_for = self.but_for(column, text, &part.fields);
+        counts.but_for += but_for;
         let most = part.say.problems(self.max_problems);
         if counts.problems.len() < most {
             super::grow_within(&mut counts.problems, 1, most);
-            let row_without = self.row_without(column, text, &part.fields);
             let named = |i| self.names.iter().find(|&&(c, _)| c == i);
             // Of a record of several lines, the one where the fault is.
             let (before, rest) = text.split_at(span.as_ref().map_or(0, |span| span.start));
@@ -976,19 +978,51 @@ impl CompiledLayout {
                 column: column.and_then(named).map(|(_, n)| n.clone()),
                 span: span.map(|span| span.start - start..span.end.min(end) - start),
                 excerpt: text[start..end.min(start + EXCERPT)].to_vec(),
-                row_without,
+                row_without: but_for.weight + but_for.time > 0,
             });
         }
     }
 
-    /// Whether `line`, whose field in `column` is what is wrong with it, is a row without that
-    /// column: the identifiers are read before the weight, and the weight before the time.
-    fn row_without(&self, column: Option<usize>, line: &[u8], fields: &[Field]) -> bool {
-        let time = |at: usize| time::parse(fields[at].value(line), self.times).is_ok();
-        match column {
-            None => false,
-            weight if weight == self.weight => self.time.is_none_or(time),
-            at => at == self.time,
+    /// What `line`, whose field in `column` is refused, is a row but for: the identifiers are read
+    /// first, then the weight, the time and the types.
+    fn but_for(&self, column: Option<usize>, line: &[u8], fields: &[Field]) -> ButFor {
+        let Some(column) = column else {
+            return ButFor::default();
+        };
+        let value = |at: usize| fields[at].value(line);
+        let has_weight = || {
+            let is_number = |at| {
+                self.numbers
+                    .plain(value(at))
+                    .and_then(|b| float(&b))
+                    .is_ok()
+            };
+            self.weight.is_none_or(is_number)
+        };
+        let has_time = || (self.time).is_none_or(|at| time::parse(value(at), self.times).is_ok());
+        let has_types = || {
+            let mut types = self.types.into_iter().flatten();
+            types.all(|at| type_of_node(value(at)).is_ok())
+        };
+        let ends = [self.source, self.target];
+        let (mut text, mut signed_ids) = (false, false);
+        if ends.contains(&column) && has_weight() && has_time() && has_types() {
+            text = ends.iter().all(|&at| !value(at).is_empty());
+            signed_ids = (ends.iter().zip(self.decimal_ids)).all(|(&at, is_decimal)| {
+                let field = match is_decimal {
+                    true => fields[at].integer(line),
+                    false => Ok(fields[at]),
+                };
+                field.is_ok_and(|field| signed(field.value(line), true).is_ok())
+            });
+        }
+        let is_it = |other: Option<usize>| other == Some(column);
+        ButFor {
+            text: text.into(),
+            signed: signed_ids.into(),
+            weight: (is_it(self.weight) && has_time() && has_types()).into(),
+            time: (is_it(self.time) && has_types()).into(),
+            types: (self.types.is_some_and(|types| types.contains(&column))).into(),
         }
     }
 

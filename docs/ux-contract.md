@@ -3512,7 +3512,7 @@ Nothing was written.
   |---|---|
   | Any row that is not valid | `--skip-invalid`, which leaves the invalid rows out and counts them (G-12). It is not a way where the call has it, where fewer than 1 row in 10 is valid, nor in a file without a header whose rows differ in length: what is left would be another graph. Where no row is valid the file is refused with it too. |
   | An end that is `NA`, `null` or another word for no value | `--ids string`: `read them as text: NA is then a node`; and `--skip-invalid`, however many they are, where a row is left |
-  | A file without a header whose rows differ in length | `or, if each line is a node and its neighbours: write one edge in each row` |
+  | A file without a header whose rows differ in length | `or, if each line is a node and its neighbours: write one edge in each row`, also after the option of a table that starts below a first line of figures |
   | A type of node that is missing, or that cannot be a name | `--no-types`: `one set: a name that two types have is then one node` |
   | Every invalid row has an identifier that starts with a zero | `--ids string`: the file is right, and its column is not of integers |
   | Negative integers | `--ids int64` |
@@ -3524,8 +3524,10 @@ Nothing was written.
   Each way is the read that was asked for with one change, and in Python the whole call,
   `memory=` and `overwrite=` included. It is offered only where that read, tried on the first
   lines, has the same source, target and header, gives a graph, and has fewer rows that are not
-  valid. Where some are left it has `--skip-invalid` too, and its words end with what that leaves
-  out: `2 of the first 98 rows are not valid, and left out`. `--header`, `--skip-lines` and
+  valid. Where some are left, in the first lines or after them, it has `--skip-invalid` too, and its
+  words end with what that leaves out: `2 of the 300 rows are not valid, and left out`. Where `--ids
+  string` alone would read a first line that is a guess as the other of the two, there is one way with
+  `--header yes` and one with `--header no`. `--header`, `--skip-lines` and
   `--separator` make another table: each is offered where the first lines are one by it, by the
   same rule.
 - **M-14** What a file leaves open is refused before the read, with an option for each table that it may

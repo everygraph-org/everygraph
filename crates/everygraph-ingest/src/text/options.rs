@@ -472,8 +472,8 @@ pub struct Layout {
     pub first_line: FirstLine,
     /// The start of the first row of a text without a header, its fields with `, ` between them.
     pub first_row: Option<String>,
-    /// The line, from 1, that draws a rule under the names of the columns or above them, `----- -----`,
-    /// where there is one, and how many are above: no such line is a row then, wherever it is.
+    /// The first line, from 1, that only draws a rule, `----- -----`, where one of the first 100 does,
+    /// and how many are above the names of the columns: no such line is a row then, wherever it is.
     pub rules: Option<(u64, u64)>,
     /// The fields that every row has: those of the header, else of the first row.
     pub columns: usize,

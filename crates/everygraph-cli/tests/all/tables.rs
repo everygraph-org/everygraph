@@ -340,7 +340,14 @@ fn a_title_with_a_mark_of_its_own_is_passed_over_by_the_option_that_is_offered()
             .filter_map(|line| line.strip_prefix("    ")?.split_once("  "))
             .map(|(way, _)| way)
             .collect();
-        assert_eq!(ways, [way], "{text}: {said}");
+        // Nothing says what words over words are, so there is an option for each.
+        let expected = match n {
+            2 | 3 => ["yes", "no"]
+                .map(|is| format!("{way} --header {is}"))
+                .to_vec(),
+            _ => vec![way],
+        };
+        assert_eq!(ways, expected, "{text}: {said}");
         let mut args = args.to_vec();
         args.extend(["--skip-lines", "1"]);
         if n == 2 {

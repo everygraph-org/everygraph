@@ -415,7 +415,8 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
             "error: Cannot read file.csv: 2 lines are not valid rows.\n\n  file.csv:2    2 \
              fields where the first row has 4\n    1 2\n\n  file.csv:3    2 fields where the \
              first row has 4\n    2 3\n\n  The whole file was checked: 3 lines, 2 of them \
-             invalid.\n\n  Ways forward:\n    correct those 2 lines, then run the same command \
+             invalid.\n\n  Ways forward:\n    --skip-lines 1          its table starts on line 2\n    \
+             correct those 2 lines, then run the same command \
              again\n    or, if each line is a node and its neighbours: write one edge in each \
              row\n\nNothing was written.\n"
                 .to_owned()),

@@ -351,6 +351,8 @@ pub(crate) struct Settled {
     /// Of the first rows, those that are valid and those that are not; `None` where they are not
     /// read.
     pub(crate) first_rows: Option<[u64; 2]>,
+    /// Whether a file in Parquet, whose rows are of its form wherever they are, has more of them.
+    has_more: bool,
 }
 
 impl Settled {
@@ -365,6 +367,7 @@ impl Settled {
         Some(Self {
             layout: Layout::clone(layout),
             first_rows: None,
+            has_more: false,
         })
     }
 
@@ -373,10 +376,11 @@ impl Settled {
         self.first_rows.map_or(0, |[_, invalid]| invalid)
     }
 
-    /// Whether one of the first rows is an edge, or there is no row that is not.
+    /// Whether one of the first rows is an edge, or there is no row that is not, or more rows are read
+    /// after them.
     pub(crate) fn has_edge(&self) -> bool {
-        self.first_rows
-            .is_none_or(|[valid, invalid]| valid > 0 || invalid == 0)
+        let has_one = |[valid, invalid]: [u64; 2]| valid > 0 || invalid == 0;
+        self.has_more || self.first_rows.is_none_or(has_one)
     }
 }
 
@@ -387,8 +391,11 @@ pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
     let memory = Memory::from(Arc::new(Budget::new(opening(budget).max(OPENING_LEAST))));
     let of_files = || {
         let table = dataset(asked, &memory).ok()?;
+        let first_rows = first_rows(&table, &memory);
+        let has_more = |[valid, invalid]: [u64; 2]| table.rows() > Some(valid + invalid);
         Some(Settled {
-            first_rows: first_rows(&table, &memory),
+            first_rows,
+            has_more: first_rows.is_some_and(has_more),
             layout: table.into_layout(),
         })
     };
@@ -402,6 +409,7 @@ pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
     match TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory) {
         Ok(reader) => Some(Settled {
             first_rows: Some(reader.first_rows()),
+            has_more: false,
             layout: reader.into_layout(),
         }),
         Err(e) => Settled::of(&e),

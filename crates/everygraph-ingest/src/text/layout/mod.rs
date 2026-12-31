@@ -183,13 +183,13 @@ fn if_first(
         ..plain.clone()
     };
     for call in [plain, with_ends] {
-        let found = offered(text, options, call.clone(), held)?;
-        let is_it = |found: &Offer| {
+        let found = offered(text, options, call, held)?;
+        let has_ends = |found: &Offer| {
             let layout = &found.then.layout;
-            found.call == call && [layout.source, layout.target] == ends
+            [layout.source, layout.target] == ends
         };
-        if found.as_ref().is_some_and(is_it) {
-            return Ok(Some(Box::new(call)));
+        if let Some(found) = found.filter(has_ends) {
+            return Ok(Some(Box::new(found.call)));
         }
     }
     Ok(None)
@@ -471,7 +471,7 @@ fn what_first_is(
         };
         !body.is_empty() && !line.cell(at).is_none_or(is_none) && body.cells(at).all(is_none)
     };
-    let is_name = lines.grid.rules[1].is_some() || said.ends.into_iter().any(has_no_value);
+    let is_name = lines.grid.rules.is_under_first || said.ends.into_iter().any(has_no_value);
     if !is_header && known == FirstLine::Guessed && is_name {
         return First {
             is_header: true,

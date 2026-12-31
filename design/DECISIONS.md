@@ -542,7 +542,7 @@ the opposite. The page is D11 of `preview/own-data.md`.
   rows, and is never offered where no row is left.
 - **A line that only draws a rule is passed over, and said.** It is the one form of line that is no row in
   any table that we know, and what it made was an edge between two names of dashes. A rule in quotes is a
-  value.
+  value, and the strands of DNA, `++` and `--`, are rows.
 - **`EGFR,MYC` over `TP53,BRCA1` is a header by a guess.** The digits below it are a sign, and no proof: the
   note has the other reading.
 

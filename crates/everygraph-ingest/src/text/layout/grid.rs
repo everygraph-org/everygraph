@@ -66,36 +66,50 @@ pub(super) fn records<'a>(
     records
 }
 
-/// Takes the lines that draw a rule at the top of a table out of its first `records`, and gives their
-/// places: the one above the first other record, and the one right under it. None where another record
-/// below has marks alone too, as `++,--` has in a table of the strands of DNA.
-fn take_rules(records: &mut Vec<Record<'_>>, mark: Option<u8>) -> [Option<usize>; 2] {
-    let is_at = |at: usize| {
-        records
-            .get(at)
-            .is_some_and(|record| is_rule(record.text, mark))
+/// The lines among the first records that only draw a rule: they are no records.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Rules {
+    /// The place, from 0, of the first of them.
+    pub(super) first: Option<usize>,
+    /// Those above the first record that is one.
+    pub(super) above: u64,
+    /// Whether one is right under it.
+    pub(super) is_under_first: bool,
+}
+
+/// Takes the lines that draw a rule out of the first `records` of a table. None where each does, or
+/// where two that have marks alone differ, and one has no more than two in a cell: `++,--` is a row of
+/// a table of the strands of DNA.
+fn take_rules(records: &mut Vec<Record<'_>>, mark: Option<u8>) -> Rules {
+    let is_drawn = |record: &Record<'_>| is_rule(record.text, mark);
+    let Some(rule) = records.iter().find(|record| is_drawn(record)).copied() else {
+        return Rules::default();
     };
-    let above = (records.len() > 1 && is_at(0)).then_some(0);
-    let under = Some(usize::from(above.is_some()) + 1).filter(|&at| is_at(at));
-    let Some(last) = under.or(above) else {
-        return [None; 2];
-    };
-    let rule = records[last].text;
+    let is_between = |b: &u8| is_blank(*b) || *b == b'|' || Some(*b) == mark;
+    let is_short = |line: &[u8]| line.split(is_between).all(|cell| cell.len() <= 2);
     // A row without a value is `,,` or `-,-`.
-    let is_mark = |b: &u8| b.is_ascii_punctuation() || is_blank(*b);
     let is_of_none = |b: &u8| b",;|\"-?".contains(b) || is_blank(*b);
-    let is_of_marks = |record: &Record<'_>| {
-        record.text != rule
-            && record.text.iter().all(is_mark)
-            && !record.text.iter().all(is_of_none)
+    let is_of_marks = |line: &[u8]| {
+        line.iter()
+            .all(|b| b.is_ascii_punctuation() || is_blank(*b))
+            && !line.iter().all(is_of_none)
     };
-    if records[last + 1..].iter().any(is_of_marks) {
-        return [None; 2];
+    let is_a_row = |record: &Record<'_>| {
+        record.text != rule.text
+            && is_of_marks(record.text)
+            && (is_short(record.text) || is_short(rule.text))
+    };
+    let first = records.iter().position(|record| !is_drawn(record));
+    let Some(first) = first.filter(|_| !records.iter().any(is_a_row)) else {
+        return Rules::default();
+    };
+    let is_under_first = records.get(first + 1).is_some_and(is_drawn);
+    records.retain(|record| !is_drawn(record));
+    Rules {
+        first: Some(rule.line),
+        above: widen(first),
+        is_under_first,
     }
-    // The last first: the places before it stay.
-    let mut take = |at: Option<usize>| at.map(|at| records.remove(at).line);
-    let under = take(under);
-    [take(above), under]
 }
 
 /// The number of fields of `line`; `None` for a malformed one.
@@ -210,9 +224,7 @@ pub(super) struct Grid<'a> {
     missing: Missing,
     records: Vec<Cut<'a>>,
     cells: Vec<Field>,
-    /// The places, from 0, of the line above the first record that is here, and of the one right under
-    /// it, that draw a rule: they are no records.
-    pub(super) rules: [Option<usize>; 2],
+    pub(super) rules: Rules,
 }
 
 /// A record, its fields, and the place of the first of its cells.

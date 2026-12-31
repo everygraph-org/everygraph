@@ -17,6 +17,21 @@ pub fn words(command: &str) -> Vec<String> {
     while let Some(c) = chars.next() {
         match (quote, c) {
             (None, ' ') => words.extend(word.take()),
+            // `$'a\x09'` has a control character, as bash and zsh write it.
+            (None, '$') if chars.next_if_eq(&'\'').is_some() => {
+                let word = word.get_or_insert_default();
+                while let Some(c) = chars.next_if(|&c| c != '\'') {
+                    match (c, chars.peek()) {
+                        ('\\', Some('x')) => {
+                            let code: String = chars.by_ref().skip(1).take(2).collect();
+                            word.push(u8::from_str_radix(&code, 16).expect("two digits").into());
+                        }
+                        ('\\', _) => word.extend(chars.next()),
+                        _ => word.push(c),
+                    }
+                }
+                assert!(chars.next().is_some(), "a quote is open: {command}");
+            }
             (None, '\'' | '"') => {
                 quote = Some(c);
                 word.get_or_insert_default();

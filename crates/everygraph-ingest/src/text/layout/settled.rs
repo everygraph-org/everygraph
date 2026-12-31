@@ -95,9 +95,11 @@ impl Settled {
         [valid + self.without_value, invalid - self.without_value]
     }
 
-    /// Whether none of the first rows is valid and some have a word for none at an end.
+    /// Whether some of the first rows have a word for none at an end, and none is valid, but one where the
+    /// first line may be a row or not.
     pub(super) fn has_no_value(&self) -> bool {
-        self.first_rows[0] == 0 && self.without_value > 0
+        let is_either = self.layout.header.is_none() && self.layout.first_line != FirstLine::Sure;
+        self.first_rows[0] <= u64::from(is_either) && self.without_value > 0
     }
 
     /// Whether the first line, which does not say itself that it is a row, is the only one of the first
@@ -138,17 +140,17 @@ impl Settled {
         checked(&plan, rows, held)
     }
 
-    /// Whether one of `lines`, whole ones above the table, has the form of its rows: as many cells, and
+    /// How many of `lines`, whole ones above the table, have the form of its rows: as many cells, and
     /// both ends, whatever they are.
-    pub(super) fn has_a_row(
+    pub(super) fn rows_among(
         &mut self,
         lines: &[u8],
         text: &Text<'_>,
         options: &TextOptions,
         held: &mut Held<'_>,
-    ) -> Result<bool, TextError> {
+    ) -> Result<u64, TextError> {
         if lines.is_empty() {
-            return Ok(false);
+            return Ok(0);
         }
         let layout = &mut self.layout;
         let as_text = [IdType::String, IdType::String].map(IdsRead::from);
@@ -158,7 +160,7 @@ impl Settled {
         let plan = CompiledLayout::new(layout, options, text.tuning);
         (layout.ids, layout.empty) = (ids, empty);
         (layout.weight, layout.time) = asked;
-        Ok(checked(&plan, lines, held)?.0 > 0)
+        Ok(checked(&plan, lines, held)?.0)
     }
 }
 
@@ -270,11 +272,10 @@ pub(super) fn settle(
 
 /// [`Layout::rules`].
 fn rules_of(text: &Text<'_>, body: Body<'_, '_>) -> Option<(u64, u64)> {
-    let [above, under] = body.grid.rules;
-    let line = above.or(under)?;
-    // Without a header the one above is at the top of the rows.
-    let is_above = above.is_some() && body.first > 0;
-    Some((text.line(line), u64::from(is_above)))
+    let rules = body.grid.rules;
+    // Without a header those above are at the top of the rows.
+    let above = if body.first > 0 { rules.above } else { 0 };
+    Some((text.line(rules.first?), above))
 }
 
 /// The names of the columns, with an empty one where the first line lacks it.
