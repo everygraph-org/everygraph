@@ -226,8 +226,13 @@ struct Written {
 }
 
 /// The build of `input`, made of `text` in blocks of `block` bytes, within `budget` bytes on
-/// `cores` threads.
-fn build_of((text, input): &(Vec<u8>, BuildInput), block: usize, on: (usize, u64)) -> Written {
+/// `cores` threads, in a directory of `test`: the tests of one process run at once.
+fn build_of(
+    test: &str,
+    (text, input): &(Vec<u8>, BuildInput),
+    block: usize,
+    on: (usize, u64),
+) -> Written {
     let (cores, budget) = on;
     let machine = Machine {
         cores: threads(cores),
@@ -239,7 +244,7 @@ fn build_of((text, input): &(Vec<u8>, BuildInput), block: usize, on: (usize, u64
         (plan.admit(&planner::process_ledger(budget, Pages::HEAP).unwrap())).unwrap();
     let reader = open_with_chunk(MemorySource::new(&text[..]), &text_options(text), block);
     let reader = reader.unwrap();
-    let held = Dir::new(env!("CARGO_TARGET_TMPDIR"), "disk-of-a-build");
+    let held = Dir::new(env!("CARGO_TARGET_TMPDIR"), &format!("disk-{test}"));
     let watch = Watch::default();
     let spec = Spec {
         operation: "ingest",
@@ -347,7 +352,7 @@ fn the_files_of_a_build_take_what_its_plan_says() {
         let input = of.input();
         for (cores, budget) in [(1, 1 << 30), (1, 28 << 20), (4, 1 << 30), (4, 48 << 20)] {
             let case = Case { cores, ..of };
-            let written = build_of(&input, case.block, (cores, budget));
+            let written = build_of("said", &input, case.block, (cores, budget));
             for (what, [took, said]) in [("wrote", written.wrote), ("held", written.scratch)] {
                 let again = (took / 50).max(64 << 10);
                 assert!(
@@ -411,7 +416,7 @@ fn the_scratch_that_is_likely_has_the_runs_of_every_worker() {
     let input = case.input();
     let budgets = [(4, 35), (4, 70), (8, 54), (8, 67), (8, 108)];
     let of = budgets.map(|(cores, mib)| {
-        let written = build_of(&input, case.block, (cores, mib << 20));
+        let written = build_of("runs", &input, case.block, (cores, mib << 20));
         [written.took.scratch, written.said.likely.scratch]
     });
     let near = |&[took, said]: &[u64; 2]| 10 * said >= 9 * took && said <= 2 * took;
@@ -504,7 +509,7 @@ fn the_least_that_a_plan_says_of_its_files_is_written() {
                 ..GraphOptions::default()
             };
             let input = input_of(&text, block, BuildOptions::new(graph, threads(1)));
-            let written = build_of(&(text.clone(), input), block, on);
+            let written = build_of("least", &(text.clone(), input), block, on);
             let least = [written.said, written.counted].map(|room| room.least.get());
             let said = format!(
                 "{what}, directed {directed}, blocks of {block}, on {on:?}: {least:?} of {:?} \

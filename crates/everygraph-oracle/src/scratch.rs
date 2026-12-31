@@ -57,8 +57,8 @@ const MOUNTED: &str = "EVERYGRAPH_TEST_SMALL_DISK";
 ///
 /// CI mounts it with `sudo` and names it in `EVERYGRAPH_TEST_SMALL_DISK` (GitHub's Ubuntu
 /// 24.04 runners refuse unprivileged user namespaces). Elsewhere it is mounted on a
-/// directory under `root` inside an unprivileged user and mount namespace (`unshare`),
-/// so it needs no root; where such namespaces are not allowed, this says so.
+/// directory of `test` under `root` inside an unprivileged user and mount namespace
+/// (`unshare`), so it needs no root; where such namespaces are not allowed, this says so.
 ///
 /// # Panics
 ///
@@ -70,7 +70,7 @@ pub fn small_disk(root: impl AsRef<Path>, test: &str) -> Option<PathBuf> {
     if let Some(disk) = given(CHILD).or_else(|| given(MOUNTED)) {
         return Some(disk);
     }
-    let mount = Dir::new(root, "small-disk");
+    let mount = Dir::new(root, &format!("small-{}", test.replace("::", "-")));
     let status = std::process::Command::new("unshare")
         .args(["--user", "--map-root-user", "--mount", "sh", "-c"])
         .arg(r#"mount -t tmpfs -o size=256k none "$1" || exit 77; shift; exec "$@""#)
