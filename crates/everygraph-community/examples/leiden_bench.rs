@@ -339,12 +339,19 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
     }
     let read = read_bytes() - read_before;
     let c = last.expect("one repetition");
-    let levels = c
-        .levels
-        .iter()
-        .fold(0xCBF2_9CE4_8422_2325, |h, l| fnv(h, l.iter().copied()));
+    let levels = (0..c.levels.len()).fold(0xCBF2_9CE4_8422_2325, |h, l| {
+        fnv(
+            h,
+            c.levels.map(l, &memory).expect("a level").iter().copied(),
+        )
+    });
     let flat = fnv(0xCBF2_9CE4_8422_2325, c.membership.iter().copied());
-    let sizes: Vec<String> = c.levels.iter().map(|l| l.len().to_string()).collect();
+    let sizes: Vec<String> = (0..c.levels.len())
+        .map(|l| match l {
+            0 => c.membership.len().to_string(),
+            l => c.levels.groups(l - 1).to_string(),
+        })
+        .collect();
     let stats: Vec<String> = c
         .stats
         .iter()

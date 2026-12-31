@@ -7,9 +7,14 @@
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
+use everygraph_community::hierarchy::{self, Hierarchy, PairWeight};
 use everygraph_community::map::{self, MapOptions};
-use everygraph_community::{Communities, Mode, Options, leiden, operations};
-use everygraph_core::{Budget, InsufficientBudget, Memory, NodeArray, par};
+use everygraph_community::{
+    Communities, EdgeWeights, Mode, Options, leiden, leiden_weighted, operations,
+};
+use everygraph_core::{Budget, InsufficientBudget, Memory, MemorySource, NodeArray, par};
+use everygraph_fixtures::file;
+use everygraph_format::container::{Container, Provenance};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Settings};
 use everygraph_kernels::operation::{Checkpoint, Counts, Holder, Holds, KernelInput, Times, Value};
 
@@ -65,7 +70,8 @@ fn on<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
 /// Leiden's result to the bit.
 fn bits(c: &Communities) -> (Vec<u32>, Vec<Vec<u32>>, u64) {
     let whole = |a: &everygraph_core::NodeArray<u32>| a.iter().copied().collect();
-    let levels = c.levels.iter().map(whole).collect();
+    let level = |l| whole(&c.levels.map(l, &Memory::unlimited()).unwrap());
+    let levels = (0..c.levels.len()).map(level).collect();
     (whole(&c.membership), levels, c.modularity.to_bits())
 }
 
@@ -337,6 +343,203 @@ fn a_run_holds_what_its_entry_declares() {
     // The second count says more than the first is sure of, and less than its bound; and the
     // third, of the next iteration, more than both.
     assert!(late > 0 && early > 0 && third > 0, "{late} {early} {third}");
+}
+
+/// A run that keeps its communities ([`hierarchy::keep`]) stores what the run of the entry finds,
+/// with all its levels, in the memory that [`hierarchy::KEPT`] declares: a budget with room for what
+/// it counted last holds the run and the writing of its result too, and one byte less is refused at
+/// a count. On graphs with many nodes and few levels, and one with no edge; and with weights, whose
+/// lists in the file are largest beside a dense quotient graph, where they use every bit of theirs.
+/// Kills a plan without the levels, one without the lists of weights, and one that counts these once.
+#[test]
+fn a_run_that_keeps_its_levels_holds_what_it_declares() {
+    const BUFFERS: u64 = 1 << 18;
+    /// What a pair weighs, by its smaller and its larger node.
+    type OfPair = fn(u32, u32) -> f64;
+    let path = |n: u32| (1..n).map(|v| (v - 1, v)).collect::<Vec<_>>();
+    let graphs = [
+        ("planted", sparse_planted(64, 128, 8, 2, 7)),
+        ("dense", sparse_planted(1, 2_000, 300, 0, 4)),
+        ("path", (30_000, path(30_000))),
+        ("alone", (200_000, path(5_000))),
+        ("no edge", (5_000, Vec::new())),
+    ];
+    let weighted: [(&str, Option<OfPair>); 4] = [
+        ("no weight", None),
+        ("even weights", Some(|_, _| 1.5)),
+        (
+            "uneven weights",
+            Some(|u, _| if u == 0 { 1e18 } else { 1.5 }),
+        ),
+        (
+            "fine weights",
+            Some(|u, v| 1.0 + f64::from((u * 7919 + v * 104_729) % 65_521) / 65_521.0),
+        ),
+    ];
+    let call = hierarchy::KEPT.call([]).unwrap();
+    for (name, (n, pairs)) in graphs {
+        let lists = Plain::from_pairs(n, &pairs);
+        let csr = lists.csr();
+        let entries = lists.targets.len();
+        let free = Memory::unlimited();
+        let ends = lists.offsets.windows(2);
+        let from = (0..n)
+            .zip(ends)
+            .flat_map(|(u, at)| (at[0]..at[1]).map(move |_| u));
+        let pairs = from.zip(&lists.targets).map(|(u, &v)| (u.min(v), u.max(v)));
+        let pairs: Vec<_> = pairs.collect();
+        for (how, weight) in weighted {
+            let what = format!("{name}, {how}");
+            let weight_of = |e: usize| weight.map_or(1.0, |w| w(pairs[e].0, pairs[e].1));
+            let weights = NodeArray::try_from_fn(&free, "test", entries, weight_of).unwrap();
+            let options = hierarchy::options(call.args());
+            let run = |limit, room| {
+                let budget = Arc::new(Budget::new(limit));
+                let memory = Memory::from(Arc::clone(&budget));
+                let checkpoint = Watched {
+                    budget: Arc::clone(&budget),
+                    room,
+                    said: Mutex::default(),
+                };
+                let mut writer = file::undirected(&lists.offsets, &lists.targets);
+                let graph = writer.graph_identity().unwrap();
+                let key = match weight {
+                    Some(_) => hierarchy::weighted_key(graph, &options, PairWeight::Edges),
+                    None => hierarchy::key(graph, &options),
+                };
+                let key = key.unwrap();
+                let run = || {
+                    EdgeMap::with(&csr, &free, Settings::default(), |plan| {
+                        let lanes = KernelInput {
+                            checkpoint: &checkpoint,
+                            ..KernelInput::out(&plan, false)
+                                .weighted([weight.map(|_| &weights), None])
+                        };
+                        let to = (&mut writer, &key, &Provenance::default as _);
+                        hierarchy::keep(call.args(), &lanes, &memory, to)
+                    })
+                };
+                let ran = on(4, run);
+                let said = checkpoint.said.into_inner().unwrap();
+                (ran, budget.peak(), said, (writer, key))
+            };
+            let (ran, _, said, (mut writer, key)) = run(u64::MAX, u64::MAX);
+            let kept = ran.unwrap_or_else(|e| panic!("{what}: {e}"));
+            writer.commit().unwrap();
+            let bytes = writer.into_sink().into_inner();
+            let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+            let found = Hierarchy::find(&file, &key).unwrap().unwrap();
+            let settings = Settings::default();
+            let of = match weight {
+                Some(_) => EdgeWeights::Pairs(weights.as_slice().unwrap()),
+                None => EdgeWeights::Unit,
+            };
+            let expected = leiden_weighted(&csr, of, &free, settings, &options).unwrap();
+            assert_eq!(
+                found.levels() as usize,
+                expected.levels.len().max(1),
+                "{what}"
+            );
+            let was = (expected.count, expected.modularity.to_bits());
+            assert_eq!((kept.count, kept.modularity.to_bits()), was, "{what}");
+            assert_eq!(found.count(1).unwrap(), kept.count, "{what}");
+            let counts = Counts {
+                nodes: n,
+                entries: entries as u64,
+                max_degree: 0,
+                directed: false,
+                in_lists: false,
+                weighted: weight.is_some(),
+                repeats: false,
+                workers: 4,
+            };
+            let work = call.work(&counts);
+            let exact = work.holders();
+            let exact = exact.filter(|h| ![QUOTIENTS, "pair weights"].contains(&h.name));
+            let exact: u64 = exact.map(|h| h.least(&counts)).sum();
+            let needs = |said: &[(Holds, u64)]| said.iter().map(|s| s.0.least).max().unwrap();
+            let mut room = needs(&said[..1]);
+            loop {
+                let (ran, peak, said, _) = run(exact + room + BUFFERS, room);
+                let least = needs(&said);
+                match ran {
+                    Ok(again) => {
+                        assert_eq!(again, kept, "{what}");
+                        assert!(peak <= exact + room + BUFFERS, "{what}: {peak}");
+                        break;
+                    }
+                    Err(e) => assert!(least > room, "{what}, with room for {room}: {e}"),
+                }
+                room = least;
+            }
+            if room > 0 {
+                let (ran, ..) = run(exact + room + BUFFERS, room - 1);
+                assert!(ran.is_err(), "{what}, with room for less than {room} bytes");
+            }
+        }
+    }
+}
+
+/// [`map::keep`] writes the file of [`map::build_weighted`] and [`map::store_weighted`] on the graph
+/// and the weights of a run, with weights and without. Kills one
+/// that drops the weights.
+#[test]
+fn a_tree_that_is_kept_in_one_call_is_the_one_built_and_stored() {
+    let (n, pairs) = sparse_planted(12, 40, 8, 2, 5);
+    let lists = Plain::from_pairs(n, &pairs);
+    let (csr, free, s) = (lists.csr(), Memory::unlimited(), Settings::default());
+    let entries = lists.targets.len();
+    // Both entries of a pair have its weight.
+    let ends = (0..n).zip(lists.offsets.windows(2));
+    let from = ends.flat_map(|(u, at)| (at[0]..at[1]).map(move |_| u));
+    let of_pair: Vec<_> = (from.zip(&lists.targets))
+        .map(|(u, &v)| 1.0 + f64::from((u + v) % 7))
+        .collect();
+    let weights = NodeArray::try_from_fn(&free, "test", entries, |e| of_pair[e]).unwrap();
+    let options = MapOptions::default();
+    let mut files = Vec::new();
+    for weighted in [false, true] {
+        let of = match weighted {
+            true => EdgeWeights::Pairs(&of_pair),
+            false => EdgeWeights::Unit,
+        };
+        let found = leiden_weighted(&csr, of, &free, s, &options.leiden).unwrap();
+        let partition = found.membership.as_slice().unwrap();
+        let new = || {
+            let writer = file::undirected(&lists.offsets, &lists.targets);
+            let graph = writer.graph_identity().unwrap();
+            let key = match weighted {
+                true => map::weighted_key(graph, &options, PairWeight::Edges),
+                false => map::key(graph, &options),
+            };
+            (writer, key.unwrap())
+        };
+        let about = Provenance {
+            engine: "test".into(),
+            ..Provenance::default()
+        };
+        let (mut kept, key) = new();
+        EdgeMap::with(&csr, &free, s, |plan| {
+            let lanes =
+                KernelInput::out(&plan, false).weighted([weighted.then_some(&weights), None]);
+            map::keep(
+                &lanes,
+                &free,
+                (partition, &options),
+                (&mut kept, &key, &|| about.clone()),
+            )
+        })
+        .unwrap();
+        kept.commit().unwrap();
+        let (mut stored, key) = new();
+        let tree = map::build_weighted((&csr, of), &free, s, partition, &options).unwrap();
+        map::store_weighted(&mut stored, &key, &about, (&csr, of), &free, s, &tree).unwrap();
+        stored.commit().unwrap();
+        let [kept, stored] = [kept, stored].map(|w| w.into_sink().into_inner());
+        assert!(kept == stored, "weighted {weighted}");
+        files.push(kept);
+    }
+    assert!(files[0] != files[1], "the weights change nothing");
 }
 
 /// The bytes that the entry declares, holder by holder, are the same on 1 thread and on

@@ -26,6 +26,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use everygraph_community::hierarchy::{HierarchyError, PairWeight};
+use everygraph_community::map::measure::{self, Counted::Pairs};
 use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{EdgeWeights, Options, leiden};
 use everygraph_core::{
@@ -35,7 +36,8 @@ use everygraph_core::{
 use everygraph_fixtures::counted::Counted;
 use everygraph_fixtures::file;
 use everygraph_format::adjacency::AdjacencyIndex;
-use everygraph_format::container::{Container, ResultKey, Writer};
+use everygraph_format::columns::{self, ColumnSpec, ColumnType, SectionNames, write_column};
+use everygraph_format::container::{Container, Input, ResultKey, SECTION_INPUT, Writer};
 use everygraph_format::verify::{Depth, Report, verify};
 use everygraph_io::faults::{FaultPlan, Faulty};
 use everygraph_kernels::edge_map::{Compressed, Error, Settings, Source};
@@ -60,15 +62,74 @@ pub struct Mapped {
 
 impl Mapped {
     pub fn new(name: &str, lists: Plain, partition: Option<Vec<u32>>, o: &MapOptions) -> Self {
+        let mut w = file::undirected(&lists.offsets, &lists.targets);
+        let tree = map::key(w.graph_identity().unwrap(), o).unwrap();
         let (memory, settings) = (Memory::unlimited(), Settings::default());
         let partition = partition.unwrap_or_else(|| {
             let found = leiden(&lists.csr(), &memory, settings, &Options::default()).unwrap();
             found.membership.iter().copied().collect()
         });
         let t = map::build(&lists.csr(), &memory, settings, &partition, o).unwrap();
-        let mut w = file::undirected(&lists.offsets, &lists.targets);
-        let tree = map::key(w.graph_identity().unwrap(), o).unwrap();
         map::store(&mut w, &tree, &about(), &lists.csr(), &memory, settings, &t).unwrap();
+        Self::counted(name, lists, w, tree)
+    }
+
+    /// The same with the tree of `partition` whose pairs have the weight that `weight` gives them,
+    /// as the number of their edges or as a column of them.
+    fn weighted(
+        (name, lists): (&str, Plain),
+        partition: &[u32],
+        o: &MapOptions,
+        by: PairWeight<'_>,
+        weight: impl Fn(u32, u32) -> f64,
+    ) -> Self {
+        let mut w = file::undirected(&lists.offsets, &lists.targets);
+        let tree = map::weighted_key(w.graph_identity().unwrap(), o, by).unwrap();
+        let (memory, settings) = (Memory::unlimited(), Settings::default());
+        let of = |v| lists.list(v).iter().map(move |&w| (v.min(w), v.max(w)));
+        let weights: Vec<f64> = (0..lists.nodes())
+            .flat_map(of)
+            .map(|(v, w)| weight(v, w))
+            .collect();
+        let csr = lists.csr();
+        let graph = (&csr, EdgeWeights::Pairs(&weights));
+        let mut about = about();
+        if let PairWeight::Column(name) = by {
+            let spec = ColumnSpec::new(name, ColumnType::Float64, weights.len() as u64);
+            let values = columns::Values::F64(&weights);
+            write_column(&mut w, "adjacency.out.pair", &spec, values, None).unwrap();
+            w.commit().unwrap();
+            let file = Container::open(MemorySource::new(w.sink().as_slice().unwrap())).unwrap();
+            let section = SectionNames::new("adjacency.out.pair", name).column;
+            let held = file.get(&section).unwrap();
+            about.inputs.push(Input {
+                name: section,
+                bytes: held.len,
+                modified: None,
+                algorithm: SECTION_INPUT.to_owned(),
+                digest: held.hash.to_vec(),
+            });
+        }
+        let t = map::build_weighted(graph, &memory, settings, partition, o).unwrap();
+        map::store_weighted(&mut w, &tree, &about, graph, &memory, settings, &t).unwrap();
+        Self::counted(name, lists, w, tree)
+    }
+
+    /// The file of `w`, and in it the pairs of each region of its tree.
+    fn counted(
+        name: &str,
+        lists: Plain,
+        mut w: Writer<MemorySource<Vec<u8>>>,
+        tree: ResultKey,
+    ) -> Self {
+        let (memory, settings) = (Memory::unlimited(), Settings::default());
+        w.commit().unwrap();
+        let held = MemorySource::new(w.sink().as_slice().unwrap().to_vec());
+        let file = Container::open(&held).unwrap();
+        let stored = StoredMap::find(&file, &tree).unwrap().unwrap();
+        let pairs = measure::measure(&file, &stored, &Pairs, &memory, settings).unwrap();
+        let key = measure::key(tree.graph(), &tree, &Pairs).unwrap();
+        measure::store(&mut w, &key, &about(), &pairs).unwrap();
         w.commit().unwrap();
         Self {
             name: name.to_owned(),
@@ -794,37 +855,38 @@ fn the_deep_check_finds_every_broken_rule() {
     }
 }
 
-/// `m`'s file with the part `part` of its map tree, 4 or 8 bytes a value, changed by
-/// `change`.
+/// `m`'s file with a part changed by `change`, 4 or 8 bytes a value: `part` of its map tree, or
+/// `pairs/part` of the measure of its pairs. Neither is stale by it.
 fn damaged<const N: usize>(m: &Mapped, part: &str, change: impl FnOnce(&mut [[u8; N]])) -> Vec<u8> {
     let held = MemorySource::new(&m.bytes[..]);
     let file = Container::open(&held).unwrap();
     let mut w = Writer::update(MemorySource::new(m.bytes.clone())).unwrap();
-    let name = m.tree.section_name().unwrap();
     let read = |name: &str| {
         let section = file.section(name).unwrap();
         let mut bytes = vec![0; section.len() as usize];
         section.read_at(0, &mut bytes).unwrap();
         bytes
     };
-    let head: Vec<u64> = (read(&name)[16..].as_chunks().0.iter())
-        .map(|&b| u64::from_le_bytes(b))
-        .collect();
-    w.add_result(&m.tree, &about(), &head).unwrap();
-    let (prefix, mut change) = (format!("{name}/"), Some(change));
-    for e in file
-        .entries()
-        .iter()
-        .filter(|e| e.name.starts_with(&prefix))
-    {
-        let mut bytes = read(&e.name);
-        let of = &e.name[prefix.len()..];
-        if of == part {
-            change.take().unwrap()(bytes[16..].as_chunks_mut().0);
+    let mut change = Some(change);
+    let pairs = measure::key(m.tree.graph(), &m.tree, &Pairs).unwrap();
+    for (key, whose) in [(&m.tree, ""), (&pairs, "pairs/")] {
+        let name = key.section_name().unwrap();
+        let head: Vec<u64> = (read(&name)[16..].as_chunks().0.iter())
+            .map(|&b| u64::from_le_bytes(b))
+            .collect();
+        w.add_result(key, &about(), &head).unwrap();
+        let prefix = format!("{name}/");
+        let parts = file.entries().iter();
+        for e in parts.filter(|e| e.name.starts_with(&prefix)) {
+            let mut bytes = read(&e.name);
+            let of = &e.name[prefix.len()..];
+            if part.strip_prefix(whose) == Some(of) {
+                change.take().unwrap()(bytes[16..].as_chunks_mut().0);
+            }
+            let mut section = w.begin_result_part(key, of, e.kind).unwrap();
+            section.write(&bytes).unwrap();
+            section.finish().unwrap();
         }
-        let mut section = w.begin_result_part(&m.tree, of, e.kind).unwrap();
-        section.write(&bytes).unwrap();
-        section.finish().unwrap();
     }
     assert!(change.is_none(), "no part {part}");
     w.commit().unwrap();
@@ -850,7 +912,12 @@ fn a_damaged_tree_is_refused() {
         let bytes = damaged(&m, "nodes", |nodes| nodes[x] = 0_u32.to_le_bytes());
         refused(bytes, "a region without nodes");
     }
-    let bytes = damaged(&m, "volume", |volume| volume[1] = 0_u64.to_le_bytes());
+    let none = 0_u64.to_le_bytes();
+    let bytes = damaged(&m, "volume", |volume| volume[1] = none);
+    refused(bytes, "an internal weight above half its volume");
+    let bytes = damaged(&m, "internal", |internal| internal[1] = none);
+    let hollow = Mapped { bytes, ..m.again() };
+    let bytes = damaged(&hollow, "volume", |volume| volume[1] = none);
     refused(bytes, "a pair of a region whose volume is 0");
     // The first child of region 2 becomes the last of region 1.
     let moved = first(2);
@@ -889,7 +956,7 @@ fn a_damaged_tree_is_refused() {
     let other = read.leaf.iter().find(|&&l| l != read.leaf[0]).unwrap();
     let bytes = damaged(&m, "membership", |of| of[0] = other.to_le_bytes());
     refused(bytes, "holds more nodes than it says");
-    let bytes = damaged(&m, "internal", |of| {
+    let bytes = damaged(&m, "pairs/internal", |of| {
         of[last] = 1_u64.to_le_bytes();
     });
     refused(bytes, "has more pairs than it says");
@@ -916,23 +983,63 @@ fn a_region_of_too_many_children_is_refused() {
     assert!(refused.contains("layout room"), "{refused}");
 }
 
-/// The counts of a tree with weights are no bound on the room for the pairs of its leaves.
+/// The weights of a tree say nothing of how many pairs a leaf has. Where each pair has the same
+/// one the layout is that of the tree without weights, and where they are far apart, so that the
+/// weight inside a leaf is less or more than its pairs, it keeps every rule within its plan.
 #[test]
-fn a_tree_with_weights_is_refused() {
-    let m = linked_cliques();
-    let (memory, settings, o) = (Memory::unlimited(), Settings::default(), small());
-    let csr = m.lists.csr();
-    let weights = vec![0.5; m.lists.targets.len()];
-    let graph = (&csr, EdgeWeights::Pairs(&weights));
-    let t = map::build_weighted(graph, &memory, settings, &[0; 70], &o).unwrap();
-    let mut w = Writer::update(MemorySource::new(m.bytes.clone())).unwrap();
-    let key = map::weighted_key(m.tree.graph(), &o, PairWeight::Edges).unwrap();
-    map::store_weighted(&mut w, &key, &about(), graph, &memory, settings, &t).unwrap();
+fn a_tree_with_weights_has_the_room_of_its_pairs() {
+    let (column, small) = (PairWeight::Column("amount"), small());
+    for m in [
+        linked_cliques(),
+        ones_beside_a_path(),
+        leaves_beside_deep_ones(),
+    ] {
+        let whose = Read::of(&m, &m.laid(&Memory::unlimited(), 1).0).leaf;
+        let plain = Mapped::new(&m.name, m.again().lists, Some(whose.clone()), &small);
+        let plain = parts(&plain, &plain.laid(&Memory::unlimited(), 1).0);
+        let leaf = |v: u32| whose[v as usize];
+        let heavy = |inside: f64, across: f64| {
+            move |v: u32, w: u32| if leaf(v) == leaf(w) { inside } else { across }
+        };
+        let half = |_, _| 0.5;
+        // Pairs that the rows of the data repeat: 4 times each, or some of them.
+        let four = |_, _| 4.0;
+        let some = |v: u32, w: u32| f64::from(1 + (v * 7 + w) % 9 / 8 * 1000);
+        let (light, heavy) = (heavy(1.0 / 1024.0, 1024.0), heavy(1024.0, 1.0 / 1024.0));
+        type Weight<'a> = &'a dyn Fn(u32, u32) -> f64;
+        let weights: [(&str, PairWeight<'_>, Weight<'_>, bool); 5] = [
+            ("the same column", column, &half, true),
+            ("as many edges", PairWeight::Edges, &four, true),
+            ("some repeated", PairWeight::Edges, &some, false),
+            ("light leaves", column, &light, false),
+            ("heavy leaves", column, &heavy, false),
+        ];
+        for (what, by, weight, same) in weights {
+            let what = format!("{}, {what}", m.name);
+            let lists = m.again().lists;
+            let weighted = Mapped::weighted((&what, lists), &whose, &small, by, weight);
+            let ledger = Arc::new(Budget::unlimited());
+            let (bytes, plan) = weighted.laid(&Memory::from(Arc::clone(&ledger)), 1);
+            assert!(ledger.peak() <= plan.peak(), "{what}: {plan:?}");
+            Read::of(&weighted, &bytes).rules(&what);
+            assert!(checked(&bytes).is_intact(), "{what}");
+            assert!(!same || parts(&weighted, &bytes) == plain, "{what}");
+        }
+    }
+}
+
+/// A layout is planned from the pairs that the tree's measure counts: without it there is none.
+#[test]
+fn a_tree_whose_pairs_are_not_counted_is_refused() {
+    let mut m = linked_cliques();
+    let mut w = Writer::update(MemorySource::new(m.bytes)).unwrap();
+    let pairs = measure::key(m.tree.graph(), &m.tree, &Pairs).unwrap();
+    w.remove(&pairs.section_name().unwrap()).unwrap();
     w.commit().unwrap();
-    let file = Container::open(w.into_sink()).unwrap();
-    let tree = StoredMap::find(&file, &key).unwrap().unwrap();
-    let refused = Plan::new(&tree, &memory, 1, 0, WINDOW).unwrap_err();
-    assert!(refused.to_string().contains("with weights"), "{refused}");
+    m.bytes = w.into_sink().into_inner();
+    let mut w = Writer::update(MemorySource::new(m.bytes.clone())).unwrap();
+    let refused = work(&m, &mut w, &Memory::unlimited(), 1).unwrap_err();
+    assert!(refused.to_string().contains("not counted yet"), "{refused}");
 }
 
 /// The direction of a pair is ignored, and a loop is no pair: lists that hold each pair in

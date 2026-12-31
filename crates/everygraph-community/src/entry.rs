@@ -6,7 +6,9 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use everygraph_core::{Memory, MemoryKind, Reservation, par};
+use everygraph_core::{ByteSink, Memory, MemoryKind, Reservation, par};
+use everygraph_format::adjacency::events_section_bytes;
+use everygraph_format::container::{Provenance, ResultKey, Writer};
 use everygraph_kernels::edge_map::{Error, Source, one_segment};
 use everygraph_kernels::operation::{
     Arg, Args, Bytes, Category, Column, ColumnSpec, Counting, Counts, DETERMINISTIC, Entry, Fact,
@@ -14,10 +16,12 @@ use everygraph_kernels::operation::{
     Range, Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
 };
 
+use crate::hierarchy::HierarchyError;
 use crate::leiden::{
     Communities as Found, Ledger, MAX_RESOLUTION, Mode, Objective, Options, Quality, leiden_with,
 };
 use crate::level::{MAX_SWEEPS, Weights, rounds_bytes};
+use crate::levels::Levels;
 use crate::room::Room;
 use crate::weights::{EdgeWeights, power_of_two};
 use crate::{aggregate, hierarchy, table};
@@ -106,7 +110,16 @@ static GROUPS: [ColumnSpec; 2] = COMMUNITY.groups();
 
 /// Communities, by Leiden. Direction is ignored: a directed graph's communities are
 /// those of its projection.
-pub(crate) static ENTRY: Entry = Entry {
+pub static ENTRY: Entry = COMMUNITIES_OF;
+
+/// The same calls, of a run whose communities are kept in the graph file with all their levels
+/// ([`keep`]). Its kernel is that of the operation, for the result alone.
+pub static KEPT: Entry = Entry {
+    work: work_to_keep,
+    ..COMMUNITIES_OF
+};
+
+const COMMUNITIES_OF: Entry = Entry {
     // The version of the communities a graph file keeps: one rule makes both.
     version: hierarchy::VERSION,
     ..Entry::new(
@@ -306,6 +319,101 @@ fn work(args: &Args, c: &Counts) -> Work {
     .adding::<(u64, u64)>()
 }
 
+/// [`work`] of a run that keeps its levels, and stores them once it is done.
+///
+/// The levels take 5 bytes a node ([`Levels`]), held through the run. To store them takes no more
+/// than the state of the run, which is free by then, and the quotient graphs: of a level, its map,
+/// its numbering and its table (48 bytes a node), and what builds its quotient graph (32); then
+/// that graph with its list of weights, twice ([`stored`]).
+fn work_to_keep(args: &Args, c: &Counts) -> Work {
+    let mut work = work(args, c);
+    let levels = Bytes::nodes(Levels::BYTES);
+    let levels = Holder::exact(Levels::PURPOSE, levels, &[Levels::PURPOSE]);
+    let holders = &mut work.stages[0].holders;
+    holders.push(levels);
+    let quotients = holders.iter_mut().find(|h| h.name == QUOTIENTS);
+    let quotients = quotients.expect("a holder of `work`");
+    let most = quotients.most(c).expect("an upper bound");
+    *quotients = Holder::upper(QUOTIENTS, Bytes::fixed(most.max(stored(args, c, c))));
+    work
+}
+
+/// The bytes of a quotient graph of the nodes and the entries of `c`, in a run of `args` on a
+/// graph of these `counts`, with the list of its weights as the file has it, which is built twice.
+/// The weights add up to the entries of the graph, or to less than 2^62 where these have some.
+fn stored(args: &Args, counts: &Counts, c: &Counts) -> u64 {
+    let narrow = narrow(counts);
+    let graph = aggregate::bytes_for(c.nodes.into(), c.entries, narrow, cpm(args));
+    let all = match counts.weighted {
+        true => 1 << 62,
+        false => counts.entries,
+    };
+    let weights = events_section_bytes(c.entries, all.saturating_add(c.entries));
+    graph + 2 * weights.unwrap_or(u64::MAX / 4)
+}
+
+/// The communities of a run that were kept.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kept {
+    /// How many there are.
+    pub count: u32,
+    /// Their modularity.
+    pub modularity: f64,
+}
+
+/// The options of the run that a call of [`KEPT`] with `args` makes.
+#[must_use]
+pub fn options(args: &Args) -> Options {
+    Options {
+        mode: if args.get(REPEATABLE) {
+            Mode::Deterministic
+        } else {
+            Mode::Fast
+        },
+        quality: quality(args),
+        objective: if cpm(args) {
+            Objective::Cpm
+        } else {
+            Objective::Modularity
+        },
+        resolution: args.get(RESOLUTION),
+        seed: args.get(SEED).cast_unsigned(),
+        ..Options::default()
+    }
+}
+
+/// Finds the communities of a call of [`KEPT`] with `args` on `lanes`, within `memory`, and stores
+/// them with all their levels as the result of `key` in `writer`, with the record that `about` gives
+/// once they are found, as [`hierarchy::store_weighted`]. Nothing is stored until the writer commits.
+///
+/// # Errors
+///
+/// Those of the run and of [`hierarchy::store_weighted`].
+pub fn keep<S: Source, K: ByteSink>(
+    args: &Args,
+    lanes: &KernelInput<'_, '_, '_, S>,
+    memory: &Memory,
+    (writer, key, about): (&mut Writer<K>, &ResultKey, &dyn Fn() -> Provenance),
+) -> Result<Kept, HierarchyError> {
+    let found = leiden_in(args, lanes, memory, work_to_keep)?;
+    let graph = (lanes.out.source(), weights(lanes)?);
+    hierarchy::store_weighted(writer, key, &about(), graph, memory, lanes.settings, &found)?;
+    Ok(Kept {
+        count: found.count,
+        modularity: found.modularity,
+    })
+}
+
+/// What the pairs of `lanes` weigh.
+pub(crate) fn weights<'a, S: Source>(
+    lanes: &KernelInput<'a, '_, '_, S>,
+) -> Result<EdgeWeights<'a>, Error> {
+    Ok(match lanes.weights[0] {
+        Some(w) => EdgeWeights::Pairs(one_segment(w)?),
+        None => EdgeWeights::Unit,
+    })
+}
+
 struct Communities;
 
 impl Kernel for Communities {
@@ -315,7 +423,7 @@ impl Kernel for Communities {
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<Output, Error> {
-        let found = leiden_in(args, lanes, memory)?;
+        let found = leiden_in(args, lanes, memory, work)?;
         let sweeps = found
             .stats
             .iter()
@@ -341,34 +449,16 @@ impl Kernel for Communities {
     }
 }
 
-/// Leiden in the memory that [`work`] says: what it certainly holds, reserved first; and
-/// the quotient graphs, at most as the plan bounds them, and once some are counted, as its
-/// checkpoints say.
+/// Leiden in the memory that `declared` says ([`work`] or [`work_to_keep`]): what it certainly
+/// holds, reserved first; and the quotient graphs, at most as the plan bounds them, and once some
+/// are counted, as its checkpoints say.
 fn leiden_in<S: Source>(
     args: &Args,
     lanes: &KernelInput<'_, '_, '_, S>,
     memory: &Memory,
+    declared: fn(&Args, &Counts) -> Work,
 ) -> Result<Found, Error> {
-    let options = Options {
-        mode: if args.get(REPEATABLE) {
-            Mode::Deterministic
-        } else {
-            Mode::Fast
-        },
-        quality: quality(args),
-        objective: if cpm(args) {
-            Objective::Cpm
-        } else {
-            Objective::Modularity
-        },
-        resolution: args.get(RESOLUTION),
-        seed: args.get(SEED).cast_unsigned(),
-        ..Options::default()
-    };
-    let weights = match lanes.weights[0] {
-        Some(w) => EdgeWeights::Pairs(one_segment(w)?),
-        None => EdgeWeights::Unit,
-    };
+    let (options, weights) = (options(args), weights(lanes)?);
     let source = lanes.out.source();
     let counts = Counts {
         nodes: source.nodes(),
@@ -381,7 +471,8 @@ fn leiden_in<S: Source>(
         repeats: false,
         workers: par::sum_over_threads(|| Some(1)).unwrap_or(1),
     };
-    let work = work(args, &counts);
+    let work = declared(args, &counts);
+    let levels = work.holders().any(|h| h.name == Levels::PURPOSE);
     let of = |name| {
         let mut holders = work.holders();
         holders
@@ -433,6 +524,12 @@ fn leiden_in<S: Source>(
             let both = both(&first.get(), graph(&made));
             (both, both)
         };
+        // The largest that is stored is the first.
+        let after = match levels {
+            true => stored(args, &counts, &first.get()),
+            false => 0,
+        };
+        let (least, second) = (least.max(after), second.max(after));
         so_far.set(least.max(so_far.get()));
         let holds = Holds {
             least: so_far.get(),
@@ -447,13 +544,16 @@ fn leiden_in<S: Source>(
         room.limit(held + rounded(&counts));
         Ok(())
     };
-    let result = of(COMMUNITIES).least(&counts);
+    let mut result = of(COMMUNITIES).least(&counts);
+    if levels {
+        result += of(Levels::PURPOSE).least(&counts);
+    }
     let ledger = Ledger {
         memory: &Memory::from(Arc::clone(&room)),
         outer: memory,
         keep: memory.available() >= most + result,
         counted: &counted,
-        levels: false,
+        levels,
     };
     leiden_with(
         lanes.out.source(),
@@ -494,7 +594,7 @@ mod tests {
                     // As `counts` says, whatever the cores of the host.
                     let found = par::with_threads(NonZeroUsize::MIN, || {
                         EdgeMap::with(&csr, &free, Settings::default(), |plan| {
-                            leiden_in(call.args(), &KernelInput::out(&plan, false), &memory)
+                            leiden_in(call.args(), &KernelInput::out(&plan, false), &memory, work)
                         })
                     });
                     let found = found.unwrap().unwrap();

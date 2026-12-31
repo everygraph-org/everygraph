@@ -7,6 +7,7 @@
 //! - [`store`] and [`store_weighted`] write it level by level, from the finest: each
 //!   quotient graph is built from the one below, written as a compressed adjacency whose
 //!   events give its weights, and dropped, so at most two levels are in memory at once.
+//!   [`keep`] finds the communities of a call and stores them so.
 //! - [`Hierarchy`] reads it: membership at any level, the community table, parents,
 //!   ancestors and descendants, the members of a community, the quotient graphs.
 //! - [`check`] is what `everygraph verify --deep` runs on it: the conservation of node
@@ -31,6 +32,7 @@ use everygraph_format::adjacency::{EncodeError, FormatError, IndexError};
 use everygraph_format::container::{ContainerError, GraphIdentity, ResultKey};
 use everygraph_kernels::edge_map::Error;
 
+pub use crate::entry::{ENTRY as FOUND, KEPT, Kept, keep, options};
 pub use check::check;
 pub use read::{Hierarchy, StoredWeights};
 pub use write::{store, store_levels, store_weighted};

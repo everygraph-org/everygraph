@@ -24,6 +24,7 @@ use crate::Communities;
 use crate::aggregate::{DenseRef, Quotient, quotient};
 use crate::array::{GRAIN, Whole, array};
 use crate::level::{Strengths, Weights};
+use crate::levels::Levels;
 use crate::quality::{CommunityTable, skewed, tally};
 use crate::weights::{EdgeWeights, Scaled, scaled};
 
@@ -31,14 +32,61 @@ use crate::weights::{EdgeWeights, Scaled, scaled};
 /// bytes per entry.
 const WINDOW: u64 = 1 << 21;
 
-/// One level, finest first: the map from the level below and its numbering.
-struct Level<'c> {
-    parts: DenseRef<'c>,
+/// One level: the community of each community of the level below, and its numbering.
+struct Level {
+    map: NodeArray<u32>,
     /// Input nodes in each community.
     size: NodeArray<u32>,
     /// The community of each new id, and the new id of each community.
     old_of: NodeArray<u32>,
     new_of: NodeArray<u32>,
+}
+
+impl Level {
+    /// Level `at` of `levels`, whose communities of the level below have `below` input nodes; one
+    /// each where that is the graph. They are numbered by decreasing node count, then by smallest
+    /// node: as `levels` numbers them, so the old number breaks ties.
+    fn new(
+        levels: &Levels,
+        at: usize,
+        below: Option<&[u32]>,
+        memory: &Memory,
+    ) -> Result<Self, Error> {
+        let map = levels.map(at, memory)?;
+        let count = levels.groups(at) as usize;
+        let mut size = array(memory, "community nodes", count, |_| 0_u32)?;
+        let sizes = AtomicU32::from_mut_slice(size.whole_mut());
+        let of = map.whole();
+        par::for_each_range(of.len(), GRAIN, |r| {
+            for x in r {
+                let s = below.map_or(1, |b| b[x]);
+                sizes[of[x] as usize].fetch_add(s, Relaxed);
+            }
+        });
+        let mut old_of = array(memory, "community order", count, |c| {
+            u32::try_from(c).expect("a community")
+        })?;
+        old_of
+            .whole_mut()
+            .sort_unstable_by_key(|&c| (Reverse(size[c as usize]), c));
+        let mut new_of = array(memory, "community numbers", count, |_| 0_u32)?;
+        for (r, &c) in par::watched(old_of.iter().enumerate()) {
+            new_of[c as usize] = u32::try_from(r).expect("a community");
+        }
+        Ok(Self {
+            map,
+            size,
+            old_of,
+            new_of,
+        })
+    }
+
+    fn parts(&self) -> DenseRef<'_> {
+        DenseRef {
+            map: self.map.whole(),
+            count: u32::try_from(self.size.len()).expect("communities"),
+        }
+    }
 }
 
 /// Stores the hierarchy of `communities`, found on `source` (the graph of the file the
@@ -69,8 +117,9 @@ pub fn store<G: Source, K: ByteSink>(
     communities: &Communities,
 ) -> Result<(), HierarchyError> {
     found_with(None, communities)?;
-    let maps = levels_of(communities);
-    store_levels(writer, key, about, source, memory, settings, &maps)
+    let alone = alone(communities, memory)?;
+    let levels = alone.as_ref().unwrap_or(&communities.levels);
+    store_levels(writer, key, about, source, memory, settings, levels)
 }
 
 /// Whether `communities` were found with weights of this scale.
@@ -105,7 +154,6 @@ pub fn store_weighted<G: Source, K: ByteSink>(
     let w = scaled(source, weights)?;
     found_with(w.scale, communities)?;
     let about = weighed(writer, key, about, &w)?;
-    let maps = levels_of(communities);
     let run = StoreInput {
         source,
         w: w.w,
@@ -113,7 +161,17 @@ pub fn store_weighted<G: Source, K: ByteSink>(
         settings,
         window: WINDOW,
     };
-    store_with(writer, key, &about, &run, &maps)
+    let alone = alone(communities, memory)?;
+    let levels = alone.as_ref().unwrap_or(&communities.levels);
+    store_with(writer, key, &about, &run, levels)
+}
+
+/// The level of `communities` on a graph without an edge, where a run makes none: each node alone.
+fn alone(communities: &Communities, memory: &Memory) -> Result<Option<Levels>, Error> {
+    let map = communities.membership.whole();
+    let none = communities.levels.is_empty();
+    none.then(|| Levels::of(communities.count, &[map], memory))
+        .transpose()
 }
 
 /// `about`, the record of the result of `key` made with the weights `w` of the graph of
@@ -151,15 +209,13 @@ pub(crate) fn weighed<K: ByteSink>(
     Ok(about)
 }
 
-/// [`store`] for any nested partitions: `maps[0]` is the community of each node of
-/// `source` at the finest level, and each next map the community of each community of
-/// the level before, every one numbered by smallest node (each value at most one more
-/// than the largest before it). So `maps.last()` is the partition, level 1.
+/// [`store`] for any nested partitions of the nodes of `source`. The last of `levels` is the
+/// partition, level 1.
 ///
 /// # Errors
 ///
-/// As [`store`]; [`HierarchyError::Invalid`] for no map; [`HierarchyError::Argument`] for a
-/// `key` that names a weight.
+/// As [`store`]; [`HierarchyError::Invalid`] for no level, and for those of another graph;
+/// [`HierarchyError::Argument`] for a `key` that names a weight.
 pub fn store_levels<G: Source, K: ByteSink>(
     writer: &mut Writer<K>,
     key: &ResultKey,
@@ -167,7 +223,7 @@ pub fn store_levels<G: Source, K: ByteSink>(
     source: &G,
     memory: &Memory,
     settings: Settings,
-    maps: &[&[u32]],
+    levels: &Levels,
 ) -> Result<(), HierarchyError> {
     let w = scaled(source, EdgeWeights::Unit)?;
     let about = &weighed(writer, key, about, &w)?;
@@ -178,7 +234,7 @@ pub fn store_levels<G: Source, K: ByteSink>(
         settings,
         window: WINDOW,
     };
-    store_with(writer, key, about, &run, maps)
+    store_with(writer, key, about, &run, levels)
 }
 
 /// The graph a hierarchy is stored from, and how.
@@ -197,50 +253,54 @@ pub(crate) fn store_with<G: Source, K: ByteSink>(
     key: &ResultKey,
     about: &Provenance,
     run: &StoreInput<'_, G>,
-    maps: &[&[u32]],
+    levels: &Levels,
 ) -> Result<(), HierarchyError> {
-    let n = run.source.nodes();
-    if maps.is_empty() {
+    if levels.is_empty() {
         return Err(HierarchyError::Invalid("communities: no level".into()));
     }
-    let levels = numbered(run.memory, &chain(n, maps)?)?;
-    let written = write_levels(writer, key, about, run, &levels);
+    let finest = Level::new(levels, 0, None, run.memory)?;
+    if finest.map.len() != run.source.nodes() as usize {
+        return Err(HierarchyError::Invalid(
+            "communities: a level is not one value per node of the level below".into(),
+        ));
+    }
+    let written = write_levels(writer, key, about, run, levels, finest);
     if written.is_err() {
         writer.poison();
     }
     written
 }
 
-/// Every level, from the finest.
+/// Every level, from the finest, `at`: two at a time are in memory.
 fn write_levels<G: Source, K: ByteSink>(
     writer: &mut Writer<K>,
     key: &ResultKey,
     about: &Provenance,
     run: &StoreInput<'_, G>,
-    levels: &[Level<'_>],
+    levels: &Levels,
+    mut at: Level,
 ) -> Result<(), HierarchyError> {
     let (n, memory, settings) = (run.source.nodes(), run.memory, run.settings);
     let top = u32::try_from(levels.len())
         .map_err(|_| HierarchyError::Invalid("communities: too many levels".into()))?;
     writer.add_result(key, about, &[u64::from(top), u64::from(n)])?;
-    let first = &levels[0];
     writer.add_result_part(
         key,
         MEMBERSHIP,
-        first.parts.map.iter().map(|&c| first.new_of[c as usize]),
+        at.map.iter().map(|&c| at.new_of[c as usize]),
     )?;
     let mut below: Option<(Quotient, Option<Strengths>)> = None;
     let mut total = None;
-    for ((j, at), level) in levels.iter().enumerate().zip((1..=top).rev()) {
+    for (above, level) in (1..).zip((1..=top).rev()) {
         let (q, mut k, mut table) = match &below {
             None => EdgeMap::with(run.source, memory, settings, |plan| {
                 let k = skewed(&plan, memory, run.w)?;
-                aggregate(&plan, memory, run.w, k.as_ref(), at.parts)
+                aggregate(&plan, memory, run.w, k.as_ref(), at.parts())
             }),
             Some((b, k)) => {
                 let csr = b.csr()?;
                 EdgeMap::with(&csr, memory, settings, |plan| {
-                    aggregate(&plan, memory, b.weights(), k.as_ref(), at.parts)
+                    aggregate(&plan, memory, b.weights(), k.as_ref(), at.parts())
                 })
             }
         }?;
@@ -252,86 +312,19 @@ fn write_levels<G: Source, K: ByteSink>(
                 "conservation: level {level} has volume {volume}, the finest {finest}"
             )));
         }
-        write_level(writer, key, level, at, levels.get(j + 1), &table)?;
-        write_quotient(writer, key, run, level, &q, at, &table)?;
+        let up = (above < levels.len())
+            .then(|| Level::new(levels, above, Some(at.size.whole()), memory))
+            .transpose()?;
+        write_level(writer, key, level, &at, up.as_ref(), &table)?;
+        write_quotient(writer, key, run, level, &q, &at, &table)?;
         // The skews of this level's communities are those of the next one's nodes.
         k.skew = table.skew.take();
         let k = k.skew.is_some().then_some(k);
         below = Some((q, k));
+        let Some(up) = up else { break };
+        at = up;
     }
     Ok(())
-}
-
-/// The levels of `c`, finest first: the membership alone on a graph without an edge, where
-/// a run makes none.
-fn levels_of(c: &Communities) -> Vec<&[u32]> {
-    if c.levels.is_empty() {
-        vec![c.membership.whole()]
-    } else {
-        c.levels.iter().map(Whole::whole).collect()
-    }
-}
-
-/// The maps of the levels, finest first, checked: each a partition of the level below
-/// numbered by smallest node.
-fn chain<'c>(n: u32, maps: &[&'c [u32]]) -> Result<Vec<DenseRef<'c>>, HierarchyError> {
-    let mut len = n as usize;
-    let mut out = Vec::new();
-    for &map in maps {
-        if map.len() != len {
-            return Err(HierarchyError::Invalid(
-                "communities: a level is not one value per node of the level below".into(),
-            ));
-        }
-        let mut next = 0_u32;
-        for &x in par::watched(map) {
-            if x > next {
-                return Err(HierarchyError::Invalid(
-                    "communities: a level is not numbered by smallest node".into(),
-                ));
-            }
-            next = next.max(x + 1);
-        }
-        out.push(DenseRef { map, count: next });
-        len = next as usize;
-    }
-    Ok(out)
-}
-
-/// The node counts and the numbering of every level: by decreasing node count, then by
-/// smallest node. Numbering by smallest node orders the communities of a level as their
-/// smallest input nodes, so the old number breaks ties.
-fn numbered<'c>(memory: &Memory, maps: &[DenseRef<'c>]) -> Result<Vec<Level<'c>>, HierarchyError> {
-    let mut levels: Vec<Level<'c>> = Vec::new();
-    for &parts in maps {
-        let count = parts.count as usize;
-        let mut size = array(memory, "community nodes", count, |_| 0_u32)?;
-        let sizes = AtomicU32::from_mut_slice(size.whole_mut());
-        let below = levels.last().map(|l| l.size.whole());
-        par::for_each_range(parts.map.len(), GRAIN, |r| {
-            for x in r {
-                let s = below.map_or(1, |b| b[x]);
-                sizes[parts.map[x] as usize].fetch_add(s, Relaxed);
-            }
-        });
-        let mut old_of = array(memory, "community order", count, |c| {
-            u32::try_from(c).expect("a community")
-        })?;
-        old_of
-            .whole_mut()
-            .sort_unstable_by_key(|&c| (Reverse(size[c as usize]), c));
-        let mut new_of = array(memory, "community numbers", count, |_| 0_u32)?;
-        for (r, &c) in par::watched(old_of.iter().enumerate()) {
-            new_of[c as usize] = u32::try_from(r).expect("a community");
-        }
-        levels.push(Level {
-            parts,
-            size,
-            old_of,
-            new_of,
-        });
-    }
-    Ok(levels)
 }
 
 /// The quotient graph of `parts` and its table, checked against each other: the
@@ -366,8 +359,8 @@ fn write_level<K: ByteSink>(
     writer: &mut Writer<K>,
     key: &ResultKey,
     level: u32,
-    at: &Level<'_>,
-    up: Option<&Level<'_>>,
+    at: &Level,
+    up: Option<&Level>,
     table: &CommunityTable,
 ) -> Result<(), HierarchyError> {
     let old = |r: &u32| *r as usize;
@@ -397,9 +390,7 @@ fn write_level<K: ByteSink>(
         writer.add_result_part(
             key,
             &part(level, PARENT),
-            at.old_of
-                .iter()
-                .map(|r| up.new_of[up.parts.map[old(r)] as usize]),
+            at.old_of.iter().map(|r| up.new_of[up.map[old(r)] as usize]),
         )?;
     }
     Ok(())
@@ -419,7 +410,7 @@ struct Piece {
 fn encode(
     memory: &Memory,
     (q, beyond): (&Quotient, u64),
-    at: &Level<'_>,
+    at: &Level,
     rows: std::ops::Range<usize>,
 ) -> Result<Piece, HierarchyError> {
     let first = u32::try_from(rows.start).expect("a community");
@@ -452,11 +443,11 @@ fn write_quotient<G, K: ByteSink>(
     run: &StoreInput<'_, G>,
     level: u32,
     q: &Quotient,
-    at: &Level<'_>,
+    at: &Level,
     table: &CommunityTable,
 ) -> Result<(), HierarchyError> {
     let (memory, window) = (run.memory, run.window);
-    let count = at.parts.count;
+    let count = at.parts().count;
     let entries = q.targets.len() as u64;
     let beyond = beyond(key.parameters());
     let weight = table.volume.iter().sum::<u64>() - table.internal.iter().sum::<u64>();
@@ -487,6 +478,8 @@ fn write_quotient<G, K: ByteSink>(
             }
             let start = next;
             let mut size = 0;
+            // A window takes about 30 bytes an entry: less than half of what is left.
+            let window = window.min(memory.available() / 64);
             while next < count as usize && (next == start || size < window) {
                 size += degree(next);
                 next += 1;
