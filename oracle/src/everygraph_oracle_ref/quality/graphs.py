@@ -62,6 +62,7 @@ class Source:
     write: Callable[[Files], dict | None]  # what it adds to meta.json, if anything
     directed: bool = False
     weighted: bool = False
+    text: bool = False  # its names are text, `N/A` among them: none is a missing value
     groups: tuple[str, str] | None = None  # a file of SNAP's known groups and its SHA-256
 
 
@@ -221,7 +222,7 @@ SOURCES = {
     "web-google": Source("web", edge_list("web-google"), directed=True),
     "roadnet-ca": Source("road", edge_list("roadnet-ca")),
     "synth-bipartite-300x200": Source("bipartite", edge_list("synth-bipartite-300x200")),
-    "wiki-clickstream": Source("weighted", clickstream, directed=True, weighted=True),
+    "wiki-clickstream": Source("weighted", clickstream, directed=True, weighted=True, text=True),
     "soc-epinions1": Source("directed", edge_list("soc-epinions1"), directed=True),
     "karate": Source("social", crate("karate")),
     "w-karate": Source("weighted", crate("w-karate"), weighted=True),
@@ -273,7 +274,8 @@ def prepare(name: str, data: Path | None, work: Path, everygraph: Path) -> Path:
     edges = d / "edges.tsv"
     if edges.exists():
         _program(files, "ingest", edges, "--out", d / "graph.eg", "--source", "1", "--target", "2",
-                 "--directed" if of.directed else "--undirected", *(["--weight", "weight"] if of.weighted else []))
+                 "--directed" if of.directed else "--undirected", *(["--weight", "weight"] if of.weighted else []),
+                 *(["--ids", "string"] if of.text else []))
         _read(edges, of.weighted, d)
         edges.unlink()
     g = Csr.load(d)
