@@ -215,6 +215,7 @@ impl<'f, S: ByteSource> StoredLayout<'f, S> {
 
 #[cfg(test)]
 mod tests {
+    use everygraph_community::map::measure::{self, Counted::Pairs};
     use everygraph_community::map::{self, MapOptions, StoredMap};
     use everygraph_core::{Memory, MemorySource};
     use everygraph_fixtures::file;
@@ -225,8 +226,8 @@ mod tests {
     use super::{Layout, StoredLayout, key, store};
     use crate::array::whole_mut;
 
-    /// The bytes of a file with the graph of `offsets` and `targets` and the map tree of
-    /// `communities`, and the key of the tree.
+    /// The bytes of a file with the graph of `offsets` and `targets`, the map tree of
+    /// `communities` and its measure of the pairs, and the key of the tree.
     fn mapped(offsets: &[u64], targets: &[u32], communities: &[u32]) -> (Vec<u8>, ResultKey) {
         let lists = Raw::new(offsets, targets).unwrap();
         let (memory, settings) = (Memory::unlimited(), Settings::default());
@@ -236,6 +237,14 @@ mod tests {
         let tree = map::key(w.graph_identity().unwrap(), &options).unwrap();
         let about = Provenance::default();
         map::store(&mut w, &tree, &about, &lists, &memory, settings, &made).unwrap();
+        w.commit().unwrap();
+        let bytes = w.into_sink().into_inner();
+        let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+        let stored = StoredMap::find(&file, &tree).unwrap().unwrap();
+        let pairs = measure::measure(&file, &stored, &Pairs, &memory, settings).unwrap();
+        let mut w = Writer::update(MemorySource::new(bytes)).unwrap();
+        let key = measure::key(tree.graph(), &tree, &Pairs).unwrap();
+        measure::store(&mut w, &key, &about, &pairs).unwrap();
         w.commit().unwrap();
         (w.into_sink().into_inner(), tree)
     }

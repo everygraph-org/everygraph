@@ -32,8 +32,6 @@ pub struct RegionCounts {
     pub nodes: u32,
     /// The regions whose parent it is; none for a leaf.
     pub children: u32,
-    /// The weight of the pairs inside it: how many they are, and its loops.
-    pub internal: u64,
 }
 
 /// A map tree found in a graph file: see [`StoredMap::find`]. Region 0 is the root;
@@ -121,6 +119,16 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
         Ok(m)
     }
 
+    /// The file that holds it.
+    pub(super) fn file(&self) -> &'f Container<S> {
+        self.file
+    }
+
+    /// The name of its section.
+    pub(super) fn name(&self) -> &str {
+        self.root.name()
+    }
+
     /// The number of regions, the root included.
     #[must_use]
     pub fn regions(&self) -> u32 {
@@ -200,8 +208,6 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
     /// children of a region together; the file's errors.
     pub fn each_region(&self, mut f: impl FnMut(u32, RegionCounts)) -> Result<(), HierarchyError> {
         const PIECE: usize = 1024;
-        let pairs = typed::<u64, S>(self.file, &self.root, INTERNAL)?;
-        let mut internal = [0_u64; PIECE];
         let nodes = typed::<u32, S>(self.file, &self.root, NODES)?;
         let parents = typed::<u32, S>(self.file, &self.root, PARENT)?;
         let mut buffers = [[0_u32; PIECE]; 2];
@@ -229,15 +235,9 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
                 child += 1;
                 next = parent(child)?;
             }
-            let at = x as usize % PIECE;
-            if at == 0 {
-                let len = PIECE.min((self.regions - x) as usize);
-                pairs.read(u64::from(x), &mut internal[..len])?;
-            }
             let counts = RegionCounts {
                 nodes: read(&nodes, sizes, x)?,
                 children: child - first,
-                internal: internal[at],
             };
             f(x, counts);
         }

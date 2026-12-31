@@ -39,8 +39,9 @@ is in the file; it lists the others as unchecked.
 
 ## 4. Decided here
 
-- **A tree with weights has no layout yet** (#722): the room for the pairs inside a leaf is taken
-  from its `internal`, which counts pairs only where each weighs 1. A writer refuses it.
+- **The weights of a tree change only the strength of the links between regions.** The room for
+  the pairs inside a leaf comes from the measure of the pairs (`eg-communities.md` § 7), which a
+  file has before its layout: `internal` counts pairs only where each weighs 1.
 - **A pair has no direction**, as in the map tree, and a loop is no pair. A node's place depends
   on the pairs inside its leaf, where a pair in one of the two lists is one. It also depends on
   the pairs that leave the leaf, with the places of the leaves they go to: they turn the leaf and

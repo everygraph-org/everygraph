@@ -947,18 +947,9 @@ fn the_siblings_and_the_counts_read_from_any_source() {
             children[p as usize] += 1;
         }
         let table = inner.table(&Memory::unlimited()).unwrap();
-        let counts = (0..)
-            .zip(children)
-            .zip(table.nodes.iter().zip(table.internal.iter()));
-        let of = |((x, children), (&nodes, &internal))| {
-            let counts = RegionCounts {
-                nodes,
-                children,
-                internal,
-            };
-            (x, counts)
-        };
-        let counts: Vec<_> = counts.map(of).collect();
+        let counts = table.nodes.iter().zip(children);
+        let counts = counts.map(|(&nodes, children)| RegionCounts { nodes, children });
+        let counts: Vec<_> = (0..).zip(counts).collect();
         assert_eq!(regions, counts, "{name}");
     }
 }
