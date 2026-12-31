@@ -5,149 +5,86 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## Where we are (2026-12-31)
 
-- **Repository** `everygraph-org/everygraph` (public). `dev` is the fast default branch;
-  `main` is the verified branch (`docs/WORK.md` § 2).
-- **The plan** is in the issues, by milestones that say what a person gets, one issue for one
-  theme and one pull request, in the order of `docs/ROADMAP.md`.
-- **The memory model is closed** (ADR 0035).
-- **This host's work area** is `~/everygraph-work/` (`data/`, `scratch/`, `merge-wt/`,
-  `library/`), named in `.env.local` and the user settings.
-- **The monitor session** ("Pianificazione F2 e sviluppo F4 Everygraph", on this host)
-  answers for the owner (the owner's word, 2026-12-25). Visibility, publications, payments,
-  credentials and permissions stay with the owner alone.
+**The development is paused, by the owner's word of 31 December 2026.** Nobody writes code, and it starts
+again only when the owner says so. `main` goes to the commit of `dev` as soon as the checks of every system are
+green there (`tools/promote.sh`). It waits for one test that is wrong on macOS since #1250
+(`a_tree_falls_to_the_threads_that_fit`): repaired beside the baseline, when nothing is timed.
 
-## The pace: what is open is finished, and nothing new starts
+- **Repository** `everygraph-org/everygraph` (public). `dev` is the default branch; `main` is the verified one.
+- **The rules** are one page, `docs/WORK.md`, since 31 December.
+- **The plan** was written again on 31 December: 70 issues in place of 166, in the order of `docs/ROADMAP.md`.
+  Each says what is done, what is decided, and which old boxes each point holds, word for word. The design
+  and the figures of before are in its first comment of that day. Each closed issue says where it goes on.
+- **The code was read whole once, but for twelve parts.** The pages are comments of #1131, #1226, #298, #866,
+  #1027, #1261 and #1227; the parts that nobody has read are boxes of #1227, with the brief in a comment.
+- **The monitor session** ("Pianificazione F2 e sviluppo F4 Everygraph", on this host) answers for the owner
+  (the owner's word, 2026-12-25). Visibility, publications, payments, credentials and permissions stay with
+  the owner alone.
+- **This host's work area** is `~/everygraph-work/` (`data/`, `scratch/`, `merge-wt/`, `library/`), named in
+  `.env.local` and the user settings.
 
-The owner's word of 30 December in the evening, by the monitor session: the development slows down, then
-pauses. There is no date any more. Each theme below is finished in its final form, with its review and its
-merge; a lane that ends takes no next theme, and no new agent takes its place.
+## What still runs: the baseline
 
-- **To finish:** #1216 (the layout of a text, #1248), #722 (the map from the command line, #1250), and one theme more: **no
-  wrong result with nothing said,** on top of #1248. It is cut in two (31 December). What is finished enters as one pull
-  request right after #1248, and does not wait for #1250: a name that two columns have, the weights that are rounded, the
-  names that are not UTF-8. What needs the phases of #1250 is not written now: it is a line of the common driver, in #839.
-- **Not to start:** #839, #837, #1025, #1027, the rest of #298, #1022, #450 and #840, the stages of #1226, and every
-  other issue.
-- **A red run, or a wrong result in `dev`, is still repaired at once.** `main` reaches `dev` before the pause.
-- **Then what is not good is written again,** code and tests: the owner's word of 31 December, by the monitor session. New
-  features stay stopped. No code of it before the baseline, which is what proves that the results, the time and the memory
-  are the same or better.
-  - **The method** is `scratch/monitor-newuser/pausa/METHOD.md`: what everything stands on has one writer, elsewhere at most
-    two write; a page before the code, which says what is deleted; the old form goes in the same change.
-  - **The rules are one file,** `docs/WORK.md`, by the owner's word of 31 December: it took the place of the pages of before
-    and of three roles. No permission changed.
-  - **The order after the baseline** (`scratch/window/reading/decisions.md`): the two repairs of #1131 (the commit that a failed
-    sync can lose; one `Output` for all that writes a file); one way for the tests to call the product, on `everygraph-host`;
-    the format and the opening of a graph; the ledger and the planner, with the boxes of #298; the one driver of an ingest, a
-    call and a map; the words and the two surfaces. Then from the worst zone to the best. Each has its page, which the monitor
-    session reads before the code.
-  - The defects that the readers find are boxes, tried right after the baseline: #1131, #298, #840, #835, #525.
-- **The reading of the code** goes on beside the last lanes. Its guide is `scratch/monitor-newuser/pausa/READING.md`; the
-  brief of the readers, their pages, the notes and the checks are in `scratch/window/reading/`, on a fixed tree
-  (`scratch/reading-tree`, 93993b23c). Readers run nothing and change nothing, at most four at once. Ready: 0, 6, 7, 8a, 8b, 10a,
-  10b and 18. At work: 17a and 17b (the bench), 19 (tools and workflows), 22a (the plan, first half). Then 22b and 21 (roadmap,
-  `design/`, README files); the parts that an open lane touches (1 to 5, 9, 11 to 16) after it is in; 20, and 23 last.
-  Tell the monitor session when only the last pull request is left.
-- **The baseline** (parts 0, 1 and 2 of `scratch/window/base/RUNS.md`, whose scripts are beside it) runs on one commit where
-  `dev` and `main` are the same and green. The monitor session wants only the numbers that change, before the first run.
-  In the runs of time nobody compiles or tests; readers stay on the cores 0-7 and 16-23, and stop when the rounds of a run
-  differ more than on a quiet host. A fault that is found is a bug box, not a repair: the commit stays. Its part 3 is left
-  out: it stays written in #1134 and #455, with the jobs of `scratch/longrun/after-the-pause`.
-- **Nothing provisional** (the owner's word): what a pull request adds or changes has its final
-  form and no known defect or weakness when it enters.
-- **No limit on the length of a function,** by a lint or by a list (the owner's word). `CONTRIBUTING.md` has the
-  two rules: "One function, one step" and "The best form known today".
-- **The host:** at most six agents that compile, one less below 12 GB of free memory or with `cpu some avg300` above
-  25 %. Trials and mutants run with `tools/bound.sh --weight idle`. A stacked pull request runs its whole gate only
-  after the lower one is merged. The owner sees no partial measurement.
+Before any code is written again, one commit is measured: results, time, memory, limits. A later change
+is compared with it. One script goes through all the runs, needs nobody, and writes a row as each ends.
 
-## In flight
+- **It is** the unit `everygraph-baseline`: `scratch/window/base/all.sh COMMIT`, of the commit in `start.log` beside it.
+  The runs, with their reasons, are in `RUNS.md` there. Parts 0 to 2 take about a day, and up to four hours more for each cell that the time limit
+  stops; then the runs that waited (#60, #259): com-friendster, twitter-2010.
+- **Where it is:** `scratch/window/base/COMMIT/`: `running` (the step of now), `steps.txt` (a line for each step that
+  ended, with its status and seconds), `logs/`, the rows (`*.jsonl`), `SUMMARY.md` (the tables), `PARTS-0-2` when the
+  parts 0 to 2 are complete, `END` when all is, or when something stopped it.
+- **If it stopped** (a restart of the host, a signal), the same command goes on from the rows that are there:
 
-- **`main`** is at b49a2f676 (#1256), green on every system. `gate (wasm)` of `dev` was red after #1249, by a program of the
-  checks outside the workspace; #1258 repairs it, and `main` moves with the next green run.
-- **#1248** (the layout of a text in one form, `text/layout/`) is approved. One last repair is in work: one search for the
-  start of a table. Its diff is read, then it enters.
-- **The last theme** is on the branch `839-every-column-of-the-table-reaches`, on top of #1248, in local commits.
-- **#450:** its first part is in (#1232), and the licences are in the wheels of every system.
-- **The previews** of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
-- **#722**, the map from the command line: the engine side is in (#1249). The commands `map` and `open`, the server on 127.0.0.1
-  and the page inside the program are #1250. Its fix round is done, and the reviewer checks the fixes.
-- **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
-  as the first run of the baseline (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until
-  then a trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
-  box of #100: the branch `measure-blocks` and `scratch/blocks-data` stay for it.
-- **The map:** the layers and the names of a map are in (#1212), and so is the index of the names (#70, #1230, format 0.4
-  of the map file), with the search for a node in the viewer. The file has its final form (#1247, format 0.5).
-- **#840:** `everygraph query` with five questions, and the same from Python, is in (#1214, #1238). Its open boxes are
-  times and the dictionary kept open for Python.
-- **The viewer:** the search by the names of groups and by the identifiers of nodes, the colours and the figure are in
-  (#1217, #1230). Now only bugs and what #722 needs.
-- **#455 is closed** (#1246): the memory of a level is planned by its largest sub-round (51 bytes a node for 89 on
-  com-livejournal). #1209 can start after the pause.
-- **The mutants** of the last diff are stopped, and the queue is empty: 11,501 were too many for one run. What they found
-  in the engine is in `scratch/window/reading/input-9-mutants.log` (#621).
-- **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
-  nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
-  person must see.
-- **#838** is open for one time only (strong components), one of the timed runs that wait for the pause.
-- **#866:** the first part is in (#1206). The slow tests of ingest, engine and community, the inputs of the
-  fuzzing and `gate.sh changed` wait for the pause.
-- **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
-  (`scratch/lane1134/friendster2`; the reads follow the model, the hash is that of the run in
-  memory). The times are not: the host was busy, so they run again alone. twitter-2010 holds 29 GB
-  and is stopped after 22 runs. Both wait for the pause (`scratch/lane1134/again/`).
-- **#438**: the check of growth is in (#1193; the job `growth` of the queue, each day). The limit of the
-  memory is stopped, with its first counts in a comment there; the graphs in other orders are in
-  `scratch/lane438/g` (20 GB).
-- **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for these two
-  runs of #1134.
-- **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): the mutants of the last diff, 11,501, which would take about six days (#621); the run is stopped before
-  the baseline. On 28 December `matrix validation` (875 cells), `sizes` and the planner's builds were green, and `sizes`
-  again on the 30th. The mutants of the map are done: 433 missed of 5,806, in a comment of #1047.
+      systemd-run --user --collect --unit=everygraph-baseline --slice=everygraph.slice -E PATH -E HOME \
+        bash ~/everygraph-work/scratch/window/base/all.sh COMMIT
+
+- **While part 1 runs** nobody builds, tests or runs a gate on this host. The step `1.9-summary` ends it.
+- A step with a status that is not 0 is a fact of the baseline and not a reason to stop: its log says why. A wrong
+  result or a broken guarantee that it shows is a box "A bug".
+- **The program of the baseline and its graph files are kept** (`COMMIT/kept/`): a verdict on a time comes from old
+  and new run in turn, never from today's figure.
+
+- **During part 2 one reader at a time reads,** and changes nothing: the parts 14, 15, 2 and 5 of #1227, in this order, on
+  which the base stands. Each page becomes a comment there. The other parts wait.
+
+## When the work starts again
+
+1. Read the baseline, and write each defect that it shows in the issue of its zone.
+2. The order is in `docs/ROADMAP.md`, "The order". **The first change** is the pair of repairs of #1131 and #298: a
+   commit that a failed sync can lose, and one owner for each file that is written.
+3. The second is a small weight beside a large one, and rows put in order by a rounded number (#1227, point 1).
+4. The tools of the old rules are deleted in one change (#1261, point 2). Until then `docs/WORK.md` § 11 says what they ask.
 
 ## What a session must know
 
-- **The rules changed on 31 December:** a session that began before ends at its next quiet point.
-- **Memory of a lane:** 12G for a build, 16G for its gate, 20G for the merge gate. When the compile
-  cache holds nothing of a change, `everygraph-community` takes 3.4 GB in each of three forms at once.
-  The cache's server is the unit `everygraph-sccache`: when a command has started it, it compiles inside
-  that command's limit (`scratch/window/sccache-own.sh` moves it). The crate with the feature `arms`
-  takes 4.7 GB for one compile, and nextest makes two at once. All that runs is under one cap
-  (`tools/bound.sh`); on Linux 7.0 the kernel often ends two processes for one (the header of the
-  script): look there before this host changes its kernel.
-- **The graph files of `data/` are read-only** (`docs/WORK.md` § 7): a trial works on a
-  copy.
-- **`main`** follows a CI run on `dev` with a green `ci-ok` at the next merge (`tools/promote.sh`).
-  A macOS job that finds no machine is cancelled and leaves `ci-ok` green. Run it again
-  (`gh run rerun ID --failed`, once) only when `main` is already at that commit: before, the new
-  attempt takes the place of the run that `main` could follow.
-- **A release and a freeze are two acts** (`docs/ROADMAP.md`, "A release and a freeze"): no release
-  freezes a format or a name. Until the owner says so, a file of another version is refused with
-  "build it again", and no reader of an earlier form stays in the code.
-- **The shared compile cache can lose its job tokens** when a command is stopped: it then compiles one crate
-  at a time while all wait. `python3 -I scratch/window/sccache-tokens.py` says the free ones, and with a
-  number gives them back (a box of #866).
-- **What dies with a session and is made again by the next:** the scheduled tick (every hour while
-  code lanes run, every two hours when nothing waits for a merge) and the waits on the queue.
-- **Scratch that stays:** the directory of the reference runs, for the official measurements
-  (without the converted graphs: `everygraph-bench run references --prepare-only` makes them
-  again), `audit/ingest-partial` (#866), `plan-snapshot` and `plan-apply` (the issues before each
-  change of the plan, and its log), `maps-0.2`, `quiet` (scripts and rows of the
-  measurements of 25 and 26 December; each result is a comment of its issue), `window` (the
-  briefs and the checks of 28 December).
+- **Memory:** 12G for a build, 16G for a gate, 20G for the merge gate. When the compile cache holds nothing of a
+  change, `everygraph-community` takes 3.4 GB in each of three forms at once. The cache's server is the unit
+  `everygraph-sccache`: when a command has started it, it compiles inside that command's limit. The crate with the
+  feature `arms` takes 4.7 GB for one compile, and nextest makes two at once. On Linux 7.0 the kernel often ends two
+  processes for one (the header of `tools/bound.sh`): look there before this host changes its kernel.
+- **The shared compile cache can lose its job tokens** when a command is stopped: it then compiles one crate at a
+  time while all wait. `python3 -I scratch/window/sccache-tokens.py` says the free ones, and with a number gives them back (#866).
+- **`main`** follows a CI run on `dev` with a green `ci-ok` (`tools/promote.sh`). A macOS job that finds no machine
+  is cancelled and leaves `ci-ok` green. Run it again (`gh run rerun ID --failed`, once) only when `main` is already at
+  that commit: before, the new attempt takes the place of the run that `main` could follow.
+- **A release and a freeze are two acts** (`docs/ROADMAP.md`): a file of another version is refused with "build it
+  again", and no reader of an earlier form stays in the code.
+- **Formats:** the graph file 0.3, the map file 0.5. All files of `data/` have the form of today.
+- **Scratch that stays:** `window/base` (the baseline), `window/reading` and `window/plan` (the pages, the decisions and
+  the copy of all issues of before, `backup-20261231.tar.xz`), `lane1134` and `wt-1134-run` (the last runs of the baseline),
+  `lane438/g` (graphs in other orders, #438), `blocks-data` with the branch `measure-blocks` (#100), the reference runs,
+  `audit/ingest-partial` (#866), `quiet` (the measurements of 25 and 26 December).
 
-## Next
-
-1. What "The pace" above lists, in the order in which it is ready.
-2. `main` at `dev`, then the pause. The order of `docs/ROADMAP.md` stands until the pause changes it.
+- **Branches on GitHub that are no open work:** `fuzz-corpus` (the inputs of the fuzz targets, `fuzz.yml`), `measure-blocks`
+  (#100), `measure-lines` and `measure-lists-v1` (the programs of the comparison of the two forms of the lists), and
+  `design-previews-archive` (pictures of old previews).
 
 ## Announced, to be done in a later session
 
-- The pre-release (#1045), when the owner says so: on TestPyPI first, then on PyPI and GitHub,
-  after #450.
-- A new repository of `everygraph-org` (ADR 0036): `everygraph-bench`; #100, #209 and #470 wait
-  for it. `everygraph-site` exists (public).
+- The pre-release (#1045), when the owner says so: on TestPyPI first, then on PyPI and GitHub.
+- A new repository of `everygraph-org` (ADR 0036): `everygraph-bench`; #100, #104 and #209 wait for it.
+  `everygraph-site` exists (public).
 
 ## Waiting on the owner's hands
 
@@ -155,7 +92,7 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   off): on test.pypi.org a pending publisher (project `everygraph`, owner `everygraph-org`,
   repository `everygraph`, workflow `wheels.yml`, environment `testpypi`); on GitHub the
   environment `testpypi` and the variable `PUBLISH_TO_TESTPYPI` = `true`.
-- **A second machine for the official measurements,** or this host alone (#451, #100). Version 0.1
+- **A second machine for the official measurements,** or this host alone (#438, #100). Version 0.1
   does not wait for it.
 - Accounts with 2FA on PyPI, crates.io and npm, and trusted publishers, at the first
   release (the names are reserved as 0.0.0 placeholders).
