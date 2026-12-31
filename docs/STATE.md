@@ -31,14 +31,24 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   other issue. A theme that shows a need which is new and large stops at a point that is whole, and the monitor session
   is told.
 - **A red run, or a wrong result in `dev`, is still repaired at once.** `main` reaches `dev` before the pause.
-- **Then a pause of the development,** which the monitor session prepares with the owner: the state of the code, the
-  tests, the tools, the documents, the plan and the method. The plan is not written again for it, and no code is, before
-  their word. Tell the monitor session when only the last pull request is left.
-- **The reading of the pause has begun** (31 December), beside the last lanes. Its guide is
-  `scratch/monitor-newuser/pausa/READING.md`; the brief of the readers and their pages are in `scratch/window/reading/`, on a
-  fixed tree (`scratch/reading-tree`, 93993b23c). Readers run nothing and change nothing. Part 0 is alone and first; the
-  monitor session reads its page before the others are compared with it. Then at most four at once: 6, 7, 10, 8, 18, 17,
-  19, 21 and 22; the parts that an open lane touches (1 to 5, 9, 11 to 16) after it is in; 20, and 23 last.
+- **Then what is not good is written again,** code and tests: the owner's word of 31 December, by the monitor session. New
+  features stay stopped. No code of it before the baseline, which is what proves that the results, the time and the memory
+  are the same or better.
+  - Meanwhile, on paper: when the pages of a zone are there, one design page for it says what the zone owns, its types and
+    functions, what is deleted, and which tests hold its promises from outside. The monitor session reads it before any code.
+  - The first zone is the common base: one place that opens a graph, one driver for an ingest, a call and a map (the phases
+    of #1250 are its first user), one planner, typed errors and plans in place of JSON inside. Then from the worst zone to
+    the best. A zone is code and tests, and is done when the old form is gone.
+  - The defects that the readers find are boxes, tried right after the baseline. The two of the graph file (#1131: a commit can
+    be lost after a sync that failed; a damaged newest header block) are then repaired first, in one pull request with a test
+    for each. The two of the ledger (#298: the page tables of what is kept; the records of kept results) are repaired in the
+    design of the common base.
+- **The reading of the code has begun** (31 December), beside the last lanes. Its guide is
+  `scratch/monitor-newuser/pausa/READING.md`; the brief of the readers, their pages and the notes are in
+  `scratch/window/reading/`, on a fixed tree (`scratch/reading-tree`, 93993b23c). Readers run nothing and change nothing. Part 0
+  (the whole) is accepted. Now 6, 7, 8a (core) and 10a (the edge map); then 8b (io), 10b (the kernels), 18, 17, 19, 21 and 22,
+  at most four at once; the parts that an open lane touches (1 to 5, 9, 11 to 16) after it is in; 20, and 23 last.
+  Tell the monitor session when only the last pull request is left.
 - **The baseline** (parts 0, 1 and 2 of `scratch/window/base/RUNS.md`, whose scripts are beside it) runs on one commit where
   `dev` and `main` are the same and green. The monitor session wants only the numbers that change, before the first run.
   In the runs of time nobody compiles or tests; readers stay on the cores 0-7 and 16-23, and stop when the rounds of a run
@@ -54,8 +64,8 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 
 ## In flight
 
-- **`dev` is green** on every system at 50c7f6e22 (its two red checks are repaired), and `main` is there.
-- **The named budget** (#1226) is in (#1256): an ingest completes in the budget that a refusal names.
+- **`main`** is at b49a2f676 (#1256), green on every system. `gate (wasm)` of `dev` was red after #1249, by a program of the
+  checks outside the workspace; #1258 repairs it, and `main` moves with the next green run.
 - **#1248** (the layout of a text in one form, `text/layout/`) is approved. One last repair is in work, of what the check
   found on its lines: one search for the start of a table. Then it enters.
 - **The last theme** (no wrong result with nothing said) is on the branch `839-every-column-of-the-table-reaches`, on top of
