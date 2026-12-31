@@ -6,7 +6,9 @@ description = "Everygraph on a host operating system: graph files opened for the
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# The page of a map (`src/serve/viewer.html`) has the fonts of the design system in itself, with the
+# texts of their licence, as `viewer/package.json` says.
+license = "(Apache-2.0 OR MIT) AND OFL-1.1"
 repository.workspace = true
 publish.workspace = true
 

@@ -106,5 +106,5 @@ in Python; without one the engine takes a default from the memory that the proce
 - [The source, the design and the plan](https://github.com/everygraph-org/everygraph)
 - [Report a problem](https://github.com/everygraph-org/everygraph/issues)
 
-The code is licensed under Apache-2.0 or MIT, at your option. Everygraph sends nothing
-anywhere unless you ask it to.
+The code is licensed under Apache-2.0 or MIT, at your option; the fonts in the page of a map are
+under the SIL Open Font License 1.1. Everygraph sends nothing anywhere unless you ask it to.
