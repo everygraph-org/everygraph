@@ -270,7 +270,8 @@ pub struct Communities {
     pub rounded_to_zero: u64,
     /// The levels of the last iteration: the first groups the nodes into the nodes of
     /// level 1 (refined communities), and so on; the last gives the communities, and
-    /// `membership` is their composition. On a graph without an edge, one: each node alone.
+    /// `membership` is their composition. One, each node alone, on a graph without an
+    /// edge or whose weights are all 0.
     pub levels: Levels,
     /// The mode that produced it.
     pub mode: Mode,

@@ -357,18 +357,29 @@ fn work_to_keep(args: &Args, c: &Counts) -> Work {
 /// the graph itself. No level above holds more, since its graphs have no more nodes and entries.
 ///
 /// The numbering of the communities (12 bytes each) and their table (20) are held to the end of the
-/// level. Beside them, first the graph below, the quotient graph and what builds it, with the map
-/// of the level (the step of [`steps`] that has these arrays, and the tables). The table is made
-/// before, and holds less then: 36 bytes a community. Then the graph below is given back, and
-/// beside the quotient graph are the map of the level (4 bytes a node), the map and the numbering of
-/// the next one (16 bytes a community), and what writes the graph ([`hierarchy::writing_bytes`]).
+/// level, and the quotient graph. Beside them, it holds in turn:
+///
+/// - the graph below and what builds the quotient graph, with the map of the level (the step of
+///   [`steps`] that has these arrays and one map more, and the tables). The table is made before
+///   this, and the strengths of the quotient graph after it, and both take less;
+/// - the map of the level (4 bytes a node), the map and the numbering of the next one (16 bytes a
+///   community), and what writes the graph ([`hierarchy::writing_bytes`]).
+///
+/// It is a bound, not the need. The counts say how many entries there are and not how long a row is,
+/// so where one can be too wide for a table it has the 16 bytes a node of [`steps`] for such rows,
+/// also on a graph without them.
 fn storing(counts: &Counts, below: Option<&Counts>, q: &Counts) -> u64 {
+    let [building, writing] = storing_steps(counts, below, q);
+    building.max(writing)
+}
+
+/// What the two steps of [`storing`] hold: the quotient graph is built, and then written.
+fn storing_steps(counts: &Counts, below: Option<&Counts>, q: &Counts) -> [u64; 2] {
     let narrow = narrow(counts);
-    let graph = |c: &Counts| aggregate::bytes_for(c.nodes.into(), c.entries, narrow, false);
+    let graph = |c: &Counts| aggregate::arrays_for(c.nodes.into(), c.entries, narrow);
     let of = below.unwrap_or(counts);
     let [_, building, _] = steps(true, of);
-    let building = below.map_or(0, graph)
-        + building.of(of)
+    let building = below.map_or(0, graph) + building.of(of) - Bytes::nodes(4).of(of)
         + table::bytes_for(of.nodes.into(), of.entries, counts.workers);
     // The weights of a graph that has none add up to its entries, and others to less than 2^62.
     let total = if counts.weighted {
@@ -379,7 +390,7 @@ fn storing(counts: &Counts, below: Option<&Counts>, q: &Counts) -> u64 {
     let writing = Bytes::nodes(4).of(of)
         + Bytes::nodes(16).of(q)
         + hierarchy::writing_bytes(q.nodes, q.entries, total);
-    graph(q) + Bytes::nodes(32).of(q) + building.max(writing)
+    [building, writing].map(|step| graph(q) + Bytes::nodes(32).of(q) + step)
 }
 
 /// The communities of a run that were kept.
@@ -545,8 +556,8 @@ fn leiden_in<S: Source>(
     };
     let first = Cell::new(counts);
     let (so_far, open) = (Cell::new(0), Cell::new(true));
-    // What the iteration counted last says of the storing of its levels.
-    let (store_now, store_room) = (Cell::new(Holds::exactly(0)), Cell::new(0));
+    // The most that the storing holds of the levels of the iteration counted last.
+    let (store_now, store_room) = (Cell::new(0), Cell::new(0));
     let say = |quotients: Holds, storing: Holds| {
         let said = [(QUOTIENTS, quotients), (STORING, storing)];
         let said = &said[..1 + usize::from(to_store.is_some())];
@@ -591,7 +602,7 @@ fn leiden_in<S: Source>(
         };
         so_far.set(quotients.0.max(so_far.get()));
         let holds = |(least, most)| Holds { least, most };
-        store_now.set(holds(storing));
+        store_now.set(storing.1);
         // Another iteration makes a first graph again, of any size, and other levels.
         let (quotients, storing) = if iteration + 1 < iterations {
             (most, (0, to_store.unwrap_or(0)))
@@ -618,7 +629,7 @@ fn leiden_in<S: Source>(
     // An iteration that no other can better ends the run, before the count of the last.
     if to_store.is_some() && open.get() {
         let quotients = Holds::exactly(so_far.get());
-        say(quotients, Holds::exactly(store_now.get().most)).map_err(MemoryError::from)?;
+        say(quotients, Holds::exactly(store_now.get())).map_err(MemoryError::from)?;
     }
     Ok((found, store_room.get() + store.map_or(0, rounded)))
 }
@@ -626,14 +637,19 @@ fn leiden_in<S: Source>(
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::Relaxed;
 
-    use everygraph_core::{Budget, widen};
+    use everygraph_core::{Budget, MemoryAccountant, MemorySource, widen};
     use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
     use everygraph_kernels::operation::Call;
 
     use super::*;
+    use crate::hierarchy::write::{StoreInput, store_with, window_of};
     use crate::leiden;
     use crate::recorded::{cliques, hubs};
+    use crate::weights::scaled;
 
     /// A run of the entry builds the rows of a quotient graph once where its budget holds
     /// them twice, and twice where it does not. Before its checkpoint that is the whole
@@ -681,6 +697,114 @@ mod tests {
                         par::with_threads(NonZeroUsize::MIN, || (run(most), run(most - 1)));
                     assert_eq!(passes.unwrap(), (1, 2));
                 }
+            }
+        }
+    }
+
+    /// A budget that also says the most that was held while a window of a quotient graph was, and
+    /// while none was.
+    #[derive(Debug)]
+    struct Steps {
+        budget: Budget,
+        most: Mutex<[u64; 2]>,
+        window: AtomicBool,
+    }
+
+    const WINDOW: &str = "quotient window";
+
+    impl MemoryAccountant for Steps {
+        fn try_reserve(
+            &self,
+            purpose: &'static str,
+            kind: MemoryKind,
+            bytes: u64,
+        ) -> Result<(), InsufficientBudget> {
+            self.budget.try_reserve(purpose, kind, bytes)?;
+            let writing = self.window.fetch_or(purpose == WINDOW, Relaxed) || purpose == WINDOW;
+            let most = &mut self.most.lock().unwrap()[usize::from(writing)];
+            *most = self.budget.used().max(*most);
+            Ok(())
+        }
+
+        fn release(&self, purpose: &'static str, kind: MemoryKind, bytes: u64) {
+            self.window.fetch_and(purpose != WINDOW, Relaxed);
+            self.budget.release(purpose, kind, bytes);
+        }
+
+        fn available(&self) -> u64 {
+            self.budget.available()
+        }
+    }
+
+    /// Two levels are stored in the room that [`storing`] says, and each of its steps holds nearly
+    /// what [`storing_steps`] says of it: the first graph is written beside the map and the numbering
+    /// of the next level, and the second is built beside the first. On a graph of pairs, whose
+    /// building has room for wide rows that it has not, and on one with many nodes and one pair. The
+    /// buffers of the readers are not in that room. Kills a term that is missing or smaller, and one
+    /// of bytes that nothing holds.
+    #[test]
+    fn each_step_of_the_storing_holds_what_its_plan_says() {
+        const NODES: u32 = 1 << 19;
+        let free = Memory::unlimited();
+        let alone: Vec<u32> = (0..NODES).collect();
+        let pairs = (0..NODES / 2).map(|_| 2).collect();
+        let one_pair = (1..NODES).map(|v| if v == 1 { 2 } else { 1 }).collect();
+        for (sizes, least) in [(pairs, [80, 98]), (one_pair, [98, 98])] {
+            let sizes: Vec<u32> = sizes;
+            let (offsets, targets) = cliques(&sizes, 0, 5);
+            let csr = Raw::new(&offsets, &targets).unwrap();
+            let weights: Vec<f64> = targets.iter().map(|_| 1.99).collect();
+            let mut levels = Levels::new(NODES, &free).unwrap();
+            levels.push(&alone).unwrap();
+            levels.push(&alone).unwrap();
+            let counts = Counts {
+                nodes: NODES,
+                entries: csr.entries(),
+                max_degree: 0,
+                directed: false,
+                in_lists: false,
+                weighted: true,
+                repeats: false,
+                workers: 1,
+            };
+            // The second quotient graph has the nodes and the entries of the first.
+            let [first, second] = [None, Some(&counts)].map(|b| storing_steps(&counts, b, &counts));
+            let room = Arc::new(Steps {
+                budget: Budget::new(second[0].max(first[1])),
+                most: Mutex::default(),
+                window: AtomicBool::new(false),
+            });
+            let readers = Arc::new(Budget::unlimited());
+            let mut writer = Writer::create(MemorySource::new(Vec::new())).unwrap();
+            let graph = writer.graph_identity().unwrap();
+            let key = hierarchy::key(graph, &Options::default()).unwrap();
+            let run = StoreInput {
+                source: &csr,
+                w: scaled(&csr, EdgeWeights::Pairs(&weights)).unwrap().w,
+                memory: &Memory::from(Arc::clone(&room)),
+                outer: &Memory::from(Arc::clone(&readers)),
+                settings: Settings::default(),
+                window: window_of,
+            };
+            let about = Provenance::default();
+            let store = || store_with(&mut writer, &key, &about, &run, &levels);
+            par::with_threads(NonZeroUsize::MIN, store)
+                .unwrap()
+                .unwrap();
+            let read = |of: &Budget| {
+                let purposes = of.report().purposes;
+                purposes.iter().any(|p| p.purpose.starts_with("edge-map"))
+            };
+            assert_eq!((read(&room.budget), read(&readers)), (false, true));
+            let held = *room.most.lock().unwrap();
+            for (step, says) in [second[0], first[1]].into_iter().enumerate() {
+                let part = held[step] * 100;
+                assert!(
+                    held[step] <= says && part >= says * least[step],
+                    "{} entries, step {step}: {} of {says}",
+                    csr.entries(),
+                    held[step]
+                );
             }
         }
     }
