@@ -22,8 +22,7 @@ The owner's word of 30 December in the evening, by the monitor session: the deve
 pauses. There is no date any more. Each theme below is finished in its final form, with its review and its
 merge; a lane that ends takes no next theme, and no new agent takes its place.
 
-- **To finish:** one bug of #1226 (a budget that is named and then fails, #1256), #1216 (the layout of a text, #1248), and
-  #722 (the map from the command line, #1249 and #1250).
+- **To finish:** #1216 (the layout of a text, #1248), and #722 (the map from the command line, #1249 and #1250).
 - **Then one theme more: no wrong result with nothing said.** One lane, one pull request, after #1216 and #722, on the same
   files: of #839 two columns of one name, a position read by name in the other files of a Parquet folder, and the
   weight 9007199254740993; of #837 `run --out` that writes U+FFFD, and the weights that round to 0 in communities when
@@ -51,18 +50,19 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 
 ## In flight
 
-- **`dev` was red** in `gate (fuzz)` since #1247 and in `gate (tests)` since #1242; #1252, #1253, #1255 and #1257 repair it.
-  `main` moves with the first green run after them.
-- **#1256** (a budget that is named and then fails) is in its first review and enters first, then #1248 joins it.
-- **#1248** (the layout of a text in one form, `text/layout/`) is in its first review. Two commits for its fix round are in
-  its worktree only: a graph file given as a table is named as one, and a limit on the words of `--missing`.
+- **`dev` is green** on every system at 50c7f6e22 (its two red checks are repaired), and `main` is there.
+- **The named budget** (#1226) is in (#1256): an ingest completes in the budget that a refusal names.
+- **#1248** (the layout of a text in one form, `text/layout/`) is in its fix round: an option is printed only when it was
+  tried on the lines read and loses no valid row. Its commits are in its worktree; #1256 goes under it.
 - **The last theme** (no wrong result with nothing said) is on the branch `839-every-column-of-the-table-reaches`, on top of
-  #1248: the ambiguous column name is done there; the rest waits for #1249 and #1250.
+  #1248, in local commits: what does not need the files of #1249 and #1250 is done. The words for a weight that is rounded
+  still say "above 2^53", so the branch does not go out before they change.
 - **#450:** its first part is in (#1232), and the licences are in the wheels of every system.
 - **The previews** of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
-- **#722**, the map from the command line, comes in two pull requests. The fixes of the engine side (#1249: a run of
-  communities kept with its levels, the room of a leaf) are in their check. Then the commands `map` and `open`, the server
-  on 127.0.0.1 with a secret in its address, and the page inside the program (the draft #1250).
+- **#722**, the map from the command line, comes in two pull requests. The engine side (#1249) is approved and enters with
+  its green run. The commands `map` and `open`, the server on 127.0.0.1 and the page inside the program (the draft #1250)
+  are in their fix round; its must-fix is that another user could open the map first, by the address in the arguments of
+  the browser.
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
   as the first run of the baseline (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until
   then a trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
@@ -75,8 +75,7 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   (#1217, #1230). Now only bugs and what #722 needs.
 - **#455 is closed** (#1246): the memory of a level is planned by its largest sub-round (51 bytes a node for 89 on
   com-livejournal). #1209 can start after the pause.
-- **`main`** is at d1ed2086d, green on every system. The slow test of the planner is repaired (#1245). The mutants of the
-  last diff run in the queue (#621).
+- **The mutants** of the last diff run in the queue (#621).
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.
