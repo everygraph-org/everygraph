@@ -81,7 +81,7 @@ impl<'a> PythonCall<'a> {
     }
 
     /// The call with the arguments that a way gives, each `name=value`.
-    fn with(self, arguments: &[String]) -> String {
+    pub(super) fn with(self, arguments: &[String]) -> String {
         (arguments.iter()).fold(self.text(), |call, kw| super::Call(call).with(kw))
     }
 }

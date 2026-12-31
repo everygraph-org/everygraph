@@ -13,8 +13,8 @@ use crate::table;
 #[cfg(doc)]
 use crate::text::OnInvalid;
 use crate::text::{
-    CrossedType, Doubt, NOT_A_TYPE, Reading, beyond_columns, doubtful, nameless, no_column_left,
-    same_column, table_of_nodes,
+    CrossedType, Doubt, NOT_A_TYPE, Reading, UnknownColumn, beyond_columns, doubtful, nameless,
+    no_column_left, same_column, table_of_nodes,
 };
 
 /// Why a row is not valid.
@@ -153,12 +153,7 @@ pub enum ParquetError {
     /// nodes and one of the edges. Each is its name and its type.
     TwoTypes([(String, String); 2]),
     /// A column was asked for by a name the schema does not have at its top.
-    UnknownColumn {
-        /// The name asked for.
-        name: String,
-        /// The names at the top of the schema.
-        columns: Vec<String>,
-    },
+    UnknownColumn(Box<UnknownColumn>),
     /// A column was asked for by a name that more than one of them has.
     NameTwice {
         /// The name asked for.
@@ -255,7 +250,7 @@ impl fmt::Display for ParquetError {
                     "{a} is {of_a} and {b} is {of_b}, and identifiers have one type"
                 )
             }
-            Self::UnknownColumn { name, .. } => write!(f, "it has no column named {name}"),
+            Self::UnknownColumn(unknown) => unknown.fmt(f),
             Self::NameTwice { name, .. } => {
                 write!(f, "it has more than one column named {name}")
             }

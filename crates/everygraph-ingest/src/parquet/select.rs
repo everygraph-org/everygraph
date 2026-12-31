@@ -3,12 +3,15 @@
 //! Which columns of a file are the source, the target, the weight and the time, and which one
 //! of a table of nodes has their identifiers.
 
+use everygraph_format::columns::MAX_NAME_BYTES;
+
 use super::meta::{Columns, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
-    Doubt, IdType, Nameless, NoEnd, Reading, TimeUnit, Times, column_at, column_of_nodes,
-    ends_of_types, has_no_name, is_of_no_nodes, of_doubtful, of_questions, of_whole, say_direction,
-    source_and_target, types_before, types_by_role, types_in_order,
+    ColumnNames, Doubt, IdType, Nameless, NoEnd, Reading, TimeUnit, Times, UnknownColumn,
+    column_at, column_of_nodes, ends_of_types, has_no_name, is_of_no_nodes, of_doubtful,
+    of_questions, of_whole, say_direction, source_and_target, types_before, types_by_role,
+    types_in_order,
 };
 
 /// What was picked in the columns of a file: how they are read, and where each one is among
@@ -80,10 +83,11 @@ fn is_twice<'n>(names: impl Iterator<Item = &'n str>, name: &str) -> bool {
 }
 
 /// What a message calls the column at `at` of `names`: its name, with its position where another
-/// has the same one, or its position alone where it has no name.
+/// has the same one, or its position alone where it has no name, or one longer than the name of a
+/// column of a graph.
 pub(super) fn called<'n>(names: impl Iterator<Item = &'n str> + Clone, at: usize) -> String {
     let name = names.clone().nth(at).unwrap_or_default();
-    if name.trim().is_empty() {
+    if name.trim().is_empty() || name.len() > MAX_NAME_BYTES {
         format!("column {}", at + 1)
     } else if is_twice(names, name) {
         format!("{name} (column {})", at + 1)
@@ -135,10 +139,7 @@ impl<'a> Table<'a> {
         };
         let at = found.map_err(|position| match position {
             Some(position) => self.beyond(position),
-            None => ParquetError::UnknownColumn {
-                name: name.clone(),
-                columns: self.names().map(str::to_owned).collect(),
-            },
+            None => ParquetError::UnknownColumn(UnknownColumn::of(name, self.names())),
         })?;
         // The columns that the name may mean: none, where it is a position.
         let exact = self.names().any(|other| other == name);
@@ -362,11 +363,12 @@ impl Table<'_> {
         match of_doubtful(read, [&doubtful, &passed], is_only, passing, |ends| *ends) {
             Err(tables) if tables.iter().any(|(_, ends)| is_graph(ends)) => {
                 let (column, sign) = first.expect("an end is doubtful");
+                let readings: Vec<_> = tables.into_iter().map(reading).collect();
                 Err(ParquetError::Doubtful(Box::new(Doubt {
                     column,
                     sign,
-                    readings: tables.into_iter().map(reading).collect(),
-                    names: names.map(str::to_owned).collect(),
+                    names: ColumnNames::of_answers(names, &readings),
+                    readings,
                 })))
             }
             // It is one table; or no answer is a graph by its types, and the ends are refused.

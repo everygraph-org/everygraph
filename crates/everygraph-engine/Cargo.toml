@@ -30,8 +30,8 @@ serde_json = { version = "1", default-features = false, features = ["std", "pres
 everygraph-core = { path = "../everygraph-core" }
 # Graph files for the mapped source.
 everygraph-io = { path = "../everygraph-io" }
-# Builds read in small blocks (`everygraph_ingest::hooks`).
-everygraph-ingest = { path = "../everygraph-ingest", features = ["test-hooks"] }
+# Builds read in small blocks (`everygraph_ingest::hooks`), and the files of a job (`native`).
+everygraph-ingest = { path = "../everygraph-ingest", features = ["native", "test-hooks"] }
 everygraph-oracle = { path = "../everygraph-oracle" }
 # Plans on synthetic counts.
 proptest = { version = "1.7", default-features = false, features = ["std"] }

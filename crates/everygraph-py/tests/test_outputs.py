@@ -163,6 +163,70 @@ def test_a_name_that_is_almost_right_is_answered_with_the_one_that_was_meant(tab
         g.explain("frobnicate")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /dev/full")
+def test_a_disk_that_fills_under_a_table_is_a_refusal(table: pathlib.Path) -> None:
+    """The class, the text and the attributes of the command, and no `OSError`: here a device that
+    is always full under the temporary name of the file."""
+    ranks = eg.read(table, progress=False).pagerank(progress=False)
+    (table.parent / "ranks.csv.partial").symlink_to("/dev/full")
+    with pytest.raises(eg.InsufficientDisk) as refused:
+        ranks.write(table.parent / "ranks.csv")
+    assert "write() could not write ranks.csv: its disk is full." in str(refused.value)
+    assert (refused.value.step, refused.value.path) == ("write()", str(table.parent / "ranks.csv"))
+    assert not (table.parent / "ranks.csv").exists()
+    ranks.write(table.parent / "ranks.csv")
+
+
+ON_A_SMALL_DISK = """
+import json, pathlib, shutil, sys, warnings
+import everygraph as eg
+disk, home = map(pathlib.Path, sys.argv[1:])
+g = eg.read(home / "path.csv", progress=False)
+ranks = g.pagerank(progress=False)
+free = shutil.disk_usage(disk).free
+# So many rows that their file fits, and the most that it may take does not.
+most = ranks.write(home / "ranks.csv").stat().st_size
+fits = ranks.head(len(ranks) * free * 95 // 100 // most)
+seen = {}
+for table, name in ((ranks, "ranks.csv"), (ranks, "ranks.json"), (g.nodes(), "nodes.csv"), (fits, "fits.csv")):
+    whole = table.write(home / name, overwrite=True).read_bytes()
+    with warnings.catch_warnings(record=True) as told:
+        warnings.simplefilter("always")
+        try:
+            is_whole = table.write(disk / name).read_bytes() == whole
+            said = None
+        except eg.InsufficientDisk as refused:
+            is_whole, said = False, refused.to_dict() | {"text": str(refused)}
+    warned = [(w.category.__name__, w.filename, str(w.message)) for w in told]
+    seen[name] = [len(whole), is_whole, said, warned, [p.name for p in disk.iterdir()]]
+    (disk / name).unlink(missing_ok=True)
+print(json.dumps([free, seen]))
+"""
+
+
+def test_a_table_is_written_where_its_disk_may_have_no_room(on_a_small_disk, tmp_path: pathlib.Path) -> None:
+    """P-5: `write` compares the most bytes that its file takes with the disk. Where they do not fit it warns, at the
+    line of its call, and writes: a file that fits after all is whole, and one that does not is refused once the disk
+    is full, with no part of it left. The sources of truth are the free bytes that the system says, and each file on a
+    disk that has room. It fails when an estimate refuses a table, when `write` does not warn, or when it warns of a
+    file that surely fits."""
+    rows = 10_000
+    (tmp_path / "path.csv").write_text("a,b\n" + "".join(f"{v},{v + 1}\n" for v in range(rows)), encoding="utf-8")
+    disk, (free, seen) = on_a_small_disk(ON_A_SMALL_DISK)
+    size, is_whole, said, warned, _ = seen.pop("nodes.csv")
+    assert (is_whole, said, warned) == (True, None, []) and size < free
+    for name, (size, is_whole, said, warned, left) in seen.items():
+        [(kind, file, text)] = warned
+        assert (kind, file) == ("RuntimeWarning", "<string>") and f"{name} takes up to " in text, name
+        assert "stops if the disk fills" in " ".join(text.split())
+        if name == "fits.csv":
+            assert (is_whole, said) == (True, None) and size <= free
+            continue
+        assert size > free and left == [], name
+        assert (said["error"], said["step"], said["path"]) == ("InsufficientDisk", "write()", f"{disk}/{name}")
+        assert f"write() could not write {name}: its disk is full." in said["text"]
+
+
 def test_a_table_writes_what_it_shows(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
                                       capsys: pytest.CaptureFixture[str]) -> None:
     """`write` takes every table: a result, its first rows with their rank, its groups, and

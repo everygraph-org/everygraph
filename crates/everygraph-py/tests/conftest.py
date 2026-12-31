@@ -9,6 +9,8 @@ import os
 import pathlib
 import random
 import re
+import subprocess
+import sys
 
 import networkx as nx
 import pytest
@@ -57,6 +59,30 @@ def small(request, tmp_path):
     edges = list(g.edges())
     rng.shuffle(edges)
     return g, write_edges(tmp_path / f"{name}.csv", edges)
+
+
+@pytest.fixture
+def on_a_small_disk(tmp_path):
+    """Runs a program in a process of its own, for its disk, of 256 KiB, is one that only that process sees: the disk
+    is its first argument and `tmp_path` its second. Gives the disk and the JSON that the program printed."""
+    if sys.platform != "linux":
+        pytest.skip("needs a small disk")
+
+    def run(program: str):
+        disk = os.environ.get("EVERYGRAPH_TEST_SMALL_DISK")
+        call = [sys.executable, "-c", program]
+        if disk is None:
+            disk = str(tmp_path / "disk")
+            os.mkdir(disk)
+            mounted = 'mount -t tmpfs -o size=256k none "$1" || exit 77; shift; exec "$@"'
+            call = ["unshare", "--user", "--map-root-user", "--mount", "sh", "-c", mounted, "sh", disk, *call]
+        ran = subprocess.run([*call, disk, str(tmp_path)], capture_output=True, encoding="utf-8", check=False)
+        if disk == str(tmp_path / "disk") and ran.returncode != 0 and "Traceback" not in ran.stderr:
+            pytest.skip(f"no small disk here: {ran.stderr}")
+        assert ran.returncode == 0, ran.stderr
+        return disk, json.loads(ran.stdout)
+
+    return run
 
 
 @pytest.fixture(scope="session")

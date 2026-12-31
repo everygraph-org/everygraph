@@ -46,7 +46,7 @@ use super::layout::{
 use super::lists::{
     Context, Names, batch_bytes, count, fill_cut, laid_out, list_buffers, tuned, write_lists,
 };
-use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, FINISHING, spilled};
+use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, spilled};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items};
 use super::{
     BuildError, BuildPhase, Duplicates, GraphOptions, IN_DATA, IN_EVENTS, IN_INDEX, IN_STATS,
@@ -67,8 +67,6 @@ pub(super) const IN: Names = Names {
 /// What the transposition wrote.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Transposed {
-    /// Bytes written to spill files.
-    pub(super) spilled_bytes: u64,
     /// Whether every bucket was held in memory.
     pub(super) in_memory: bool,
     /// Buckets of target nodes.
@@ -778,7 +776,6 @@ where
     drop(out);
     let threads = filled.resources.threads;
     let transposed = Transposed {
-        spilled_bytes: filled.spilled_bytes,
         in_memory: filled.layout().resident() == filled.layout().buckets(),
         buckets: filled.layout().buckets(),
         threads,
@@ -795,8 +792,8 @@ where
 
 /// The sizes of the in pass, for its kind of item.
 #[derive(Clone, Copy, Debug)]
-struct InSizes {
-    costs: Costs,
+pub(super) struct InSizes {
+    pub(super) costs: Costs,
     /// One thread's batch of spilled items.
     batch: u64,
     tuning: Tuning,
@@ -813,7 +810,7 @@ impl InSizes {
     }
 
     /// With `columns` stored columns, as many values as an item carries ([`Copied`]).
-    fn with(columns: usize, events: bool, tuning: &Tuning) -> Self {
+    pub(super) fn with(columns: usize, events: bool, tuning: &Tuning) -> Self {
         match columns {
             0 => Self::of::<u32>(events, columns, tuning),
             1 => Self::of::<Copied<1>>(events, columns, tuning),
@@ -1045,7 +1042,7 @@ impl<'a> Transposition<'a> {
     /// The blocks in flight and the holders of [`filling`](Self::filling)'s cut, of which
     /// the build made one before its checkpoint: a cut fails only on counts, never on a
     /// budget.
-    fn holders(&self, threads: usize, ledger: u64) -> (usize, Holders) {
+    pub(super) fn holders(&self, threads: usize, ledger: u64) -> (usize, Holders) {
         let (sets, sizing) = self
             .filling(threads, ledger)
             .expect("the build made a cut of these counts");
@@ -1131,7 +1128,7 @@ impl<'a> Transposition<'a> {
                             index(index_bytes(self.nodes.into(), most)),
                             directory,
                             BuildNeed::exact(LISTS, cut.lists),
-                            BuildNeed::exact(FINISHING, cut.finishing),
+                            cut.to_finish(),
                         ],
                         in_all,
                     ),
@@ -1140,7 +1137,6 @@ impl<'a> Transposition<'a> {
                 stage("sealing", vec![held, BuildNeed::exact(SEALING, sealing)], 0),
             ],
             working_bytes: items.saturating_mul(self.sizes.costs.item),
-            entries: items,
         }
     }
 }
@@ -1296,7 +1292,7 @@ mod tests {
     }
 
     impl Progress for Certain {
-        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
             *self.least.lock().unwrap() = cut.least_pairs();
             // From 64 KiB to 64 MiB, each a 32nd above the one before.
             let ledgers = std::iter::successors(Some(1_u64 << 16), |l| Some(l + l / 32));
@@ -1454,10 +1450,7 @@ mod tests {
             needs: Mutex<Vec<u64>>,
         }
         impl Progress for Followed {
-            fn checkpoint(
-                &self,
-                cut: &Cut<'_>,
-            ) -> Result<(Resources, MappedRows), InsufficientBudget> {
+            fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
                 let stages = cut.after_the_lists(1, cut.resources().ledger);
                 let held = stages.iter().map(|stage| stage.held(Rounding::NONE));
                 *self.needs.lock().unwrap() = held.collect();

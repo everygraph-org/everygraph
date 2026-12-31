@@ -27,9 +27,9 @@ use everygraph_host::text::{command, option};
 use everygraph_ingest::graph::{Graph, OpenError, Recorded, stated};
 use everygraph_ingest::ids::{Dictionary, IdColumnType, KeyKind, Named};
 use everygraph_ingest::text::{IdType, TextOptions, TextReader};
-use everygraph_io::table::{Format, TableError, TableWriter, Type};
+use everygraph_io::table::{FileSize, Format, TableError, TableWriter, Type};
 use everygraph_io::{FileSource, MmapSource};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::args::Common;
 use crate::failure::{self, Failure, usage};
@@ -104,7 +104,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let out = common.out.as_deref().unwrap_or(path);
     let format = table::format_of(out)?;
     failure::over_input(path, out)?;
-    failure::can_write(out, common.overwrite)?;
+    failure::can_write("export", out, common.overwrite)?;
     let asked = Machine::probe().budget(common.memory.as_ref());
     let asked = asked.map_err(Failure::on_existing_file)?;
     let limits = asked.limits();
@@ -136,6 +136,11 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let ids = nodes.form().map_err(|e| graph::unread(path, limits, e))?;
     let lists = Lists::of(&adjacency, events, ids, format);
     let batch = lists.batch(memory.available());
+    let total = match topology {
+        true => pairs_of(&graph, &memory),
+        false => graph.edges(),
+    };
+    failure::room("export", out, lists.file_bytes(total, batch.lists))?;
     // All that the export holds beside its open graph is counted before a row is written.
     let needs = lists.needs(budget.used(), graph.container());
     // An export has no form in Python.
@@ -143,17 +148,12 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         return Err(refused);
     }
     // Every list is read once; an undirected graph writes about half of its entries.
-    let style = crate::render::stderr().progress(common.plain());
-    let lines = Lines::of_bytes(style, data_part.len());
-    let total = match topology {
-        true => pairs_of(&graph, &memory),
-        false => graph.edges(),
-    };
+    let lines = Lines::of_bytes(common, data_part.len());
     lines.start(Phase::told("writing", "rows", Some(total)));
     let mut rows = 0_u64;
     let schema = ends(&ids);
     let refused = |e: &InsufficientBudget| past_plan(limits, e);
-    let failed = table::not_written(out, &refused);
+    let failed = table::not_written("export", out, &refused);
     let written =
         everygraph_host::table::write((out, format, &[]), (&memory, &failed), &schema, |writer| {
             rows = edges(
@@ -168,47 +168,83 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         })?;
     lines.done("writing", &counted(rows, "row", "rows"));
 
-    let built = |key: &str| record.parameters.get(key).and_then(|n| n.parse().ok());
-    let columns = graph.edge_columns();
-    let alone: u64 = built("counts.isolates").unwrap_or(0);
-    // The rows that the build summed into their pair, and those of a pair written once.
-    let repeated = graph.edges() + built("counts.merged").unwrap_or(0) - rows;
-    let seconds = started.elapsed().as_secs_f64();
-    let made = MadeReport {
-        facts: vec![size(written), counted(rows, "edge", "edges")],
-        seconds,
-        read_again: match format {
-            Format::Csv | Format::Parquet => {
-                read_again(&graph, nodes.dictionary(), &record, (out, format, &memory))
-            }
-            // `ingest` reads no file of these.
-            Format::Arrow | Format::Json => None,
-        },
-        left_out: left_out(&columns, alone, repeated),
-        ..MadeReport::default()
+    let counted_at_build =
+        |key: &str| (record.parameters.get(key)).map_or(0, |n| n.parse().unwrap_or(0));
+    let made = Made {
+        at: (path, out),
+        topology,
+        bytes: written,
+        rows,
+        columns: graph.edge_columns(),
+        alone: counted_at_build("counts.isolates"),
+        repeated: graph.edges() + counted_at_build("counts.merged") - rows,
+        seconds: started.elapsed().as_secs_f64(),
     };
-    progress::made(out, made);
+    let again = match format {
+        Format::Csv | Format::Parquet => {
+            read_again(&graph, nodes.dictionary(), &record, (out, format, &memory))
+        }
+        // `ingest` reads no file of these.
+        Format::Arrow | Format::Json => None,
+    };
+    progress::made(out, made.report(again));
     if common.json {
+        output::document(&made.document()).map_err(|failure| failure.written(out))?;
+    }
+    Ok(0)
+}
+
+/// The table once it is written.
+struct Made<'a> {
+    /// The paths of the graph and of the table.
+    at: (&'a Path, &'a Path),
+    topology: bool,
+    bytes: u64,
+    rows: u64,
+    /// The columns of the edges that it leaves out.
+    columns: Vec<&'a str>,
+    /// The nodes with no edge, which it leaves out.
+    alone: u64,
+    /// The rows that the build summed into their pair, and those of a pair written once.
+    repeated: u64,
+    seconds: f64,
+}
+
+impl Made<'_> {
+    /// What the result block says of it, with the call that reads it `again`.
+    fn report(&self, again: Option<String>) -> MadeReport {
+        MadeReport {
+            facts: vec![size(self.bytes), counted(self.rows, "edge", "edges")],
+            seconds: self.seconds,
+            read_again: again,
+            left_out: left_out(&self.columns, self.alone, self.repeated),
+            ..MadeReport::default()
+        }
+    }
+
+    /// The file document.
+    fn document(&self) -> Value {
+        let (path, out) = self.at;
         let job = native::job_id(&[
             "export",
             &native::canonical(path).display().to_string(),
             &native::canonical(out).display().to_string(),
-            &topology.to_string(),
+            &self.topology.to_string(),
         ]);
-        let doc = json!({
+        let made = out.display().to_string();
+        let (columns, alone, repeated) = (&self.columns, self.alone, self.repeated);
+        json!({
             "schema": 1,
             "job": job,
             "operation": "export",
-            "made": {"path": out.display().to_string(), "kind": "file", "bytes": written},
-            "counts": {"rows": rows},
+            "made": {"path": made, "kind": "file", "bytes": self.bytes},
+            "counts": {"rows": self.rows},
             "dropped": {},
             "left_out": {"columns": columns, "nodes": alone, "rows": repeated},
             "kept": [],
-            "elapsed_seconds": seconds,
-        });
-        output::document(&doc).map_err(|failure| failure.written(out))?;
+            "elapsed_seconds": self.seconds,
+        })
     }
-    Ok(0)
 }
 
 /// The columns of a table of edges, with their types.
@@ -553,6 +589,16 @@ impl Lists {
             }
         }
         sizes(lists)
+    }
+
+    /// The least and about the most bytes that the file of their `rows` takes, written in batches
+    /// of so many.
+    fn file_bytes(&self, rows: u64, batch: usize) -> FileSize {
+        let ends = ends(&self.ids);
+        let columns: Vec<_> = (ends.iter())
+            .map(|(name, ty)| (name.as_str(), *ty, self.ids.average))
+            .collect();
+        self.format.file_bytes(&columns, rows, widen(batch))
     }
 
     /// The least that an export of them holds, on the open graph of `file` that takes `graph`

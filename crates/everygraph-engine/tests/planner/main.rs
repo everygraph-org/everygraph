@@ -91,6 +91,7 @@ mod bits;
 mod builds;
 mod checkpoints;
 mod choices;
+mod disk;
 mod documents;
 mod faults;
 mod own;

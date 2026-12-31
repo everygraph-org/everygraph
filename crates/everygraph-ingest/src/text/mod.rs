@@ -109,6 +109,7 @@ mod format;
 mod head;
 mod header;
 mod nameless;
+mod names;
 mod number;
 mod options;
 mod output;
@@ -141,6 +142,8 @@ pub(crate) use header::{
 };
 pub use nameless::{Doubt, Nameless, NoEnd, Reading, RowNames};
 pub(crate) use nameless::{is_of_no_nodes, of_doubtful, of_questions, of_whole};
+pub(crate) use names::name_bytes;
+pub use names::{ColumnNames, UnknownColumn};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{
     Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout,
@@ -299,9 +302,17 @@ pub struct TextReader<S> {
 pub struct ReaderBytes {
     /// The names of the header.
     pub header: u64,
-    /// Of the scratch of its build, what is there before it, where that is held in memory:
-    /// the plain copy of the source. `None` for scratch on a disk.
-    pub scratch: Option<u64>,
+    /// The plain copy of the source, which is in the scratch of its build before that starts.
+    pub copy: u64,
+    /// Whether that scratch is held in memory.
+    pub in_memory: bool,
+}
+
+impl ReaderBytes {
+    /// What the scratch holds in memory before the build; `None` for scratch on a disk.
+    pub(crate) fn scratch(&self) -> Option<u64> {
+        self.in_memory.then_some(self.copy)
+    }
 }
 
 /// The plain text of a compressed source, decompressed once
@@ -313,8 +324,10 @@ pub struct PlainCopy<S> {
     pub(crate) source: S,
     /// Whether all of the text is there.
     pub(crate) whole: bool,
-    /// The bytes a build holds for it in memory; `None` when it is on a disk.
-    pub(crate) in_memory: Option<u64>,
+    /// The bytes of the text.
+    pub(crate) bytes: u64,
+    /// Whether it is on a file system held in memory, where a build holds these bytes.
+    pub(crate) in_memory: bool,
     /// What it reserves now.
     pub(crate) held: Reservation,
 }
@@ -331,6 +344,7 @@ impl<S> PlainCopy<S> {
         PlainCopy {
             source: f(self.source),
             whole: self.whole,
+            bytes: self.bytes,
             in_memory: self.in_memory,
             held: self.held,
         }
@@ -501,6 +515,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         // With the most that the names could hold; what else is held here is less than a block.
         let mut first_lines = 0;
         let mut names = reserve(0)?;
+        let page = memory.pages().rounding().page;
         let found = detect::detect(
             &sample,
             complete,
@@ -508,17 +523,19 @@ impl<S: ByteSource + Sync> TextReader<S> {
             head,
             options,
             &tuning,
-            &mut |bytes| {
-                first_lines = held.bytes() + bytes;
-                names.try_resize(bytes).map_err(TextError::Budget)
+            &mut detect::Hold {
+                page,
+                take: &mut |bytes| {
+                    first_lines = held.bytes() + bytes;
+                    names.try_resize(bytes).map_err(TextError::Budget)
+                },
             },
         )?;
-        let layout = found.layout;
+        let mut layout = found.layout;
         // Of the most that the names could hold, what they hold stays reserved.
         if let Some(header) = &layout.header {
-            let text: usize = header.iter().map(String::capacity).sum();
-            let kept = header.capacity() * size_of::<String>() + text;
-            names.try_resize(widen(kept)).map_err(TextError::Budget)?;
+            let kept = header.iter().map(|name| name_bytes(name.len(), page)).sum();
+            names.try_resize(kept).map_err(TextError::Budget)?;
         }
         let plan = parse::CompiledLayout::new(&layout, options, &tuning);
         let rows = &sample[found.data..found.rows_end];
@@ -534,7 +551,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             });
             return Err(TextError::NotATable {
                 first: Box::new(first.summary),
-                layout: Box::new(layout),
+                layout: layout.of_refusal(),
             });
         }
         let first_rows = [valid, counts.invalid];
@@ -579,7 +596,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
     pub fn holds(&self) -> ReaderBytes {
         ReaderBytes {
             header: self.header_bytes,
-            scratch: self.copy.as_ref().and_then(|copy| copy.in_memory),
+            copy: self.copy.as_ref().map_or(0, |copy| copy.bytes),
+            in_memory: self.copy.as_ref().is_some_and(|copy| copy.in_memory),
         }
     }
 
@@ -607,10 +625,22 @@ impl<S: ByteSource + Sync> TextReader<S> {
         self.text().len()
     }
 
+    /// The bytes of the source, compressed where it is.
+    pub(crate) fn source_bytes(&self) -> u64 {
+        self.source.len()
+    }
+
     /// What [`open_within`](Self::open_within) settled.
     #[must_use]
     pub const fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// The [layout](Self::layout) as the message of a refusal keeps it, with the names of its ends
+    /// and the first ones; what else the reader holds is given back.
+    #[must_use]
+    pub fn into_layout(mut self) -> Layout {
+        *self.layout.of_refusal()
     }
 
     /// Of the first rows, those that are valid and those that are not.
@@ -794,7 +824,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             parts.push(Part::new(start, end, &mut held)?);
         }
         let mut at = 0;
-        let copied = self.decompress_into(memory, true, |piece| {
+        let copied = self.decompress_into(memory, true, |piece, _| {
             if stopped() {
                 return Err(Ended::Stopped);
             }
@@ -813,7 +843,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
         Ok(Some(PlainCopy {
             source: Parts { len, parts },
             whole: false,
-            in_memory: Some(len),
+            bytes: len,
+            in_memory: true,
             held,
         }))
     }
@@ -956,11 +987,11 @@ impl<S: ByteSource + Sync> TextReader<S> {
         decompress::reader(&self.source, self.layout.compression, group, memory)
     }
 
-    /// Gives the whole decompressed text, header and comments included, to `write`, a
-    /// piece at a time: a plain copy that [`TextReader::open_within`] reads with the same
-    /// layout and the same line numbers, in blocks. What it holds is reserved in
-    /// `memory`: with `streamed` no more than a piece and one decoder, whatever `memory` has
-    /// free, for a caller who keeps the text there too.
+    /// Gives the whole decompressed text, header and comments included, to `write`, a piece at a
+    /// time: a plain copy that [`TextReader::open_within`] reads with the same layout and the same
+    /// line numbers, in blocks; with each piece the bytes of the source read since the one before
+    /// it. What it holds is reserved in `memory`: with `streamed` no more than a piece and one
+    /// decoder, whatever `memory` has free, for a caller who keeps the text there too.
     ///
     /// # Errors
     ///
@@ -971,7 +1002,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         &self,
         memory: &Memory,
         streamed: bool,
-        mut write: impl FnMut(&[u8]) -> Result<(), E>,
+        mut write: impl FnMut(&[u8], u64) -> Result<(), E>,
     ) -> Result<(), E> {
         const PIECE: usize = decompress::READ_BLOCK;
         let _held = memory
@@ -982,7 +1013,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
             )
             .map_err(TextError::Budget)?;
         let group = if streamed { 0 } else { self.tuning.zstd_group };
-        let mut reader = self.decompressed(group, memory)?;
+        let source = decompress::Counted::new(&self.source);
+        let mut reader = decompress::reader(&source, self.layout.compression, group, memory)?;
         let mut piece = Vec::with_capacity(PIECE);
         loop {
             decompress::fill(&mut reader, &mut piece, PIECE, self.layout.compression)?;
@@ -992,7 +1024,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             if piece.is_empty() {
                 return Ok(());
             }
-            write(&piece)?;
+            write(&piece, source.taken())?;
             piece.clear();
         }
     }
@@ -1405,11 +1437,18 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
 
     /// The bytes of its text.
     fn share(&self, block: usize, _: u64) -> (u64, u64) {
+        let all = self.text_len() - self.chunk_range(0).start;
+        (self.bytes_of(block), all)
+    }
+
+    fn input_bytes(&self) -> u64 {
+        let compressed = self.copy.as_ref().map_or(0, |_| self.source_bytes());
+        compressed + self.text_len()
+    }
+
+    fn bytes_of(&self, block: usize) -> u64 {
         let part = self.chunk_range(block);
-        (
-            part.end - part.start,
-            self.text_len() - self.chunk_range(0).start,
-        )
+        part.end - part.start
     }
 
     /// Its first lines, or [`decompress_into`](Self::decompress_into) of a compressed source:

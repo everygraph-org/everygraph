@@ -1022,33 +1022,32 @@ fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
 }
 
 /// A name of a page or more is counted as whole pages, of the size that the system has, as
-/// `everygraph_io::Heap` holds it. The source of truth is that rule, for names of 17,000 bytes and
-/// pages of 4, 16 and 64 KiB. It kills a page of one size on every system.
+/// `everygraph_io::Heap` holds it; and a smaller one as a block of glibc, of a multiple of 16 bytes
+/// with 8 of its own, 32 at the least. The source of truth is those two rules, for names of 17,000
+/// bytes and of 2, and pages of 4, 16 and 64 KiB. It kills a page of one size on every system, and
+/// a short name that is counted for its letters.
 #[test]
-fn a_long_name_is_counted_in_pages_of_the_system() {
-    let file = MemorySource::new(wide(10, &"c".repeat(16_999)));
+fn a_name_is_counted_for_the_block_that_it_takes() {
+    let [long, short] = [16_999, 1].map(|n| MemorySource::new(wide(10, &"c".repeat(n))));
     const fn pages<const PAGE: u64>() -> Rounding {
         Rounding {
             from: 128 << 10,
             page: PAGE,
         }
     }
-    let kept = |rounding: fn() -> Rounding| {
+    let kept = |file: &MemorySource<Vec<u8>>, rounding: fn() -> Rounding| {
         let budget = Budget::unlimited().with_pages(Pages::HEAP.with_rounding(rounding));
         let memory = Memory::from(Arc::new(budget));
         let table = ParquetTable::open(vec![file.clone()], &ParquetOptions::default(), &memory);
         table.unwrap().holds().header
     };
-    let bytes = kept(|| Rounding::NONE);
-    assert_eq!(
-        kept(pages::<{ 4 << 10 }>) - bytes,
-        10 * ((20 << 10) - 17_000)
-    );
-    assert_eq!(
-        kept(pages::<{ 16 << 10 }>) - bytes,
-        10 * ((32 << 10) - 17_000)
-    );
-    assert_eq!(kept(pages::<{ 64 << 10 }>), bytes);
+    let bytes = kept(&long, || Rounding::NONE);
+    let more = |rounding| kept(&long, rounding) - bytes;
+    assert_eq!(more(pages::<{ 4 << 10 }>), 10 * ((20 << 10) - 17_000));
+    assert_eq!(more(pages::<{ 16 << 10 }>), 10 * ((32 << 10) - 17_000));
+    assert_eq!(more(pages::<{ 64 << 10 }>), 10 * 8);
+    let letters = kept(&short, || Rounding::NONE);
+    assert_eq!(kept(&short, pages::<{ 4 << 10 }>) - letters, 10 * (32 - 2));
 }
 
 /// A file rewritten after the reader walked its pages is refused, not trusted: its

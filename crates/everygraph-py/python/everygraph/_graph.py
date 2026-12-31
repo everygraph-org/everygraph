@@ -373,7 +373,7 @@ def read(
         events.result(output, counts, took, info["peak_memory_bytes"], estimate=info["estimate"])
     else:
         events.result(output, info["counts"], took, info["peak_memory_bytes"], info["dropped"],
-                      info["spilled_bytes"], info["estimate"])
+                      info["scratch_bytes"], info["estimate"])
     if progress is True:
         say(graph._read_summary(path, took) + "\n")
     return graph

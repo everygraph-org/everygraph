@@ -2,13 +2,16 @@
 
 //! A build's progress through its checkpoints (P-22).
 
+use std::fmt;
+use std::io;
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{Budget, FileBytes, InsufficientBudget, MemoryAccountant};
 use everygraph_ingest::build::{
-    BuildPhase, Cut, Identifiers, MAX_TYPES, MappedRows, Progress, Resources, Transposition,
+    BuildError, BuildPhase, Cut, Identifiers, MAX_TYPES, MappedRows, Progress, Resources, Room,
+    Transposition,
 };
 
 use super::{BuildPlan, INGEST, claim};
@@ -27,6 +30,8 @@ pub struct Checkpoint<'a> {
     /// The build's own budget.
     budget: &'a Budget,
     progress: &'a dyn Progress,
+    /// The check of the disks at the cut ([`with_disks`](Self::with_disks)).
+    disks: Option<&'a Disks<'a>>,
     /// The plans made of the identifiers, in order, for each set of the dictionary: there is one
     /// for each type of node, made one after the other. The first of a set is of what the
     /// read found. One follows a refusal when a single thread then counted them exactly; one
@@ -39,6 +44,9 @@ pub struct Checkpoint<'a> {
     at_cut: AtomicU64,
 }
 
+/// Says whether the disks have room for the files that a build still writes.
+type Disks<'a> = dyn Fn(&Room) -> io::Result<()> + Sync + 'a;
+
 impl<'a> Checkpoint<'a> {
     /// The checkpoint of the build `plan`, admitted into `budget`, whose events go to
     /// `progress`.
@@ -48,10 +56,21 @@ impl<'a> Checkpoint<'a> {
             plan,
             budget,
             progress,
+            disks: None,
             identified: std::array::from_fn(|_| Default::default()),
             counted: OnceLock::new(),
             transposed: OnceLock::new(),
             at_cut: AtomicU64::new(0),
+        }
+    }
+
+    /// The same, that asks `disks` at the cut of the build whether there is room for the files
+    /// that it still writes ([`Cut::files`]); an error of it ends the build.
+    #[must_use]
+    pub fn with_disks(self, disks: &'a Disks<'a>) -> Self {
+        Self {
+            disks: Some(disks),
+            ..self
         }
     }
 
@@ -128,8 +147,8 @@ impl<'a> Checkpoint<'a> {
     }
 }
 
-impl std::fmt::Debug for Checkpoint<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Checkpoint<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Checkpoint")
             .field("identified", &self.identified().map(BuildPlan::peak_bytes))
             .field("counted", &self.counted.get().map(BuildPlan::peak_bytes))
@@ -192,12 +211,16 @@ impl Progress for Checkpoint<'_> {
         Ok(identified.threads)
     }
 
-    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
         self.at_cut.store(self.budget.peak(), Ordering::Relaxed);
         let last = self.last();
         let counted = self.counted.get_or_init(|| last.counted(cut));
         counted.assert_counting(cut.resources(), cut.available());
         self.decided(counted)?;
+        if let Some(disks) = self.disks {
+            let on = counted.resources();
+            disks(&cut.files(on.threads.get(), on.ledger, counted.rows))?;
+        }
         // The transposition that writes an in-adjacency is decided at its own cut: until
         // then the claim stays whole.
         if !cut.in_adjacency() {

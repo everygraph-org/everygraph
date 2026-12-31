@@ -15,11 +15,14 @@ use std::path::Path;
 
 use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, NodeArray, Reservation};
 use everygraph_engine::run::{Column, Table, Validity};
+use everygraph_host::disks::may_fill;
 use everygraph_host::message;
-use everygraph_host::table::{BATCH, IdForm, Ids, Nodes, WriteError, time_form, write_rows};
+use everygraph_host::table::{
+    BATCH, IdForm, Ids, Nodes, WriteError, most_bytes, time_form, write_rows,
+};
 use everygraph_host::text::separated;
 use everygraph_ingest::ids::DictionaryError;
-use everygraph_io::table::{Format, TableError, TimeForm, Type};
+use everygraph_io::table::{FileSize, Format, TableError, TimeForm, Type};
 use everygraph_kernels::operation::{Call, Shape};
 use everygraph_kernels::result::{
     ColumnSpec, Domain, EdgeNames, First, Ranked, ResultColumnType, is_valid,
@@ -634,35 +637,27 @@ pub(crate) fn rows_bytes(
     printing_bytes(shown, text_of_row(ids, named), aligned) + writer + rows as u64 * order
 }
 
-/// The bytes that `out` takes with the result of `call` on a graph of `rows` nodes and
-/// `edges` edges, of this `shape`, as its format estimates them before any value is known
-/// (`Format::file_bytes`): an integer has no more digits than the number of edges.
+/// The least and the most bytes that `out` takes with the result of `call` on a graph of `rows`
+/// nodes and `edges` edges, of this `shape`, before any value is known (`Format::file_bytes`): an
+/// integer has no more digits than the number of edges.
 pub(crate) fn file_bytes(
     out: &Path,
     ids: &IdForm,
     call: &Call,
     (rows, edges, shape): (u64, u64, Shape),
-) -> u64 {
-    let identifier = ids.average;
-    let digits = |n: u64| u64::from(n.max(1).ilog10()) + 1;
-    let schema = call.result(shape);
-    // The name of a type counts as an identifier, and as no less than the longest name.
-    let characters = |ty: ResultColumnType, of: usize| match (ty, of) {
-        (ResultColumnType::Node, 1) => identifier,
-        (ResultColumnType::Node, _) => identifier.max(ids.type_name()),
-        _ => digits(rows.max(edges)),
+) -> FileSize {
+    let Some(format) = Format::of(out) else {
+        return Default::default();
     };
-    let of_nodes = (ResultColumnType::Node, ids.columns("node", false));
-    let own = (schema.columns.iter()).map(|c| (c.ty, ids.columns_of(c)));
-    let columns: Vec<_> = std::iter::once(of_nodes)
-        .chain(own)
-        .flat_map(|(ty, columns)| {
-            let characters = characters(ty, columns.len());
-            (columns.into_iter()).map(move |(name, of)| (name, of, characters))
-        })
-        .collect();
-    let bytes = |format: Format| format.file_bytes(&columns, rows, BATCH as u64);
-    Format::of(out).map_or(0, bytes)
+    let of_nodes = ids.characters();
+    let digits = u64::from(rows.max(edges).max(1).ilog10()) + 1;
+    let schema = call.result(shape);
+    let own = schema.columns.iter().map(|c| match c.ty {
+        ResultColumnType::Node => (ids.columns_of(c), of_nodes),
+        _ => (ids.columns_of(c), digits),
+    });
+    let columns = std::iter::once((ids.columns("node", false), of_nodes)).chain(own);
+    everygraph_host::table::file_bytes(format, columns, rows)
 }
 
 /// The decimals of a floating-point column among the rows `rows` shows, 0 for another
@@ -728,16 +723,17 @@ fn past_rows(limits: Limits, e: &InsufficientBudget) -> Failure {
     failure::overrun("Printing the rows", limits, e, false).on_existing_file()
 }
 
-/// Writes the whole result `table`, whose edges have these `names`, to `path`, held in `memory`,
-/// within `limits`, with `meta`, what it says of itself; `lines` hears of the rows as they are
-/// written. Returns the bytes written.
+/// Writes the whole result `table` of `operation`, whose edges have these `names`, to `path`, held
+/// in `memory`, within `limits`, with `meta`, what it says of itself; `lines` hears of the rows as
+/// they are written. Where their disk may have no room it says so, and writes them all the same:
+/// the answer is there. Returns the bytes written.
 ///
 /// # Errors
 ///
 /// `UsageError` for an extension that names no format; `IoError`; `InsufficientBudget`;
-/// `CorruptFile` when an identifier cannot be read.
+/// `InsufficientDisk`; `CorruptFile` when an identifier cannot be read.
 pub(crate) fn write_result<S: ByteSource>(
-    path: &Path,
+    (operation, path): (&str, &Path),
     nodes: &Nodes<'_, S>,
     (memory, limits): (&Memory, Limits),
     (table, names, meta): (&Table, &EdgeNames, &str),
@@ -746,26 +742,31 @@ pub(crate) fn write_result<S: ByteSource>(
 ) -> Result<u64, Failure> {
     let refused = |e: &InsufficientBudget| past_rows(limits, e);
     let columns = everygraph_host::table::of_result(table, names);
-    let file = (path, format_of(path)?, meta);
-    let written = write_rows(file, nodes, memory, (&columns, table.rows()), |rows| {
+    let format = format_of(path)?;
+    let rows = (&columns[..], table.rows());
+    // The rows of a query are counted only now, and a long run leaves time for its disk to fill.
+    let most = most_bytes(format, nodes, rows).map_err(corrupt)?;
+    (may_fill(operation, path, most, true).iter()).for_each(failure::warning);
+    let written = write_rows((path, format, meta), nodes, memory, rows, |rows| {
         lines.advance(rows);
         true
     });
     written.map_err(|e| match e {
         WriteError::Ids(e) => corrupt(e),
-        WriteError::Table(e) => not_written(path, &refused)(e),
+        WriteError::Table(e) => not_written(operation, path, &refused)(e),
         WriteError::Stopped => failure::internal("The writing was stopped."),
     })
 }
 
-/// The failure to write a table to `path`; `refused` reports a refusal of its memory.
+/// The failure of `step` to write a table to `path`; `refused` reports a refusal of its memory.
 pub(crate) fn not_written(
+    step: &str,
     path: &Path,
     refused: &dyn Fn(&InsufficientBudget) -> Failure,
 ) -> impl Fn(TableError) -> Failure {
     move |e| match e {
         TableError::Memory(e) => refused(&e),
-        TableError::Io(e) => failure::io("write", path, &e),
+        TableError::Io(e) => failure::unwritten(step, path, &e),
     }
 }
 

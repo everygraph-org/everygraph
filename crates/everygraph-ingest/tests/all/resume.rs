@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use everygraph_core::{Budget, InsufficientBudget, Memory, MemorySource};
+use everygraph_core::{Budget, Memory, MemorySource};
 use everygraph_format::container::{Input, Provenance};
 use everygraph_format::verify::{Depth, verify};
 use everygraph_ingest::build::{
@@ -100,13 +100,14 @@ impl Progress for StopAt {
 }
 
 /// A caller that takes events late, as the Python package does on its own thread: a
-/// stop it asks for in answer to its `k`-th phase event (a begin or an end) is seen
-/// only once the build settles.
+/// stop it asks for in answer to its `k`-th phase event (the first begin of a phase, or its end)
+/// is seen only once the build settles.
 struct Late {
     k: usize,
     taken: AtomicUsize,
     asked: AtomicBool,
     seen: AtomicBool,
+    begun: Mutex<Vec<BuildPhase>>,
 }
 
 impl Late {
@@ -116,6 +117,7 @@ impl Late {
             taken: AtomicUsize::new(0),
             asked: AtomicBool::new(false),
             seen: AtomicBool::new(false),
+            begun: Mutex::default(),
         }
     }
 
@@ -127,8 +129,12 @@ impl Late {
 }
 
 impl Progress for Late {
-    fn begin(&self, _: BuildPhase, _: Option<u64>) {
-        self.take();
+    fn begin(&self, phase: BuildPhase, _: Option<u64>) {
+        let mut begun = self.begun.lock().unwrap();
+        if !begun.contains(&phase) {
+            begun.push(phase);
+            self.take();
+        }
     }
 
     fn end(&self, _: BuildPhase, _: u64) {
@@ -411,7 +417,7 @@ fn the_kept_dictionary_a_build_looks_up_is_mapped() {
 struct AtCut(Mutex<[u64; 2]>);
 
 impl Progress for AtCut {
-    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
         let needs = cut.needs(1, u64::MAX, MappedRows::Keep);
         let mut writing = needs.stages.last().unwrap().needs.iter();
         let digests = writing.find(|need| need.name == "block digests").unwrap();
@@ -1009,12 +1015,12 @@ fn what_success_failure_and_a_full_disk_leave() {
         &StopAt::new(None),
         &|| true,
     );
-    // Deep in the container's error, where the command and Python find it.
+    // An error of the system on the graph file, by the name that its caller gave.
     let failed = failed.unwrap_err();
-    assert!(
-        matches!(&failed, WriteError::Build(BuildError::Container(_))),
-        "{failed:?}"
-    );
+    let WriteError::Io { path, error } = &failed else {
+        panic!("{failed:?}");
+    };
+    assert_eq!((path, error.kind()), (&out, io::ErrorKind::StorageFull));
     assert!(native::recoverable(&failed), "{failed:?}");
     let left = job.fail(native::recoverable(&failed));
     assert_eq!(left.kept, [BuildPhase::Reading, BuildPhase::Identifiers]);

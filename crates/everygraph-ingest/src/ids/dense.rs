@@ -245,6 +245,12 @@ impl SetBytes {
             settled: bytes,
         }
     }
+
+    /// The set of the `keys` keys from 0, at the most.
+    pub(crate) fn of_all(keys: u64) -> Self {
+        let largest = u32::try_from(keys.saturating_sub(1)).unwrap_or(u32::MAX);
+        Self::at_most(DenseBits::bytes_at_most(keys.max(1), largest))
+    }
 }
 
 /// The set of keys seen, shared by every reader thread.

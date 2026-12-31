@@ -33,6 +33,12 @@ pub(crate) fn plan_text(document: &str, long: bool) -> PyResult<String> {
     }]))
 }
 
+/// The `needs` line of the plan document `document`, of a build planned again.
+#[pyfunction]
+pub(crate) fn needs_text(document: &str) -> PyResult<String> {
+    Ok(python(&[Event::Needs(&json(document)?)]))
+}
+
 /// Whether the operation of the plan document `document` is long
 /// (`everygraph_host::render::long`): its plan block and phase lines are printed.
 #[pyfunction]

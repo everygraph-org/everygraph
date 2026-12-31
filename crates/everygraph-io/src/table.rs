@@ -31,7 +31,7 @@ use arrow_array::{
     TimestampSecondArray, UInt32Array, UInt64Array,
 };
 use arrow_schema::{ArrowError, DataType, Field, Schema};
-use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Reservation, widen};
+use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Reservation, Sure, widen};
 use parquet::arrow::ArrowWriter;
 use parquet::errors::ParquetError;
 use parquet::file::metadata::KeyValue;
@@ -45,6 +45,9 @@ const PAGE_ROWS: u64 = 20_000;
 const PAGE_BYTES: u64 = 1 << 20;
 /// The time zone of every column of times.
 const UTC: &str = "UTC";
+
+/// The fewest bytes that a file takes, and about the most.
+pub type FileSize = (Sure<u64>, u64);
 
 /// A file format of tables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,42 +79,53 @@ impl Format {
 
     /// The bytes that the file of a table of `rows` rows, written in batches of `batch`,
     /// takes, for a plan to compare with the room on its disk: `columns` gives each column's
-    /// name, its type and the characters of a value as text, 0 for a real. It is an upper
-    /// estimate, made before any value is known: Parquet writes the distinct values of a row
-    /// group and an index of 14 bits into them, or fewer of both where values repeat; a real
-    /// takes at most 26 characters down to 1e-7 (17 digits after the zeros), and a smaller
-    /// one, written without an exponent, more.
+    /// name, its type and the characters of a value as text, 0 for a real. No value is known yet:
+    /// - the fewest bytes, of values as short as they can be. In Parquet none: values that repeat
+    ///   take next to nothing;
+    /// - about the most. Parquet writes the distinct values of a row group and an index of 14 bits
+    ///   into them, or fewer of both where values repeat; a real takes at most 26 characters down
+    ///   to 1e-7 (17 digits after the zeros), and a smaller one, written without an exponent, more.
     #[must_use]
     pub fn file_bytes(
         self,
         columns: &[(impl AsRef<str>, Type, u64)],
         rows: u64,
         batch: u64,
-    ) -> u64 {
+    ) -> FileSize {
         let batches = rows.div_ceil(batch.max(1));
         let of = |(name, ty, text): &(_, Type, u64)| {
             let (name, text) = (widen(AsRef::<str>::as_ref(name).len()), *text);
-            let (width, characters) = match *ty {
-                Type::Text(_) => (4 + text, text),
-                Type::I64(_) | Type::U64(_) => (8, text),
-                Type::Time(form, _) => (8, form.characters()),
-                Type::U32(_) => (4, text),
-                Type::F64(_) => (8, 26),
-                Type::F32(_) => (4, 17),
-                Type::Bool(_) => (1, 5),
+            let ((fixed, nullable), of_text) = (ty.width(), matches!(ty, Type::Text(_)));
+            let width = fixed + if of_text { text } else { 0 };
+            let characters = match *ty {
+                Type::Text(_) | Type::I64(_) | Type::U64(_) | Type::U32(_) => text,
+                Type::Time(form, _) => form.characters(),
+                Type::F64(_) => 26,
+                Type::F32(_) => 17,
+                Type::Bool(_) => 5,
             };
             match self {
                 // The metadata of a batch, for each column, stays below 1 KiB.
-                Self::Parquet => rows * (width + 2) + 1024 * batches,
-                Self::Arrow => rows * width + rows.div_ceil(8) + 1024 * batches,
-                Self::Csv => rows * (characters + 1) + name + 1,
+                Self::Parquet => [0, rows * (width + 2) + 1024 * batches],
+                Self::Arrow => {
+                    let bits = matches!(ty, Type::Bool(_));
+                    let least = if bits { rows / 8 } else { rows * fixed };
+                    [least, rows * width + rows.div_ceil(8) + 1024 * batches]
+                }
+                // A null has no character, and any other value one or more.
+                Self::Csv => [u64::from(!nullable), characters]
+                    .map(|characters| rows * (characters + 1) + name + 1),
                 // `"name":`, the quotes of a text, and the comma or a brace.
-                Self::Json => rows * (name + 3 + characters + 2 + 1),
+                Self::Json => [1, characters + 2].map(|value| rows * (name + 3 + value + 1)),
             }
         };
-        let columns: u64 = columns.iter().map(of).sum();
-        // The start and the end of a file, and in JSON the braces and the line of a row.
-        columns + 4096 + if self == Self::Json { 3 * rows } else { 0 }
+        let [least, most] = columns
+            .iter()
+            .map(of)
+            .fold([0; 2], |[least, most], of| [least + of[0], most + of[1]]);
+        // The braces and the line of a row in JSON; the start and the end of a file.
+        let of_rows = if self == Self::Json { 3 * rows } else { 0 };
+        (Sure::counted(least + of_rows), most + of_rows + 4096)
     }
 
     /// Bounds of the bytes a writer holds while it writes a batch of `columns`, each
@@ -291,6 +305,19 @@ impl Values<'_> {
 }
 
 impl Type {
+    /// The bytes of a value in a file of fixed widths, of a text those of its length, and whether
+    /// the column may hold nulls.
+    const fn width(self) -> (u64, bool) {
+        match self {
+            Self::I64(nullable)
+            | Self::U64(nullable)
+            | Self::F64(nullable)
+            | Self::Time(_, nullable) => (8, nullable),
+            Self::Text(nullable) | Self::U32(nullable) | Self::F32(nullable) => (4, nullable),
+            Self::Bool(nullable) => (1, nullable),
+        }
+    }
+
     /// Bytes of the Arrow array of `rows` values with `text` bytes of text in all:
     /// arrow-rs sizes each buffer to a multiple of 64 bytes, and builds a validity from the
     /// nulls.
@@ -325,14 +352,10 @@ impl Type {
         // The rows that a page has at the most: it is looked at every 1,024.
         const ROWS: u64 = PAGE_ROWS + 1024;
         // The bytes of a value in a page, at the most, and in the vector of the dictionary.
-        let (width, slot, nullable) = match self {
-            Self::Text(nullable) => (4 + longest, 16, nullable),
-            Self::I64(nullable)
-            | Self::U64(nullable)
-            | Self::F64(nullable)
-            | Self::Time(_, nullable) => (8, 8, nullable),
-            Self::U32(nullable) | Self::F32(nullable) => (4, 4, nullable),
-            Self::Bool(nullable) => (1, 0, nullable),
+        let (width, nullable) = self.width();
+        let (width, slot) = match self {
+            Self::Text(_) => (width + longest, 16),
+            _ => (width, width),
         };
         let levels = rows * if nullable { 10 } else { 8 };
         if let Self::Bool(_) = self {

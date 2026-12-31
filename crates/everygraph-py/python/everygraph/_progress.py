@@ -19,7 +19,7 @@ RUNNING_EVERY = 0.25
 """Running events of a phase come at most four times a second (G-17), and its line is
 redrawn with them."""
 
-_UNITS = {"reading": "parts", "identifiers": "identifiers", "building": "parts", "checking": "sections"}
+_UNITS = {"reading": "bytes", "identifiers": "identifiers", "building": "parts", "checking": "bytes"}
 _MADE = {
     "reading": ("row", "rows"),
     "identifiers": ("identifier", "identifiers"),
@@ -171,12 +171,19 @@ class Progress:
                     text = _native.plan_text(phase, True)
                     # A read printed its headline and summary, and the empty line after them.
                     say(text.lstrip("\n") + "\n")
+        elif kind == "needs":
+            # Of a compressed input whose plain copy is there: in the place of the guess.
+            if self.printing and self.long and not self.continuing:
+                self.clear()
+                say(_native.needs_text(phase))
         elif kind == "warning":
             # Attributed to the user's line, past the operation's method, `_operation`, `_call`
             # and its function that starts the engine; or past `read`, which starts it itself.
             self.warning(phase, value, stacklevel=4 if self.operation == "ingest" else 7)
         elif kind == "begin":
             if phase in self.started:
+                # Its total is known now; what is done of it stays.
+                self.totals[phase] = value
                 return
             if self.current is not None:
                 self._finish(self.current, self.done.get(self.current, 0))
@@ -214,7 +221,9 @@ class Progress:
         self.current = None
         self.ended = self.t
         self.finished.append(phase)
-        self._send(self._event(phase, "done", made, self._detail(phase, made)))
+        # A phase that counts bytes read all of them, whatever it made.
+        done = made if _UNITS.get(phase) != "bytes" else self.totals[phase] or self.done[phase]
+        self._send(self._event(phase, "done", done, self._detail(phase, made)))
         self._line(phase, self._detail(phase, made), self._elapsed(phase))
 
     def result(self, output: dict[str, Any], counts: dict[str, int], took: float, peak: int,

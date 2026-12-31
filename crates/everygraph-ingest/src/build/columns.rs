@@ -271,6 +271,11 @@ enum What {
 }
 
 impl What {
+    /// Whether each event has a value, or each entry.
+    fn per_event(self) -> bool {
+        matches!(self, Self::EventWeight | Self::EventTime)
+    }
+
     /// Its column's name, from those of the weight and the time column, and `own` for a
     /// name of its own (`docs/spec/graph-semantics.md` § 2.4).
     fn name<N>(self, weight: N, time: N, own: impl FnOnce(&'static str) -> N) -> N {
@@ -322,7 +327,7 @@ impl Out {
     }
 
     pub(super) fn per_event(&self) -> bool {
-        matches!(self.what, What::EventWeight | What::EventTime)
+        self.what.per_event()
     }
 }
 
@@ -344,14 +349,17 @@ pub(super) fn digest_bytes(layout: u64) -> u64 {
 struct ColumnLayout {
     /// The header and the name.
     header: u64,
+    /// Whether each event has a value, or each entry.
+    per_event: bool,
     batch_rows: u64,
 }
 
 impl ColumnLayout {
-    /// Of a column named with `name` bytes. Every type stored has 8 bytes a row.
-    fn of(name: usize) -> Self {
+    /// Of the column of `what`, named with `name` bytes. Every type stored has 8 bytes a row.
+    fn of(what: What, name: usize) -> Self {
         Self {
             header: 80 + widen(name.next_multiple_of(8)),
+            per_event: what.per_event(),
             batch_rows: ColumnType::UInt64.default_batch_rows(),
         }
     }
@@ -387,6 +395,18 @@ impl Layouts {
         layouts.map(|l| l.header + 40 * self.rows.div_ceil(l.batch_rows))
     }
 
+    /// The bytes of the values of each column beside lists of `events` events and `entries`
+    /// entries, and those of its layout section.
+    pub(super) fn values(
+        &self,
+        events: u64,
+        entries: u64,
+    ) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let rows = move |l: &ColumnLayout| if l.per_event { events } else { entries };
+        let values = self.layouts.iter().flatten().map(rows);
+        values.map(|rows| rows.saturating_mul(8)).zip(self.each())
+    }
+
     /// The number of the columns.
     pub(super) fn columns(&self) -> usize {
         self.each().count()
@@ -399,7 +419,10 @@ impl Layouts {
 
     /// Of `columns`, each of at most `rows` rows.
     pub(super) fn of_outputs(columns: &[Out], rows: u64) -> Self {
-        Self::of(columns.iter().map(|c| ColumnLayout::of(c.name.len())), rows)
+        let layouts = columns
+            .iter()
+            .map(|c| ColumnLayout::of(c.what, c.name.len()));
+        Self::of(layouts, rows)
     }
 
     /// Of the columns of [`outputs`] for a weight and a time column whose names have these
@@ -412,7 +435,7 @@ impl Layouts {
         let kinds = kinds(weight.is_some(), time.is_some(), duplicates);
         let layouts = kinds.into_iter().map(|what| {
             let name = what.name(weight.unwrap_or(0), time.unwrap_or(0), str::len);
-            ColumnLayout::of(name)
+            ColumnLayout::of(what, name)
         });
         Self::of(layouts, rows)
     }

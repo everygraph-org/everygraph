@@ -2736,11 +2736,33 @@ fn a_plan_on_a_terminal_counts_the_values_of_every_row_shown() {
     assert_eq!(rows(&shown).as_deref(), Some("16.8 MB"), "{shown}");
 }
 
+/// The file `long` with the table of the Parquet file `short` and a hole before its footer: a
+/// gigabyte that takes no disk and that no reader reads.
+#[cfg(unix)]
+fn with_a_hole(short: &Path, long: &Path) {
+    use std::os::unix::fs::FileExt;
+    let bytes = std::fs::read(short).unwrap();
+    let footer = bytes[bytes.len() - 8..][..4].try_into().unwrap();
+    let (data, end) = bytes.split_at(bytes.len() - 8 - u32::from_le_bytes(footer) as usize);
+    let file = std::fs::File::create(long).unwrap();
+    file.write_all_at(data, 0).unwrap();
+    file.write_all_at(end, 1 << 30).unwrap();
+}
+
+#[cfg(unix)]
 #[test]
 fn progress_is_plain_in_a_terminal_under_term_dumb_and_with_progress_plain() {
     let dir = dir("commands", "terminal");
     std::fs::write(dir.join("g.txt"), EDGES).unwrap();
-    let ingest = ["ingest", "g.txt", "--undirected", "--overwrite"];
+    for args in [
+        &["ingest", "g.txt", "--undirected"][..],
+        &["export", "g.eg", "--out", "rows.parquet"],
+    ] {
+        let made = run(&dir, args);
+        assert_eq!(made.status.code(), Some(0), "{}", stderr(&made));
+    }
+    with_a_hole(&dir.join("rows.parquet"), &dir.join("g.parquet"));
+    let ingest = ["ingest", "g.parquet", "--undirected", "--overwrite"];
     let utf8 = [("LANG", "C.UTF-8"), ("TERM", "xterm-256color")];
     let Some(bars) = in_terminal(&dir, &ingest, &utf8) else {
         eprintln!("no `script` here: the terminal test did not run");

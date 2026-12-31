@@ -489,9 +489,9 @@ fn a_dictionary_at_one_worker_of_a_large_input_stays_within_its_budget() {
 /// heap, its stacks and its pages. The rest of the reserve would hide a holder that nothing counts.
 const OWN: u64 = 4 << 20;
 
-/// The folder of Parquet files that a child ingests, and its budget.
-const FOLDER: &str = "EVERYGRAPH_MEMTEST_FOLDER";
-const FOLDER_BUDGET: &str = "EVERYGRAPH_MEMTEST_FOLDER_BUDGET";
+/// The file or folder that a child ingests, and its budget.
+const INPUT: &str = "EVERYGRAPH_MEMTEST_INPUT";
+const INPUT_BUDGET: &str = "EVERYGRAPH_MEMTEST_INPUT_BUDGET";
 
 /// Writes the Parquet file `path`, whose columns `schema` are integers: a row group for each of
 /// `rows`.
@@ -516,10 +516,11 @@ fn parquet_file(path: &Path, schema: &str, rows: impl IntoIterator<Item = Vec<u3
     writer.close().expect("a Parquet file");
 }
 
-/// Ingests the folder `dir` within `budget` bytes on one thread, for the allocator's count is
-/// loose by 128 KiB for each, and the graph in a pool of its own, as the command line does; `Err`
-/// is the least budget that its refusal names. Beside its ledger it allocates [`OWN`] at the most.
-fn ingest_folder(dir: &Path, budget: u64) -> Result<(), u64> {
+/// Ingests the file or folder `input` within `budget` bytes on one thread, for the allocator's
+/// count is loose by 128 KiB for each, and the graph in a pool of its own, as the command line
+/// does; `Err` is the least budget that its refusal names. Beside its ledger it allocates [`OWN`]
+/// at the most.
+fn ingest(input: &Path, budget: u64) -> Result<(), u64> {
     use everygraph_core::{par, untracked};
     use everygraph_engine::planner::{Origin, Refusal, Request};
     use everygraph_format::container::Provenance;
@@ -530,6 +531,10 @@ fn ingest_folder(dir: &Path, budget: u64) -> Result<(), u64> {
     let named = |refusal: &Refusal| {
         let ways = refusal.ways_forward.iter();
         ways.filter_map(|way| way.needs_bytes).min().expect("a way")
+    };
+    let dir = match input.is_dir() {
+        true => input,
+        false => input.parent().expect("a folder"),
     };
     let one = std::num::NonZeroUsize::MIN;
     // Its limit in the child is below the budget.
@@ -542,7 +547,7 @@ fn ingest_folder(dir: &Path, budget: u64) -> Result<(), u64> {
     let opening = limited(build::opening(budget));
     let memory = Memory::from(Arc::clone(&opening));
     let asked = Asked {
-        path: dir.to_path_buf(),
+        path: input.to_path_buf(),
         ..Asked::default()
     };
     let from = (budget, Origin::Argument);
@@ -590,12 +595,14 @@ fn ingest_folder(dir: &Path, budget: u64) -> Result<(), u64> {
 /// An ingest completes within the budget that it names, less what the reserve has beyond [`OWN`]:
 /// of a table of 180,000 row groups in six files, of which it holds what is in its ledger, and the
 /// allocator keeps nothing of what it held for one; and of one whose columns have names of 10 MB in
-/// all. The source of truth is the control group, which kills a process that takes more. A list
+/// all; and of a text whose header has 400,000 names of one letter. The source of truth is the
+/// control group, which kills a process that takes more. A list
 /// with an element for each row group that no budget has breaks it, also between the opening and
 /// the build; so do lists of their own for each row group in the walk of the footers, which the
-/// allocator keeps once they are freed; and so does a copy of the names.
+/// allocator keeps once they are freed; so does a copy of the names, and a short name that is
+/// counted for its letters, and not for the block that the allocator gives it.
 #[test]
-fn a_parquet_table_is_ingested_within_the_budget_that_it_names() {
+fn a_table_is_ingested_within_the_budget_that_it_names() {
     if !cgroup::required() {
         return;
     }
@@ -605,7 +612,7 @@ fn a_parquet_table_is_ingested_within_the_budget_that_it_names() {
         std::fs::create_dir_all(&dir).expect("a directory");
         dir
     };
-    let [groups, names] = ["row-groups", "names"].map(dir);
+    let [groups, names, header] = ["row-groups", "names", "header"].map(dir);
     for file in 0..6 {
         let edges = file * 30_000..(file + 1) * 30_000;
         parquet_file(
@@ -621,17 +628,21 @@ fn a_parquet_table_is_ingested_within_the_budget_that_it_names() {
         &format!("message m {{ {} }}", columns.collect::<String>()),
         [(0..2_000).collect()],
     );
-    for dir in [groups, names] {
+    let letters = |of: &str| format!(",{of}").repeat(400_000);
+    let table = header.join("table.csv");
+    let row = format!("1,2{}\n", letters("3")).repeat(2);
+    std::fs::write(&table, format!("from,to{}\n{row}", letters("a"))).expect("a text");
+    for (input, dir) in [(&groups, &groups), (&names, &names), (&table, &header)] {
         let mut budget = 1;
-        while let Err(named) = ingest_folder(&dir, budget) {
+        while let Err(named) = ingest(input, budget) {
             assert!(named > budget, "{budget} B names {named} B");
             budget = named;
         }
-        let [folder, bytes] = [dir.display().to_string(), budget.to_string()];
-        let env = [(FOLDER, &folder[..]), (FOLDER_BUDGET, &bytes)];
+        let [path, bytes] = [input.display().to_string(), budget.to_string()];
+        let env = [(INPUT, &path[..]), (INPUT_BUDGET, &bytes)];
         let limit = budget - PROCESS_RESERVE + OWN;
-        let child = cgroup::scoped("a_child_ingests_a_folder", limit, &env);
-        let _ = std::fs::remove_dir_all(&dir);
+        let child = cgroup::scoped("a_child_ingests", limit, &env);
+        let _ = std::fs::remove_dir_all(dir);
         eprintln!("a budget of {budget} B in {limit} B: {}", child.status);
         let output = String::from_utf8_lossy(&child.stderr);
         assert!(child.status.success(), "{budget} B in {limit} B: {output}");
@@ -640,11 +651,11 @@ fn a_parquet_table_is_ingested_within_the_budget_that_it_names() {
 
 /// Does nothing in the parent.
 #[test]
-fn a_child_ingests_a_folder() {
-    if let (Ok(dir), Ok(budget)) = (std::env::var(FOLDER), std::env::var(FOLDER_BUDGET)) {
+fn a_child_ingests() {
+    if let (Ok(input), Ok(budget)) = (std::env::var(INPUT), std::env::var(INPUT_BUDGET)) {
         on_one_cpu();
         let budget = budget.parse().expect("bytes");
-        assert_eq!(ingest_folder(Path::new(&dir), budget), Ok(()));
+        assert_eq!(ingest(Path::new(&input), budget), Ok(()));
     }
 }
 

@@ -6,20 +6,21 @@ use std::num::NonZeroUsize;
 
 use everygraph_core::InsufficientBudget;
 
+use super::{BuildError, Cut, Identifiers, MappedRows, Transposition};
 #[cfg(doc)]
-use super::{BuildError, check, keys, lists};
-use super::{Cut, Identifiers, MappedRows, Transposition};
+use super::{check, keys, lists};
 
 /// The phases of a build (`docs/ux-contract.md` § 4.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BuildPhase {
-    /// The input read once, for the identifier dictionary. Counts blocks.
+    /// The input read once, for the identifier dictionary, and the plain copy of a compressed one
+    /// made before it. Counts bytes of the input, and of the copy.
     Reading,
-    /// The dictionary built. No count.
+    /// The dictionary built. Counts distinct identifiers.
     Identifiers,
     /// The items, the buckets and the lists. Counts rounds.
     Building,
-    /// The written file read back and checked ([`check`]). Counts sections.
+    /// The written file read back and checked ([`check`]). Counts the bytes read of it.
     Checking,
 }
 
@@ -51,7 +52,8 @@ pub struct Resources {
 /// whether and on what it goes on. The events come from any thread; the decisions are
 /// asked between two parts of the build, when no thread of it runs.
 pub trait Progress: Sync {
-    /// `phase` starts; `total` is its count when known.
+    /// `phase` starts; `total` is its count when known. Called again for a phase that runs, once
+    /// its count is known: what is done of it stays.
     fn begin(&self, phase: BuildPhase, total: Option<u64>) {
         let _ = (phase, total);
     }
@@ -140,9 +142,10 @@ pub trait Progress: Sync {
     ///
     /// # Errors
     ///
-    /// [`InsufficientBudget`] when the build does not fit its budget with what it
-    /// counted: it ends with [`BuildError::Budget`], having reserved nothing more.
-    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+    /// [`BuildError::Budget`] when the build does not fit its budget with what it counted, and
+    /// [`BuildError::Scratch`] when a disk has no room for its [files](Cut::files): it ends,
+    /// having reserved and written nothing more.
+    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), BuildError> {
         Ok((cut.resources(), MappedRows::Keep))
     }
 

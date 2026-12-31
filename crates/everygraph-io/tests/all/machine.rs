@@ -82,14 +82,92 @@ fn siblings(cpu: usize) -> Option<Vec<usize>> {
         })
 }
 
+/// A directory and a file of it have the same storage. It fails when the system is asked about
+/// directories alone, or when a path that is missing has a storage.
 #[test]
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn the_storage_of_a_directory_says_whether_it_is_memory_and_its_free_bytes() {
-    use everygraph_io::{memory_backed, storage};
+    use everygraph_io::{memory_backed, same_disk, storage};
     let dir = crate::scratch::scratch("storage");
-    let s = storage(&dir).expect("statvfs of the scratch directory");
+    let file = dir.join("file");
+    std::fs::write(&file, "a b").unwrap();
+    let missing = dir.join("missing");
+    let s = storage(&dir).expect("the storage of the scratch directory");
+    assert!(storage(&file).is_some());
+    assert!(same_disk(&dir, &file) && !same_disk(&dir, &missing));
     // Memory-backed exactly when `memory_backed` says so, as the plan's scratch needs.
     assert_eq!(s.memory_backed, memory_backed(&dir), "{s:?}");
     assert!(s.free_bytes.is_none_or(|free| free > 0), "{s:?}");
-    assert!(storage(std::path::Path::new("/no/such/directory")).is_none());
+    assert!(storage(&missing).is_none());
+}
+
+/// Linux: a directory is on a file system that compresses exactly when `stat` of GNU coreutils
+/// names one that can: the project's disk, one held in memory, and one of the kernel. It fails when
+/// the number of one of these four is that of another file system that is mounted here.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_file_system_that_compresses_is_one_that_stat_names() {
+    let own = crate::scratch::scratch("compresses");
+    for dir in [own.to_str().unwrap(), "/", "/dev/shm", "/proc"] {
+        let asked = std::process::Command::new("stat")
+            .args(["--file-system", "--format=%T"])
+            .arg(dir)
+            .output()
+            .unwrap();
+        let name = String::from_utf8_lossy(&asked.stdout);
+        let can = ["btrfs", "zfs", "bcachefs", "f2fs"].contains(&name.trim());
+        assert_eq!(
+            everygraph_io::compresses(dir.as_ref()),
+            can,
+            "{dir}: {name}"
+        );
+    }
+}
+
+/// Windows: a directory whose new files `compact` has the system compress is one that compresses,
+/// and another beside it is not. It fails when the attribute of the drive or of a file is read.
+#[test]
+#[cfg(windows)]
+fn a_windows_directory_that_compresses_is_one_that_compact_sets() {
+    let dir = crate::scratch::scratch("compresses");
+    let [set, other] = ["set", "other"].map(|name| dir.join(name));
+    for dir in [&set, &other] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let compact = std::process::Command::new("compact")
+        .arg("/C")
+        .arg(&set)
+        .output()
+        .unwrap();
+    assert!(compact.status.success(), "{compact:?}");
+    assert!(everygraph_io::compresses(&set) && !everygraph_io::compresses(&other));
+}
+
+/// Windows: the free bytes are those that `DriveInfo` of .NET says of the drive, read a moment
+/// apart: between the ones asked for before and after it, within 64 MiB for what other tests
+/// write meanwhile, on one of ten readings. It fails when the bytes are those of the whole
+/// volume, or of another drive.
+#[test]
+#[cfg(windows)]
+fn the_free_bytes_of_a_windows_disk_are_those_that_the_system_shows() {
+    let dir = crate::scratch::scratch("free");
+    let drive = dir.to_str().unwrap().chars().next().unwrap();
+    let free = || everygraph_io::storage(&dir).unwrap().free_bytes.unwrap();
+    let mut readings = Vec::new();
+    for _ in 0..10 {
+        let before = free();
+        let asked = format!("[IO.DriveInfo]::new('{drive}').AvailableFreeSpace");
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &asked])
+            .output()
+            .unwrap();
+        let shown: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        let after = free();
+        let (low, high) = (before.min(after), before.max(after));
+        if low.saturating_sub(64 << 20) <= shown && shown <= high + (64 << 20) {
+            return;
+        }
+        readings.push(format!("DriveInfo {shown}, asked for {low} to {high}"));
+    }
+    panic!("never within the readings:\n{}", readings.join("\n"));
 }

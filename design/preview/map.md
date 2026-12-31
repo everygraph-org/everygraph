@@ -334,7 +334,8 @@ are examples:
   com-youtube.egmap takes at least 41.0 MB, and 20.0 MB are free on its disk.
 
   Ways forward:
-    free 21.0 MB there      to go on from here
+    free at least 21.0 MB there
+                            to go on from here
 
 Kept communities, hierarchy, layout in com-youtube.eg: once there is room, run
 the same command again.
