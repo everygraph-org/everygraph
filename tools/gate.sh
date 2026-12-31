@@ -72,9 +72,10 @@
 # holds the steps that run binaries and examples of the shared target directory (nextest,
 # the doctests, the fuzz comparisons), because a build with other features writes the
 # same paths, and the Miri runs, which use every core. The oracle, and the readers with the
-# Python package and with `fuzz-readers`, which in CI is of the job `fuzz-release`, build in
-# a target directory of their own for the same reason, so that they do not wait for
-# nextest; the viewer takes its fixtures from that of the readers. The
+# Python package, build in a target directory of their own for the same reason, so that
+# they do not wait for nextest; the viewer takes its fixtures from that of the readers.
+# `fuzz-readers` is with them in `merge`. In `full` it takes its turn with the comparisons,
+# whose builds it uses: the few cores of a CI runner have no room for one lane more. The
 # oracle's two parts, as CI splits them, have a lane each. The fuzz replay builds in one of
 # its own too: it shares no build with the other steps, and so does not wait for their cargo
 # locks.
@@ -285,7 +286,7 @@ s() {
   if [[ $1 == if:* ]]; then cond=${1#if:}; shift; fi
   if [ "$1" = locked ]; then lock=1; shift; fi
   case $job in
-    fuzz-release) lane=tests; [ "$name" != fuzz-readers ] || lane=readers ;;
+    fuzz-release) lane=tests; [ "$name:$mode" != fuzz-readers:merge ] || lane=readers ;;
     test,build | gate,test | doctests | sanitizers | miri-core) lane=tests ;;
     oracle) lane=$name ;;
     i686-engine) lane=i686 ;;
@@ -409,11 +410,12 @@ s full wasm clippy-map-wasm cargo clippy -p everygraph-map --target wasm32-unkno
 s full wasm clippy-query-wasm cargo clippy -p everygraph-query --target wasm32-unknown-unknown --locked -- -D warnings
 s full wasm wasm-toy python3 tools/check_wasm_toy.py
 s full wasm wasm-codec python3 tools/check_wasm_codec.py
+corpora_target=$target/readers; [ "$mode" != full ] || corpora_target=$target
 s merge readers container env CARGO_TARGET_DIR="$target/readers" python3 tools/check_container_python.py
 s merge readers adjacency-python env CARGO_TARGET_DIR="$target/readers" python3 tools/check_adjacency_python.py
 s merge readers columns-python env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_columns_python.py
 s merge readers egmap-readers env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_egmap_readers.py
-s merge fuzz-release fuzz-readers if:corpora_changed env CARGO_TARGET_DIR="$target/readers" python3 tools/check_fuzz_readers.py
+s merge fuzz-release fuzz-readers if:corpora_changed env CARGO_TARGET_DIR="$corpora_target" python3 tools/check_fuzz_readers.py
 s merge readers python-package env CARGO_TARGET_DIR="$target/readers" tools/check_python_package.sh
 s merge viewer viewer-chromium if:viewer_changed env CARGO_TARGET_DIR="$target/readers" viewer/check.sh
 s merge viewer viewer-firefox if:viewer_display env CARGO_TARGET_DIR="$target/readers" viewer/check.sh firefox
