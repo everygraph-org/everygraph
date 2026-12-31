@@ -844,6 +844,7 @@ fn a_map_goes_on_after_its_disk_was_full() {
     let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
         return;
     };
+    let disk = disk.path();
     let edges: String = (0..600)
         .flat_map(|v| [1, 2, 5].map(|to| format!("{v} {}\\n", v / 20 * 20 + (v + to) % 20)))
         .collect();
@@ -854,8 +855,8 @@ fn a_map_goes_on_after_its_disk_was_full() {
     // The phase that a disk with `free` bytes ends, and how many the graph's file has then; `None`
     // where the map is made.
     let ended = |free: u64| {
-        let fill = leave(&disk, free);
-        let (status, doc, said) = one_of(&disk, &call);
+        let fill = leave(disk, free);
+        let (status, doc, said) = one_of(disk, &call);
         fs::remove_file(fill).unwrap();
         if status == Some(0) {
             return None;
@@ -870,11 +871,11 @@ fn a_map_goes_on_after_its_disk_was_full() {
         let again = "in g.eg: once there is room, run the same command again.";
         assert_eq!(flat(last).ends_with(again), kept > 0, "{said}");
         assert_eq!(doc["ways_forward"].as_array().unwrap().len(), 1, "{said}");
-        assert!(files(&disk).into_keys().eq([disk.join("g.eg")]), "{said}");
+        assert!(files(disk).into_keys().eq([disk.join("g.eg")]), "{said}");
         Some((doc["step"].as_str().unwrap().to_owned(), kept))
     };
     let same = || {
-        let [whole, map] = [&home, &disk].map(|dir| fs::read(dir.join("g.egmap")).unwrap());
+        let [whole, map] = [home.as_path(), disk].map(|dir| fs::read(dir.join("g.egmap")).unwrap());
         assert!(whole == map, "the maps differ");
     };
     let mut steps: Vec<_> = (0..).map_while(|n| ended(4096 + n * (32 << 10))).collect();
