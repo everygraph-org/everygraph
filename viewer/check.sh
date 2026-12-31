@@ -17,7 +17,10 @@
 #   cd "$PLAYWRIGHT_BROWSERS_PATH" && apt-get download xvfb && dpkg-deb -x xvfb_*.deb xvfb
 #
 # The maps are the fixtures of crates/everygraph-map, written by its example `egmap_sample`
-# to viewer/out/maps/. A failed browser test leaves its trace in viewer/out/browser/.
+# to viewer/out/maps/. A failed browser test leaves its trace in viewer/out/browser/:
+# `cd viewer && npx playwright show-trace FILE`. The unit tests hold the reader to
+# tools/egmap.py, item by item, on those fixtures and on copies with damage drawn from fixed seeds
+# (viewer/tests/unit/expected.py). It needs Node 24.12 or later.
 set -euo pipefail
 cd "$(dirname "$0")"
 if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then

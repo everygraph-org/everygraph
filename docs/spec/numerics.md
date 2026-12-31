@@ -109,4 +109,4 @@ who reads the code can hold.
     draws on the same platforms;
   - **(e)** a whole algorithm gives one hash natively and on wasm32: not built (#54).
 
-`docs/checks.md`, "The numerics rule", says which check runs when.
+`CONTRIBUTING.md`, "The numerics rule", says what checks each rule.

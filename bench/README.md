@@ -441,7 +441,7 @@ the same call costs on a graph of one edge is taken off first.
   removed.
 - **It needs the counter of the processor** (`perf stat -e instructions:u`). A machine without
   one, as most hosted runners, is an error and never a pass. So the long-run queue of the
-  maintainer's machine runs it (`docs/checks.md`).
+  maintainer's machine runs it (`tools/longrun.sh`).
 
 ## The validation matrix
 

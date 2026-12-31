@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
 # A failed run on dev, or a failed scheduled run, opens an issue, or comments on the
-# open one (docs/checks.md, "CI"). Each workflow that reports calls it from a last job,
-# `issue`, with `issues: write` on that job only:
+# open one (the rules in the header of ci.yml). Each workflow that reports calls it from a
+# last job, `issue`, with `issues: write` on that job only:
 #
 #   issue:
 #     needs: [...every other job...]

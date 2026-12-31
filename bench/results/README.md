@@ -12,7 +12,7 @@ are in [bench/README.md](../README.md); the rules for a number are in
 | `refinement-ooc/exploratory/` | How Leiden refines, where its iterations end and what it reads from the file, for ADR 0015. It has no spec: `examples/leiden_bench.rs` of `everygraph-community` made the rows |
 | `leiden-default/exploratory/` | The last check of the default of the communities, for ADR 0015: four variants beside the reference tools. It has no spec: `examples/leiden_bench.rs` of `everygraph-community` made the rows |
 | `small-graphs/exploratory/` | The layout of the map before and after the rules for small graphs, on 18 small graphs beside two force layouts, on five large ones, and the constants of the rules, for ADR 0017. It has no spec |
-| `close/` | The baseline of the last closed milestone, which `tools/baseline.sh` writes ([docs/close.md](../../docs/close.md)) |
+| `close/` | The baseline of the last closed milestone, which `tools/baseline.sh` writes ([docs/WORK.md](../../docs/WORK.md)) |
 
 **The programs of `refinement-ooc`** are builds of `leiden_bench` (`cargo build --release --locked
 -p everygraph-community --features arms --example leiden_bench`) from commits of the pull request

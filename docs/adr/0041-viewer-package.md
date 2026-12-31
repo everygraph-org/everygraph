@@ -51,7 +51,7 @@ this record. The licence of `axe-core` is MPL-2.0: no file of it is changed or s
 
 - `viewer/check.sh` runs them all: types, borders, unit tests, the build, what is built, the
   browser tests. The gate and `.github/workflows/viewer.yml` run the same two steps, so a
-  failure is reproduced with one command (`docs/checks.md`).
+  failure is reproduced with one command.
 - The maps of the tests are the fixtures of `everygraph-map`, written when the tests run.
 - **No picture is compared with a stored one,** because letters and edges differ between
   machines. A test reads pixels at places that it computes, and asks the picking buffer.

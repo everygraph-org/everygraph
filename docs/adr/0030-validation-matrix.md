@@ -100,8 +100,8 @@ All exploratory.
 ## Consequences
 
 - The tools are `tools/matrix.py`, `everygraph-bench matrix cell|sweep|report` and
-  `.github/workflows/matrix.yml`. `bench/README.md` says how a run goes; `docs/checks.md` says
-  when each subset runs.
+  `.github/workflows/matrix.yml`. `bench/README.md` says how a run goes; `docs/WORK.md` § 6 and
+  `tools/longrun.sh` say when each subset runs.
 - The criteria of an issue are guarantees and recorded comparisons, never a fixed ratio, size or
   time.
 - Public numbers come from an idle machine, and name the family, the machine and the case.

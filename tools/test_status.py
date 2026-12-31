@@ -126,7 +126,7 @@ class Defects(unittest.TestCase):
                                                         "  oracle seeded 2h: failed at eee1"])
         red = status.reporter_issues(every, OWNER, NOW) + jobs
         self.assertEqual(status.defects(red, boxes), [
-            "  5 open, 2 older than a day - fixes first (CLAUDE.md § 4)",
+            "  5 open, 2 older than a day - fixes first (docs/WORK.md § 5)",
             "  #41 2 bug boxes, the oldest 2d: t"])
         self.assertEqual(status.red_now(red, [], set()), [
             "  mutants diff 26h: failed at aaa1 - UNOWNED",
@@ -216,9 +216,6 @@ class Cadence(unittest.TestCase):
             self.assertEqual(red("mutants of bbb2, mutants of ccc3", untested), ["  mutants diff 2h: failed at ccc3"])
             # One that only timed out says nothing of the tests.
             self.assertEqual(status.failed_jobs(["2026-12-09T10:00:00 aaa1 mutants diff last: failed mutants=9 missed=0 timeout=1 exit=3 wall=9s log=x"], now, ""), [])
-
-    def test_the_document_of_the_checks_has_the_daily_command(self):
-        self.assertIn(f"`{status.PLANNER_BUILDS}`", (pathlib.Path(status.__file__).parent.parent / "docs/checks.md").read_text())
 
     def test_the_last_run_on_dev_of_each_job_and_when_it_is_due(self):
         last = status.last_runs(self.RESULTS)
