@@ -436,7 +436,7 @@ fn a_unit_more_in_one_weight_is_found() {
             wrapped.internal[x as usize] += 1 << 63;
         }
         let bytes = wrapped.written(&kept.bytes, &kept.map);
-        refused(&bytes, "leaves whose counts are not those of the graph");
+        refused(&bytes, "an internal weight above half its volume");
         *parts.siblings.values_mut().next().unwrap() += 1;
         let bytes = parts.written(&kept.bytes, &kept.map);
         refused(&bytes, "not what the tree makes of the graph");

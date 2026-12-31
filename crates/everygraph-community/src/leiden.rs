@@ -48,6 +48,7 @@ use crate::level::{
     Ctx, LevelGraph, Moving, Ranks, Refining, Schedule, Strengths, Weights, local_move, refine,
     split, strengths,
 };
+use crate::levels::Levels;
 use crate::quality::{CommunityTable, Worth, tally};
 use crate::table::Tables;
 use crate::weights::{EdgeWeights, Scaled, power_of_two, scaled};
@@ -267,10 +268,11 @@ pub struct Communities {
     pub weight_scale: Option<i32>,
     /// The entries whose weight is above 0 and was rounded to 0, so counted as no edge.
     pub rounded_to_zero: u64,
-    /// The levels of the last iteration: `levels[0]` maps the nodes to the nodes of
-    /// level 1 (refined communities), and so on; the last maps to the communities, and
-    /// `membership` is their composition.
-    pub levels: Vec<NodeArray<u32>>,
+    /// The levels of the last iteration: the first groups the nodes into the nodes of
+    /// level 1 (refined communities), and so on; the last gives the communities, and
+    /// `membership` is their composition. One, each node alone, on a graph without an
+    /// edge or whose weights are all 0.
+    pub levels: Levels,
     /// The mode that produced it.
     pub mode: Mode,
     /// Iterations run.
@@ -305,6 +307,16 @@ fn score(table: &CommunityTable, options: &Options) -> (f64, f64) {
     }
 }
 
+/// What a level counted of the graph that follows it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Found {
+    /// The nodes and the entries of the quotient graph that it makes.
+    Next(u64, u64),
+    /// It is the last one and makes none: its communities, and the most entries of the quotient
+    /// graph of them that a stored hierarchy has.
+    Last(u64, u64),
+}
+
 /// Where a run takes its memory, and what it says of it.
 pub(crate) struct Ledger<'a> {
     /// What it works in.
@@ -313,10 +325,9 @@ pub(crate) struct Ledger<'a> {
     pub(crate) outer: &'a Memory,
     /// Whether it may hold rows of its first quotient graph before it calls `counted`.
     pub(crate) keep: bool,
-    /// Called with an iteration, its level 0 or 1, and the nodes and the entries of the
-    /// quotient graph that the level makes, before a byte of it is reserved; with zeros,
-    /// when it makes none.
-    pub(crate) counted: &'a dyn Fn(u32, u32, u64, u64) -> Result<(), Error>,
+    /// Called with an iteration, its level 0 or 1, and what the level counted, before a byte
+    /// of a quotient graph is reserved.
+    pub(crate) counted: &'a dyn Fn(u32, u32, Found) -> Result<(), Error>,
     /// Whether the result holds the levels.
     pub(crate) levels: bool,
 }
@@ -328,7 +339,7 @@ impl<'a> Ledger<'a> {
             memory,
             outer: memory,
             keep: true,
-            counted: &|_, _, _, _| Ok(()),
+            counted: &|_, _, _| Ok(()),
             levels: true,
         }
     }
@@ -351,8 +362,8 @@ fn level<S: Source>(
     let n = plan.nodes();
     // Past its first count, what a run may hold bounds the rows that it keeps.
     let keep = ledger.is_none_or(|run| run.keep || (ctx.iteration, ctx.level) != (0, 0));
-    let counted = |nodes, entries| match ledger {
-        Some(run) => (run.counted)(ctx.iteration, ctx.level, nodes, entries),
+    let counted = |found| match ledger {
+        Some(run) => (run.counted)(ctx.iteration, ctx.level, found),
         None => Ok(()),
     };
     let mut stats = LevelStats {
@@ -373,7 +384,6 @@ fn level<S: Source>(
     stats.communities = d.count;
     let refined = ctx.options.arms().refined;
     if refined || !goes_on(n, d.count, k.alone) {
-        counted(0, 0)?;
         let d = if refined {
             drop(comm);
             d
@@ -383,9 +393,12 @@ fn level<S: Source>(
             drop(comm);
             dense(plan, memory, |v| parts.load(v, Relaxed).get())?
         };
+        let count = u64::from(d.count);
+        counted(Found::Last(count, stats.entries.min(count * count)))?;
         return last(g, memory, k, d, ctx, stats);
     }
-    let (q, kq) = quotient_with(plan, memory, w, d.parts(), tables, keep, &counted)?;
+    let next = |nodes, entries| counted(Found::Next(nodes, entries));
+    let (q, kq) = quotient_with(plan, memory, w, d.parts(), tables, keep, &next)?;
     stats.passes = q.passes;
     let kq = k.above(plan, memory, d.map.whole(), d.count, kq)?;
     let bound = next_bound(plan, memory, &comm, &d)?;
@@ -594,6 +607,10 @@ pub(crate) fn leiden_with<S: Source>(
         u32::try_from(v).expect("a node id")
     })?;
     let total = k0.total;
+    let mut levels = Levels::new(if ledger.levels { n } else { 0 }, outer)?;
+    if total == 0 && ledger.levels {
+        levels.push(membership.whole())?;
+    }
     let mut result = Communities {
         membership,
         count: n,
@@ -601,13 +618,14 @@ pub(crate) fn leiden_with<S: Source>(
         quality: 0.0,
         weight_scale,
         rounded_to_zero,
-        levels: Vec::new(),
+        levels,
         mode: options.mode,
         iterations: 0,
         stats: Vec::new(),
     };
     if total == 0 {
-        (ledger.counted)(options.quality.iterations() - 1, 0, 0, 0)?;
+        let last = Found::Last(n.into(), entries);
+        (ledger.counted)(options.quality.iterations() - 1, 0, last)?;
         return Ok(result);
     }
     let run = Run {
@@ -694,7 +712,7 @@ impl<S: Source> Run<'_, S> {
                     }
                 });
                 if self.ledger.levels {
-                    result.levels.push(map);
+                    result.levels.push(map.whole())?;
                 }
             }
             let Some((q, kq, bound)) = out.next.take() else {

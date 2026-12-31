@@ -122,7 +122,8 @@ fn hash((offsets, targets): &Csr, weights: EdgeWeights<'_>, options: &Options) -
     h.words(c.membership.iter().map(|&x| x.into()));
     h.words([c.count.into(), c.modularity.to_bits(), c.quality.to_bits()]);
     let mut prefix: Vec<u32> = (0..u32::try_from(offsets.len() - 1).unwrap()).collect();
-    for level in &c.levels {
+    for level in 0..c.levels.len() {
+        let level = c.levels.map(level, &memory).unwrap();
         h.words(level.iter().map(|&x| x.into()));
         for x in &mut prefix {
             *x = level[*x as usize];

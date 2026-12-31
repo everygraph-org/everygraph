@@ -6,18 +6,24 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use everygraph_core::{Memory, MemoryKind, Reservation, par};
+use everygraph_core::{
+    ByteSink, InsufficientBudget, Memory, MemoryError, MemoryKind, Reservation, par,
+};
+use everygraph_format::container::{Provenance, ResultKey, Writer};
 use everygraph_kernels::edge_map::{Error, Source, one_segment};
 use everygraph_kernels::operation::{
     Arg, Args, Bytes, Category, Column, ColumnSpec, Counting, Counts, DETERMINISTIC, Entry, Fact,
     FactSpec, FactType, First, Holder, Holds, Kernel, KernelInput, Needs, Output, Param, Pass,
-    Range, Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
+    Range, Representation, ResultColumnType, Returns, Schema, Stage, Times, Usage, Work, kind,
 };
 
+use crate::hierarchy::HierarchyError;
 use crate::leiden::{
-    Communities as Found, Ledger, MAX_RESOLUTION, Mode, Objective, Options, Quality, leiden_with,
+    Communities as Partition, Found, Ledger, MAX_RESOLUTION, Mode, Objective, Options, Quality,
+    leiden_with,
 };
 use crate::level::{MAX_SWEEPS, Weights, rounds_bytes};
+use crate::levels::Levels;
 use crate::room::Room;
 use crate::weights::{EdgeWeights, power_of_two};
 use crate::{aggregate, hierarchy, table};
@@ -106,7 +112,16 @@ static GROUPS: [ColumnSpec; 2] = COMMUNITY.groups();
 
 /// Communities, by Leiden. Direction is ignored: a directed graph's communities are
 /// those of its projection.
-pub(crate) static ENTRY: Entry = Entry {
+pub static ENTRY: Entry = COMMUNITIES_OF;
+
+/// The same calls, of a run whose communities are kept in the graph file with all their levels
+/// ([`keep`]). Its kernel is that of the operation, for the result alone.
+pub static KEPT: Entry = Entry {
+    work: work_to_keep,
+    ..COMMUNITIES_OF
+};
+
+const COMMUNITIES_OF: Entry = Entry {
     // The version of the communities a graph file keeps: one rule makes both.
     version: hierarchy::VERSION,
     ..Entry::new(
@@ -158,6 +173,8 @@ const COMMUNITIES: &str = "communities";
 /// The holder that the run counts at its checkpoints.
 const QUOTIENTS: &str = "quotient graphs";
 const PAIR_WEIGHTS: &str = "pair weights";
+/// The holder of what writes the communities of a run that are kept.
+const STORING: &str = "communities being stored";
 
 /// The lists of a frontier as it is cut and where they start, on a level of `nodes` nodes:
 /// 32 bytes for each 1,024 of them.
@@ -306,6 +323,140 @@ fn work(args: &Args, c: &Counts) -> Work {
     .adding::<(u64, u64)>()
 }
 
+/// [`work`] of a run that keeps its levels, and then stores them: a stage of its own, which holds
+/// the communities and the levels ([`Levels`]) that the run made, and what [`storing`] says. The
+/// quotient graphs are made again for it, from the lists, so it reads these as a level of the run
+/// does: once for the table of the finest communities, and once or twice for their graph.
+fn work_to_keep(args: &Args, c: &Counts) -> Work {
+    let mut work = work(args, c);
+    let levels = Bytes::nodes(Levels::BYTES);
+    let levels = Holder::exact(Levels::PURPOSE, levels, &[Levels::PURPOSE]);
+    let run = &mut work.stages[0];
+    run.holders.push(levels);
+    let made = [COMMUNITIES, PAIR_WEIGHTS, Levels::PURPOSE];
+    let mut holders: Vec<Holder> = run.holders.clone();
+    holders.retain(|h| made.contains(&h.name));
+    holders.push(Holder::upper(STORING, Bytes::fixed(storing(c, Some(c), c))));
+    let again = 6 * u64::from(table::wide(c.nodes.into(), c.entries) > 0);
+    let store = Stage {
+        name: Some("store"),
+        step: "store the communities",
+        holders,
+        passes: vec![
+            Pass::scan("the finest communities", Times::exactly(1)),
+            Pass::mixed("their quotient graph", Times::Between(1, 2 + again)),
+        ],
+        ..run.clone()
+    };
+    work.stages.push(store);
+    work
+}
+
+/// The most that the storing of a level holds at once, in a run on a graph of these `counts`: of the
+/// communities `q` of the nodes of `below`, a quotient graph of the run, or `None` for the nodes of
+/// the graph itself. No level above holds more, since its graphs have no more nodes and entries.
+///
+/// The numbering of the communities (12 bytes each) and their table (20) are held to the end of the
+/// level, and the quotient graph. Beside them, it holds in turn:
+///
+/// - the graph below and what builds the quotient graph, with the map of the level (the step of
+///   [`steps`] that has these arrays and one map more, and the tables). The table is made before
+///   this, and the strengths of the quotient graph after it, and both take less;
+/// - the map of the level (4 bytes a node), the map and the numbering of the next one (16 bytes a
+///   community), and what writes the graph ([`hierarchy::writing_bytes`]).
+///
+/// It is a bound, not the need. The counts say how many entries there are and not how long a row is,
+/// so where one can be too wide for a table it has the 16 bytes a node of [`steps`] for such rows,
+/// also on a graph without them.
+fn storing(counts: &Counts, below: Option<&Counts>, q: &Counts) -> u64 {
+    let [building, writing] = storing_steps(counts, below, q);
+    building.max(writing)
+}
+
+/// What the two steps of [`storing`] hold: the quotient graph is built, and then written.
+fn storing_steps(counts: &Counts, below: Option<&Counts>, q: &Counts) -> [u64; 2] {
+    let narrow = narrow(counts);
+    let graph = |c: &Counts| aggregate::arrays_for(c.nodes.into(), c.entries, narrow);
+    let of = below.unwrap_or(counts);
+    let [_, building, _] = steps(true, of);
+    let building = below.map_or(0, graph) + building.of(of) - Bytes::nodes(4).of(of)
+        + table::bytes_for(of.nodes.into(), of.entries, counts.workers);
+    // The weights of a graph that has none add up to its entries, and others to less than 2^62.
+    let total = if counts.weighted {
+        1 << 62
+    } else {
+        counts.entries
+    };
+    let writing = Bytes::nodes(4).of(of)
+        + Bytes::nodes(16).of(q)
+        + hierarchy::writing_bytes(q.nodes, q.entries, total);
+    [building, writing].map(|step| graph(q) + Bytes::nodes(32).of(q) + step)
+}
+
+/// The communities of a run that were kept.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kept {
+    /// How many there are.
+    pub count: u32,
+    /// Their modularity.
+    pub modularity: f64,
+}
+
+/// The options of the run that a call of [`KEPT`] with `args` makes.
+#[must_use]
+pub fn options(args: &Args) -> Options {
+    Options {
+        mode: if args.get(REPEATABLE) {
+            Mode::Deterministic
+        } else {
+            Mode::Fast
+        },
+        quality: quality(args),
+        objective: if cpm(args) {
+            Objective::Cpm
+        } else {
+            Objective::Modularity
+        },
+        resolution: args.get(RESOLUTION),
+        seed: args.get(SEED).cast_unsigned(),
+        ..Options::default()
+    }
+}
+
+/// Finds the communities of a call of [`KEPT`] with `args` on `lanes`, within `memory`, and stores
+/// them with all their levels as the result of `key` in `writer`, with the record that `about` gives
+/// once they are found, as [`hierarchy::store_weighted`]. Nothing is stored until the writer commits.
+///
+/// # Errors
+///
+/// Those of the run and of [`hierarchy::store_weighted`].
+pub fn keep<S: Source, K: ByteSink>(
+    args: &Args,
+    lanes: &KernelInput<'_, '_, '_, S>,
+    memory: &Memory,
+    (writer, key, about): (&mut Writer<K>, &ResultKey, &dyn Fn() -> Provenance),
+) -> Result<Kept, HierarchyError> {
+    let (found, room) = leiden_in(args, lanes, memory, work_to_keep)?;
+    let graph = (lanes.out.source(), weights(lanes)?);
+    let room = Memory::from(Arc::new(Room::new(memory, Vec::new(), STORING, room)));
+    let memory = (&room, memory);
+    hierarchy::store_in(writer, key, &about(), graph, memory, lanes.settings, &found)?;
+    Ok(Kept {
+        count: found.count,
+        modularity: found.modularity,
+    })
+}
+
+/// What the pairs of `lanes` weigh.
+pub(crate) fn weights<'a, S: Source>(
+    lanes: &KernelInput<'a, '_, '_, S>,
+) -> Result<EdgeWeights<'a>, Error> {
+    Ok(match lanes.weights[0] {
+        Some(w) => EdgeWeights::Pairs(one_segment(w)?),
+        None => EdgeWeights::Unit,
+    })
+}
+
 struct Communities;
 
 impl Kernel for Communities {
@@ -315,7 +466,7 @@ impl Kernel for Communities {
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<Output, Error> {
-        let found = leiden_in(args, lanes, memory)?;
+        let (found, _) = leiden_in(args, lanes, memory, work)?;
         let sweeps = found
             .stats
             .iter()
@@ -341,34 +492,17 @@ impl Kernel for Communities {
     }
 }
 
-/// Leiden in the memory that [`work`] says: what it certainly holds, reserved first; and
-/// the quotient graphs, at most as the plan bounds them, and once some are counted, as its
-/// checkpoints say.
+/// Leiden in the memory that `declared` says ([`work`] or [`work_to_keep`]): what it certainly
+/// holds, reserved first; and the quotient graphs, at most as the plan bounds them, and once some
+/// are counted, as its checkpoints say. Also gives the most that the storing of its levels may
+/// hold, which is counted at the same checkpoints: none where it keeps no level.
 fn leiden_in<S: Source>(
     args: &Args,
     lanes: &KernelInput<'_, '_, '_, S>,
     memory: &Memory,
-) -> Result<Found, Error> {
-    let options = Options {
-        mode: if args.get(REPEATABLE) {
-            Mode::Deterministic
-        } else {
-            Mode::Fast
-        },
-        quality: quality(args),
-        objective: if cpm(args) {
-            Objective::Cpm
-        } else {
-            Objective::Modularity
-        },
-        resolution: args.get(RESOLUTION),
-        seed: args.get(SEED).cast_unsigned(),
-        ..Options::default()
-    };
-    let weights = match lanes.weights[0] {
-        Some(w) => EdgeWeights::Pairs(one_segment(w)?),
-        None => EdgeWeights::Unit,
-    };
+    declared: fn(&Args, &Counts) -> Work,
+) -> Result<(Partition, u64), Error> {
+    let (options, weights) = (options(args), weights(lanes)?);
     let source = lanes.out.source();
     let counts = Counts {
         nodes: source.nodes(),
@@ -381,9 +515,10 @@ fn leiden_in<S: Source>(
         repeats: false,
         workers: par::sum_over_threads(|| Some(1)).unwrap_or(1),
     };
-    let work = work(args, &counts);
+    let work = declared(args, &counts);
+    let run = &work.stages[0];
     let of = |name| {
-        let mut holders = work.holders();
+        let mut holders = run.holders.iter();
         holders
             .find(|h| h.name == name)
             .expect("a holder of `work`")
@@ -392,21 +527,25 @@ fn leiden_in<S: Source>(
         .into_iter()
         .map(|name| memory.reserve(name, MemoryKind::Anonymous, of(name).least(&counts)))
         .collect::<Result<_, _>>()?;
-    let quotients = of(QUOTIENTS);
-    let most = quotients.most(&counts).expect("an upper bound");
     // A page backend rounds the arrays, which the plan counts beside the holders.
     let pages = memory.pages().rounding();
-    let rounded = |counts: &Counts| {
-        let arrays = work.holders().map(|h| h.blocks(counts, pages.from)).sum();
-        pages.most(arrays)
+    let rounded = |stage: &Stage| {
+        let arrays = stage.holders.iter().map(|h| h.blocks(&counts, pages.from));
+        pages.most(arrays.sum())
     };
-    let room = Arc::new(Room::new(memory, held, QUOTIENTS, most + rounded(&counts)));
+    let bound = |h: &Holder| h.most(&counts).expect("an upper bound");
+    let most = bound(of(QUOTIENTS));
+    // The stage that stores the levels, and the most that it takes for them.
+    let store = work.stages.get(1);
+    let to_store = store.and_then(|s| s.holders.iter().find(|h| h.name == STORING));
+    let to_store = to_store.map(bound);
+    let room = Room::new(memory, held, QUOTIENTS, most + rounded(run));
+    let room = Arc::new(room);
     let iterations = options.quality.iterations();
     let state = |c: &Counts| level_state(args.get(REPEATABLE), c).of(c);
-    // The bytes of a quotient graph; none for the one that a last level does not make.
-    let graph = |c: &Counts| match c.nodes {
-        0 => 0,
-        nodes => aggregate::bytes_for(nodes.into(), c.entries, narrow(&counts), cpm(args)),
+    let graph = |c: &Counts| {
+        let (nodes, narrow) = (c.nodes.into(), narrow(&counts));
+        aggregate::bytes_for(nodes, c.entries, narrow, cpm(args))
     };
     // While the first is built, level 0 holds its state. From then on the graph that a level
     // reads and the one that it builds are held beside the state of a level of the first's
@@ -417,64 +556,100 @@ fn leiden_in<S: Source>(
     };
     let first = Cell::new(counts);
     let (so_far, open) = (Cell::new(0), Cell::new(true));
-    let counted = |iteration: u32, level: u32, nodes: u64, entries: u64| {
+    // The most that the storing holds of the levels of the iteration counted last.
+    let (store_now, store_room) = (Cell::new(0), Cell::new(0));
+    let say = |quotients: Holds, storing: Holds| {
+        let said = [(QUOTIENTS, quotients), (STORING, storing)];
+        let said = &said[..1 + usize::from(to_store.is_some())];
+        open.set(lanes.checkpoint.reached(said)?);
+        let held = |holds: Holds| if open.get() { holds.least } else { holds.most };
+        room.limit(held(quotients) + rounded(run));
+        store_room.set(held(storing));
+        Ok::<(), InsufficientBudget>(())
+    };
+    let counted = |iteration: u32, level: u32, found: Found| {
         if !open.get() {
             return Ok(());
         }
-        let made = Counts {
+        let (made, nodes, entries) = match found {
+            Found::Next(nodes, entries) => (true, nodes, entries),
+            Found::Last(nodes, entries) => (false, nodes, entries),
+        };
+        let q = Counts {
             nodes: u32::try_from(nodes).expect("no more than the graph's"),
             entries,
             ..counts
         };
-        let (least, second) = if level == 0 {
-            first.set(made);
-            (graph(&made), both(&made, graph(&made)))
-        } else {
-            let both = both(&first.get(), graph(&made));
-            (both, both)
-        };
-        so_far.set(least.max(so_far.get()));
-        let holds = Holds {
-            least: so_far.get(),
-            most: if iteration + 1 < iterations {
-                most
+        let bytes = if made { graph(&q) } else { 0 };
+        let (quotients, storing) = if level == 0 {
+            first.set(q);
+            let store = storing(&counts, None, &q);
+            // The next graph has no more nodes and entries.
+            let next = if made {
+                storing(&counts, Some(&q), &q)
             } else {
-                second.max(so_far.get())
-            },
+                0
+            };
+            (
+                (bytes, if made { both(&q, bytes) } else { 0 }),
+                (store, store.max(next)),
+            )
+        } else {
+            let first = first.get();
+            let two = both(&first, bytes);
+            let store = storing(&counts, None, &first).max(storing(&counts, Some(&first), &q));
+            ((two, two), (store, store))
         };
-        open.set(lanes.checkpoint.reached(&[(QUOTIENTS, holds)])?);
-        let held = if open.get() { holds.least } else { holds.most };
-        room.limit(held + rounded(&counts));
+        so_far.set(quotients.0.max(so_far.get()));
+        let holds = |(least, most)| Holds { least, most };
+        store_now.set(storing.1);
+        // Another iteration makes a first graph again, of any size, and other levels.
+        let (quotients, storing) = if iteration + 1 < iterations {
+            (most, (0, to_store.unwrap_or(0)))
+        } else {
+            (quotients.1.max(so_far.get()), storing)
+        };
+        say(holds((so_far.get(), quotients)), holds(storing)).map_err(MemoryError::from)?;
         Ok(())
     };
-    let result = of(COMMUNITIES).least(&counts);
+    let made = [Some(COMMUNITIES), to_store.map(|_| Levels::PURPOSE)];
+    let made: u64 = made
+        .into_iter()
+        .flatten()
+        .map(|name| of(name).least(&counts))
+        .sum();
     let ledger = Ledger {
         memory: &Memory::from(Arc::clone(&room)),
         outer: memory,
-        keep: memory.available() >= most + result,
+        keep: memory.available() >= most + made,
         counted: &counted,
-        levels: false,
+        levels: to_store.is_some(),
     };
-    leiden_with(
-        lanes.out.source(),
-        weights,
-        &ledger,
-        lanes.settings,
-        &options,
-    )
+    let found = leiden_with(source, weights, &ledger, lanes.settings, &options)?;
+    // An iteration that no other can better ends the run, before the count of the last.
+    if to_store.is_some() && open.get() {
+        let quotients = Holds::exactly(so_far.get());
+        say(quotients, Holds::exactly(store_now.get())).map_err(MemoryError::from)?;
+    }
+    Ok((found, store_room.get() + store.map_or(0, rounded)))
 }
 
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::Relaxed;
 
-    use everygraph_core::{Budget, widen};
+    use everygraph_core::{Budget, MemoryAccountant, MemorySource, widen};
     use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
     use everygraph_kernels::operation::Call;
 
     use super::*;
+    use crate::hierarchy::write::{StoreInput, store_with, window_of};
     use crate::leiden;
     use crate::recorded::{cliques, hubs};
+    use crate::weights::scaled;
 
     /// A run of the entry builds the rows of a quotient graph once where its budget holds
     /// them twice, and twice where it does not. Before its checkpoint that is the whole
@@ -488,18 +663,6 @@ mod tests {
             let free = Memory::unlimited();
             let of = |c: &Call| c.weight().is_none() && !cpm(c.args());
             for call in ENTRY.variants(0).into_iter().filter(of) {
-                let run = |limit| {
-                    let budget = Arc::new(Budget::new(limit));
-                    let memory = Memory::from(budget);
-                    // As `counts` says, whatever the cores of the host.
-                    let found = par::with_threads(NonZeroUsize::MIN, || {
-                        EdgeMap::with(&csr, &free, Settings::default(), |plan| {
-                            leiden_in(call.args(), &KernelInput::out(&plan, false), &memory)
-                        })
-                    });
-                    let found = found.unwrap().unwrap();
-                    found.stats[0].passes
-                };
                 let counts = Counts {
                     nodes: csr.nodes(),
                     entries: csr.entries(),
@@ -510,11 +673,138 @@ mod tests {
                     repeats: false,
                     workers: 1,
                 };
-                let work = call.work(&counts);
-                let most = work.holders().map(|h| h.most(&counts).unwrap()).sum();
-                // On the one worker of the plan: each other one takes a table of its own.
-                let passes = par::with_threads(NonZeroUsize::MIN, || (run(most), run(most - 1)));
-                assert_eq!(passes.unwrap(), (1, 2));
+                for declared in [work, work_to_keep] {
+                    let run = |limit| {
+                        let budget = Arc::new(Budget::new(limit));
+                        let memory = Memory::from(budget);
+                        // As `counts` says, whatever the cores of the host.
+                        let found = par::with_threads(NonZeroUsize::MIN, || {
+                            EdgeMap::with(&csr, &free, Settings::default(), |plan| {
+                                let lanes = KernelInput::out(&plan, false);
+                                leiden_in(call.args(), &lanes, &memory, declared)
+                            })
+                        });
+                        found.unwrap().unwrap().0.stats[0].passes
+                    };
+                    let run_of = declared(call.args(), &counts).stages.swap_remove(0);
+                    let most = run_of
+                        .holders
+                        .iter()
+                        .map(|h| h.most(&counts).unwrap())
+                        .sum();
+                    // On the one worker of the plan: each other one takes a table of its own.
+                    let passes =
+                        par::with_threads(NonZeroUsize::MIN, || (run(most), run(most - 1)));
+                    assert_eq!(passes.unwrap(), (1, 2));
+                }
+            }
+        }
+    }
+
+    /// A budget that also says the most that was held while a window of a quotient graph was, and
+    /// while none was.
+    #[derive(Debug)]
+    struct Steps {
+        budget: Budget,
+        most: Mutex<[u64; 2]>,
+        window: AtomicBool,
+    }
+
+    const WINDOW: &str = "quotient window";
+
+    impl MemoryAccountant for Steps {
+        fn try_reserve(
+            &self,
+            purpose: &'static str,
+            kind: MemoryKind,
+            bytes: u64,
+        ) -> Result<(), InsufficientBudget> {
+            self.budget.try_reserve(purpose, kind, bytes)?;
+            let writing = self.window.fetch_or(purpose == WINDOW, Relaxed) || purpose == WINDOW;
+            let most = &mut self.most.lock().unwrap()[usize::from(writing)];
+            *most = self.budget.used().max(*most);
+            Ok(())
+        }
+
+        fn release(&self, purpose: &'static str, kind: MemoryKind, bytes: u64) {
+            self.window.fetch_and(purpose != WINDOW, Relaxed);
+            self.budget.release(purpose, kind, bytes);
+        }
+
+        fn available(&self) -> u64 {
+            self.budget.available()
+        }
+    }
+
+    /// Two levels are stored in the room that [`storing`] says, and each of its steps holds nearly
+    /// what [`storing_steps`] says of it: the first graph is written beside the map and the numbering
+    /// of the next level, and the second is built beside the first. On a graph of pairs, whose
+    /// building has room for wide rows that it has not, and on one with many nodes and one pair. The
+    /// buffers of the readers are not in that room. Kills a term that is missing or smaller, and one
+    /// of bytes that nothing holds.
+    #[test]
+    fn each_step_of_the_storing_holds_what_its_plan_says() {
+        const NODES: u32 = 1 << 19;
+        let free = Memory::unlimited();
+        let alone: Vec<u32> = (0..NODES).collect();
+        let pairs = (0..NODES / 2).map(|_| 2).collect();
+        let one_pair = (1..NODES).map(|v| if v == 1 { 2 } else { 1 }).collect();
+        for (sizes, least) in [(pairs, [80, 98]), (one_pair, [98, 98])] {
+            let sizes: Vec<u32> = sizes;
+            let (offsets, targets) = cliques(&sizes, 0, 5);
+            let csr = Raw::new(&offsets, &targets).unwrap();
+            let weights: Vec<f64> = targets.iter().map(|_| 1.99).collect();
+            let mut levels = Levels::new(NODES, &free).unwrap();
+            levels.push(&alone).unwrap();
+            levels.push(&alone).unwrap();
+            let counts = Counts {
+                nodes: NODES,
+                entries: csr.entries(),
+                max_degree: 0,
+                directed: false,
+                in_lists: false,
+                weighted: true,
+                repeats: false,
+                workers: 1,
+            };
+            // The second quotient graph has the nodes and the entries of the first.
+            let [first, second] = [None, Some(&counts)].map(|b| storing_steps(&counts, b, &counts));
+            let room = Arc::new(Steps {
+                budget: Budget::new(second[0].max(first[1])),
+                most: Mutex::default(),
+                window: AtomicBool::new(false),
+            });
+            let readers = Arc::new(Budget::unlimited());
+            let mut writer = Writer::create(MemorySource::new(Vec::new())).unwrap();
+            let graph = writer.graph_identity().unwrap();
+            let key = hierarchy::key(graph, &Options::default()).unwrap();
+            let run = StoreInput {
+                source: &csr,
+                w: scaled(&csr, EdgeWeights::Pairs(&weights)).unwrap().w,
+                memory: &Memory::from(Arc::clone(&room)),
+                outer: &Memory::from(Arc::clone(&readers)),
+                settings: Settings::default(),
+                window: window_of,
+            };
+            let about = Provenance::default();
+            let store = || store_with(&mut writer, &key, &about, &run, &levels);
+            par::with_threads(NonZeroUsize::MIN, store)
+                .unwrap()
+                .unwrap();
+            let read = |of: &Budget| {
+                let purposes = of.report().purposes;
+                purposes.iter().any(|p| p.purpose.starts_with("edge-map"))
+            };
+            assert_eq!((read(&room.budget), read(&readers)), (false, true));
+            let held = *room.most.lock().unwrap();
+            for (step, says) in [second[0], first[1]].into_iter().enumerate() {
+                let part = held[step] * 100;
+                assert!(
+                    held[step] <= says && part >= says * least[step],
+                    "{} entries, step {step}: {} of {says}",
+                    csr.entries(),
+                    held[step]
+                );
             }
         }
     }

@@ -238,6 +238,11 @@ impl Quotient {
         }
     }
 
+    /// The entries of the row of community `c`.
+    pub(crate) fn degree(&self, c: u32) -> u64 {
+        self.offsets[c as usize + 1] - self.offsets[c as usize]
+    }
+
     /// The entries of the row of community `c`: each neighbour with its weight.
     pub(crate) fn row(&self, c: usize) -> impl Iterator<Item = (u32, u64)> + '_ {
         let row = ix(self.offsets[c])..ix(self.offsets[c + 1]);
@@ -652,7 +657,7 @@ fn cut(count: usize, before: impl Fn(usize) -> u64) -> Vec<usize> {
 
 /// The bytes of the arrays of a quotient graph of `nodes` nodes and `entries` entries, its
 /// weights [`narrow`](Weights::narrow) or not.
-fn arrays_for(nodes: u64, entries: u64, narrow: bool) -> u64 {
+pub(crate) fn arrays_for(nodes: u64, entries: u64, narrow: bool) -> u64 {
     8 + 8 * nodes + (4 + if narrow { 4 } else { 8 }) * entries
 }
 

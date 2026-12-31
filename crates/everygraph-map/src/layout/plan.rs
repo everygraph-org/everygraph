@@ -4,11 +4,12 @@
 //! from the stored tree before anything is held.
 
 use everygraph_community::hierarchy::HierarchyError;
-use everygraph_community::map::{RegionCounts, StoredMap};
+use everygraph_community::map::StoredMap;
+use everygraph_community::map::measure::pairs_inside;
 use everygraph_core::{ByteSource, InsufficientBudget, MAX_ALLOCATION_BYTES, Memory, MemoryError};
 
 use super::leaf::{SOLVED, words};
-use super::{invalid, place};
+use super::place;
 
 /// Bytes a region in the stage that places the regions: its first child (4), its nodes
 /// (4), its internal weight and its volume (16) and its disc (12).
@@ -42,22 +43,42 @@ const LEAST_SHARE: u64 = 16;
 /// of the blocks.
 const ARRAYS: [u64; 3] = [6, 8, 14];
 
-/// The words of the pairs inside `region`, a leaf; none for another.
-pub(super) fn leaf_words(region: RegionCounts) -> u64 {
-    if region.children == 0 {
-        words(region.nodes, region.internal)
-    } else {
-        0
-    }
+/// Calls `f` with every region of `tree` in order, its children, and when it is a leaf its nodes
+/// and the words of the pairs inside it, else none of either.
+pub(super) fn each_leaf<S: ByteSource>(
+    tree: &StoredMap<'_, S>,
+    mut f: impl FnMut(u32, u32, Room),
+) -> Result<(), HierarchyError> {
+    let mut pairs = pairs_inside(tree)?;
+    let mut failed = None;
+    tree.each_region(|x, region| {
+        let mut leaf = Room::default();
+        match pairs(x) {
+            Ok(pairs) if region.children == 0 => {
+                leaf.nodes = region.nodes;
+                leaf.words = words(region.nodes, pairs);
+            }
+            Ok(_) => {}
+            Err(e) => failed = failed.take().or(Some(e)),
+        }
+        f(x, region.children, leaf);
+    })?;
+    failed.map_or(Ok(()), Err)
 }
 
-/// The bytes that `region` has in a batch when it is a leaf.
-fn batch_bytes(region: RegionCounts) -> u64 {
-    if region.children == 0 {
-        let pairs = leaf_words(region).saturating_mul(8);
-        pairs.saturating_add(BATCH_NODE * u64::from(region.nodes))
-    } else {
-        0
+/// What a leaf holds in a batch; nothing for a region that is none.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Room {
+    pub(super) nodes: u32,
+    /// The words of the pairs inside it ([`words`]).
+    pub(super) words: u64,
+}
+
+impl Room {
+    /// Its bytes in a batch.
+    fn bytes(self) -> u64 {
+        let pairs = self.words.saturating_mul(8);
+        pairs.saturating_add(BATCH_NODE * u64::from(self.nodes))
     }
 }
 
@@ -105,8 +126,8 @@ impl Plan {
     /// A budget error whose `needed` is the least that the layout runs in, before
     /// anything is held; [`MemoryError::AllocationFailed`] for a tree with a region of more
     /// than 8,190 children to place, whose room is more than one allocation
-    /// ([`MAX_ALLOCATION_BYTES`]); [`HierarchyError::Invalid`] for a tree with weights, whose
-    /// leaves give no bound on the room for their pairs; the errors of the stored tree.
+    /// ([`MAX_ALLOCATION_BYTES`]); [`HierarchyError::Invalid`] for a tree without its stored
+    /// measure of the pairs, which says how many a leaf has; the errors of the stored tree.
     pub fn new<S: ByteSource + Sync>(
         tree: &StoredMap<'_, S>,
         memory: &Memory,
@@ -114,25 +135,16 @@ impl Plan {
         reader: u64,
         window: usize,
     ) -> Result<Self, HierarchyError> {
-        if tree.weight_scale().is_some() {
-            return Err(invalid(
-                "a map tree with weights, which do not say how many pairs a leaf has",
-            ));
-        }
         let (regions, nodes) = (u64::from(tree.regions()), u64::from(tree.nodes()));
         let (mut most, mut widest, mut turned) = (0, 0, false);
         let (mut all, mut largest) = (0_u64, 0);
-        tree.each_region(|x, region| {
-            most = most.max(region.children);
-            turned |= x > 0 && region.children > 0;
-            let nodes = if region.children == 0 {
-                region.nodes as usize
-            } else {
-                0
-            };
-            widest = widest.max(nodes.min(SOLVED)).max(region.children as usize);
-            all = all.saturating_add(batch_bytes(region));
-            largest = largest.max(batch_bytes(region));
+        each_leaf(tree, |x, children, leaf| {
+            most = most.max(children);
+            turned |= x > 0 && children > 0;
+            let nodes = (leaf.nodes as usize).min(SOLVED);
+            widest = widest.max(nodes).max(children as usize);
+            all = all.saturating_add(leaf.bytes());
+            largest = largest.max(leaf.bytes());
         })?;
         let room = place::scratch(widest).saturating_mul(8);
         if room > MAX_ALLOCATION_BYTES {
@@ -182,8 +194,8 @@ impl Plan {
         }
         let pairs = (available - fixed(&stages[2])).min(all);
         let (mut passes, mut left) = (u32::from(turned), 0);
-        tree.each_region(|_, region| {
-            let bytes = batch_bytes(region);
+        each_leaf(tree, |_, _, leaf| {
+            let bytes = leaf.bytes();
             if bytes > left {
                 (passes, left) = (passes + 1, pairs);
             }
