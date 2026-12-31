@@ -83,7 +83,12 @@ fn every_read_mode_gives_the_hashes_of_linux() {
         let g = Stored::new(lists, &dir);
         let run = |source: Any<'_>| {
             on(config.threads, || {
-                with_source!(source, |s| kernels(&s, config.settings(), &g.lists.weights))
+                with_source!(source, |s| kernels(
+                    &s,
+                    config.settings(),
+                    &g.lists.weights,
+                    None
+                ))
             })
         };
         let mapped = in_every_mode(

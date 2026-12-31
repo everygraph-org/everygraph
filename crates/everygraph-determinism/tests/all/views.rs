@@ -39,7 +39,7 @@ fn hashes<S: Source>(
 where
     for<'v> View<'v, S>: Dispatched,
 {
-    let mut out = kernels(view, settings, weights);
+    let mut out = kernels(view, settings, weights, None);
     if view.nodes() > 0 {
         let c = weighted_communities(view, weights, settings, &Options::default());
         out.push(("leiden".to_owned(), communities_hash(&c)));
