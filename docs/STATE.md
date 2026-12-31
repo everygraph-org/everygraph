@@ -22,10 +22,10 @@ The owner's word of 30 December in the evening, by the monitor session: the deve
 pauses. There is no date any more. Each theme below is finished in its final form, with its review and its
 merge; a lane that ends takes no next theme, and no new agent takes its place.
 
-- **To finish:** #1242 (the disk), #1216 (the layout of a text, #1248), #722 (the map from the command line, in two pull
-  requests), and of #1226 the decision (ADR 0047, #1234) and one bug: a budget that is named and then fails. Both halves of
-  its repair come in one small pull request after #1242; they need no table of the stages.
-- **Then one theme more: no wrong result with nothing said.** One lane, one pull request, after #1242 and #1216, on the same
+- **To finish:** #1216 (the layout of a text, #1248), #722 (the map from the command line, #1249 and #1250), and one
+  bug of #1226: a budget that is named and then fails. Both halves of its repair come in one small pull request; they
+  need no table of the stages.
+- **Then one theme more: no wrong result with nothing said.** One lane, one pull request, after #1216 and #722, on the same
   files: of #839 two columns of one name, a position read by name in the other files of a Parquet folder, and the
   weight 9007199254740993; of #837 `run --out` that writes U+FFFD, and the weights that round to 0 in communities when
   a small graph shows it. What needs the design of the columns of #839 is left out, and the monitor session is told.
@@ -51,18 +51,18 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 
 ## In flight
 
-- **The disk of an ingest** (#1242, #1022 with the last bug of #298): a refusal rests only on bytes that are surely
-  written, and each other figure warns. The check of its fixes is on.
-- **The memory of a build, declared once** (#1226, ADR 0047 in #1234): a stage is a table of terms, the plan sums them
-  and the run can reserve only through one. Its review follows that of the disk.
+- **`dev` was red in the job `gate (fuzz)`** since #1247; #1252 and #1253 repair it. `main` moves with the first green run
+  after them.
+- **A budget that is named and then fails** (#1226, its bug box): written and under test, not yet pushed. It starts when
+  #1248 leaves draft, on files that #1248 does not touch, and should enter before it.
 - **The layout of a text in one form** (#1216, the draft #1248): the code is written in new files (`text/layout/`), and is
-  compared with `dev` on 180,000 tables. It is joined to the disk on its branch, and its review comes after #1242 is in.
-- **#450:** its first part is in (#1232). The licences in the wheels of ARM and of macOS on Intel are checked by a run of
-  `wheels.yml` on `dev`; then that box is ticked by hand.
+  compared with `dev` on 180,000 tables. Its last points are the option `--missing` in every column, more than once.
+- **#450:** its first part is in (#1232), and the licences are in the wheels of every system.
 - **The previews** of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
-- **#722**, the map from the command line, comes in two pull requests: the engine side (a run of communities kept with its
-  levels, the room of a leaf), which opens now; then the commands `map` and `open`, the server on 127.0.0.1 with a
-  secret in its address and the page inside the program, whose shared files wait for #1242.
+- **#722**, the map from the command line, comes in two pull requests. The engine side (#1249: a run of communities kept
+  with its levels, the room of a leaf) is in its fix round: such a run declared less memory than it holds. Then the
+  commands `map` and `open`, the server on 127.0.0.1 with a secret in its address, and the page inside the program
+  (the draft #1250).
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
   as the first run of the baseline (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until
   then a trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
