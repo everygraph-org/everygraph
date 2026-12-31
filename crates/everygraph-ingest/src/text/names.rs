@@ -34,14 +34,16 @@ pub struct ColumnNames(Vec<(usize, String)>);
 impl ColumnNames {
     /// Of a table whose columns have these `names`, those of the columns at the places `at`, from
     /// 0, by which an option asks for them: not a blank one, one that another column has in any
-    /// case, one that is a position, or one longer than the name of a column of a graph.
+    /// case, one that is a position, one longer than the name of a column of a graph, or one with a
+    /// control character, which the shells of Windows read in no form.
     pub fn of<'n>(
         names: impl Iterator<Item = &'n str> + Clone,
         at: impl IntoIterator<Item = usize>,
     ) -> Self {
         let name = |at: usize| {
             let name = names.clone().nth(at)?;
-            let is_said = !has_no_name(name) && name.len() <= MAX_NAME_BYTES;
+            let is_typed = name.len() <= MAX_NAME_BYTES && !name.contains(char::is_control);
+            let is_said = is_typed && !has_no_name(name);
             let mut same = names.clone().filter(|n| n.eq_ignore_ascii_case(name));
             (is_said && name.parse::<usize>().is_err() && same.nth(1).is_none())
                 .then(|| (at, name.to_owned()))

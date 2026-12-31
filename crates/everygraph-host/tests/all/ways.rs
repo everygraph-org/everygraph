@@ -737,7 +737,13 @@ fn a_refusal_prints_the_options_that_give_a_graph() {
         format!("Report\n{twice}"),
         format!("Payments, 2026\n{twice}"),
     );
-    let cases: [(&str, &str, &[&str]); 21] = [
+    let cases: [(&str, &str, &[&str]); 22] = [
+        // A name that no shell of Windows reads is asked for by its position.
+        (
+            "day\tx,who,whom\n2026-01-02,anna,bruno\n2026-01-03,bruno,carla\n",
+            "",
+            &["--source who --target whom", "--source 1 --target who"],
+        ),
         // Of a name that two columns have, each has an option, also below a title.
         (
             &report,
