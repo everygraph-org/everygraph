@@ -470,6 +470,28 @@ carl	1
   again`.
 - In Python the first way is the same command, for a shell: `everygraph run degrees names.eg > FILE`.
 - Not refused in a pipe: it is what a person looks at first, and no name is lost there.
+- **A CSV file with a NUL byte in a name** is refused by `export` as today, with the same first line:
+  `A table cannot hold …` becomes `A CSV file cannot hold the names of names.eg.`
+- **The first column alone** of what a pipe got is a list, read as it is written, so `al\xff` is no node
+  there. Of two columns the escapes are turned back, and the refusal says so:
+
+```text
+$ everygraph run degrees names.eg | cut -f 1 > some.txt
+$ everygraph run pagerank names.eg --personalize some.txt
+✗ al\xff, on line 2 of some.txt, is not in names.eg.
+
+  With its escapes turned back it is al\xff.
+
+  A table that a pipe gets has \\ for a backslash, \t, \n and \r for a tab and
+  the ends of a line, and \xff for a byte that is not UTF-8.
+
+  Ways forward:
+    check the identifiers: they are matched as the input wrote them
+    keep two columns of a piped table (cut -f 1,2): its escapes are turned back
+    give a CSV table, as --out FILE.csv writes it: a name is there as it is
+
+Nothing was changed.
+```
 
 ## R22. A weight that the graph does not keep whole
 
