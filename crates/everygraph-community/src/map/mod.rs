@@ -39,11 +39,15 @@ mod upper;
 use std::cmp::Reverse;
 use std::ops::RangeInclusive;
 
-use everygraph_core::{Memory, MemoryError, NodeArray, SegVec};
+use everygraph_core::{ByteSink, Memory, MemoryError, NodeArray, SegVec};
+use everygraph_format::container::{Provenance, ResultKey, Writer};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Settings, Source, all};
+use everygraph_kernels::operation::KernelInput;
 
 use crate::aggregate::{DenseRef, Members, ix};
 use crate::array::{Whole, array};
+use crate::entry::weights;
+use crate::hierarchy::HierarchyError;
 use crate::level::Weights;
 use crate::quality::{communities, tally};
 use crate::weights::{Scaled, scaled};
@@ -270,6 +274,24 @@ impl Children {
         }
         Ok(order)
     }
+}
+
+/// The map tree of `partition` on the graph and the weights of `lanes`, those of the run that found
+/// it, as [`build_weighted`]; stored as the result of `key` in `writer`, with the record that `about`
+/// gives once it is built, as [`store_weighted`]. Nothing is stored until the writer commits.
+///
+/// # Errors
+///
+/// Those of [`build_weighted`] and of [`store_weighted`].
+pub fn keep<S: Source, K: ByteSink>(
+    lanes: &KernelInput<'_, '_, '_, S>,
+    memory: &Memory,
+    (partition, options): (&[u32], &MapOptions),
+    (writer, key, about): (&mut Writer<K>, &ResultKey, &dyn Fn() -> Provenance),
+) -> Result<(), HierarchyError> {
+    let graph = (lanes.out.source(), weights(lanes)?);
+    let tree = build_weighted(graph, memory, lanes.settings, partition, options)?;
+    store_weighted(writer, key, &about(), graph, memory, lanes.settings, &tree)
 }
 
 /// The map tree of `partition` (one community per node, below the node count), found

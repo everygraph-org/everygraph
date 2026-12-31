@@ -480,6 +480,68 @@ fn a_run_that_keeps_its_levels_holds_what_it_declares() {
     }
 }
 
+/// [`map::keep`] writes the file of [`map::build_weighted`] and [`map::store_weighted`] on the graph
+/// and the weights of a run, with weights and without. Kills one
+/// that drops the weights.
+#[test]
+fn a_tree_that_is_kept_in_one_call_is_the_one_built_and_stored() {
+    let (n, pairs) = sparse_planted(12, 40, 8, 2, 5);
+    let lists = Plain::from_pairs(n, &pairs);
+    let (csr, free, s) = (lists.csr(), Memory::unlimited(), Settings::default());
+    let entries = lists.targets.len();
+    // Both entries of a pair have its weight.
+    let ends = (0..n).zip(lists.offsets.windows(2));
+    let from = ends.flat_map(|(u, at)| (at[0]..at[1]).map(move |_| u));
+    let of_pair: Vec<_> = (from.zip(&lists.targets))
+        .map(|(u, &v)| 1.0 + f64::from((u + v) % 7))
+        .collect();
+    let weights = NodeArray::try_from_fn(&free, "test", entries, |e| of_pair[e]).unwrap();
+    let options = MapOptions::default();
+    let mut files = Vec::new();
+    for weighted in [false, true] {
+        let of = match weighted {
+            true => EdgeWeights::Pairs(&of_pair),
+            false => EdgeWeights::Unit,
+        };
+        let found = leiden_weighted(&csr, of, &free, s, &options.leiden).unwrap();
+        let partition = found.membership.as_slice().unwrap();
+        let new = || {
+            let writer = file::undirected(&lists.offsets, &lists.targets);
+            let graph = writer.graph_identity().unwrap();
+            let key = match weighted {
+                true => map::weighted_key(graph, &options, PairWeight::Edges),
+                false => map::key(graph, &options),
+            };
+            (writer, key.unwrap())
+        };
+        let about = Provenance {
+            engine: "test".into(),
+            ..Provenance::default()
+        };
+        let (mut kept, key) = new();
+        EdgeMap::with(&csr, &free, s, |plan| {
+            let lanes =
+                KernelInput::out(&plan, false).weighted([weighted.then_some(&weights), None]);
+            map::keep(
+                &lanes,
+                &free,
+                (partition, &options),
+                (&mut kept, &key, &|| about.clone()),
+            )
+        })
+        .unwrap();
+        kept.commit().unwrap();
+        let (mut stored, key) = new();
+        let tree = map::build_weighted((&csr, of), &free, s, partition, &options).unwrap();
+        map::store_weighted(&mut stored, &key, &about, (&csr, of), &free, s, &tree).unwrap();
+        stored.commit().unwrap();
+        let [kept, stored] = [kept, stored].map(|w| w.into_sink().into_inner());
+        assert!(kept == stored, "weighted {weighted}");
+        files.push(kept);
+    }
+    assert!(files[0] != files[1], "the weights change nothing");
+}
+
 /// The bytes that the entry declares, holder by holder, are the same on 1 thread and on
 /// 16; on more, only the tables of the workers grow, by one a thread. What the buffers of
 /// the readers take is not the entry's: the planner adds it.
