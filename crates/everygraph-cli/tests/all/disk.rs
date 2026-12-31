@@ -878,12 +878,13 @@ fn a_map_goes_on_after_its_disk_was_full() {
         let [whole, map] = [home.as_path(), disk].map(|dir| fs::read(dir.join("g.egmap")).unwrap());
         assert!(whole == map, "the maps differ");
     };
-    let mut steps: Vec<_> = (0..).map_while(|n| ended(4096 + n * (32 << 10))).collect();
+    let mut steps: Vec<_> = (0..).map_while(|n| ended(4096 + n * 4096)).collect();
     same();
     assert!(steps.is_sorted_by_key(|step| step.1), "{steps:?}");
     steps.dedup();
     let some = |step: &str, kept| (step.to_owned(), kept);
-    assert_eq!(steps, [some("communities", 0), some("hierarchy", 1)]);
+    let steps_of = ["communities", "hierarchy", "layout"];
+    assert_eq!(steps, [0, 1, 2].map(|kept| some(steps_of[kept], kept)));
     // The last phase alone.
     fs::remove_file(disk.join("g.egmap")).unwrap();
     assert_eq!(ended(4096), Some(some("tiles", 3)));
