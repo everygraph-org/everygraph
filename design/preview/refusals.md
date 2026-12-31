@@ -440,7 +440,7 @@ $ everygraph run degrees names.eg --out degrees.csv
     everygraph run degrees names.eg > FILE
                             all the rows, between tabs, with al\xff for that name
     iconv -f CP1252 -t UTF-8 names.csv > NEW
-                            if they are in CP1252, as most are; then ingest NEW
+                            if they are in CP1252, as most are; then read NEW
 
 Nothing was changed.
 ```
@@ -468,7 +468,9 @@ carl	1
 - **Windows has no `iconv`,** and no program converts a Parquet file: the way is then `convert
   names.csv to UTF-8, then read it again`, or `write the names in names.parquet as text, then read it
   again`.
-- In Python the first way is the same command, for a shell: `everygraph run degrees names.eg > FILE`.
+- In Python the first way is the same command, for a shell: `everygraph run degrees names.eg > FILE`,
+  `in a shell, with the options of the call: all the rows, …`. A graph that is in no file, and
+  `g.nodes()`, which is no command, have the other way alone.
 - Not refused in a pipe: it is what a person looks at first, and no name is lost there.
 - **A CSV file with a NUL byte in a name** is refused by `export` as today, with the same first line:
   `A table cannot hold …` becomes `A CSV file cannot hold the names of names.eg.`

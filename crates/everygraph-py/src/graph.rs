@@ -29,9 +29,10 @@ use everygraph_engine::run::{Call, Session};
 use everygraph_format::container::{Container, Section};
 use everygraph_host::budget::{self, NO_LIMIT};
 use everygraph_host::explain::explain;
-use everygraph_host::message::{self, PythonCall, Way};
+use everygraph_host::message::{self, Message, PythonCall, Way};
 use everygraph_host::render::Surface;
-use everygraph_host::text::python_string;
+use everygraph_host::table::Nodes;
+use everygraph_host::text::{command, python_string};
 use everygraph_host::{FileError, GraphFile, MapError, Opens};
 use everygraph_ingest::graph::Graph as Opened;
 use everygraph_ingest::ids::{
@@ -447,6 +448,31 @@ impl Shared {
     /// The error of a call that the dictionary of the graph failed.
     pub(crate) fn unread(&self, e: DictionaryError) -> Failure {
         error::dictionary(self.path(), e, self.budget_bytes())
+    }
+
+    /// The refusal of a table of nodes, a result of `operation`, that leaves as data, where a name is
+    /// not UTF-8.
+    pub(crate) fn names_not_utf8(&self, operation: &str) -> Result<Option<Message>, Failure> {
+        let unread = |e| self.unread(e);
+        let nodes = Nodes::new(self.file().dictionary(&self.memory).map_err(unread)?);
+        let record =
+            (self.file().container().graph_record()).map_err(|e| error::stored(self.path(), e))?;
+        let Some((first, count)) = nodes.not_utf8(&record).map_err(unread)? else {
+            return Ok(None);
+        };
+        let path = self.path().map(|path| path.display().to_string());
+        let entries = everygraph_engine::operations();
+        let entry = entries.into_iter().find(|entry| entry.name == operation);
+        let piped = entry.zip(path.as_deref()).map(|(entry, path)| {
+            let verb = if entry.is_query() { "query" } else { "run" };
+            command(&format!("{verb} {operation}"), path, &[])
+        });
+        Ok(Some(message::names_not_utf8(
+            (operation, path.as_deref().unwrap_or("this graph")),
+            &record.inputs,
+            (&first, count),
+            piped.as_deref().map(|command| (Surface::Python, command)),
+        )))
     }
 
     /// The dictionary of the identifiers.

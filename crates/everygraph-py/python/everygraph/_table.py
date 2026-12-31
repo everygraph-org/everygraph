@@ -152,7 +152,8 @@ class Table:
         return self._native.schema_capsule(self._meta_json())
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
-        return self._native.stream_capsule(self._meta_json())
+        with self._calling("to_arrow"):
+            return self._native.stream_capsule(self._meta["operation"], self._meta_json())
 
     def _rows(self, start: int, stop: int) -> list[tuple[Any, ...]]:
         """The rows `start..stop`; their identifiers are read from the graph now."""

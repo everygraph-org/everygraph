@@ -2037,13 +2037,13 @@ pub fn nodes_of_text(nodes: &Path) -> Message {
 
 /// A table of `operation` that leaves as data, of a `graph` built of these `inputs`, where `count`
 /// nodes have a name that is not UTF-8, the `first` of them among them. `piped` is the command whose
-/// output has all the rows.
+/// output has all the rows, for a call on this surface.
 #[must_use]
 pub fn names_not_utf8(
     (operation, graph): (&str, &str),
     inputs: &[Input],
     (first, count): (&[u8], u64),
-    piped: Option<&str>,
+    piped: Option<(Surface, &str)>,
 ) -> Message {
     let first = cut(&printable(&shown(first)), 40);
     let nodes = counted(count, "node has", "nodes have");
@@ -2076,11 +2076,17 @@ pub fn names_not_utf8(
     } else {
         Way::phrase(
             &converted(file, compression, "iconv -f CP1252 -t UTF-8", ""),
-            "if they are in CP1252, as most are; then ingest NEW",
+            "if they are in CP1252, as most are; then read NEW",
         )
     };
-    let note = format!("all the rows, between tabs, with {first} for that name");
-    let piped = piped.map(|command| Way::phrase(&format!("{command} > FILE"), &note));
+    let piped = piped.map(|(surface, command)| {
+        let given = match surface {
+            Surface::Command => "",
+            Surface::Python => "in a shell, with the options of the call: ",
+        };
+        let note = format!("{given}all the rows, between tabs, with {first} for that name");
+        Way::phrase(&format!("{command} > FILE"), &note)
+    });
     Message::new(
         "Unsupported",
         format!("A table cannot hold the names of {graph}."),
