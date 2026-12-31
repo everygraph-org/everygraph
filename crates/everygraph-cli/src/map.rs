@@ -4,7 +4,7 @@
 //! `everygraph_host::phases`. What it says is in `design/preview/map.md`, M8 to M11.
 
 use std::fs;
-use std::io::{self, ErrorKind::ResourceBusy, Write as _};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -261,9 +261,6 @@ fn failed(halted: Halted, args: &Args, limits: Limits) -> Failure {
                     .call([])
                     .expect("each parameter has a default");
                 run::kernel_failure(e, &call, path, limits)
-            }
-            Why::File(file, e) if e.kind() == ResourceBusy => {
-                failure::busy(&file, "is", Vec::new())
             }
             Why::File(file, e) => failure::io("write", &file, &e),
             Why::Broken(e) => failure::corrupt(path, &e),

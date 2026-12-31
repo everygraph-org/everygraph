@@ -198,13 +198,7 @@ fn elsewhere<'a>(path: &Path, common: &'a Common) -> Result<Option<&'a Path>, Fa
 
 /// The file at `path`, to which no other program writes.
 fn hold(path: &Path) -> Result<FileSink, Failure> {
-    FileSink::open(path).map_err(|e| {
-        if e.kind() == io::ErrorKind::ResourceBusy {
-            failure::busy(path, "is", Vec::new())
-        } else {
-            failure::unwritten("compact", path, &e).on_existing_file()
-        }
-    })
+    FileSink::open(path).map_err(|e| failure::unwritten("compact", path, &e).on_existing_file())
 }
 
 /// Whether another program may be writing to the file at `path`, whose copy then has not what it

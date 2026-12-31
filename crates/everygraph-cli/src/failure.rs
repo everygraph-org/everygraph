@@ -4,7 +4,7 @@
 //! with `--json` the error document on standard output, and the exit status (§ 6.4);
 //! and the failures built from what went wrong in the library crates.
 
-use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+use std::io::ErrorKind::{QuotaExceeded, ResourceBusy, StorageFull};
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -258,8 +258,12 @@ pub(crate) fn busy(path: &Path, may: &str, more: Vec<(String, String)>) -> Failu
     .on_existing_file()
 }
 
-/// An operating-system error on `path`; `verb` is `read` or `write`.
+/// An operating-system error on `path`; `verb` is `read` or `write`. Where another program writes the
+/// file, that is what it says, whichever step found it.
 pub(crate) fn io(verb: &str, path: &Path, e: &io::Error) -> Failure {
+    if e.kind() == ResourceBusy {
+        return busy(path, "is", Vec::new());
+    }
     let way = if verb == "read" {
         message::unreadable(e)
     } else {
@@ -508,6 +512,20 @@ mod tests {
     use everygraph_ingest::text::TextError;
 
     use super::Style;
+
+    /// Of a file that another program writes, each step says so, and how to go on: also the check
+    /// before the work, which finds it on Windows alone.
+    #[test]
+    fn a_file_that_another_program_writes_is_waited_for() {
+        let e = std::io::Error::new(
+            std::io::ErrorKind::ResourceBusy,
+            "another program writes it",
+        );
+        let text = super::unwritten("map", "g.egmap".as_ref(), &e).text(Style::PLAIN);
+        let said = "Another program is writing g.egmap.\n\n  Ways forward:\n    \
+                    run the same command again once it has finished\n";
+        assert!(text.contains(said), "{text}");
+    }
 
     /// Memory refused to an ingest is a refusal for memory (P-13: exit 4, with a budget
     /// that holds the step), not invalid input. To its build, in every error that carries it,
