@@ -38,6 +38,14 @@ impl AsRef<Path> for Dir {
     }
 }
 
+impl std::ops::Deref for Dir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
 impl Drop for Dir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -51,12 +59,14 @@ const CHILD: &str = "EVERYGRAPH_TEST_TMPFS";
 #[cfg(target_os = "linux")]
 const MOUNTED: &str = "EVERYGRAPH_TEST_SMALL_DISK";
 
-/// An empty `tmpfs` of 256 KiB, for the test `test` (its name in its binary), which leaves it
-/// empty; `None` in the process that ran the test on one in a child, or could not: the
+/// A directory of its own on an empty `tmpfs` of 256 KiB, for the test `test` (its name in its
+/// binary); `None` in the process that ran the test on one in a child, or could not: the
 /// test then returns.
 ///
 /// CI mounts it with `sudo` and names it in `EVERYGRAPH_TEST_SMALL_DISK` (GitHub's Ubuntu
-/// 24.04 runners refuse unprivileged user namespaces). Elsewhere it is mounted on a
+/// 24.04 runners refuse unprivileged user namespaces). There the tests take it one after the
+/// other (the group `small-disk` of `.config/nextest.toml`), and the directory goes with its
+/// test, a failed one too, so that each finds the disk empty. Elsewhere it is mounted on a
 /// directory of `test` under `root` inside an unprivileged user and mount namespace
 /// (`unshare`), so it needs no root; where such namespaces are not allowed, this says so.
 ///
@@ -65,12 +75,13 @@ const MOUNTED: &str = "EVERYGRAPH_TEST_SMALL_DISK";
 /// If the test failed in the child.
 #[cfg(target_os = "linux")]
 #[must_use]
-pub fn small_disk(root: impl AsRef<Path>, test: &str) -> Option<PathBuf> {
+pub fn small_disk(root: impl AsRef<Path>, test: &str) -> Option<Dir> {
+    let name = test.replace("::", "-");
     let given = |name| std::env::var_os(name).map(PathBuf::from);
     if let Some(disk) = given(CHILD).or_else(|| given(MOUNTED)) {
-        return Some(disk);
+        return Some(Dir::new(disk, &name));
     }
-    let mount = Dir::new(root, &format!("small-{}", test.replace("::", "-")));
+    let mount = Dir::new(root, &format!("small-{name}"));
     let status = std::process::Command::new("unshare")
         .args(["--user", "--map-root-user", "--mount", "sh", "-c"])
         .arg(r#"mount -t tmpfs -o size=256k none "$1" || exit 77; shift; exec "$@""#)
