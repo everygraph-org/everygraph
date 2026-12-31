@@ -176,11 +176,13 @@ impl Checkpoint for Watched {
 /// the run, so a person who was refused at any of them needs one more try. On rows too wide for a table; on a
 /// community whose lists are cut into pieces; on a planted graph; on a dense graph
 /// without communities, whose second quotient graph has most of the entries of the first; and
-/// on a path, whose iterations have the most levels: what they hold does not grow with them.
+/// on a path, whose iterations have the most levels: what they hold does not grow with them; and at
+/// a resolution of 30 on a planted graph, whose first quotient graph has fewer nodes and a second
+/// that takes all the room.
 /// Kills a second count that leaves out the first graph, a bound of an iteration that is
-/// not of the graph's while another follows, a run that takes the most at once, a level state of
-/// 66 bytes a node in place of 80 for refinement, and one without the communities of the
-/// iteration before.
+/// not of the graph's while another follows, a run that takes the most at once, a level state
+/// without the communities of the iteration before, and a count that has these for the nodes of
+/// the first quotient graph alone.
 #[test]
 fn a_run_holds_what_its_entry_declares() {
     /// For the edge map's buffers, which are the planner's to count.
@@ -194,6 +196,7 @@ fn a_run_holds_what_its_entry_declares() {
         ("planted", sparse_planted(64, 128, 8, 2, 7)),
         ("one round", one_round()),
         ("dense", sparse_planted(1, 1500, 100, 0, 4)),
+        ("resolution 30", sparse_planted(500, 100, 30, 30, 4)),
         ("path", (30_000, (1..30_000).map(|v| (v - 1, v)).collect())),
     ];
     // Ten iterations hold what three do.
@@ -215,6 +218,14 @@ fn a_run_holds_what_its_entry_declares() {
         let free = Memory::unlimited();
         let weights = NodeArray::try_from_fn(&free, "test", entries, |_| 1.5).unwrap();
         for (iterations, call) in &calls {
+            let mut call = call.clone();
+            if name == "resolution 30" {
+                // These calls show it, and the graph has the most entries.
+                if call.deterministic() || call.weight().is_none() || *iterations == 1 {
+                    continue;
+                }
+                call = call.with("resolution", Value::Real(30.0)).unwrap();
+            }
             let what = format!("{name}, {:?}", call.parameters());
             let weighted = call.weight().is_some();
             // The fast mode gives one result again on one thread only.
