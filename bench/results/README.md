@@ -63,9 +63,9 @@ with no swap and with no page of the file in memory: the plan of `explain` under
 the warnings of the run, the bytes that it read from the disk and the peak of its group. A
 `status` of 137 is a run that was stopped after `seconds`.
 
-**The rows of `small-graphs`** come from `examples/map_bench.rs` of `everygraph-map`: `encode`,
-`tree` and `measures`, then `layout --places` (large graphs) or `--store` (small ones). "Before" is
-commit `3ed4a5515`, and the other is the pull request of #1047.
+**The rows of `small-graphs`** come from `examples/map_bench.rs` of `everygraph-map`: `encode` and
+`tree`, then `layout --places` (large graphs) or `--store` (small ones). "Before" is commit
+`3ed4a5515`, and the other is the pull request of #1047. A run needs `measures` before `layout` now.
 
 - *Measures.* Two links cross when they have no common node and their straight lines do. The stress
   is the mean over the pairs of `(s·x − d)² / d²`, with `d` the distance in hops, `x` that on the
