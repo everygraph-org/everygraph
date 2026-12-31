@@ -59,7 +59,7 @@ impl Numbers {
         for i in numbers {
             let key = match shape & 3 {
                 1 => i.to_string(),
-                2 => format!("0x{i:040x}"),
+                2 => format!("0xf{i:039x}"),
                 _ => format!("{i:08x}-0000-4000-8000-000000000000"),
             };
             set.text.extend_from_slice(key.as_bytes());

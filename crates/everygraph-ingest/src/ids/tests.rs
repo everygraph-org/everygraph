@@ -1217,6 +1217,11 @@ fn hostile_sections_are_refused_without_aborting() {
     let uuids = [&KeyKind::Uuid.encode()[..], &utf8.encode()].concat();
     refused(&dense, &[], &says(12, uuids));
     refused(&dense, &[], &says(18, vec![1]));
+    refused(
+        &dense,
+        &[],
+        &says(16, IdColumnType::Binary.encode().to_vec()),
+    );
     // A header of 64 MiB is refused by its length, before it is read.
     refused(&split, &keys, &|b| {
         b.get_mut("ids.header").unwrap().resize(64 << 20, 0);
@@ -1226,6 +1231,30 @@ fn hostile_sections_are_refused_without_aborting() {
         b.get_mut("ids.pilots").unwrap().push(0);
     });
     assert_eq!(budget.available(), before);
+}
+
+/// A header that gives the keys other names than those they were stored by, which no look-up then
+/// finds: an odd number of digits where the first is lost, and a form in lowercase of names in capitals.
+#[test]
+fn the_check_finds_a_name_that_its_look_up_does_not() {
+    let budget = Budget::new(1 << 28);
+    let words: Vec<In> = (0..100).map(|i| text(format!("CAFE{i:04}"))).collect();
+    let digits = |digits| KeyKind::Hex {
+        prefixed: false,
+        digits,
+    };
+    for (keys, at, code) in [
+        (addresses(100, 100), 14, vec![39]),
+        (words, 48, digits(8).encode().to_vec()),
+    ] {
+        let options = BuildOptions::default();
+        let dict = build(IdColumnType::Utf8, &keys, options, &budget, &MemoryScratch);
+        dict.verify().unwrap();
+        let mut bytes: Sections = section_bytes(&dict).into_iter().collect();
+        bytes.get_mut("ids.header").unwrap()[at..at + code.len()].copy_from_slice(&code);
+        let checked = open_bytes(&bytes, &budget).unwrap().verify();
+        assert!(matches!(checked, Err(DictionaryError::Corrupt(_))), "{at}");
+    }
 }
 
 #[test]
