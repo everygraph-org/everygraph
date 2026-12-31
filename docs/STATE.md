@@ -37,9 +37,10 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   tests, the tools, the documents, the plan and the method. It is not begun, and the plan is not written again
   for it, before their word. Tell the monitor session when only the last pull request is left.
 - **The baseline comes first in the pause:** on one commit where `dev` and `main` are the same and green, on a quiet host.
-  The list of its runs is drafted (`scratch/window/base/RUNS.md`) and goes to the monitor session before the first one.
-  The scripts are beside it: `ops.py` for every operation, `builds.py` for the builds; the five jobs that were in the queue
-  are in `scratch/longrun/after-the-pause`. While times are measured nobody compiles, tests or reads.
+  The monitor session has read the list of its runs (`scratch/window/base/RUNS.md`) and agrees; it wants only the numbers
+  that change, before the first one. The scripts are beside it; the jobs that were in the queue are in
+  `scratch/longrun/after-the-pause`. While times are measured nobody compiles, tests or reads, and a fault that is found
+  is a bug box, not a repair: the commit stays.
 - **The reading of the pause** has its guide: `scratch/monitor-newuser/pausa/READING.md`.
 - **Nothing provisional** (the owner's word, `CLAUDE.md` § 4): what a pull request adds or changes has its final
   form and no known defect or weakness when it enters.
@@ -51,8 +52,8 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 
 ## In flight
 
-- **`dev` was red in the job `gate (fuzz)`** since #1247; #1252 and #1253 repair it. `main` moves with the first green run
-  after them.
+- **`dev` was red** in `gate (fuzz)` since #1247 and in `gate (tests)` since #1242; #1252, #1253 and #1255 repair it.
+  `main` moves with the first green run after them, and then #1251 closes.
 - **A budget that is named and then fails** (#1226, its bug box): written and under test, not yet pushed. It starts when
   #1248 leaves draft, on files that #1248 does not touch, and should enter before it.
 - **The layout of a text in one form** (#1216, the draft #1248): the code is written in new files (`text/layout/`), and is
@@ -93,9 +94,9 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 - **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for these two
   runs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): the mutants of the last diff. On 28 December `matrix validation` (875
-  cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the
-  map are done: 433 missed of 5,806, in a comment of #1047.
+  `results.txt`): the mutants of the last diff, 11,501, which would take about six days (#621); the run is stopped before
+  the baseline. On 28 December `matrix validation` (875 cells), `sizes` and the planner's builds were green, and `sizes`
+  again on the 30th. The mutants of the map are done: 433 missed of 5,806, in a comment of #1047.
 
 ## What a session must know
 
