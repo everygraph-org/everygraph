@@ -1009,7 +1009,8 @@ struct Followed {
 /// Follows the build of `text` as `input` on `host` (P-14, P-22) from the least budget it is
 /// admitted in, one byte below which it is refused before any work:
 /// - each budget that a refusal names is larger, and the build goes on there to a later
-///   checkpoint; one byte below it, the same checkpoint names it again;
+///   checkpoint; one byte below it, the same checkpoint names it again, or, for integers that
+///   are counted without their bitmap, the build goes on to a later one or to its end;
 /// - at the last, or at the first where none refuses it, it completes, with the bytes of a
 ///   build with no limit, and in the plan of what it counted once another call holds the rest
 ///   of the process's ledger ([`Rival`]); and so it does at a larger one;
@@ -1092,10 +1093,16 @@ fn from_its_least(
             let below = ran(Some(named.needs - 1)).built;
             let place = |n: &Named| (n.needs, n.set, n.at());
             let again = matches!(&below, Built::AtCut(n) if place(n) == place(&named));
-            // Integers counted without their bitmap may name more than holds it.
+            // Integers counted without their bitmap may name more than holds it: the build then
+            // goes on, to its end or to a later checkpoint.
             let bitmap = named.identifiers && input.options.ids.kind != Some(KeyKind::Bytes);
+            let goes_on = match &below {
+                Built::Done(_) => true,
+                Built::AtCut(n) => at < Some((n.set, n.at())),
+                _ => false,
+            };
             prop_assert!(
-                again || bitmap && matches!(&below, Built::Done(_)),
+                again || bitmap && goes_on,
                 "a byte below {:?}: {:.500}",
                 named,
                 format!("{below:?}")
