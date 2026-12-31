@@ -621,6 +621,6 @@ each node's community: --out communities.parquet
   without weights has no such key.
 - **`map` says the same,** when it makes the groups and when it goes on with those that it kept.
 - `--no-weight` is the way that works on the graph as it is: here it gives the three triangles. Who
-  needs the weights ingests a table with the logarithm of 1 + each, which gives the three too;
-  `docs/api-sketch.md` says it of `communities`, not the warning. A cap does not go in: one of 1e18 changes nothing
-  here, and one that is low enough is lower than most weights of a real table.
+  needs the weights ingests a table with the logarithm of 1 + each, which gives the three too: a line for
+  `communities` in `docs/api-sketch.md`, not for the warning. A cap does not go in: one of 1e18 changes
+  nothing here, and one that is low enough is lower than most weights of a real table.

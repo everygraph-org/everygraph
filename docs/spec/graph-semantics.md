@@ -565,8 +565,8 @@ read as the text of its UUIDs, and is refused beside one of bytes that nothing s
 Of a text the caller can give the type instead (`ids=` / `--ids`: `uint64`, `int64`, `string`). Every
 value is checked against it. An integer type that was given reads `00100` as 100, because the
 caller said that the column holds numbers, and the identifiers that lost a zero are counted.
-Text is kept as its bytes, also when they are not UTF-8; such identifiers are counted, because
-tables and JSON cannot show them as they are.
+Text is kept as its bytes, also when they are not UTF-8; such identifiers are counted, because a table
+in a file and JSON cannot hold them (`docs/api-sketch.md` § 5.3).
 
 **A file that is not a table of edges** is refused before the read, with `InvalidInput`, also
 with `skip_invalid=True`:

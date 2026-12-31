@@ -389,19 +389,19 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
         ("from,to,value\n1,2,9007199254740993\nx,3,1\n3,3,2\n4,5\n",
          "--weight value --ids uint64 --skip-invalid", 0,
             "  dropped: 2 invalid rows | 1 self-loop\n  weight value: sum 9.007199254740992e15,\n    \
-             from 9.007199254740992e15 to 9.007199254740992e15\n  weights: 1 of value is above 2^53 in size \
-             and was rounded to the nearest\n    number\n  next: ".to_owned()),
+             from 9.007199254740992e15 to 9.007199254740992e15\n  weights: 1 of value has more digits than \
+             the graph keeps and was rounded to\n    the nearest number\n  next: ".to_owned()),
         ("from,to,at\n007,2,2024-03-02T11:04:35.1234567Z\n", "--time at --ids int64", 0,
             "  ids: 1 starts with a zero and was read as the integer without it\n  times: 1 of \
              at has a digit beyond a microsecond, which was not kept\n  next: ".to_owned()),
-        ("from,to,w,at\n1,2,-9007199254740993,1.5\n2,3,1,1.0000000015\n3,4,9007199254740993,2\n",
+        ("from,to,w,at\n1,2,-9007199254740993,1.5\n2,3,0.1234567890123456789,1.0000000015\n3,4,0.1,2\n",
          "--weight w --time at --time-unit ns", 0,
-            "  weights: 2 of w are above 2^53 in size and were rounded to the nearest number\n  \
-             times: 2 of at have a digit beyond a nanosecond, which was not kept\n  next: "
+            "  weights: 2 of w have more digits than the graph keeps and were rounded to the\n    \
+             nearest number\n  times: 2 of at have a digit beyond a nanosecond, which was not kept\n  next: "
                 .to_owned()),
         ("from,to\ncaf\u{fffd},b\nna\u{fffd}f,\u{fffd}\n", "", 0,
             "  names: 3 are not UTF-8, the first at line 2;\n    \
-             to convert: iconv -f CP1252 -t UTF-8 file.csv > NEW\n  next: ".to_owned()),
+             to convert if they are in CP1252: iconv -f CP1252 -t UTF-8 file.csv > NEW\n  next: ".to_owned()),
         ("from,to,when\n1,2,1764547200.123\n", "--time when", 3,
             "error: Cannot read file.csv: when has numbers with a fraction, and no unit.\n\n  \
              file.csv:2 is 1764547200.123.\n\n  Ways forward:\n    --time-unit s           \

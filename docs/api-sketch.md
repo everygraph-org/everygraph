@@ -386,9 +386,9 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
     a row with another number of fields than the header stops the call, with its
     line. Where `node` is the only column, a row is one identifier, whole, also with a comma
     in it, unless it is in quotes. In a table whose columns tabs separate, `\t`, `\n`,
-    `\r` and `\\` are turned back into what a pipe wrote them for: every node that `run`
+    `\r`, `\\` and `\xff` are turned back into what a pipe wrote them for: every node that `run`
     prints is the same node again. In a graph with two nodes for one row, `c\d` and `c\\d`,
-    a table that no pipe wrote (`\\srv\x` in any of its rows: a pipe writes no `\x`), and one
+    a table that no pipe wrote (`\\srv\d` in any of its rows: a pipe writes no `\d`), and one
     whose only column may be the first of a piped one, `c\\d`, stop the call.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`; a null
@@ -873,9 +873,9 @@ g = eg.read("transfers/day=2024-03-*/*.parquet")
   of Hive write it, also when it is on the path that is given. It can be the time or the weight.
 - **A pattern** has `*`, `?` and `[a-z]` in a name, and `**` for folders at any depth. The
   graph goes beside the last folder before the first of them. In a shell it is in quotes.
-- The columns are found by their names in each file, and a column that was given by its position is
-  at that position in each. A name that two columns have is refused: give the position. A column that
-  is read has one type in all.
+- A column is looked for once, in the first file, and each other file has it by that name, wherever
+  it is there, also where it was given by its position. A name that two columns have, or a column and a
+  folder, is refused with the position of each. A column that is read has one type in all.
 - The types say what the identifiers are, so `ids` of another type is refused.
 - A table of nodes and its edges are both in Parquet, with identifiers of one type.
 
@@ -1841,12 +1841,14 @@ One result has three forms, chosen as `docs/ux-contract.md` § 2.2 says:
   It has the first rows, and says `10 of 212,418,907 rows shown`. The table never passes 80
   columns: identifiers are shortened, and the last columns that still have no room are named
   in the footer. The column that ranks the rows always has room.
-- **Piped**: every row, separated by tabs, with a header row, plain numbers, full
-  identifiers and no footer. A tab, a newline, a carriage
-  return or a backslash inside a value is written `\t`, `\n`, `\r` or `\\`, as
-  PostgreSQL's `COPY` does, so that each row is one line. A value that starts or ends with a
-  blank, or starts with a `"`, is in quotes, with `""` for each quote in it, so that the file
-  gives the same nodes back (§ 2.2).
+- **Piped**: every row, separated by tabs, with a header row, plain numbers, full identifiers
+  and no footer. A tab, a newline, a carriage return or a backslash inside a value is written
+  `\t`, `\n`, `\r` or `\\`, as PostgreSQL's `COPY` does, so that each row is one line. A byte
+  that is not UTF-8 is written `\xff`, so that two names are never one, and a terminal and the
+  table that Python shows write it so too. A known limit: `run` and `query` write `�` for it
+  with `--out` and with `--json` (#837). A value that starts or ends with a blank, or starts
+  with a `"`, is in quotes, with `""` for each quote in it, so that the file gives the same
+  nodes back (§ 2.2).
 - **`--json`**: exactly one JSON document in every outcome (S-2). `run` and `query` give
   the result document below. `ingest`, `export`, `compact` and `map`, which make a file,
   give the file document of `docs/ux-contract.md` § 4.7. `--dry-run` and `explain` give

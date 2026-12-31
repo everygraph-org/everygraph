@@ -458,9 +458,9 @@ Nothing was written.
 
 ## R21. Names that a table cannot hold
 
-A name that is not UTF-8 is a node of its own. `export` refuses such a graph, and every other table
-writes `al�` for it: two nodes, `al\xff` and `al\xfe`, come out as one, and nothing says it. That is
-so in the files of `--out`, with `--json`, in a pipe, and in Python with Arrow and pandas. Issue #837:
+A name that is not UTF-8 is a node of its own. `export` and the tables of Python refuse such a graph,
+and a pipe and a terminal write `al\xff`. `run` and `query` still write `al�` for it with `--out` and
+with `--json`: two nodes, `al\xff` and `al\xfe`, come out as one, and nothing says it. Issue #837:
 
 ```text
 $ everygraph run degrees names.eg --out degrees.csv
@@ -478,76 +478,18 @@ $ everygraph run degrees names.eg --out degrees.csv
 Nothing was changed.
 ```
 
-- **Before the work,** for each table that has a column of nodes and leaves as data: a file, `--json`,
-  and in Python `write`, Arrow, pandas and each other library that takes the table. `export` says it in
-  the same words, without the first way. The groups of `communities` have no node in them, so they are
-  printed and written as today; its file has one row for each node, so it is refused, without the
-  first way.
-- **A terminal, a pipe and the table that Python shows** write each byte that is no text as `\xff`. In a
-  pipe a backslash of a name is `\\`, so no two names are one there, and `--nodes-from` reads both back:
-
-```text
-$ everygraph run degrees names.eg | cut -f 1,4
-node	degree
-al\xff	1
-bob	3
-al\xfe	1
-carl	1
-```
-
-- **CP1252 is the usual case and not a fact:** the bytes do not say it. The line of the ingest that
-  counts such names says so too: `to convert, if they are in CP1252: iconv …`. A compressed file is
-  unpacked first, as there.
-- **Windows has no `iconv`,** and no program converts a Parquet file: the way is then `convert
-  names.csv to UTF-8, then read it again`, or `write the names in names.parquet as text, then read it
-  again`.
-- In Python the first way is the same command, for a shell: `everygraph run degrees names.eg > FILE`,
-  `in a shell, with the options of the call: every row, …`. A graph that is in no file, and
-  `g.nodes()`, which is no command, have the other way alone.
+- **Before the work,** for each table that has a column of nodes. The groups of `communities` have no
+  node in them, so they are printed as today; its file has one row for each node, so it is refused,
+  without the first way.
 - Not refused in a pipe: it is what a person looks at first, and no name is lost there.
-- **A CSV file with a NUL byte in a name** is refused by `export` as today, with the same first line:
-  `A table cannot hold …` becomes `A CSV file cannot hold the names of names.eg.`
-- **The first column alone** of what a pipe got is a list, read as it is written, so `al\xff` is no node
-  there. Of two columns the escapes are turned back, and the refusal says so:
-
-```text
-$ everygraph run degrees names.eg | cut -f 1 > some.txt
-$ everygraph run pagerank names.eg --personalize some.txt
-✗ al\xff, on line 2 of some.txt, is not in names.eg.
-
-  With its escapes turned back it is al\xff.
-
-  A table that a pipe gets has \\ for a backslash, \t, \n and \r for a tab and
-  the ends of a line, and \xff for a byte that is not UTF-8.
-
-  Ways forward:
-    check the identifiers: they are matched as the input wrote them
-    keep two columns of a piped table (cut -f 1,2): its escapes are turned back
-    give a CSV table, as --out FILE.csv writes it: a name is there as it is
-
-Nothing was changed.
-```
+- The footer of a terminal and the way of a result that is not kept, `--out degrees.parquet`, are not
+  shown for such a graph: they would be refused.
 
 ## R22. A weight that the graph does not keep whole
 
-An ingest says how many whole numbers above 2^53 it rounded. Of `9007199254740993.0` and
-`0.1234567890123456789` it says nothing, and `1e-400` becomes 0. The graph keeps each weight as a
-64-bit number until its columns have types of their own (#839). Until then each number that is not
-kept whole is counted, whatever its form:
-
-```text
-✓ big.eg · 115 kB · 3 nodes · 2 edges · 106 ms
-  weight w: sum 9.007199254740992e15, from 0.123 to 9.007199254740992e15
-  weights: 2 of w have more digits than the graph keeps and were rounded to the
-    nearest number
-  next: everygraph info big.eg
-```
-
-- **What counts:** the number that is kept, written with as many digits as the table has, is another
-  number. So `0.1` and `0.10000000000000001` do not count, though no 64-bit number is 0.1: they come
-  back as they were.
-- **`info` says it for as long as the graph exists,** and so does the graph that Python shows, which
-  says nothing today after a read with `progress=False`:
+An ingest counts the weights that have more digits than a 64-bit number keeps, and says it once. `info`
+says it for as long as the graph exists, and so does the graph that Python shows, which says nothing
+today after a read with `progress=False`. Issue #839:
 
 ```text
   columns   w (weight)

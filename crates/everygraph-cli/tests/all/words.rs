@@ -423,7 +423,7 @@ fn the_advice_on_an_encoding_gives_the_names_back() {
     .unwrap();
     let out = run(&dir, &["ingest", "t.csv"]);
     let said = stderr(&out);
-    let command = said.split_once("to convert: ").unwrap().1;
+    let command = said.split_once("in CP1252: ").unwrap().1;
     let command = command.lines().next().unwrap().replace("NEW", "new.csv");
     let shell = std::process::Command::new("sh")
         .args(["-c", &command])
