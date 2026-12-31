@@ -1424,6 +1424,17 @@ fn a_column_of_the_first_file_is_the_same_one_in_each_of_the_others() {
                 if let ParquetError::NameTwice(twice) = &*cause {
                     assert_eq!((&twice.positions[..], twice.option), (&[3, 4][..], None));
                 }
+                if let ParquetError::OtherName {
+                    position,
+                    first: name,
+                    others,
+                    ..
+                } = &*cause
+                {
+                    let same = (1..).zip(first).filter(|(_, other)| other == name);
+                    let same = same.map(|(at, _)| at).filter(|at| at != position);
+                    assert_eq!(*others, same.collect::<Vec<usize>>(), "{said}");
+                }
                 assert_eq!(Err(cause.to_string()), found, "{said}");
             }
             Err(e) => panic!("{said}: {e}"),
