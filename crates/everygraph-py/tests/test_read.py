@@ -285,6 +285,15 @@ def test_a_word_for_no_value_is_a_node_among_codes_and_the_summary_has_the_optio
             eg.read(path, missing=wrong)
 
 
+def test_a_graph_file_is_not_read_as_a_table_and_the_refusal_opens_it(tmp_path):
+    made = eg.read(write_edges(tmp_path / "e.csv", [(1, 2), (2, 3)], header="from,to"), out=tmp_path / "g.eg",
+                   progress=False)
+    with pytest.raises(eg.InvalidInput, match="it is a graph file of Everygraph") as raised:
+        eg.read(tmp_path / "g.eg", progress=False)
+    [way] = raised.value.ways_forward
+    assert eval(way.python, {"eg": eg}).num_nodes == made.num_nodes == 3  # noqa: S307
+
+
 @pytest.mark.parametrize("form", ["address", "UUID"])
 def test_an_address_or_a_uuid_in_two_cases_is_one_node(tmp_path, capsys, form):
     import pyarrow.parquet as pq

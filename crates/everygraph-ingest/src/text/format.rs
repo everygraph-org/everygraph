@@ -10,6 +10,10 @@ use super::find;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Format {
+    /// A graph file of Everygraph (`.eg`).
+    Graph,
+    /// A map file (`.egmap`), as every PMTiles archive is.
+    Map,
     /// A zip archive.
     Zip,
     /// A 7z archive.
@@ -50,6 +54,8 @@ impl fmt::Display for Format {
     /// The part of `Cannot read FILE: …` after the colon, without full stop.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Graph => "it is a graph file of Everygraph",
+            Self::Map => "it is a map, a PMTiles file",
             Self::Zip => "it is a zip archive",
             Self::SevenZip => "it is a 7z archive",
             Self::Tar => "it is a tar archive",
@@ -77,7 +83,10 @@ pub(super) const BOM: &[u8] = b"\xEF\xBB\xBF";
 /// The format of the file whose first bytes, decompressed, are `start`; `None` for one that
 /// may be an edge list.
 pub(super) fn of(start: &[u8]) -> Option<Format> {
-    const FIRST: [(&[u8], Format); 9] = [
+    const FIRST: [(&[u8], Format); 11] = [
+        // `docs/spec/eg-container.md` § 2, and `docs/spec/egmap.md` § 2.1.
+        (b"\x89EGRAPH\n", Format::Graph),
+        (b"PMTiles\x03", Format::Map),
         (b"PK\x05\x06", Format::Zip),
         (b"7z\xBC\xAF\x27\x1C", Format::SevenZip),
         (b"\xFD7zXZ\0", Format::Xz),

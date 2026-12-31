@@ -532,8 +532,8 @@ tables and JSON cannot show them as they are.
 **A file that is not a table of edges** is refused before the read, with `InvalidInput`, also
 with `skip_invalid=True`:
 
-- one of another format, told by its first bytes, after decompression by gzip or zstd: a zip,
-  7z or tar archive, bzip2, xz, an Excel workbook, an SQLite database, an Arrow file, UTF-16,
+- one of another format, told by its first bytes, after decompression by gzip or zstd: a graph file
+  (`.eg`), whose refusal gives the command that opens it, a map (`.egmap`, PMTiles), a zip, 7z or tar archive, bzip2, xz, an Excel workbook, an SQLite database, an Arrow file, UTF-16,
   GML, GraphML, GEXF, JSON (a `{` before `"` or `}`, or a `[` before a value: `[deleted]` is a
   name), Matrix Market (`%%MatrixMarket`, in any case; #85) and DIMACS (a first line
   `p WORD N M` with two whole numbers, after lines whose first word is `c`; WORD is the name

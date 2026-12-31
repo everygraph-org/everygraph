@@ -1271,7 +1271,20 @@ impl<'a> Read<'a> {
         let path = self.asked.path.display().to_string();
         let converted = |program, plain| converted(&path, compression, program, plain);
         let mut why = None;
+        if format == Format::Graph && compression == Compression::None {
+            let open = format!("eg.open({})", python_string(&path));
+            let way = Way::new(
+                &command("info", &path, &[]),
+                &open,
+                "what the graph is; each operation takes the file as it is",
+            );
+            return (self.cannot(format))
+                .key("reason", format.to_string())
+                .ways(vec![way]);
+        }
         let ways = match format {
+            Format::Graph => vec!["unpack it: a graph file is opened as it is".to_owned()],
+            Format::Map => vec!["read the table that the map was made from".to_owned()],
             Format::Zip => vec!["unzip it, then read the file that it holds".to_owned()],
             Format::SevenZip | Format::Tar => {
                 vec!["unpack it, then read the file that it holds".to_owned()]

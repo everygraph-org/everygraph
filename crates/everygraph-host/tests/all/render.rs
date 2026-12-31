@@ -352,6 +352,8 @@ fn refused_inputs() -> Vec<BuildError> {
         identifiers: rows + 1,
     };
     let formats = [
+        Graph,
+        Map,
         Zip,
         SevenZip,
         Tar,

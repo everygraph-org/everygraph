@@ -733,6 +733,34 @@ fn an_existing_file_is_replaced_only_when_asked() {
     assert_ne!(std::fs::read(dir.join("edges.eg")).unwrap(), bytes);
 }
 
+/// A file of Everygraph is no table, whatever its name: the refusal of a graph has the command that
+/// reads it, and a map is said to be one.
+#[test]
+fn a_graph_or_a_map_is_not_read_as_a_table() {
+    let dir = dir("ingest", "own-files");
+    std::fs::write(dir.join("edges.csv"), "from,to\n1,2\n2,3\n").unwrap();
+    assert!(run(&dir, &["ingest", "edges.csv"]).status.success());
+    std::fs::copy(dir.join("edges.eg"), dir.join("graph.csv")).unwrap();
+    for file in ["edges.eg", "graph.csv"] {
+        let out = run(&dir, &["ingest", file, "--out", "new.eg"]);
+        assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+        let refusal = format!("Cannot read {file}: it is a graph file of Everygraph.");
+        assert!(stderr(&out).contains(&refusal), "{}", stderr(&out));
+        let way = format!("everygraph info {file}");
+        assert!(stderr(&out).contains(&way), "{}", stderr(&out));
+        assert!(run(&dir, &["info", file]).status.success());
+    }
+    std::fs::write(dir.join("a.egmap"), b"PMTiles\x03\0\0\0").unwrap();
+    let out = run(&dir, &["ingest", "a.egmap"]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    for words in [
+        "Cannot read a.egmap: it is a map, a PMTiles file.",
+        "read the table that the map was made from",
+    ] {
+        assert!(stderr(&out).contains(words), "{}", stderr(&out));
+    }
+}
+
 #[test]
 fn usage_errors_exit_with_two() {
     let dir = dir("ingest", "usage");
