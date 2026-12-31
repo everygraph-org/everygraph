@@ -36,7 +36,7 @@ const PIECE: u64 = 1 << 12;
 
 /// The entries of a quotient graph of `nodes` nodes and `entries` entries that are encoded at a
 /// time: a 16th of them, from 2^14 to [`WINDOW`], and never less than a row can have.
-fn window_of(nodes: u64, entries: u64) -> u64 {
+pub(crate) fn window_of(nodes: u64, entries: u64) -> u64 {
     let part = (entries / 16).clamp(1 << 14, WINDOW);
     entries.min(part.max(nodes))
 }
@@ -337,7 +337,7 @@ fn write_levels<G: Source, K: ByteSink>(
     let mut below: Option<(Quotient, Option<Strengths>)> = None;
     let mut total = None;
     for (above, level) in (1..).zip((1..=top).rev()) {
-        let (q, mut k, mut table) = match &below {
+        let (q, k, mut table) = match &below {
             None => EdgeMap::with(run.source, run.outer, settings, |plan| {
                 let k = skewed(&plan, memory, run.w)?;
                 aggregate(&plan, memory, run.w, k.as_ref(), at.parts())
@@ -350,6 +350,8 @@ fn write_levels<G: Source, K: ByteSink>(
             }
         }?;
         drop(below.take());
+        // Only a level that has skews needs the strengths of its graph.
+        let k = table.skew.is_some().then_some(k);
         let volume: u64 = table.volume.iter().sum();
         let finest = *total.get_or_insert(volume);
         if finest != volume {
@@ -363,9 +365,8 @@ fn write_levels<G: Source, K: ByteSink>(
         write_level(writer, key, level, &at, up.as_ref(), &table)?;
         write_quotient(writer, key, run, level, &q, &at, &table)?;
         // The skews of this level's communities are those of the next one's nodes.
-        k.skew = table.skew.take();
-        let k = k.skew.is_some().then_some(k);
-        below = Some((q, k));
+        let skew = table.skew.take();
+        below = Some((q, k.map(|k| Strengths { skew, ..k })));
         let Some(up) = up else { break };
         at = up;
     }

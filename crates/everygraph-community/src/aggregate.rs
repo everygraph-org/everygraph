@@ -657,7 +657,7 @@ fn cut(count: usize, before: impl Fn(usize) -> u64) -> Vec<usize> {
 
 /// The bytes of the arrays of a quotient graph of `nodes` nodes and `entries` entries, its
 /// weights [`narrow`](Weights::narrow) or not.
-fn arrays_for(nodes: u64, entries: u64, narrow: bool) -> u64 {
+pub(crate) fn arrays_for(nodes: u64, entries: u64, narrow: bool) -> u64 {
     8 + 8 * nodes + (4 + if narrow { 4 } else { 8 }) * entries
 }
 
