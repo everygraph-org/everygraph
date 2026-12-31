@@ -70,6 +70,10 @@ const PIECE: usize = 64 << 10;
 /// nothing of an answer.
 const LIMIT: Duration = Duration::from_secs(60);
 
+/// How long a connection that the server ends may go on sending, and how much.
+const LINGERS: Duration = Duration::from_secs(1);
+const UNREAD: usize = 1 << 20;
+
 /// What every answer says. The page has its code, its styles and its fonts in itself, and makes its
 /// worker and its figures from them; it reads the map from here.
 const ALWAYS: &str = "Cache-Control: no-store\r\n\
@@ -299,7 +303,7 @@ fn converse(connection: &Connection, map: &Map, limit: Duration) -> io::Result<(
                 let with_body = request.method != Some("HEAD");
                 answer(&request, connection, map).send(stream, map, with_body, is_last)?;
                 if is_last {
-                    return Ok(());
+                    break;
                 }
                 held.copy_within(end..len, 0);
                 len -= end;
@@ -314,7 +318,30 @@ fn converse(connection: &Connection, map: &Map, limit: Duration) -> io::Result<(
                 }
                 len += more;
             }
-            _ => return Answer::said("400 Bad Request").send(stream, map, true, true),
+            _ => {
+                Answer::said("400 Bad Request").send(stream, map, true, true)?;
+                break;
+            }
+        }
+    }
+    end(stream);
+    Ok(())
+}
+
+/// Ends the connection `stream` after its last answer. What the client still sends is read and thrown
+/// away: closed with bytes that nobody read, the system would tell the client that the connection
+/// broke, and the client may lose the answer. One that goes on sending is cut.
+fn end(mut stream: &TcpStream) {
+    // An error says that the client is gone, or that its time is.
+    let _ = stream.shutdown(Shutdown::Write);
+    let (since, mut unread) = (Instant::now(), 0);
+    let mut piece = [0; HEAD];
+    while unread < UNREAD {
+        let left = LINGERS.saturating_sub(since.elapsed());
+        let more = (stream.set_read_timeout(Some(left))).and_then(|()| stream.read(&mut piece));
+        match more {
+            Ok(0) | Err(_) => break,
+            Ok(more) => unread += more,
         }
     }
 }
@@ -547,6 +574,7 @@ mod tests {
         let (mut client, connection) = connect(server);
         let head = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         client.write_all(head.as_bytes()).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
         converse(&connection, &server.map, LIMIT).unwrap();
         drop(connection);
         let mut said = String::new();
@@ -669,5 +697,50 @@ mod tests {
         converse(&connection, &server.map, limit).unwrap();
         drop(connection);
         assert_eq!(asks.join().unwrap().matches("HTTP/1.1 404 ").count(), 2);
+    }
+
+    /// A head that is too long is answered before all of it was read: the client gets the whole answer
+    /// and the end of the connection, and no error.
+    #[test]
+    fn who_sends_too_much_has_the_answer() {
+        let server = server();
+        let (mut client, connection) = connect(&server);
+        let asks = thread::spawn(move || {
+            let head = format!("GET / HTTP/1.1\r\nLong: {}\r\n\r\n", "x".repeat(20 * HEAD));
+            client.write_all(head.as_bytes()).unwrap();
+            let mut said = String::new();
+            client.read_to_string(&mut said).map(|_| said)
+        });
+        converse(&connection, &server.map, LIMIT).unwrap();
+        drop(connection);
+        let said = asks.join().unwrap().unwrap();
+        assert!(said.starts_with("HTTP/1.1 400 ") && said.ends_with("400 Bad Request"));
+    }
+
+    /// One that sends for ever is cut: as fast as it can by the bytes, and slowly by the time.
+    #[test]
+    fn who_goes_on_sending_is_cut() {
+        let server = server();
+        for (piece, wait) in [(HEAD, Duration::ZERO), (1, LINGERS / 20)] {
+            let (mut client, connection) = connect(&server);
+            let sends = thread::spawn(move || {
+                client.write_all(b"none\r\n\r\n").unwrap();
+                let (since, mut sent) = (Instant::now(), 0);
+                while since.elapsed() < LINGERS * 20 && client.write_all(&vec![b'x'; piece]).is_ok()
+                {
+                    sent += piece;
+                    thread::sleep(wait);
+                }
+                (sent, since.elapsed())
+            });
+            converse(&connection, &server.map, LIMIT).unwrap();
+            drop(connection);
+            let (sent, time) = sends.join().unwrap();
+            // The system holds some between the two ends.
+            assert!(
+                sent < 32 * UNREAD && time < LINGERS * 20,
+                "{sent} in {time:?}"
+            );
+        }
     }
 }
