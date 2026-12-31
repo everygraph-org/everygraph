@@ -1141,7 +1141,8 @@ this contract (plan, error, event, stop, file) and for the result document of
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "planned", "kept", "to_run", "can_keep", "grows_bytes", "weight", "groups"
+        "planned", "kept", "to_run", "can_keep", "grows_bytes", "weight",
+        "groups"
       ],
       "properties": {
         "planned": {"type": ["string", "null"]},
