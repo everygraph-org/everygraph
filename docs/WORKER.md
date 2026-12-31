@@ -67,7 +67,8 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
 - **By hand, run tests that you choose by name.** A whole suite, of one crate or more, slows
   every gate and test of the host down: it takes its turn with `tools/bound.sh 16G
   tools/suite.sh -p CRATE`, and `tools/bound.sh` refuses it without that.
-- **The host has a public IP.** A server binds to `127.0.0.1` only.
+- **The host has a public IP.** A server binds to `127.0.0.1` only. A seed or a trial that
+  changes where the server listens runs without a network (`unshare -rn`).
 - No `sudo`.
 - **Remove by a literal path,** with no `*` and no `cd` before it, never through a variable
   (`rm -rf "$D"/…`), in a command of its own and not from inside the directory: the session
