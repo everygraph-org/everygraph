@@ -271,8 +271,16 @@ def test_a_word_for_no_value_is_a_node_among_codes_and_the_summary_has_the_optio
             eg.read(file, missing="Na", **ask, progress=False)
         eg.read(file, missing="Na", **ask, overwrite=True)
         said = " ".join(capsys.readouterr().err.split())
-        assert "cells: 0 are Na, the value of missing=, in the columns that were read" in said
-    for wrong in ("", 9):
+        assert "cells: 0 are Na, a value of missing=, in the columns that were read" in said
+        # Several values are one set, and each has its count.
+        g = eg.read(file, missing=["NA", "Na"], **ask, overwrite=True)
+        said = " ".join(capsys.readouterr().err.split())
+        assert "cells: 1 is NA and was read as empty" in said
+        assert "cells: 0 are Na, a value of missing=, in the columns that were read" in said
+        counts = {key: n for key, n in g._info["counts"].items() if key.startswith("missing")}
+        assert counts == {"missing_cells.NA": 1, "missing_cells.Na": 0}
+        assert eg.read(file, missing=("Na", "NA", "Na"), **ask, progress=False)._info["cached"]
+    for wrong in ("", 9, ["NA", ""], ["NA", 9], b"NA", "x" * 513):
         with pytest.raises(ValueError, match="missing takes the word of a cell that has no value"):
             eg.read(path, missing=wrong)
 

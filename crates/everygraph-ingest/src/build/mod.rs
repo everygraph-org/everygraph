@@ -172,7 +172,7 @@ impl<K: ByteSink> Unfinished<K> {
         provenance.operation = "ingest".into();
         provenance.parameters.extend(parameters);
         for (key, value) in report.counts() {
-            provenance.parameters.insert(key.into(), value.to_string());
+            provenance.parameters.insert(key, value.to_string());
         }
         par::with_threads(threads, || {
             identity::seal(&mut writer, PROVENANCE, provenance, directed, &memory)
@@ -254,7 +254,7 @@ impl<D> fmt::Debug for Keys<'_, D> {
 }
 
 /// What the first read of the input counted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyCounts {
     /// Valid rows.
     pub rows: u64,
@@ -341,8 +341,8 @@ impl<'a, D: ByteSource> Keys<'a, D> {
 
     /// What the first read counted.
     #[must_use]
-    pub fn counts(&self) -> KeyCounts {
-        self.counts
+    pub fn counts(&self) -> &KeyCounts {
+        &self.counts
     }
 
     /// The threads the build goes on with: those of its options, or the fewer that its
@@ -638,7 +638,7 @@ where
         in_adjacency,
         regime,
         buckets,
-        remarks: keys.counts.remarks,
+        remarks: keys.counts.remarks.clone(),
     };
     let mut parameters = parameters(&graph, read);
     let mut put = |key: &str, value: String| parameters.insert(key.to_owned(), value);

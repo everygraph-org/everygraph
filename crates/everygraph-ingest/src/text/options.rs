@@ -9,7 +9,7 @@ use everygraph_format::columns::MAX_NAME_BYTES;
 use super::header::say_direction;
 use super::integer_of;
 use super::layout::{Reading, RowNames};
-use super::missing::Codes;
+use super::missing::{Codes, Missing};
 use super::number::{Decimal, Numbers};
 use super::time_format::TimeFormat;
 #[cfg(doc)]
@@ -323,8 +323,8 @@ pub struct TextOptions {
     pub extra: Vec<String>,
     /// How ids are read.
     pub ids: IdType,
-    /// The value of this text for a cell that has none, as `NA`: such a cell is an empty one.
-    pub missing: Option<String>,
+    /// The values of this text for a cell that has none, as `NA`: such a cell is an empty one.
+    pub missing: Missing,
     /// The types of node of the source and of the target, where they are two
     /// ([`Layout::node_types`]); the names of the types where the file declares them.
     pub node_types: Option<[String; 2]>,
@@ -351,7 +351,7 @@ impl TextOptions {
         self.types.is_none() && self.node_types.is_none() && !self.one_set
     }
 
-    /// The separator, the lines passed over, the decimal mark, the value for none and the text that
+    /// The separator, the lines passed over, the decimal mark, the values for none and the text that
     /// the caller asks for: with others, the same text is another table with the same columns.
     pub(crate) fn form(&self) -> Option<String> {
         let separator = match self.delimiter {
@@ -361,7 +361,7 @@ impl TextOptions {
         };
         let skipped = (self.skip_lines > 0).then(|| format!("skip {}", self.skip_lines));
         let decimal = self.decimal.map(|mark| format!("decimal {mark:?}"));
-        let missing = self.missing.as_deref().map(form_of_missing);
+        let missing = self.missing.form();
         // Text that is asked for has no word for a missing value.
         let ids = (self.ids == IdType::String).then(|| "text".to_owned());
         let said: Vec<String> = [separator, skipped, decimal, missing, ids]
@@ -370,11 +370,6 @@ impl TextOptions {
             .collect();
         (!said.is_empty()).then(|| said.join(", "))
     }
-}
-
-/// What a table remembers of `value`, the one that the caller gave for none.
-pub(crate) fn form_of_missing(value: &str) -> String {
-    format!("missing {value:?}")
 }
 
 impl Default for TextOptions {
@@ -391,7 +386,7 @@ impl Default for TextOptions {
             types: None,
             extra: Vec::new(),
             ids: IdType::Auto,
-            missing: None,
+            missing: Missing::default(),
             node_types: None,
             one_set: false,
             time_unit: None,

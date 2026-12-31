@@ -15,7 +15,7 @@ use everygraph_ingest::parquet::Place;
 use everygraph_ingest::text::{Comments, IdType, Layout, RowNames, TimeUnit, Times, TypesFrom};
 use serde_json::Value;
 
-use crate::build::{Asked, Prepared, text_option, types_option};
+use crate::build::{Asked, Prepared, missing_option, types_option};
 use crate::message::{LastLine, Warning, Way};
 use crate::progress::Reached;
 use crate::reading::{Reading, weight_text};
@@ -444,26 +444,26 @@ pub fn changes(
     let missing = remarks
         .first_missing
         .map_or_else(String::new, |word| word.as_str().to_owned());
-    let (python, command) = text_option("missing", &missing);
+    let given = asked.text.missing.values();
+    let (python, command) = missing_option(&given.iter().chain([&missing]).cloned().collect());
     let left_out = match surface {
         Surface::Command => format!("{command} --skip-invalid"),
         Surface::Python => format!("{python}, skip_invalid=True"),
     };
     let left_out = format!("; if {missing} means that there is no value: {left_out}");
     // Said also where there is none: the value that was given may have a wrong letter.
-    let given = remarks.missing_cells.zip(asked.text.missing.as_deref());
-    let empty = given.map(|(cells, value)| {
+    let empty = remarks.missing_cells.iter().map(|(value, cells)| {
         let value = printable(value);
         let option = match surface {
             Surface::Command => "--missing",
             Surface::Python => "missing=",
         };
         match cells {
-            0 => format!(
-                "cells: 0 are {value}, the value of {option}, in the columns that were read"
-            ),
+            0 => {
+                format!("cells: 0 are {value}, a value of {option}, in the columns that were read")
+            }
             1 => format!("cells: 1 is {value} and was read as empty"),
-            n => format!("cells: {} are {value} and were read as empty", count(n)),
+            &n => format!("cells: {} are {value} and were read as empty", count(n)),
         }
     });
     let notes = [
@@ -509,7 +509,7 @@ pub fn changes(
         .map(|(name, nodes)| format!("{} {name}", count(*nodes)))
         .collect();
     let nodes = (!types.is_empty()).then(|| format!("nodes: {}", types.join(", ")));
-    let read: Vec<String> = empty.into_iter().chain(lowered).chain(notes).collect();
+    let read: Vec<String> = empty.chain(lowered).chain(notes).collect();
     |weights| {
         let weights = weights.map(weight_text);
         let said = nodes.into_iter().chain(weights).chain(read);

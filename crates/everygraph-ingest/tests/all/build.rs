@@ -27,7 +27,7 @@ use everygraph_ingest::ids::{IdColumnType, KeyKind, MemoryScratch};
 use everygraph_ingest::parquet::{Files, ParquetError, ParquetOptions, ParquetTable};
 use everygraph_ingest::table::EdgeTable as _;
 use everygraph_ingest::text::{
-    Delimiter, Header, IdType, Remarks, TextError, TextOptions, TextReader,
+    Delimiter, Header, IdType, Missing, Remarks, TextError, TextOptions, TextReader,
 };
 use everygraph_oracle::corpus::{Tier, specs};
 use everygraph_oracle::generators::generate;
@@ -246,11 +246,7 @@ fn compare_with_oracle(g: &Graph, run: &Run<'_>) {
     ] {
         oracle.insert(format!("counts.{key}"), 0);
     }
-    let ours: BTreeMap<String, u64> = report
-        .counts()
-        .iter()
-        .map(|&(k, v)| (k.to_owned(), v))
-        .collect();
+    let ours: BTreeMap<String, u64> = report.counts().into_iter().collect();
     assert_eq!(ours, oracle, "{}", g.name);
     assert_eq!(
         report.rows,
@@ -262,7 +258,7 @@ fn compare_with_oracle(g: &Graph, run: &Run<'_>) {
     );
     assert_eq!(report.edges, report.pairs + report.repeated);
     for (key, value) in report.counts() {
-        assert_eq!(stored.parameters[key], value.to_string());
+        assert_eq!(stored.parameters[&key], value.to_string());
     }
 
     // A directed graph holds its in-adjacency: the transpose of the out-adjacency,
@@ -1653,7 +1649,7 @@ fn a_row_left_out_makes_no_node() {
             truncated_times: 1,
             ..Remarks::default()
         };
-        assert_eq!((clean.remarks, report.remarks), (remarks, remarks));
+        assert_eq!([clean.remarks, report.remarks], [remarks.clone(), remarks]);
         assert_eq!(
             (report.nodes, report.isolates),
             (clean.nodes, clean.isolates)
@@ -1708,9 +1704,10 @@ fn the_parameters_name_each_rule_that_makes_another_graph() {
     assert_ne!(of_text(b"1,2,3\n", found), of_text(b"1,2,3\n", asked));
     // Without a comment to pass over, comments or none is the same graph.
     assert_eq!(of_text(b"1,2,3\n", found), of_text(b"1,2,3\n", &options[8]));
-    // So does the value for none, of a text and of Parquet: another one is another graph.
-    let missing = |value: Option<&str>| {
-        let missing = value.map(str::to_owned);
+    // So do the values for none, of a text and of Parquet: another one is another graph, and the same
+    // ones in another order are none.
+    let missing = |values: &[&str]| {
+        let missing: Missing = values.iter().copied().collect();
         let text = TextOptions {
             missing: missing.clone(),
             ..TextOptions::default()
@@ -1729,10 +1726,11 @@ fn the_parameters_name_each_rule_that_makes_another_graph() {
             parameters(&GraphOptions::default(), table.layout()),
         ]
     };
-    let given = [None, Some("NA"), Some("na")].map(missing);
+    let given = [&[][..], &["NA"], &["na"], &["NA", "na"]].map(missing);
     for of in 0..2 {
-        assert_eq!(given[1][of], missing(Some("NA"))[of]);
-        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+        assert_eq!(given[1][of], missing(&["NA"])[of]);
+        assert_eq!(given[3][of], missing(&["na", "NA", "na"])[of]);
+        for (a, b) in [(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (2, 3)] {
             assert_ne!(given[a][of], given[b][of], "{of}: {a} and {b}");
         }
     }

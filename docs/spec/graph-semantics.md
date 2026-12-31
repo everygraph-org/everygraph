@@ -500,12 +500,24 @@ The first lines settle this for the whole file: a word that comes only later is 
 way, and the count at the end is of all the rows. A Parquet file has its own missing values, so `NA` is
 text there.
 
-**The value for none that the caller gives** (`missing=` / `--missing VALUE`): a cell whose whole text is
-`VALUE` is an empty one, in every column that is read: the ends, the types of node, the weight, the time
-and the identifiers of a table of nodes, in a text and in the text columns of Parquet, whose other columns
-have nulls. Its row cannot be read. The cells are counted, and the end of the ingest says how many, also
-where there is none: `VALUE` may have a wrong letter. The value is one of the parameters of the graph, so
-the same call opens the file that it made, and one with another value does not.
+**The values for none that the caller gives** (`missing="NA"`, `missing=["NA", "-"]` / `--missing NA
+--missing=-`): a cell that has one of them is an empty one, in every column that is read: the ends, the
+types of node, the weight, the time and the identifiers of a table of nodes. Its row cannot be read.
+
+- In a text, and in a column of text of Parquet, the cell has a value where its whole text is that value.
+- A column of numbers or of times of Parquet has the value that this text is in its type: `999` is 999 in
+  a column of integers and 999.0 in one of floating-point numbers, `0.1` in 32 bits is the one of 32 bits,
+  `NaN` is every NaN, and `9999-12-31`, a date or a time in ISO 8601 (§ 2.6), is that moment. An integer is
+  written as a text has it: `007` is not 7. A value that the type cannot have, as `NA` among integers, is in
+  none of its cells. So a value as the text of a table has it, `999` or `999.0`, is in the same cells of that
+  table in Parquet, and both are one graph.
+- The name of a folder that gives a weight or a time is a cell of each row of its files, compared as text:
+  `day=__HIVE_DEFAULT_PARTITION__`.
+
+The cells of each value are counted, and the end of the ingest says how many, also where there is none: a
+value may have a wrong letter. The values are one of the parameters of the graph, each once and in one
+order: the same call, also with its values in another order, opens the file that it made, and one with
+other values does not.
 
 The columns of the two ends, and that of a table of nodes, have one type: else 1 and `1`
 would be two nodes, or one. The caller cannot ask for another. A UUID column, of 16 bytes, is
@@ -687,7 +699,7 @@ document (`docs/ux-contract.md` § 4.4, rules G-11 and G-12, and § 4.7):
 | `rounded_weights` | weights that are integers a `float64` does not hold, stored as the nearest one | `counts.rounded_weights` |
 | `truncated_times` | times with a digit beyond a microsecond, or beyond a nanosecond where these are kept, stored without it (§ 2.6) | `counts.truncated_times` |
 | `missing_as_nodes` | words for no value, `NA`, read as nodes among codes of that form (§ 2.3); one for each time it is in a row | `counts.missing_as_nodes`, left out when 0 |
-| `missing_cells` | cells with the value that the caller gave for none (§ 2.3), in the columns that are read, of every row that has all its cells | `counts.missing_cells`, also when 0; left out where no value was given |
+| `missing_cells` | of each value that the caller gave for none (§ 2.3), the cells that have it, in the columns that are read, of every row that has all its cells | `counts.missing_cells.NA` for the value `NA`, also when 0; left out where no value was given |
 
 `comments` counts lines, `missing_cells` cells of all the rows, and the five between them are of the
 rows that were read: not of a rejected row, also of one dropped as a loop or as a duplicate, or

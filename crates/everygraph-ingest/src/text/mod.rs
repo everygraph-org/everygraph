@@ -144,7 +144,8 @@ pub(crate) use layout::{Answer, Answers, Has, Passed, SHOWN, answers, is_of_no_n
 pub use layout::{
     Call, Claim, Edit, Failed, NoEnd, Open, Question, Reading, RowNames, Tables, Top,
 };
-pub use missing::{Codes, Word};
+pub(crate) use missing::add_cells;
+pub use missing::{Codes, Missing, Word};
 pub(crate) use names::name_bytes;
 pub use names::{ColumnNames, UnknownColumn};
 pub use number::{Decimal, Numbers, Unclear};
@@ -152,7 +153,7 @@ pub use options::{
     Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout,
     NodeTypes, NodesLayout, OnInvalid, TextOptions, TimeUnit, Times, TypesFrom,
 };
-pub(crate) use options::{column_at, column_name, form_of_missing, has_no_name};
+pub(crate) use options::{column_at, column_name, has_no_name};
 pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
@@ -165,7 +166,7 @@ pub use parse::{Ids, Strings};
 pub use parts::Parts;
 #[cfg(feature = "native")]
 use parts::{Ended, Part};
-pub(crate) use time::of_float;
+pub(crate) use time::{moment, of_float};
 pub use time_format::TimeFormat;
 
 use crate::build::BuildError;
@@ -718,7 +719,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
     fn collector<T>(&self) -> Collector<T> {
         let mut out = Collector::new(self.lines_before, self.max_problems);
         out.summary.remarks.comments = self.layout.comments.lines;
-        out.summary.remarks.missing_cells = self.plan.missing.as_ref().map(|_| 0);
+        out.summary.remarks.missing_cells = self.plan.missing.uncounted();
         out
     }
 
@@ -1463,7 +1464,7 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
             coded: 0,
             batch_rows: widen(self.tuning.piece_rows),
             batches: widen(self.block_pieces()),
-            tally: widen(size_of::<Option<Tally>>()),
+            tally: widen(size_of::<Option<Tally>>()) + self.plan.missing_bytes(),
             problems: self.problems_bytes(),
             kept: self.plan.problems_bytes(self.text_len() / 2 + 1),
         }
@@ -1604,9 +1605,7 @@ impl<T> Collector<T> {
         summary.invalid_rows += counts.invalid;
         summary.leading_zeros += counts.leading_zeros;
         summary.remarks.add(counts.remarks, base);
-        if let Some(cells) = &mut summary.remarks.missing_cells {
-            *cells += counts.missing_cells;
-        }
+        add_cells(&mut summary.remarks.missing_cells, &counts.missing_cells);
         self.batches.extend(part.value);
     }
 

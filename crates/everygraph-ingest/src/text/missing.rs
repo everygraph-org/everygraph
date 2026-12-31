@@ -9,6 +9,7 @@
 //! ([`ProblemKind::NoValue`](super::ProblemKind::NoValue)), wherever in the text it is.
 
 use super::layout::Cell;
+use super::parse::Field;
 
 /// The longest of them.
 const LONGEST: usize = 4;
@@ -28,6 +29,69 @@ pub(crate) fn is_none(value: &[u8]) -> bool {
     value.is_empty()
         || AS_WRITTEN.iter().any(|word| value == word.as_bytes())
         || of_one_case && (WORDS.iter()).any(|word| value.eq_ignore_ascii_case(word.as_bytes()))
+}
+
+/// The values that the caller gives for a cell that has none, as `NA` and `-`: each once, and in one
+/// order whatever the one that they are given in, so that the same values are the same table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Missing(Vec<String>);
+
+impl<T: Into<String>> FromIterator<T> for Missing {
+    fn from_iter<I: IntoIterator<Item = T>>(values: I) -> Self {
+        let mut values: Vec<String> = values.into_iter().map(Into::into).collect();
+        values.sort_unstable();
+        values.dedup();
+        Self(values)
+    }
+}
+
+impl Missing {
+    /// Whether `text` may be one of them: it is not empty, and short enough for a graph to keep.
+    #[must_use]
+    pub const fn takes(text: &str) -> bool {
+        matches!(text.len(), 1..=512)
+    }
+
+    /// The values: a place in what follows is one of them.
+    #[must_use]
+    pub fn values(&self) -> &[String] {
+        &self.0
+    }
+
+    /// Whether there is none: then only an empty cell has no value.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The place of the value that is `text`.
+    pub(crate) fn place(&self, text: &str) -> Option<usize> {
+        self.0.iter().position(|value| value == text)
+    }
+
+    /// The place of the value that `field` of `line` has.
+    #[inline]
+    pub(super) fn place_of(&self, field: Field, line: &[u8]) -> Option<usize> {
+        self.0.iter().position(|v| field.is(v.as_bytes(), line))
+    }
+
+    /// What a table remembers of them.
+    pub(crate) fn form(&self) -> Option<String> {
+        (!self.is_empty()).then(|| format!("missing {:?}", self.0))
+    }
+
+    /// Each with none of its cells counted.
+    pub(crate) fn uncounted(&self) -> Vec<(String, u64)> {
+        self.0.iter().map(|value| (value.clone(), 0)).collect()
+    }
+}
+
+/// Adds the cells of a part to `all`, of each value ([`Missing::uncounted`]); a part that met none
+/// has no list.
+pub(crate) fn add_cells(all: &mut [(String, u64)], part: &[u64]) {
+    for ((_, all), cells) in all.iter_mut().zip(part) {
+        *all += cells;
+    }
 }
 
 /// The first value for none that was read as a node.

@@ -5,11 +5,11 @@
 
 use super::Held;
 use super::value::Column;
-use crate::text::TextError;
+use crate::text::missing::Missing;
 use crate::text::parse::{Field, each_field, is_blank, is_empty};
 use crate::text::records::{End, Records};
 use crate::text::tuning::Tuning;
-use crate::text::widen;
+use crate::text::{TextError, widen};
 
 /// Rows that the layout is settled from.
 pub(super) const ROWS: usize = 100;
@@ -99,16 +99,16 @@ pub(super) struct Row<'g, 'a> {
     /// Those that are kept.
     cells: &'g [Field],
     mark: Option<u8>,
-    missing: Option<&'g [u8]>,
+    missing: &'g Missing,
 }
 
 impl<'a> Row<'_, 'a> {
-    /// The cell of `field`, empty where its value is the one that is asked to stand for none.
+    /// The cell of `field`, empty where its value is one that is asked to stand for none.
     fn cell_of(&self, field: Field) -> Cell<'a> {
         let cell = Cell::of(field, self.record.text);
-        match (self.missing).is_some_and(|text| field.is(text, self.record.text)) {
-            true => Cell { value: b"", ..cell },
-            false => cell,
+        match self.missing.place_of(field, self.record.text) {
+            Some(_) => Cell { value: b"", ..cell },
+            None => cell,
         }
     }
 
@@ -169,8 +169,8 @@ impl<'a> Row<'_, 'a> {
 #[derive(Debug)]
 pub(super) struct Grid<'a> {
     pub(super) mark: Option<u8>,
-    /// The value that is asked to stand for none: its cells are empty.
-    missing: Option<Vec<u8>>,
+    /// The values that are asked to stand for none: their cells are empty.
+    missing: Missing,
     records: Vec<Cut<'a>>,
     cells: Vec<Field>,
 }
@@ -188,7 +188,7 @@ impl<'a> Grid<'a> {
     pub(super) fn of(
         records: Vec<Record<'a>>,
         mark: Option<u8>,
-        missing: Option<&[u8]>,
+        missing: &Missing,
         held: &mut Held<'_>,
     ) -> Result<Self, TextError> {
         let is_mark = |b: &&u8| mark.map_or_else(|| is_blank(**b), |mark| **b == mark);
@@ -203,7 +203,7 @@ impl<'a> Grid<'a> {
         ))?;
         let mut grid = Self {
             mark,
-            missing: missing.map(<[u8]>::to_vec),
+            missing: missing.clone(),
             records: Vec::with_capacity(records.len()),
             cells: Vec::with_capacity(most),
         };
@@ -238,7 +238,7 @@ impl<'a> Grid<'a> {
             fields,
             cells: &self.cells[start..end],
             mark: self.mark,
-            missing: self.missing.as_deref(),
+            missing: &self.missing,
         })
     }
 

@@ -391,9 +391,16 @@ pub(super) fn remarks_of(detail: &Map<String, Value>) -> Remarks {
         truncated_times: n("truncated_times"),
         missing_as_nodes: n("missing_as_nodes"),
         first_missing: first_missing.map(|word| Word::of(word.as_bytes())),
-        missing_cells: count("missing_cells"),
+        missing_cells: counted(detail.get("remarks").map(|r| &r["missing_cells"])),
         lowered: (detail.get("remarks")).is_some_and(|r| r["lowered"] == json!(true)),
     }
+}
+
+/// The names of `list`, each with its count.
+fn counted(list: Option<&Value>) -> Vec<(String, u64)> {
+    (list.and_then(Value::as_array).into_iter().flatten())
+        .filter_map(|of| Some((of[0].as_str()?.to_owned(), of[1].as_u64()?)))
+        .collect()
 }
 
 pub(super) fn report_of(d: &Map<String, Value>) -> Report {
@@ -409,13 +416,7 @@ pub(super) fn report_of(d: &Map<String, Value>) -> Report {
         repeated: n("repeated"),
         pairs: n("pairs"),
         nodes: n("nodes"),
-        types: (d
-            .get("types")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten())
-        .filter_map(|of| Some((of[0].as_str()?.to_owned(), of[1].as_u64()?)))
-        .collect(),
+        types: counted(d.get("types")),
         isolates: n("isolates"),
         entries: n("entries"),
         events: n("events"),
@@ -448,7 +449,7 @@ mod tests {
             truncated_times: 6,
             missing_as_nodes: 7,
             first_missing: Some(Word::of(b"NULL")),
-            missing_cells: Some(0),
+            missing_cells: vec![("-".to_owned(), 0), ("NA".to_owned(), 8)],
             lowered: true,
         };
         for remarks in [remarks, Remarks::default()] {

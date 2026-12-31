@@ -47,6 +47,9 @@ pub(super) struct Asked {
     pub(super) time: Option<Ask>,
     pub(super) types: Option<[Ask; 2]>,
     pub(super) node: Option<Ask>,
+    /// The folders whose names give dates, where a value of theirs that stands for none does not
+    /// say it.
+    pub(super) dates: Vec<String>,
 }
 
 impl Asked {
@@ -60,6 +63,7 @@ impl Asked {
             time: given(&options.time),
             types: options.types.clone().map(|types| types.map(Ask::Given)),
             node: given(&options.node_id),
+            dates: Vec::new(),
         }
     }
 }
@@ -197,20 +201,31 @@ impl<'a> Table<'a> {
         }
     }
 
-    /// How the time in column `at` is read, in the unit asked for.
-    fn time(self, at: usize, unit: Option<TimeUnit>) -> Result<Value<Time, Times>, ParquetError> {
+    /// How the time in column `at` is read, in the unit that `options` ask for; `dates` are the
+    /// folders of [`Asked::dates`].
+    fn time(
+        self,
+        at: usize,
+        options: &ParquetOptions,
+        dates: &[String],
+    ) -> Result<Value<Time, Times>, ParquetError> {
+        let unit = options.time_unit;
         if let Some((name, value)) = at
             .checked_sub(self.columns.leaves.len())
             .map(|at| &self.folders[at])
         {
-            let dates = crate::text::is_date(value.as_bytes());
+            let is_missing = options.missing.place(value).is_some();
+            let dates = match is_missing {
+                true => dates.contains(name),
+                false => crate::text::is_date(value.as_bytes()),
+            };
             let times = match unit {
                 Some(unit) => Times::Since1970(unit),
                 None if dates => Times::Dates,
                 None => Times::Numbers,
             };
-            return (crate::text::time_of(value.as_bytes(), times))
-                .map(|_| Value::Folder(times))
+            let is_one = is_missing || crate::text::time_of(value.as_bytes(), times).is_some();
+            return (is_one.then_some(Value::Folder(times)))
                 .ok_or_else(|| folder(name, value, "time"));
         }
         let role = "a time";
@@ -416,6 +431,7 @@ pub(super) fn edges(
     options: &ParquetOptions,
 ) -> Result<(Picked, Vec<usize>), ParquetError> {
     let find = |asked: &Option<Ask>| asked.as_ref().map(|asked| table.find(asked)).transpose();
+    let dates = &asked.dates;
     let weight = find(&asked.weight)?;
     let time = find(&asked.time)?;
     let types = asked.types.as_ref();
@@ -486,8 +502,9 @@ pub(super) fn edges(
     let weighted = weight
         .map(|at| {
             if let Some((name, value)) = at.checked_sub(of_fields).map(|at| &table.folders[at]) {
-                return (crate::text::weight_of(value.as_bytes()))
-                    .map(|_| Value::Folder(()))
+                let is_one = options.missing.place(value).is_some()
+                    || crate::text::weight_of(value.as_bytes()).is_some();
+                return (is_one.then_some(Value::Folder(())))
                     .ok_or_else(|| folder(name, value, "weight"));
             }
             let leaf = table.leaf(at, "a weight")?;
@@ -498,9 +515,7 @@ pub(super) fn edges(
             }
         })
         .transpose()?;
-    let timed = time
-        .map(|at| table.time(at, options.time_unit))
-        .transpose()?;
+    let timed = time.map(|at| table.time(at, options, dates)).transpose()?;
 
     let mut read: Vec<usize> = Vec::new();
     let mut slot = |field: usize| {

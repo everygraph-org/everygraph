@@ -37,7 +37,7 @@ use everygraph_ingest::parquet::{
 };
 use everygraph_ingest::table::EdgeTable as _;
 use everygraph_ingest::text::{
-    self, Failed, Header, IdType, Layout, OnInvalid, ReaderBytes, TextError, TextOptions,
+    self, Failed, Header, IdType, Layout, Missing, OnInvalid, ReaderBytes, TextError, TextOptions,
     TextReader, TimeUnit,
 };
 use everygraph_io::FileSource;
@@ -283,6 +283,21 @@ pub(crate) fn text_option(name: &str, value: &str) -> (String, String) {
     (python, option(&name.replace('_', "-"), value))
 }
 
+/// The options that give the `values` for a cell that has none, as Python takes them and as the
+/// command does.
+pub(crate) fn missing_option(values: &Missing) -> (String, String) {
+    let of = |value: &String| text_option("missing", value);
+    let command: Vec<String> = values.values().iter().map(|value| of(value).1).collect();
+    let python = match values.values() {
+        [value] => of(value).0,
+        values => {
+            let values: Vec<String> = values.iter().map(|value| python_string(value)).collect();
+            format!("missing=[{}]", values.join(", "))
+        }
+    };
+    (python, command.join(" "))
+}
+
 /// The options that say how a text is written, each as Python takes it and as the command does.
 fn form_options(text: &TextOptions) -> Vec<(String, String)> {
     let header = match text.header {
@@ -301,7 +316,7 @@ fn form_options(text: &TextOptions) -> Vec<(String, String)> {
         skip.map(|n| (format!("skip_lines={n}"), format!("--skip-lines {n}"))),
         (text.delimiter.name()).map(|separator| text_option("separator", &separator)),
         (text.decimal).map(|decimal| text_option("decimal", decimal.name())),
-        (text.missing.as_deref()).map(|value| text_option("missing", value)),
+        (!text.missing.is_empty()).then(|| missing_option(&text.missing)),
         text.time_unit.map(unit_option),
         format.map(|format| text_option("time_format", &format)),
     ]

@@ -690,6 +690,39 @@ fn an_existing_file_is_replaced_only_when_asked() {
         let out = run(&dir, &args);
         assert_eq!(out.status.code(), Some(status), "{mark}: {}", stderr(&out));
     }
+    // The values for none are one set: in another order it is the same graph, and with another one
+    // it is not. A value may start with `-`, and is some word.
+    std::fs::write(dir.join("none.csv"), "from,to\n1,NA\n2,-999\n3,-\n4,1\n").unwrap();
+    for (values, status) in [
+        (
+            &["--missing", "-999", "--missing", "-", "--missing", "NA"][..],
+            0,
+        ),
+        (
+            &[
+                "--missing=NA",
+                "--missing=-",
+                "--missing=-999",
+                "--missing=NA",
+            ],
+            0,
+        ),
+        (&["--missing", "NA", "--missing", "-"], 1),
+        (&["--missing", "--missing", "NA"], 2),
+        (&["--missing="], 2),
+        (&["--missing", &"x".repeat(513)], 2),
+    ] {
+        let out = run(
+            &dir,
+            &[&["ingest", "none.csv", "--skip-invalid"], values].concat(),
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(status),
+            "{values:?}: {}",
+            stderr(&out)
+        );
+    }
     std::fs::write(dir.join("edges.txt"), edges(101)).unwrap();
     let out = run(&dir, &["ingest", "edges.txt"]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));

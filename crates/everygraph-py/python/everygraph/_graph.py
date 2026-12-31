@@ -10,7 +10,7 @@ import os
 import pathlib
 import time
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Literal
 
 from . import _errors, _native
@@ -192,7 +192,7 @@ def read(
     header: bool | None = None,
     skip_lines: int = 0,
     separator: str | None = None,
-    missing: str | None = None,
+    missing: str | Sequence[str] | None = None,
     comments: bool = True,
     skip_invalid: bool = False,
     out: str | os.PathLike[str] | None = None,
@@ -249,8 +249,8 @@ def read(
     What the first lines do not say of a text is said here: whether the first names the
     columns (`header`), how many lines above the table to pass over (`skip_lines`), what is
     between two columns (`separator`, one mark, `"tab"` or `"space"`), the mark before the
-    decimals of the weight (`decimal`), and the word for a cell with no value (`missing`): without
-    it, `NA` or `null` at an end is no node, but in a column of codes of its form, such as `ZA`::
+    decimals of the weight (`decimal`), and the words for a cell with no value (`missing`): without
+    them, `NA` or `null` at an end is no node, but in a column of codes of its form, such as `ZA`::
 
         >>> g = eg.read("bank.csv", weight="amount", decimal=",", skip_lines=3)
 
@@ -283,8 +283,11 @@ def read(
                          f"not {time_format!r}")
     if separator is not None and not _native.is_separator(separator):
         raise ValueError(f"separator takes one mark, as ';' or ':', or 'tab' or 'space', not {separator!r}")
-    if missing is not None and (not isinstance(missing, str) or not missing):
-        raise ValueError(f"missing takes the word of a cell that has no value, as 'NA', not {missing!r}")
+    words = [missing] if isinstance(missing, str) else [] if missing is None else missing
+    if not isinstance(words, Sequence) or not all(isinstance(word, str) and 0 < len(word.encode()) <= 512
+                                                  for word in words):
+        raise ValueError("missing takes the word of a cell that has no value, as 'NA', of 1 to 512 bytes, or a list "
+                         f"of such words, not {missing!r}")
     if node_types is not None:
         node_types = _node_types(node_types)
         if nodes is not None:
@@ -346,7 +349,7 @@ def read(
         "source_type": column("source_type", source_type),
         "target_type": column("target_type", target_type),
         "types": types,
-        "missing": missing,
+        "missing": list(words),
         "comments": comments,
         "skip_invalid": skip_invalid,
         "threads": None if threads is None else pool,

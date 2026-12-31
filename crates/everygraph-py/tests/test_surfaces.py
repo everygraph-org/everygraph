@@ -15,6 +15,7 @@ import bz2
 import collections
 import csv
 import gzip
+import itertools
 import json
 import lzma
 import os
@@ -416,6 +417,11 @@ TABLES = {
     "words for no value among names": ("from,to\nanna,bruno\ncarla,NA\n", {}, False),
     "a missing value": ("from,to\n1,999\n2,1\n", {"missing": "999", "skip_invalid": True}, True),
     "a missing value that is nowhere": ("from,to\n1,7\n2,1\n", {"missing": "999"}, True),
+    "several missing values": ("from,to\n1,NA\n2,-\n3,1\n", {"missing": ["NA", "-", "na"], "skip_invalid": True}, True),
+    "another word than the missing one": ("from,to\nZA,NA\nBW,ZA\n-,ZM\nZM,BW\n", {"missing": "-", "skip_invalid": True},
+                                          True),
+    "missing values and another problem": ("from,to,w\nanna,b,3\nNA,c,1\nd,e,x\n", {"missing": ["NA", "-"], "weight": "w"},
+                                           False),
     "no row left": ("from,to\nanna,x\nbruno,x\n", {"missing": "x", "skip_invalid": True}, False),
     "a header alone": ("from,to\n", {}, True),
     "neighbours of many lengths": ("0 1 2 3\n" + "".join(f"{i} {i + 1}\n" for i in range(12)), {}, False),
@@ -445,7 +451,8 @@ def table(name: str) -> tuple[pathlib.Path, dict, list[str]]:
     content, asked, _ = TABLES[name]
     path = pathlib.Path("a table.csv" + ".gz" * name.endswith("compressed"))
     path.write_bytes(content if isinstance(content, bytes) else content.encode())
-    return path, asked, ["ingest", str(path), *options(asked).values()]
+    words = (words.split() if isinstance(asked[k], list) else [words] for k, words in options(asked).items())
+    return path, asked, ["ingest", str(path), *itertools.chain(*words)]
 
 
 def same_words(command: str, python: str) -> None:
@@ -457,6 +464,7 @@ def same_words(command: str, python: str) -> None:
                             ("--no-types", "types=False"),
                             ("--directed", "directed=True"), ("--undirected", "directed=False"),
                             ("--header yes", "header=True"), ("--header no", "header=False"),
+                            ("--missing=- --missing NA --skip-invalid", 'missing=["-", "NA"], skip_invalid=True'),
                             ("--missing NA --skip-invalid", 'missing="NA", skip_invalid=True'),
                             ("--missing,", "missing=,"),
                             ("--source NAME --target NAME", 'source="NAME", target="NAME"')):
@@ -476,7 +484,9 @@ def options(asked: dict) -> dict[str, str]:
     """The arguments of `eg.read` as the options of the command, each by its keyword."""
     words = {k: ("no", "yes")[v] if k == "header" else ",".join(v) if k == "node_types" else v
              for k, v in asked.items()}
-    return {k: FLAGS.get(k) or f"--{k.replace('_', '-')}={v}" for k, v in words.items()}
+    # Several values are in one order, whatever the one that they are given in.
+    return {k: FLAGS.get(k) or " ".join(f"--{k.replace('_', '-')}={one}" for one in (sorted(v) if type(v) is list else [v]))
+            for k, v in words.items()}
 
 
 def keywords(words: list[str]) -> dict[str, str]:
@@ -484,8 +494,8 @@ def keywords(words: list[str]) -> dict[str, str]:
     found: dict[str, str] = {}
     for word in words:
         if word.startswith("--"):
-            key = word[2:].split("=")[0].replace("-", "_")
-            found[key.removeprefix("no_")] = word
+            key = word[2:].split("=")[0].replace("-", "_").removeprefix("no_")
+            found[key] = f"{found[key]} {word}" if key in found else word
         else:
             found[key] += f"={word}"
     return found

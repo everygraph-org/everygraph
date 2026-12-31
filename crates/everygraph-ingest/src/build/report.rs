@@ -82,10 +82,10 @@ pub struct Report {
 impl Report {
     /// The counts under the keys of `docs/spec/graph-semantics.md` § 2.8, as stored in
     /// the provenance; that of the words for no value only where there are some, and that of the
-    /// cells without one only where the caller said which value stands for none.
+    /// cells without one for each value that the caller gave for none.
     #[must_use]
-    pub fn counts(&self) -> Vec<(&'static str, u64)> {
-        let mut counts = vec![
+    pub fn counts(&self) -> Vec<(String, u64)> {
+        let counts = [
             ("counts.rows", self.rows),
             ("dropped.rejected", self.rejected),
             ("dropped.self_loops", self.dropped_self_loops),
@@ -103,13 +103,14 @@ impl Report {
             ("counts.rounded_weights", self.remarks.rounded_weights),
             ("counts.truncated_times", self.remarks.truncated_times),
         ];
-        if self.remarks.missing_as_nodes > 0 {
-            counts.push(("counts.missing_as_nodes", self.remarks.missing_as_nodes));
-        }
-        if let Some(cells) = self.remarks.missing_cells {
-            counts.push(("counts.missing_cells", cells));
-        }
-        counts
+        let nodes = self.remarks.missing_as_nodes;
+        let nodes = (nodes > 0).then_some(("counts.missing_as_nodes", nodes));
+        let cells = (self.remarks.missing_cells.iter())
+            .map(|(value, cells)| (format!("counts.missing_cells.{value}"), *cells));
+        (counts.into_iter().chain(nodes))
+            .map(|(key, count)| (key.to_owned(), count))
+            .chain(cells)
+            .collect()
     }
 }
 

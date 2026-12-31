@@ -96,7 +96,7 @@ pub(crate) struct Arguments {
     skip_lines: u64,
     separator: Option<String>,
     decimal: Option<String>,
-    missing: Option<String>,
+    missing: Vec<String>,
     comments: bool,
     skip_invalid: bool,
     threads: Option<NonZeroUsize>,
@@ -133,7 +133,7 @@ impl Arguments {
                 node_types: self.node_types.map(Into::into),
                 types: self.source_type.zip(self.target_type).map(Into::into),
                 one_set: !self.types,
-                missing: self.missing,
+                missing: self.missing.into_iter().collect(),
                 comments: self.comments,
                 on_invalid: match self.skip_invalid {
                     true => OnInvalid::Skip,

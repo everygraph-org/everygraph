@@ -239,7 +239,7 @@ impl<'a> Text<'a> {
     /// Its first records by `mark`: a header and [`ROWS`] rows.
     fn grid(&self, mark: Option<u8>, held: &mut Held<'_>) -> Result<Grid<'a>, TextError> {
         let records = records(self.sample, self.complete, mark, ROWS + 1, self.tuning);
-        Grid::of(records, mark, self.head.missing.as_deref(), held)
+        Grid::of(records, mark, &self.head.missing, held)
     }
 }
 

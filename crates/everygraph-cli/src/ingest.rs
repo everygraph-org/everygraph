@@ -34,14 +34,14 @@ use everygraph_ingest::native::{
     self, Call, Held, Job, JobError, Leftover, Spec, StaleScratch, WriteError,
 };
 use everygraph_ingest::text::{
-    Decimal, Delimiter, Header, IdType, OnInvalid, TextOptions, TimeFormat, TimeUnit,
+    Decimal, Delimiter, Header, IdType, Missing, OnInvalid, TextOptions, TimeFormat, TimeUnit,
 };
 use everygraph_io::FileSource;
 use everygraph_kernels::result::RunFacts;
 use serde_json::{Map, Value, json};
 
 use clap::ArgAction;
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 
 use crate::args::{Common, Threads};
 use crate::failure::{self, EXIT_STATUSES, Failure};
@@ -110,8 +110,9 @@ pub(crate) struct Args {
     #[arg(long, value_parser = PossibleValuesParser::new([".", ","])
         .map(|s| Decimal::named(&s).expect("each value names a mark")))]
     decimal: Option<Decimal>,
-    #[arg(long, value_name = "VALUE", value_parser = NonEmptyStringValueParser::new())]
-    missing: Option<String>,
+    #[arg(long, value_name = "VALUE", allow_negative_numbers = true,
+        value_parser = missing)]
+    missing: Vec<String>,
     #[arg(long)]
     no_comments: bool,
     #[arg(long)]
@@ -208,7 +209,7 @@ impl Args {
                 delimiter: self.separator.unwrap_or_default(),
                 decimal: self.decimal,
                 ids: self.ids,
-                missing: self.missing.clone(),
+                missing: self.missing.iter().cloned().collect(),
                 node_types: self.node_types.clone(),
                 types: (self.source_type.clone().zip(self.target_type.clone())).map(Into::into),
                 one_set: self.no_types,
@@ -241,6 +242,12 @@ impl Args {
 /// The separator that `--separator` names.
 fn separator(name: &str) -> Result<Delimiter, String> {
     Delimiter::named(name).ok_or_else(|| "one mark, such as ;, or the word tab or space".to_owned())
+}
+
+/// A value that `--missing` gives.
+fn missing(value: &str) -> Result<String, String> {
+    (Missing::takes(value).then(|| value.to_owned()))
+        .ok_or_else(|| "a word of 1 to 512 bytes, such as NA".to_owned())
 }
 
 /// The two names that `--node-types` gives.
@@ -318,8 +325,9 @@ Options
   --skip-lines N        pass over the first N lines, as a title above the table
   --separator MARK      what is between two columns: a mark, as ;, or the word tab
                         or space (default: as the first lines say)
-  --missing VALUE       a cell with VALUE, as NA, is empty (default: such a word is no
-                        node, but among codes of its form)
+  --missing VALUE       a cell with VALUE, as NA, is empty; again for each other one
+                        (default: such a word is no node, but among codes of its
+                        form)
   --no-comments         read the lines at the head that start with # or % as rows
   --skip-invalid        leave out the rows that are not valid, and count them
   --out FILE            where the graph goes (default: NAME.eg beside FILE)

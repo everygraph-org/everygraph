@@ -3,15 +3,26 @@
 //! A word for no value at an end of an edge, `NA`: a node among codes of its form, and else a row
 //! that cannot be read. The source of truth is `docs/spec/graph-semantics.md` § 2.3.
 
-use everygraph_core::{Memory, MemorySource};
-use everygraph_ingest::parquet::{ParquetOptions, ParquetTable};
+use everygraph_core::{ByteSource, Memory, MemorySource};
+use everygraph_ingest::parquet::{self, Files, ParquetError, ParquetOptions, ParquetTable};
 use everygraph_ingest::text::{
-    IdType, OnInvalid, ProblemKind, Reading, TextError, TextOptions, TextReader,
+    IdType, Missing, OnInvalid, ProblemKind, Reading, TextError, TextOptions, TextReader, TimeUnit,
 };
 
-use crate::parquet::{options_for, rows_of_blocks};
-use crate::support::parquet::{Ids as TableIds, Table, Writing};
+use proptest::prelude::*;
+
+use crate::parquet::{
+    Row, csv, options_for, rows_of, rows_of_blocks, table, text_options, writing,
+};
+use crate::support::parquet::{Ids as TableIds, Table, Values, Writing, columns};
 use crate::text::{assert_same_everywhere, open_question, read};
+
+/// Values for none, each with its cells.
+fn cells(cells: &[(&str, u64)]) -> Vec<(String, u64)> {
+    (cells.iter())
+        .map(|&(value, cells)| (value.to_owned(), cells))
+        .collect()
+}
 
 /// Those of `text`, each row that is not valid for a word for no value.
 fn found(text: &str, options: &TextOptions) -> (Vec<u64>, u64) {
@@ -174,7 +185,7 @@ fn each_table_with_a_column_of_words_for_no_value_has_rows() {
 #[test]
 fn a_cell_with_the_missing_value_is_an_empty_one() {
     let options = |missing: &str| TextOptions {
-        missing: Some(missing.to_owned()),
+        missing: Missing::from_iter([missing]),
         weight: Some("w".to_owned()),
         ..TextOptions::default()
     };
@@ -195,10 +206,16 @@ fn a_cell_with_the_missing_value_is_an_empty_one() {
     }
     // It is the whole value of a cell, and no part of one; and as it is without the quotes.
     let (_, rows, summary) = read(b"from,to,w\nZA,NAM,1\nNA,ZAF,2\n", &options("N"));
-    assert_eq!((rows.len(), summary.remarks.missing_cells), (2, Some(0)));
+    assert_eq!(
+        (rows.len(), summary.remarks.missing_cells),
+        (2, cells(&[("N", 0)]))
+    );
     let quoted = b"from,to,w\nZA,\"a \"\"b\"\"\",1\nNA,ZAF,2\n";
     let (_, rows, summary) = read(quoted, &options("a \"b\""));
-    assert_eq!((rows.len(), summary.remarks.missing_cells), (1, Some(1)));
+    assert_eq!(
+        (rows.len(), summary.remarks.missing_cells),
+        (1, cells(&[("a \"b\"", 1)]))
+    );
 }
 
 /// The rule is one for the ends, the types, the weight and the time, and the cells are counted, each
@@ -213,13 +230,13 @@ fn the_missing_value_is_empty_in_each_column_that_is_read() {
     }
     text += "NA,NA,film,b7,\"two\nlines\",1.5,2024-01-01\n";
     text += "NA,NA,film\n";
-    let options = |missing: Option<&str>| TextOptions {
-        missing: missing.map(str::to_owned),
+    let options = |missing: &[&str]| TextOptions {
+        missing: missing.iter().copied().collect(),
         weight: Some("w".to_owned()),
         time: Some("t".to_owned()),
         ..TextOptions::default()
     };
-    let na = options(Some("NA"));
+    let na = options(&["NA"]);
     let (_, rows, summary) = read(text.as_bytes(), &na);
     let columns = summary.problems.iter().filter(|p| p.column.is_some());
     let columns: Vec<_> = columns.map(|p| p.column.as_deref().unwrap()).collect();
@@ -241,22 +258,24 @@ fn the_missing_value_is_empty_in_each_column_that_is_read() {
         summary.invalid_rows,
         summary.remarks.missing_cells,
     );
-    assert_eq!(counted, (3, 8, Some(8)));
+    assert_eq!(counted, (3, 8, cells(&[("NA", 8)])));
     assert_same_everywhere(text.as_bytes(), &na);
     // As the same text with empty cells.
-    let (_, empty, _) = read(text.replace("NA", "").as_bytes(), &options(None));
+    let (_, empty, empty_summary) = read(text.replace("NA", "").as_bytes(), &options(&[]));
     assert_eq!(empty, rows);
-    // Another letter is none of its cells; and nothing is counted where nothing was asked.
-    for (missing, cells) in [(Some("Na"), Some(0)), (None, None)] {
-        let (_, _, summary) = read(text.as_bytes(), &options(missing));
-        assert_eq!(summary.remarks.missing_cells, cells);
-    }
+    // Each value has its count, in one order whatever the one that they are given in: another letter
+    // is none of its cells. Nothing is counted where nothing was asked.
+    text += &row.replacen("anna", "none", 1);
+    let (_, _, summary) = read(text.as_bytes(), &options(&["none", "Na", "NA", "none"]));
+    let counted = cells(&[("NA", 8), ("Na", 0), ("none", 1)]);
+    assert_eq!(summary.remarks.missing_cells, counted);
+    assert!(empty_summary.remarks.missing_cells.is_empty());
 }
 
-/// The text columns of Parquet, of the ends, of the types and of a table of nodes, have the same
-/// rule, however their pages are written; a column of numbers has nulls for it.
+/// A cell that has `missing` in Parquet is an empty one, whatever the type of its column and however
+/// its pages are written: of the ends, of the types and of a table of nodes.
 #[test]
-fn the_missing_value_is_empty_in_the_text_columns_of_parquet() {
+fn the_missing_value_is_empty_in_each_column_of_parquet() {
     let names = |names: [&str; 6]| names.map(|name| Some(name.as_bytes().to_vec())).to_vec();
     let ends = [
         names(["anna", "NA", "carla", "NA", "NAN", "eva"]),
@@ -274,23 +293,14 @@ fn the_missing_value_is_empty_in_the_text_columns_of_parquet() {
         optional: false,
     };
     let [source, target] = ends.clone();
+    let texts = TableIds::Strings(source, target);
+    let numbers = TableIds::Int64([1, 7, 3].map(Some).to_vec(), [7, 7, 8].map(Some).to_vec());
     let tables = [
-        (
-            of(
-                TableIds::Strings(source.clone(), target.clone()),
-                Some(types),
-            ),
-            5,
-            2,
-        ),
-        (of(TableIds::Strings(source, target), None), 4, 3),
-        (
-            of(TableIds::Int64(vec![Some(7); 3], vec![Some(8); 3]), None),
-            0,
-            3,
-        ),
+        (of(texts.clone(), Some(types)), "NA", 5, 2),
+        (of(texts, None), "NA", 4, 3),
+        (of(numbers, None), "7", 3, 1),
     ];
-    for (table, cells, valid) in &tables {
+    for (table, missing, times, valid) in &tables {
         for optional in [false, true] {
             for (dictionary, delta) in [(true, false), (false, false), (false, true)] {
                 let table = Table {
@@ -302,21 +312,17 @@ fn the_missing_value_is_empty_in_the_text_columns_of_parquet() {
                     delta,
                     ..Writing::default()
                 };
-                let options = |missing: &str| ParquetOptions {
-                    missing: Some(missing.to_owned()),
+                let options = ParquetOptions {
+                    missing: Missing::from_iter([missing, "na"]),
                     ..options_for(&table)
                 };
-                let read = |missing| {
-                    let files = vec![MemorySource::new(table.write(&writing))];
-                    let table = ParquetTable::open(files, &options(missing), &Memory::unlimited());
-                    let (rows, summary) = rows_of_blocks(&table.unwrap()).unwrap();
-                    (rows.len(), summary.missing_cells)
-                };
+                let files = vec![MemorySource::new(table.write(&writing))];
+                let table = ParquetTable::open(files, &options, &Memory::unlimited()).unwrap();
+                let (rows, summary) = rows_of_blocks(&table).unwrap();
                 assert_eq!(
-                    read(if *cells > 0 { "NA" } else { "7" }),
-                    (*valid, Some(*cells))
+                    (rows.len(), summary.missing_cells),
+                    (*valid, cells(&[(missing, *times), ("na", 0)]))
                 );
-                assert_eq!(read("na").1, Some(0));
             }
         }
     }
@@ -326,12 +332,343 @@ fn the_missing_value_is_empty_in_the_text_columns_of_parquet() {
     let options = ParquetOptions {
         node_files: 1,
         node_id: Some("src".to_owned()),
-        missing: Some("NA".to_owned()),
+        missing: Missing::from_iter(["NA"]),
         on_invalid: OnInvalid::Skip,
         ..ParquetOptions::default()
     };
     let table = ParquetTable::open(files, &options, &Memory::unlimited()).unwrap();
     let (_, summary) = rows_of_blocks(&table).unwrap();
     assert_eq!((summary.node_rows, summary.invalid_nodes), (4, 2));
-    assert_eq!(summary.missing_cells, Some(2 + 4));
+    assert_eq!(summary.missing_cells, cells(&[("NA", 2 + 4)]));
+}
+
+/// The valid rows of the text of `reader`, the number of the others, and its cells without a value.
+fn rows_of_text(
+    reader: &TextReader<impl ByteSource + Sync>,
+) -> (Vec<Row>, u64, Vec<(String, u64)>) {
+    let (rows, summary) = match reader.read(|batch| rows_of(&batch)) {
+        Ok(out) => (out.batches.concat(), out.summary),
+        Err(TextError::InvalidRows(summary)) => (Vec::new(), *summary),
+        Err(e) => panic!("{e}"),
+    };
+    (rows, summary.invalid_rows, summary.remarks.missing_cells)
+}
+
+/// The Julian day of 1970-01-01, from which an `INT96` counts.
+const EPOCH: u32 = 2_440_588;
+
+/// A column of a weight or of a time in Parquet: its type, its values, those that a text has for
+/// them, and the values for none, each with its cells.
+type Typed<'a> = (&'a str, Values, [&'a str; 4], &'a [(&'a str, u64)]);
+
+/// One table as a text and with columns of numbers and of times in Parquet is one graph: a value
+/// for none is compared as a value of the type of its column, and one that the type cannot have is
+/// in none of its cells.
+#[test]
+fn a_text_and_typed_columns_of_parquet_are_one_graph() {
+    let days = ["2024-01-01", "9999-12-31", "1899-12-30", "2024-01-02"];
+    let is_day = &[("1899-12-30", 1), ("9999-12-31", 1), ("NA", 0)][..];
+    let weights: [Typed<'_>; 5] = [
+        (
+            "int64",
+            Values::Int64(vec![5, 999, -999, 7]),
+            ["5", "999", "-999", "7"],
+            &[("-999", 1), ("999", 1), ("9999-12-31", 0), ("NA", 0)],
+        ),
+        (
+            "int32 (INTEGER(32,false))",
+            Values::Int32(vec![5, -1, 0, 7]),
+            ["5", "4294967295", "0", "7"],
+            &[("-1", 0), ("4294967295", 1)],
+        ),
+        (
+            "int32",
+            Values::Int32(vec![5, -1, 0, 7]),
+            ["5", "-1", "0", "7"],
+            &[("-1", 1), ("4294967295", 0)],
+        ),
+        (
+            "float",
+            Values::Float(vec![0.1, 999.0, f32::NAN, -0.5]),
+            ["0.1", "999", "NaN", "-0.5"],
+            &[("0.1", 1), ("999", 1), ("NA", 0), ("NaN", 1)],
+        ),
+        (
+            "double",
+            Values::Double(vec![0.1, 999.0, f64::NAN, -0.5]),
+            ["0.1", "999", "NaN", "-0.5"],
+            &[("-0.5", 1), ("0.10000001", 0), ("999", 1), ("NaN", 1)],
+        ),
+    ];
+    let [first, last, zero, second] = [19_723, 2_932_896, -25_569, 19_724_i32];
+    let of_days = [first, last, zero, second];
+    let times: [Typed<'_>; 7] = [
+        (
+            "int32 (DATE)",
+            Values::Int32(of_days.to_vec()),
+            days,
+            is_day,
+        ),
+        (
+            "int64 (TIMESTAMP(MILLIS,true))",
+            Values::Int64(of_days.map(|day| i64::from(day) * 86_400_000).to_vec()),
+            days,
+            is_day,
+        ),
+        (
+            "int64 (TIMESTAMP(MICROS,true))",
+            Values::Int64(vec![1, -1, 86_399_999_999, 2]),
+            [
+                "1970-01-01T00:00:00.000001",
+                "1969-12-31T23:59:59.999999",
+                "1970-01-01T23:59:59.999999",
+                "1970-01-01T00:00:00.000002",
+            ],
+            &[
+                ("1969-12-31T23:59:59.999999", 1),
+                ("1970-01-01", 0),
+                ("1970-01-01T00:00:00.0000010005", 0),
+                ("1970-01-01T23:59:59.999999", 1),
+            ],
+        ),
+        (
+            "int96",
+            Values::Int96(vec![
+                [0, 0, EPOCH],
+                [1000, 0, EPOCH - 1],
+                [0, 0, EPOCH + 1],
+                [0, 0, EPOCH + 2],
+            ]),
+            [
+                "1970-01-01",
+                "1969-12-31T00:00:00.000001",
+                "1970-01-02",
+                "1970-01-03",
+            ],
+            &[
+                ("1969-12-31T00:00:00.000001", 1),
+                ("1970-01-02", 1),
+                ("1970-01-03T00:00:00.000000001", 0),
+            ],
+        ),
+        (
+            "int64",
+            Values::Int64(vec![5, 0, -1, 7]),
+            ["5", "0", "-1", "7"],
+            &[("-1", 1), ("0", 1), ("007", 0)],
+        ),
+        (
+            "int64 (INTEGER(64,false))",
+            Values::Int64(vec![5, 0, 8, 7]),
+            ["5", "0", "8", "7"],
+            &[("0", 1), ("8", 1)],
+        ),
+        (
+            "double",
+            Values::Double(vec![5.5, 0.0, 999.0, 7.0]),
+            ["5.5", "0", "999", "7"],
+            &[("0", 1), ("999", 1)],
+        ),
+    ];
+    let weights = weights.into_iter().map(|column| ("w", column));
+    let times = times.into_iter().map(|column| ("t", column));
+    for (role, (of_type, values, texts, given)) in weights.chain(times) {
+        let (physical, logical) = of_type.split_once(' ').unwrap_or((of_type, ""));
+        let schema = format!(
+            "message t {{ required int64 src; required int64 dst; required {physical} {role} {logical}; }}"
+        );
+        let ends = [vec![10, 11, 12, 13], vec![11, 12, 13, 10]];
+        let bytes = columns(
+            &schema,
+            &[
+                Values::Int64(ends[0].clone()),
+                Values::Int64(ends[1].clone()),
+                values,
+            ],
+        );
+        let mut text = format!("src,dst,{role}\n");
+        for (row, cell) in texts.into_iter().enumerate() {
+            text += &format!("{},{},{cell}\n", ends[0][row], ends[1][row]);
+        }
+        let asked = |is: bool| is.then(|| role.to_owned());
+        let missing: Missing = given.iter().map(|(value, _)| *value).collect();
+        let time_unit = (role == "t" && of_type == "double").then_some(TimeUnit::Microseconds);
+        let of_text = TextOptions {
+            weight: asked(role == "w"),
+            time: asked(role == "t"),
+            time_unit,
+            missing: missing.clone(),
+            ids: IdType::Signed,
+            on_invalid: OnInvalid::Skip,
+            ..TextOptions::default()
+        };
+        let of_table = ParquetOptions {
+            weight: asked(role == "w"),
+            time: asked(role == "t"),
+            time_unit,
+            missing,
+            on_invalid: OnInvalid::Skip,
+            ..ParquetOptions::default()
+        };
+        let source = MemorySource::new(text.as_bytes());
+        let reader = TextReader::open_within(source, &of_text, &Memory::unlimited()).unwrap();
+        let (rows, invalid, cells_of_text) = rows_of_text(&reader);
+        let table = ParquetTable::open(
+            vec![MemorySource::new(bytes)],
+            &of_table,
+            &Memory::unlimited(),
+        );
+        let (typed, counts) = rows_of_blocks(&table.unwrap()).unwrap();
+        assert_eq!(typed, rows, "{role} {of_type}");
+        let counted = cells(given);
+        assert_eq!(counts.missing_cells, counted, "{role} {of_type}");
+        assert_eq!(cells_of_text, counted, "{role} {of_type}");
+        let found: u64 = given.iter().map(|(_, cells)| cells).sum();
+        assert_eq!(
+            [counts.invalid_rows, invalid],
+            [found; 2],
+            "{role} {of_type}"
+        );
+        let is_empty =
+            |p: &parquet::Problem| p.column == role && p.kind == parquet::ProblemKind::Empty;
+        assert!(counts.problems.iter().all(is_empty), "{role} {of_type}");
+    }
+}
+
+/// A time in nanoseconds is compared to its last digit, as pandas has its last one.
+#[test]
+fn a_missing_time_in_nanoseconds_is_the_whole_of_it() {
+    let bytes = columns(
+        "message t { required int64 a; required int64 b; required int64 t (TIMESTAMP(NANOS,true)); }",
+        &[
+            Values::Int64(vec![1, 2, 3]),
+            Values::Int64(vec![2, 3, 1]),
+            Values::Int64(vec![i64::MAX, i64::MAX - 1, i64::MIN]),
+        ],
+    );
+    let last = "2262-04-11 23:47:16.854775807";
+    let given = [
+        ("1677-09-21 00:12:43.145224192", 1),
+        ("2262-04-11 23:47:16.854775", 0),
+        (last, 1),
+        ("9999-12-31", 0),
+    ];
+    let options = ParquetOptions {
+        time: Some("t".to_owned()),
+        missing: given.iter().map(|(value, _)| *value).collect(),
+        on_invalid: OnInvalid::Skip,
+        ..ParquetOptions::default()
+    };
+    let table = ParquetTable::open(
+        vec![MemorySource::new(bytes)],
+        &options,
+        &Memory::unlimited(),
+    );
+    let (rows, summary) = rows_of_blocks(&table.unwrap()).unwrap();
+    assert_eq!((rows.len(), summary.missing_cells), (1, cells(&given)));
+}
+
+proptest! {
+    #![proptest_config(everygraph_oracle::strategies::config(128))]
+
+    /// Any table, written any way the writer allows, without some of its values, is what the text
+    /// reader gives of the same table as CSV without them.
+    #[test]
+    fn a_table_without_some_of_its_values_is_that_of_its_text(
+        table in table(),
+        writing in writing(),
+        rows in proptest::collection::vec(0..1_000_usize, 1..4),
+    ) {
+        // A time is a date in one and a number in the other.
+        let table = Table { time: None, ..table };
+        let text = csv(&table);
+        let text = String::from_utf8_lossy(&text);
+        let cells: Vec<&str> = text.lines().skip(1).flat_map(|line| line.split(',')).collect();
+        let cells = rows.iter().filter_map(|row| cells.get(row % cells.len().max(1)));
+        let missing: Missing = cells.filter(|cell| !cell.is_empty()).copied().collect();
+        let of_text = TextOptions { missing: missing.clone(), ..text_options(&table) };
+        let of_table = ParquetOptions { missing, ..options_for(&table) };
+        let source = MemorySource::new(csv(&table));
+        let reader = TextReader::open_within(source, &of_text, &Memory::unlimited());
+        let files = vec![MemorySource::new(table.write(&writing))];
+        let read = ParquetTable::open(files, &of_table, &Memory::unlimited()).unwrap();
+        let counts = |found: Result<(Vec<Row>, parquet::Summary), ParquetError>| match found {
+            Ok((rows, summary)) => (rows, summary),
+            Err(ParquetError::InvalidRows(summary)) => (Vec::new(), *summary),
+            Err(e) => panic!("{e}"),
+        };
+        let (rows, summary) = counts(rows_of_blocks(&read));
+        // A text whose first rows have no value for one of its columns is no table of edges.
+        if let Ok(reader) = reader {
+            let (of_text, invalid, cells) = rows_of_text(&reader);
+            prop_assert_eq!(rows, of_text);
+            prop_assert_eq!(summary.invalid_rows, invalid);
+            prop_assert_eq!(summary.missing_cells, cells);
+        }
+    }
+}
+
+/// Files of edges in folders whose names give a column.
+struct InFolders<'a>(Vec<(&'a str, &'a str)>, Vec<u8>);
+
+impl Files for InFolders<'_> {
+    type Source<'a>
+        = MemorySource<Vec<u8>>
+    where
+        Self: 'a;
+
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn open(&self, _: usize) -> Result<Self::Source<'_>, ParquetError> {
+        Ok(MemorySource::new(self.1.clone()))
+    }
+
+    fn folders(&self, file: usize) -> Vec<(String, String)> {
+        let (name, value) = self.0[file];
+        vec![(name.to_owned(), value.to_owned())]
+    }
+}
+
+/// The name of a folder is the cell of each row of its files, and one of them says what the others
+/// are: also where the first has a value for none, as Hive writes it.
+#[test]
+fn the_name_of_a_folder_may_be_a_missing_value() {
+    let of_hive = "__HIVE_DEFAULT_PARTITION__";
+    let edges = columns(
+        "message t { required int64 a; required int64 b; }",
+        &[Values::Int64(vec![1, 2]), Values::Int64(vec![2, 3])],
+    );
+    let open = |role: &str, values: [&'static str; 3], missing: &[&str]| {
+        let files = InFolders(values.map(|value| ("in", value)).to_vec(), edges.clone());
+        let options = ParquetOptions {
+            weight: (role == "w").then(|| "in".to_owned()),
+            time: (role == "t").then(|| "in".to_owned()),
+            missing: missing.iter().copied().collect(),
+            on_invalid: OnInvalid::Skip,
+            ..ParquetOptions::default()
+        };
+        ParquetTable::open(files, &options, &Memory::unlimited())
+    };
+    for (role, values) in [
+        ("t", [of_hive, "2024-01-01", "2024-01-02"]),
+        ("t", ["2024-01-01", of_hive, "2024-01-02"]),
+        ("t", [of_hive, "5", "6"]),
+        ("w", [of_hive, "1.5", "2"]),
+        ("w", ["1.5", "2", of_hive]),
+    ] {
+        let table = open(role, values, &[of_hive]).unwrap();
+        let (rows, summary) = rows_of_blocks(&table).unwrap();
+        assert_eq!((rows.len(), summary.invalid_rows), (4, 2), "{values:?}");
+        assert_eq!(summary.missing_cells, cells(&[(of_hive, 2)]));
+        let is_empty =
+            |p: &parquet::Problem| p.to_string() == "in is empty" && values[p.file] == of_hive;
+        assert!(summary.problems.iter().all(is_empty), "{values:?}");
+        // Without it, it is no value of the column.
+        assert!(open(role, values, &[]).is_err(), "{values:?}");
+    }
+    // A number that stands for none is no weight and no time.
+    let table = open("w", ["1.5", "999", "2"], &["999"]).unwrap();
+    assert_eq!(rows_of_blocks(&table).unwrap().0.len(), 4);
 }

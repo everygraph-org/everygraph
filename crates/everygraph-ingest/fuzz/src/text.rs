@@ -131,7 +131,7 @@ fn run(bytes: &[u8], seen: &mut Outcome) {
             .then(|| TimeFormat::new("%d/%m/%Y").expect("a day, a month and a year")),
         comments: !bit(0),
         types: (form >= 162).then(|| ["1", "3"].map(str::to_owned)),
-        missing: (form >= 243).then(|| "NA".to_owned()),
+        missing: ["-", "NA"].into_iter().filter(|_| form >= 243).collect(),
         weight: bit(1).then(|| "3".to_owned()),
         time: bit(1).then(|| "4".to_owned()),
         time_unit: (bit(1) && bit(2)).then_some(TimeUnit::Milliseconds),

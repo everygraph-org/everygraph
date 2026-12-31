@@ -79,10 +79,10 @@ use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, Reserv
 use crate::build::{BuildError, Progress, Sample};
 use crate::table::{self, BlockSizes, Counts, EdgeTable, Edges, Passed, Say, Tallies};
 use crate::text::{
-    IdType, Layout, OnInvalid, ReaderBytes, Remarks, TimeUnit, Times, grow_within, problems_bytes,
-    type_of_node,
+    IdType, Layout, Missing, OnInvalid, ReaderBytes, Remarks, TimeUnit, Times, add_cells,
+    grow_within, problems_bytes, type_of_node,
 };
-use cells::{time, weight};
+use cells::{Absent, time, weight};
 use column::Column;
 #[cfg(feature = "native")]
 pub use dataset::{Dataset, FindError, Place};
@@ -258,9 +258,10 @@ struct File {
     blocks: Vec<Block>,
     /// Where each block starts in each column that it reads, block after block.
     starts: Vec<Start>,
-    /// The weight and the time that the names of its folders give.
-    weight: f64,
-    time: i64,
+    /// The weight and the time that the names of its folders give; or, where the value of one stands
+    /// for none, its place in [`ParquetOptions::missing`].
+    weight: Result<f64, usize>,
+    time: Result<i64, usize>,
 }
 
 /// Consecutive rows of a row group.
@@ -277,6 +278,36 @@ struct Slot {
     name: String,
     leaf: Leaf,
     room: Room,
+    /// The values that stand for none ([`ParquetOptions::missing`]) and that its cells may have,
+    /// each with its place in these.
+    absent: Vec<(usize, Absent)>,
+}
+
+impl Slot {
+    /// The bytes that it holds.
+    fn bytes(&self) -> u64 {
+        let absent = self.absent.capacity() * size_of::<(usize, Absent)>();
+        widen(self.name.len() + size_of::<Self>() + absent)
+    }
+
+    /// The place among `missing` of the value for none that `cell` is.
+    fn missing(&self, missing: &Missing, cell: column::Cell<'_>) -> Option<usize> {
+        let is = |&&(place, absent): &&(usize, Absent)| absent.is(&missing.values()[place], cell);
+        self.absent.iter().find(is).map(|&(place, _)| place)
+    }
+
+    /// The value of `cell`, one of its column.
+    fn value<'c>(
+        &self,
+        missing: &Missing,
+        cell: Option<column::Cell<'c>>,
+    ) -> Result<column::Cell<'c>, ProblemKind> {
+        match cell.ok_or(ProblemKind::Null)? {
+            column::Cell::Bytes([]) => Err(ProblemKind::Empty),
+            cell if self.missing(missing, cell).is_some() => Err(ProblemKind::Empty),
+            cell => Ok(cell),
+        }
+    }
 }
 
 /// The files of a table that are of edges, or those of nodes.
@@ -333,7 +364,7 @@ pub struct ParquetTable<F> {
     /// The most that opening it takes beside what is kept.
     opening: u64,
     /// [`ParquetOptions::missing`].
-    missing: Option<String>,
+    missing: Missing,
     on_invalid: OnInvalid,
     max_problems: usize,
     step: usize,
@@ -446,7 +477,7 @@ impl<F: Files> ParquetTable<F> {
         tallies: impl IntoIterator<Item = Tally>,
     ) -> Result<Summary, ParquetError> {
         let mut summary = Summary {
-            missing_cells: self.missing.as_ref().map(|_| 0),
+            missing_cells: self.missing.uncounted(),
             ..Summary::default()
         };
         for (block, tally) in tallies.into_iter().enumerate() {
@@ -460,9 +491,7 @@ impl<F: Files> ParquetTable<F> {
             summary.rounded_weights += tally.rounded_weights;
             summary.truncated_times += tally.truncated_times;
             summary.not_utf8 += tally.not_utf8;
-            if let Some(cells) = &mut summary.missing_cells {
-                *cells += tally.missing_cells;
-            }
+            add_cells(&mut summary.missing_cells, &tally.missing_cells);
             let room = self.max_problems - summary.problems.len();
             let more = tally.problems.len().min(room);
             grow_within(&mut summary.problems, more, self.max_problems);
@@ -517,7 +546,10 @@ impl<F: Files> ParquetTable<F> {
         for (column, &start) in buffers.columns.iter_mut().zip(starts) {
             column.go_to(&source, start).map_err(failed)?;
         }
-        let mut tally = Tally::default();
+        let mut tally = Tally {
+            missing_cells: vec![0; self.missing.values().len()],
+            ..Tally::default()
+        };
         let mut left = rows;
         while left > 0 {
             // The columns whose values are given end their steps together, whatever their pages
@@ -558,21 +590,27 @@ impl<F: Files> ParquetTable<F> {
         Ok(tally)
     }
 
-    /// The value of row `row` of the next ones of `column`, an identifier or a type of node: empty
-    /// where it is the one that stands for none.
-    fn text<'c>(&self, column: &'c Column, row: usize) -> Option<column::Cell<'c>> {
-        let cell = column.cell(row)?;
-        Some(match self.is_missing(cell) {
-            true => column::Cell::Bytes(&[]),
-            false => cell,
-        })
-    }
-
-    /// Whether `cell` is text, and the one that the caller gave for none.
-    fn is_missing(&self, cell: column::Cell<'_>) -> bool {
-        match (cell, &self.missing) {
-            (column::Cell::Bytes(text), Some(missing)) => text == missing.as_bytes(),
-            _ => false,
+    /// Adds the cells that have a value for none in the next `n` rows of `columns`, those of `part`,
+    /// and in the names of the folders of `file`, to `tally`.
+    fn count_missing(
+        &self,
+        part: &Part,
+        columns: &[Column],
+        (n, file): (usize, &File),
+        tally: &mut Tally,
+    ) {
+        for (slot, column) in part.slots.iter().zip(columns) {
+            if !slot.absent.is_empty() {
+                let cells = (0..n).filter_map(|row| column.cell(row));
+                for place in cells.filter_map(|cell| slot.missing(&self.missing, cell)) {
+                    tally.missing_cells[place] += 1;
+                }
+            }
+        }
+        let is_one = self.layout.weight == self.layout.time;
+        let time = file.time.err().filter(|_| !is_one);
+        for place in file.weight.err().into_iter().chain(time) {
+            tally.missing_cells[place] += widen(n);
         }
     }
 
@@ -597,24 +635,27 @@ impl<F: Files> ParquetTable<F> {
         } = buffers;
         valid.clear();
         valid.resize(n, true);
+        let (slots, missing) = (&part.slots, &self.missing);
         for slot in [plan.source, plan.target] {
             let column = &columns[slot];
-            if self.missing.is_some() || column.has_null(n) || column.has_empty(n) {
+            let may_be_missing = !slots[slot].absent.is_empty();
+            if may_be_missing || column.has_null(n) || column.has_empty(n) {
                 let ids = valid.iter_mut().enumerate();
-                ids.for_each(|(row, valid)| *valid &= id_problem(self.text(column, row)).is_none());
+                ids.for_each(|(row, valid)| {
+                    *valid &= slots[slot].value(missing, column.cell(row)).is_ok();
+                });
             }
         }
         for slot in plan.types.into_iter().flatten() {
             let (column, types) = (&columns[slot], valid.iter_mut().enumerate());
-            types.for_each(|(row, valid)| *valid &= type_problem(self.text(column, row)).is_none());
+            types.for_each(|(row, valid)| {
+                *valid &= slots[slot]
+                    .value(missing, column.cell(row))
+                    .and_then(named)
+                    .is_ok();
+            });
         }
-        if self.missing.is_some() {
-            let cells = columns
-                .iter()
-                .flat_map(|column| (0..n).map(|row| column.cell(row)));
-            let missing = cells.flatten().filter(|&cell| self.is_missing(cell));
-            tally.missing_cells += widen(missing.count());
-        }
+        self.count_missing(part, columns, (n, &self.kept[file]), tally);
         // The columns of identifiers, of which nodes have one.
         let ids = &[plan.source, plan.target][usize::from(plan.source == plan.target)..];
         // Whether a weight is rounded, a time cut, and an identifier is not UTF-8.
@@ -622,11 +663,15 @@ impl<F: Files> ParquetTable<F> {
         weights.clear();
         match plan.weight {
             None => {}
-            Some(Value::Folder(())) => weights.resize(n, self.kept[file].weight),
+            Some(Value::Folder(())) => {
+                let weight = self.kept[file].weight;
+                valid.iter_mut().for_each(|valid| *valid &= weight.is_ok());
+                weights.resize(n, weight.unwrap_or_default());
+            }
             Some(Value::Column(slot, ())) => {
                 let mut row = 0;
                 columns[slot].each(n, |cell| {
-                    let read = weight(cell);
+                    let read = slots[slot].value(missing, cell).map(weight);
                     valid[row] &= read.is_ok();
                     row += 1;
                     let (w, rounded) = read.unwrap_or_default();
@@ -638,11 +683,17 @@ impl<F: Files> ParquetTable<F> {
         times.clear();
         match plan.time {
             None => {}
-            Some(Value::Folder(_)) => times.resize(n, self.kept[file].time),
+            Some(Value::Folder(_)) => {
+                let time = self.kept[file].time;
+                valid.iter_mut().for_each(|valid| *valid &= time.is_ok());
+                times.resize(n, time.unwrap_or_default());
+            }
             Some(Value::Column(slot, how)) => {
                 let mut row = 0;
                 columns[slot].each(n, |cell| {
-                    let read = time(cell, how);
+                    let read = slots[slot]
+                        .value(missing, cell)
+                        .and_then(|cell| time(cell, how));
                     valid[row] &= read.is_ok();
                     row += 1;
                     let (t, truncated) = read.unwrap_or_default();
@@ -670,11 +721,12 @@ impl<F: Files> ParquetTable<F> {
             };
             for row in (0..n).filter(|&row| valid[row] && fits(row)) {
                 if let Some(Value::Column(slot, ())) = plan.weight {
-                    let rounded = weight(columns[slot].cell(row)).is_ok_and(|(_, rounded)| rounded);
+                    let rounded = columns[slot].cell(row).is_some_and(|cell| weight(cell).1);
                     tally.rounded_weights += u64::from(rounded);
                 }
                 if let Some(Value::Column(slot, how)) = plan.time {
-                    let cut = time(columns[slot].cell(row), how).is_ok_and(|(_, cut)| cut);
+                    let read = columns[slot].cell(row).map(|cell| time(cell, how));
+                    let cut = matches!(read, Some(Ok((_, true))));
                     tally.truncated_times += u64::from(cut);
                 }
                 let not_utf8 = ids.iter().filter(|&&slot| {
@@ -694,32 +746,40 @@ impl<F: Files> ParquetTable<F> {
             if tally.problems.len() == most {
                 break;
             }
-            let cell = |slot: usize| columns[slot].cell(row);
-            let text = |slot: usize| self.text(&columns[slot], row);
-            let of = |slot: usize, problem: Option<ProblemKind>| Some((slot, problem?));
+            let read = |slot: usize| slots[slot].value(missing, columns[slot].cell(row));
+            let of = |slot: usize, problem: Option<ProblemKind>| {
+                problem.map(|kind| (slots[slot].name.clone(), kind))
+            };
+            let of_folder =
+                |at: Option<usize>| at.map(|at| (self.layout.column_name(at), ProblemKind::Empty));
             let weight = || match plan.weight? {
-                Value::Column(slot, ()) => of(slot, weight(cell(slot)).err()),
+                Value::Column(slot, ()) => of(slot, read(slot).err()),
+                Value::Folder(()) if self.kept[file].weight.is_err() => {
+                    of_folder(self.layout.weight)
+                }
                 Value::Folder(()) => None,
             };
             let time = || match plan.time? {
-                Value::Column(slot, how) => of(slot, time(cell(slot), how).err()),
+                Value::Column(slot, how) => {
+                    of(slot, read(slot).and_then(|cell| time(cell, how)).err())
+                }
+                Value::Folder(_) if self.kept[file].time.is_err() => of_folder(self.layout.time),
                 Value::Folder(_) => None,
             };
-            let problem = of(plan.source, id_problem(text(plan.source)))
-                .or_else(|| of(plan.target, id_problem(text(plan.target))))
+            let problem = of(plan.source, read(plan.source).err())
+                .or_else(|| of(plan.target, read(plan.target).err()))
                 .or_else(|| {
-                    let types = plan.types.into_iter().flatten();
-                    let mut problems = types.map(|slot| of(slot, type_problem(text(slot))));
-                    problems.find_map(|problem| problem)
+                    let mut types = plan.types.into_iter().flatten();
+                    types.find_map(|slot| of(slot, read(slot).and_then(named).err()))
                 })
                 .or_else(weight)
                 .or_else(time);
-            if let Some((slot, kind)) = problem {
+            if let Some((column, kind)) = problem {
                 grow_within(&mut tally.problems, 1, most);
                 tally.problems.push(Problem {
                     file,
                     row: first + widen(row),
-                    column: part.slots[slot].name.clone(),
+                    column,
                     kind,
                 });
             }
@@ -744,22 +804,12 @@ impl<F: Files> ParquetTable<F> {
     }
 }
 
-/// Why the value of an identifier's column is none.
-fn id_problem(cell: Option<column::Cell<'_>>) -> Option<ProblemKind> {
+/// `cell`, a value of a column of types, where it names one.
+fn named(cell: column::Cell<'_>) -> Result<column::Cell<'_>, ProblemKind> {
     match cell {
-        None => Some(ProblemKind::Null),
-        Some(column::Cell::Bytes([])) => Some(ProblemKind::Empty),
-        Some(_) => None,
+        column::Cell::Bytes(name) if type_of_node(name).is_ok() => Ok(cell),
+        _ => Err(ProblemKind::NotAType),
     }
-}
-
-/// Why the value of a column of types names none.
-fn type_problem(cell: Option<column::Cell<'_>>) -> Option<ProblemKind> {
-    let named = |name: &[u8]| type_of_node(name).is_ok();
-    id_problem(cell).or_else(|| match cell {
-        Some(column::Cell::Bytes(name)) if named(name) => None,
-        _ => Some(ProblemKind::NotAType),
-    })
 }
 
 /// What a block is read in, kept from block to block.
@@ -833,7 +883,9 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
             coded: parts().map(Part::coded).max().unwrap_or(0),
             batch_rows: widen(self.step),
             batches: self.batches,
-            tally: widen(size_of::<Option<Tally>>()),
+            tally: widen(
+                size_of::<Option<Tally>>() + self.missing.values().len() * size_of::<u64>(),
+            ),
             problems: problems(self.most_rows),
             kept: problems(self.rows.saturating_add(self.node_rows())),
         }

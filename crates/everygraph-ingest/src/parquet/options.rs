@@ -4,7 +4,7 @@
 
 #[cfg(doc)]
 use super::ParquetTable;
-use crate::text::{IdType, OnInvalid, TimeUnit};
+use crate::text::{IdType, Missing, OnInvalid, TimeUnit};
 
 /// Options of [`ParquetTable::open`]. The default reads the source and target columns
 /// the text reader would pick by name, else the first two that have one, and refuses invalid
@@ -42,9 +42,11 @@ pub struct ParquetOptions {
     /// The column of the table of nodes that has their identifiers. Default: `id`, else
     /// `node`, else its first.
     pub node_id: Option<String>,
-    /// The value of a cell of text that is an empty one, as in
-    /// [`TextOptions::missing`](crate::text::TextOptions::missing).
-    pub missing: Option<String>,
+    /// The values of a cell that is an empty one, as in
+    /// [`TextOptions::missing`](crate::text::TextOptions::missing). A column of numbers or of times
+    /// has a value where one of its own is what that text reads as: 999 in one of integers or of
+    /// floating-point numbers, `9999-12-31` in one of dates, and `NA` in none of them.
+    pub missing: Missing,
     /// What to do with invalid rows.
     pub on_invalid: OnInvalid,
     /// How many problems to keep for the report; all are counted.
@@ -65,7 +67,7 @@ impl Default for ParquetOptions {
             one_set: false,
             node_files: 0,
             node_id: None,
-            missing: None,
+            missing: Missing::default(),
             on_invalid: OnInvalid::Refuse,
             max_problems: 10,
         }

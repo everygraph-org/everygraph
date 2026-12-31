@@ -374,7 +374,7 @@ impl std::ops::AddAssign for LeadingZeros {
 
 /// What a read must say of the rows that it took: what it gave otherwise than it is
 /// written, or cannot show in every form.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Remarks {
     /// Lines at the head of the text passed over as comments.
     pub comments: u64,
@@ -395,9 +395,9 @@ pub struct Remarks {
     pub missing_as_nodes: u64,
     /// The first of those.
     pub first_missing: Option<Word>,
-    /// Where the caller gave a value for none (`missing`), the cells that have it: in the columns
-    /// that are read, and in every row, valid or not.
-    pub missing_cells: Option<u64>,
+    /// Each value for none that the caller gave ([`Missing`](super::Missing)), and the cells that
+    /// have it: in the columns that are read, and in every row, valid or not.
+    pub missing_cells: Vec<(String, u64)>,
     /// Whether some identifier, a hexadecimal one or a UUID, had an uppercase letter: these are
     /// kept in lowercase, so that one address in two cases is one node.
     pub lowered: bool,

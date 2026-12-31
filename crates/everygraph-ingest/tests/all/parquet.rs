@@ -53,7 +53,7 @@ pub(crate) enum Key {
     Bytes(Vec<u8>),
 }
 
-fn rows_of(batch: &Batch) -> Vec<Row> {
+pub(crate) fn rows_of(batch: &Batch) -> Vec<Row> {
     let key = |ids: &Ids, i: usize| match ids {
         Ids::Integer(v) => Key::Int(v[i]),
         Ids::Signed(v) => Key::Signed(v[i]),

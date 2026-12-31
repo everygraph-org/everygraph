@@ -10,7 +10,7 @@ use memchr::{memchr, memchr_iter, memrchr};
 
 use super::fast::FastRow;
 use super::layout::Cell;
-use super::missing::{Codes, Word, is_none};
+use super::missing::{Codes, Missing, Word, is_none};
 use super::output::type_of_node;
 use super::records::{End, Quote, Records};
 use super::tuning::Tuning;
@@ -577,8 +577,9 @@ pub(super) struct Counts {
     pub(super) leading_zeros: LeadingZeros,
     /// The invalid rows that have a word for no value at an end ([`ProblemKind::NoValue`]).
     pub(super) without_value: u64,
-    /// The cells of the columns used that have the value for none, of every line.
-    pub(super) missing_cells: u64,
+    /// The cells of the columns used that have each value for none ([`Missing`]), of every line;
+    /// empty where there is none.
+    pub(super) missing_cells: Vec<u64>,
     pub(super) remarks: Remarks,
     pub(super) problems: Vec<Problem>,
 }
@@ -593,8 +594,8 @@ pub(super) struct Partial {
     fields: Vec<Field>,
     /// Whether the last line has a quote that nothing closes in it: its record may go on.
     open: bool,
-    /// The cells of the last line that have the value for none, of the columns used.
-    missing: u64,
+    /// The place of the value for none that each cell of the last line has, of the columns used.
+    missing: Vec<usize>,
     pub(super) counts: Counts,
     /// What its counts say beside the number of lines and rows.
     pub(super) say: Say,
@@ -604,7 +605,8 @@ impl Partial {
     /// Bytes held, with the room reserved.
     #[cfg(feature = "test-hooks")]
     pub(super) fn heap_bytes(&self) -> u64 {
-        heap_bytes(&self.batch) + widen(self.fields.capacity() * size_of::<Field>())
+        let missing = widen(self.missing.capacity() * size_of::<usize>());
+        heap_bytes(&self.batch) + widen(self.fields.capacity() * size_of::<Field>()) + missing
     }
 
     /// Whether the row of a line of `len` bytes fits the batch without a buffer growing:
@@ -634,8 +636,8 @@ pub(super) struct CompiledLayout {
     header: bool,
     /// How the identifiers of the source and of the target are read.
     ids: [IdType; 2],
-    /// The value that is asked to stand for none.
-    pub(super) missing: Option<Vec<u8>>,
+    /// The values that are asked to stand for none.
+    pub(super) missing: Missing,
     /// Whether every word is an identifier, `NA` too: the caller asked for text.
     has_every_word: bool,
     /// [`Layout::codes`].
@@ -691,10 +693,7 @@ impl CompiledLayout {
             fields: layout.columns,
             header: layout.header.is_some(),
             ids,
-            missing: options
-                .missing
-                .as_ref()
-                .map(|value| value.clone().into_bytes()),
+            missing: options.missing.clone(),
             has_every_word: layout.ids_asked,
             codes: layout.codes,
             zeros: layout.reads_zeros(),
@@ -715,7 +714,7 @@ impl CompiledLayout {
             kept: highest + 1,
             names: used.map(|i| (i, layout.column_name(i))).collect(),
             max_problems: options.max_problems,
-            fast: FastRow::new(layout).filter(|_| options.missing.is_none()),
+            fast: FastRow::new(layout).filter(|_| options.missing.is_empty()),
         }
     }
 
@@ -744,10 +743,11 @@ impl CompiledLayout {
     }
 
     /// The most bytes the problems of a part of `lines` lines hold: each with its
-    /// excerpt and its column's name.
+    /// excerpt and its column's name; and its counts of the values for none.
     pub(super) fn problems_bytes(&self, lines: u64) -> u64 {
         let name = self.names.iter().map(|(_, n)| n.len()).max().unwrap_or(0);
         super::problems_bytes::<Problem>(lines, self.max_problems, EXCERPT + name)
+            + self.missing_bytes()
     }
 
     /// A part with room for `rows` rows and, in each column of strings, `bytes` bytes.
@@ -757,7 +757,7 @@ impl CompiledLayout {
             room: rows,
             fields: Vec::with_capacity(self.kept),
             open: false,
-            missing: 0,
+            missing: Vec::with_capacity(self.missing_columns()),
             counts: Counts::default(),
             say: Say::All(None),
         }
@@ -768,7 +768,21 @@ impl CompiledLayout {
         let strings = self.string_columns();
         let numbers = 2 - self.text_ends() + self.weight.iter().count() + self.time.iter().count();
         let string = rows * size_of::<usize>() + bytes;
-        widen(strings * string + numbers * rows * 8 + self.kept * size_of::<Field>())
+        let missing = self.missing_columns() * size_of::<usize>();
+        widen(strings * string + numbers * rows * 8 + self.kept * size_of::<Field>() + missing)
+    }
+
+    /// The columns whose cells may have a value for none.
+    fn missing_columns(&self) -> usize {
+        match self.missing.is_empty() {
+            true => 0,
+            false => self.names.len(),
+        }
+    }
+
+    /// The bytes of the counts of a part for each value for none.
+    pub(super) fn missing_bytes(&self) -> u64 {
+        widen(self.missing.values().len() * size_of::<u64>())
     }
 
     /// The ends of the edges whose identifiers are text.
@@ -882,7 +896,13 @@ impl CompiledLayout {
                         continue;
                     }
                 }
-                part.counts.missing_cells += part.missing;
+                for &value in &part.missing {
+                    let cells = &mut part.counts.missing_cells;
+                    if cells.is_empty() {
+                        *cells = vec![0; self.missing.values().len()];
+                    }
+                    cells[value] += 1;
+                }
                 match row {
                     Ok(()) if self.remarks => self.remark(line, part),
                     Ok(()) => {}
@@ -1030,7 +1050,7 @@ impl CompiledLayout {
             missing,
             ..
         } = part;
-        *missing = 0;
+        missing.clear();
         // The fields up to the highest column used, so that a line of many fields
         // holds no more: `fields` never grows past its first room.
         fields.clear();
@@ -1057,12 +1077,12 @@ impl CompiledLayout {
             };
             return Err((kind, None, None));
         }
-        if let Some(value) = &self.missing {
+        if !self.missing.is_empty() {
             for (column, field) in fields.iter_mut().enumerate() {
-                if field.is(value, line) {
+                if let Some(value) = self.missing.place_of(*field, line) {
                     field.end = field.start;
                     let is_used = self.names.iter().any(|&(used, _)| used == column);
-                    *missing += u64::from(is_used);
+                    missing.extend(is_used.then_some(value));
                 }
             }
         }

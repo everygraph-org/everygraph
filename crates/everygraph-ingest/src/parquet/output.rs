@@ -82,7 +82,7 @@ pub struct Summary {
     /// Identifiers of the valid rows that are not UTF-8.
     pub not_utf8: u64,
     /// As [`Remarks::missing_cells`](crate::text::Remarks::missing_cells).
-    pub missing_cells: Option<u64>,
+    pub missing_cells: Vec<(String, u64)>,
     /// The first [`ParquetOptions::max_problems`] problems, in row order.
     pub problems: Vec<Problem>,
     /// The names of the files that these are in ([`Files::name`]), in their order: of an error,
@@ -98,7 +98,9 @@ pub struct Tally {
     pub(super) rounded_weights: u64,
     pub(super) truncated_times: u64,
     pub(super) not_utf8: u64,
-    pub(super) missing_cells: u64,
+    /// The cells that have each value for none, in the columns that are read; empty where there is
+    /// no such value.
+    pub(super) missing_cells: Vec<u64>,
     pub(super) problems: Vec<Problem>,
 }
 
