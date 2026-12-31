@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Mutation testing with cargo-mutants (CONTRIBUTING.md, "Mutation testing"), on this host
-# (docs/checks.md, "Mutation testing"). The options shared by every run are in
-# .cargo/mutants.toml.
+# Mutation testing with cargo-mutants (CONTRIBUTING.md, "Mutation testing"), on this host: it
+# changes the code one small step at a time, and a mutant that no test fails on is a gap of the
+# tests. The options shared by every run are in .cargo/mutants.toml. The version is 27.1.0:
+# `cargo install cargo-mutants --version 27.1.0 --locked`.
 #
 #   tools/mutants.sh diff BASE             write the diff since BASE, of the crates in `scope`,
 #                                          to target/mutants/pr.diff; print its mutant count
@@ -24,7 +25,25 @@
 # for a test that measures time. No test is killed for its time (the nextest profile `mutants`),
 # and the limit of a mutant is long (.cargo/mutants.toml). The first build and tests, without a
 # mutant, have $EVERYGRAPH_MUTANTS_FIRST_S seconds (default 14400).
-# A mutant that times out is listed apart from the missed: test it again on a quiet host.
+# A mutant that times out is neither caught nor missed, and is listed apart: an endless loop, or a
+# host that left the run too little time. Test it again on a quiet host.
+#
+# When: the mutants of changed lines, by the long-run queue (`mutants diff last`), when no other job
+# waits; all those of a crate once before each version, a crate at a time. No pull request waits.
+#
+# Where: the crates in which an error is silent (`scope` below). The kernels, the communities and
+# the queries have no run of a whole crate: their faults are mostly changed algorithms and
+# overflows, which no mutant stands for, and the oracle checks them.
+#
+# The fast tests of a crate run first, and the first that fails ends the run of its mutant: the slow
+# ones, named in the profile `mutants` of .config/nextest.toml, run only for a mutant that the fast
+# ones miss. A new test of 10 s or more joins that list. A mutant that only a doc test or a test of
+# another crate would catch is listed as missed.
+#
+# Capacity arithmetic is mutated (`skip_calls_defaults = false`), since a wrong capacity breaks the
+# promise on memory. What kills those mutants is a test in the same crate that compares the ledger
+# with a counting allocator: `tests/heap.rs` of the core, format, kernels, community and map, and
+# ingest's `tests/heap_peak/`.
 
 set -euo pipefail
 
@@ -32,8 +51,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$root/target/mutants"
 out="$work/mutants.out"
 
-# The code whose mutants a diff has: the crates where an error is silent (docs/checks.md, "How
-# strict"). In the core only the memory accounting: the rest of the core is checked by Miri,
+# The code whose mutants a diff has: the crates where an error is silent. In the core only the
+# memory accounting: the rest of the core is checked by Miri,
 # ThreadSanitizer and i686 runs.
 scope=(
     crates/everygraph-core/src/memory.rs

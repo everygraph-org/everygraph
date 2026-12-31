@@ -34,6 +34,15 @@
 #                              (release), as many at once as there are CPUs
 #   time COMMAND...            a measurement of time: a command, run in the worktree
 #
+# When each is due is `CADENCE` in tools/status.py, which prints it. `matrix validation --shapes host
+# --limit 32G --jobs 8` and `tier release` run weekly, when nobody works on the machine, because they
+# need its memory. The others run at any hour: `growth` (here, because a hosted runner has no counter
+# of instructions), `gate merge --only oracle-seeded`, the planner's builds whole, `sizes`, and, after
+# a change of the planner, of memory accounting or of a kernel, `matrix validation --shapes host
+# --limit 32G --ops OP...` on what it reaches. One queued job covers every merge before it starts. A
+# matrix job is green on memory when no run is killed, no process passes its budget, and every
+# tight-limit run completes. A missed mutant or a broken guarantee becomes a box that day.
+#
 # A job that measures no time gives way to all other work: it has the CPU weight `idle`
 # (tools/bound.sh), so it gets what the gates leave of the cores, and its tests get long time
 # limits (the nextest profile `queue`).

@@ -92,6 +92,30 @@
 # line of the output is
 #   gate: green|red MODE COMMIT [failed=A,B] [skipped=C] log=PATH
 # The log has each step's output, then its time and its wait for the lock.
+#
+# What the steps do that their names do not say:
+# - **The core is linted four times** on purpose, once for each configuration: with and
+#   without `parallel`, 64-bit and 32-bit. The native i686 tests need the 32-bit C runtime
+#   (`gcc-multilib`). Without it they are skipped, and the Miri run on i686 stands for them.
+# - **Miri** runs only the tests that reach `unsafe` code, on the nightly of
+#   `tools/nightly-toolchain`. Those of the adjacency codec run on a sample (`cfg!(miri)`),
+#   with the scalar decoder and then the SSSE3 one. Those of the core skip the tests named
+#   `*full_size`.
+#   The runs on rayon's pool need `-Zmiri-tree-borrows -Zmiri-ignore-leaks`: rayon's
+#   dependencies break the stricter defaults, our code does not.
+# - **A test added to a binary that Miri runs** is timed first, alone, with the flags of its
+#   step in `tools/gate.sh`, and the pull request gives the time:
+#
+#       NEXTEST_PROFILE=miri-local cargo "+$(cat tools/nightly-toolchain)" miri nextest run \
+#           -p CRATE --test BINARY NAME -- --exact
+#
+#   More than a minute here asks for a smaller size under Miri, unless only that size
+#   reaches its `unsafe` code. A runner takes 2 to 3 times as long, and has 65 minutes for
+#   all its binaries.
+# - **A red test ends the run of nextest here,** and the next run shows the others. On a hosted
+#   runner, where a run is long to wait for, every test runs and the end of the log has all that failed
+#   (`EVERYGRAPH_GATE_EVERY_TEST`, set in `.github/actions/gate`).
+# - **A test that a tool names** must exist (`tools/check_test_names.py`): rename it in both.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -207,7 +231,7 @@ corpora_changed() {
     tools/egmap.py tools/eg_container.py tools/check_fuzz_readers.py tools/fuzz-harness docs/spec/egmap.md
 }
 tools_changed() {
-  [ "$mode" = full ] || differs tools docs/tools bench/references .config .github docs/checks.md
+  [ "$mode" = full ] || differs tools docs/tools bench/references .config .github
 }
 viewer_display() { viewer_changed && { viewer/check.sh xvfb >/dev/null || echo "no Xvfb (viewer/check.sh)"; }; }
 
@@ -377,7 +401,6 @@ s merge gate mutants-test if:tools_changed tools/test_mutants.sh
 s merge docs docs-adrs python3 docs/tools/check_adrs.py
 s merge docs docs-drift python3 docs/tools/check_drift.py
 s merge docs docs-drift-tests if:tools_changed python3 docs/tools/test_check_drift.py
-# It reads docs/checks.md too.
 s merge docs status-tests if:tools_changed python3 tools/test_status.py
 s merge docs record-tests if:tools_changed python3 tools/test_record.py
 s merge docs tables-tests if:tools_changed python3 bench/references/test_tables.py

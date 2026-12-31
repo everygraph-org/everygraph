@@ -2,8 +2,8 @@
 #
 # Continuous integration: every push to dev, nightly, weekly, and by hand. A pull request
 # starts no run by itself: tools/gate.sh runs on the merge result, and the author starts
-# `gh workflow run ci.yml --ref <branch> -f only=ready` when it leaves draft. The rules it
-# follows are in docs/checks.md, "CI".
+# `gh workflow run ci.yml --ref <branch> -f only=ready` when it leaves draft. The rules of a
+# workflow are at the end of this header.
 #
 # The Linux jobs run steps of tools/gate.sh on clean runners (`tools/gate.sh full --only
 # NAMES`, .github/actions/gate): the gate is the one list of the Linux checks, and a
@@ -25,6 +25,42 @@
 #   is what no gate runs before a merge: the three platforms and the 32-bit tests, those of
 #   the engine when the branch changes the planner.
 # `ci-ok` is the summary of the run; `main` moves only to a commit whose push run passed.
+#
+# The rules of every workflow here:
+# 1. One cheap gate, `lint` (at most 3 minutes), that every other job needs.
+# 2. One job per concern, whose name says it. A rerun repeats only that job.
+# 3. A Linux check is a step of `tools/gate.sh`, so that a failure is reproduced here by the
+#    same command (`tools/gate.sh full --only LANE`).
+# 4. A time limit is the 99th percentile × 1.5 of the measured runs, and at least 10
+#    minutes before 20 of them. A job that reaches it is a defect.
+# 5. A new job needs a kind of defect that was seen and that no phase catches.
+# 6. A test runs where its property can differ: platform-neutral computation on Linux only.
+# 7. A step that uses the network is a step of its own, retried once.
+# 8. A flaky test is quarantined by a nextest filter and an open issue, and runs nightly. It
+#    is never retried silently.
+# 9. Nothing but Rust build output goes under `target/`.
+# 10. One aggregate job, `ci-ok`; `tools/promote.sh` moves `main` only to a commit whose push
+#     run passed.
+# 11. GitHub-hosted runners only. Third-party actions are pinned to a commit. A workflow
+#     gets `contents: read`, and a job more only when it needs it. Caches are written by
+#     runs on `dev` only, and by no job whose dependencies build in a small part of its time:
+#     above 10 GB in all, GitHub deletes the oldest.
+#
+# **A failed run on `dev` or on a schedule opens an issue,** "WORKFLOW: JOB failed", or adds
+# a comment to the open one, with the commit and the failing input
+# (`.github/actions/report-failure`). The pull request that fixes it says `Fixes #N`. When the
+# cause needs more than a small fix, close the issue with a comment that names the box that
+# holds the cause.
+#
+# A job that stopped before what it checks (no runner, the network, a server) has the title
+# "WORKFLOW: JOB did not reach its tests". It says nothing of the code. Find its cause only
+# when it comes back within a week. The reporter knows such a job by the name of the step
+# that failed: a step that prepares a job starts with Install, Cache or Use.
+#
+# **Miri and TSan on a push** follow `UNSAFE_PATHS` of `ci.yml`: the modules that allow
+# `unsafe` (`docs/tools/check_drift.py --unsafe`), the safe code that their SAFETY comments
+# rely on, and what those runs run. A change of any of these updates the list in the same
+# pull request.
 
 name: CI
 
@@ -496,7 +532,7 @@ jobs:
           rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
           cargo "+$NIGHTLY" miri --version
       # No Rust cache: the dependencies of a part build in a small part of its time, and seven
-      # more caches would push out those that every push reads (docs/checks.md, "CI", rule 11).
+      # more caches would push out those that every push reads (rule 11 above).
       - name: Cache the Miri sysroots
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

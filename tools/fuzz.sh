@@ -24,7 +24,18 @@
 # says otherwise; `compare` uses the default toolchain. Every libFuzzer run refuses a
 # single allocation above 64 MiB, so that a size an input declares (a zstd window) never
 # turns into memory, and an input that runs for more than 10 seconds. The targets also
-# bound the work and the heap of each input (tools/fuzz-harness).
+# bound, for each input, the work that they count and the heap that they hold beside their
+# ledger, by `a x input length + b`, set for each target from its format (tools/fuzz-harness).
+#
+# A target is a module of `src/` in the `fuzz/` package of its crate, outside the workspace, with
+# its libFuzzer binary in `fuzz_targets/` and its corpus in `fuzz/corpus/TARGET`. `run`, `merge`
+# and `canary` need `cargo-fuzz`. `replay` is what each CI run does; fuzz.yml fuzzes each target an
+# hour a night. tools/check_fuzz_readers.py gives the files to the Rust and the Python readers, and
+# the map files to that of the viewer: they must agree.
+#
+# Code that writes has a sweep of faults in place of a target: `everygraph_io::faults` (feature
+# `faults`) fails the k-th operation of any source or sink, and a test runs the work for every k
+# (crates/everygraph-format/tests/all/faults.rs).
 
 set -euo pipefail
 

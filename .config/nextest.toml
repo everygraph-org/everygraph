@@ -18,7 +18,7 @@ final-status-level = "slow"
 # The Miri runs of tools/gate.sh (NEXTEST_PROFILE=miri-local): a test fails here after
 # 8 minutes, before it reaches the 20 minutes of `default-miri` on a CI runner, which
 # takes 2 to 3 times as long. Both Miri profiles end a run with the list of the tests that took longer than a period, and
-# the gate shows that list for a step that passes (docs/checks.md, "The local gate").
+# the gate shows that list for a step that passes (the header of tools/gate.sh).
 [profile.miri-local]
 slow-timeout = { period = "60s", terminate-after = 8 }
 final-status-level = "slow"

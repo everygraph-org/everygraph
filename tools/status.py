@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""The state that a coordinator's tick needs, in one screen (CLAUDE.md § 1).
+"""The state that a coordinator's tick needs, in one screen (docs/WORK.md § 10).
 
 usage: python3 tools/status.py            the screen
        python3 tools/status.py --ready    every open issue, the ready ones and what the others
@@ -9,8 +9,8 @@ usage: python3 tools/status.py            the screen
 It prints `dev` and `main`, the merge lock, the open pull requests with their review
 state, the held crates and locks (tools/start.sh --list), the first ready issues of each
 milestone, what is wrong in the plan itself, the long-run queue with the age of each job it
-runs by the cadence (docs/checks.md, "When each check runs") and of the sweep, what is red
-now, the open defects (CLAUDE.md § 4), each with its age, and the memory of this host
+runs by the cadence (`CADENCE`) and of the sweep, what is red
+now, the open defects (docs/WORK.md § 5), each with its age, and the memory of this host
 (Linux): the hard limits of what runs, added up against EVERYGRAPH_MEMORY, what the slice of
 tools/bound.sh has in use, and each process of ours above 2 GiB that has no limit. Red now: the reporter
 issues and the cadence jobs whose last result on dev failed (open until an `ok` run; missed
@@ -367,12 +367,12 @@ SIZES_PATHS = ("crates/everygraph-core/src/memory", "crates/everygraph-core/src/
 PLANNER_BUILDS = "tier nightly -E package(=everygraph-engine)&test(/^builds::/)"
 CADENCE = {"mutants diff": None, "oracle seeded": DAY, PLANNER_BUILDS: DAY, "tier release": 7 * DAY,
            "matrix validation (whole)": 7 * DAY, "matrix": None, "growth": DAY, "sizes": None}
-# The jobs queued only at the end of a session (docs/checks.md, "The long-run queue").
+# The jobs queued only at the end of a session: they need the memory of the whole machine.
 SESSION_END = ("tier release", "matrix validation (whole)")
 
 
 def cadence(last: dict, now: dt.datetime, changed_since) -> list[str]:
-    """Each queued job of docs/checks.md, "When each check runs", with its age and `due`:
+    """Each queued job of `CADENCE`, with its age and `due`:
     a daily job a day after its last run when product code (or, for the seeded half,
     `oracle/`) merged since, a weekly one a week after, the nightly sizes when a merge
     reached SIZES_PATHS; a job of SESSION_END is due at the session's end.
@@ -465,7 +465,7 @@ def defects(red: list[tuple[list[float], str, str]], boxes: list[tuple[list[floa
     if not ages:
         return ["  none"]
     over = sum(1 for a in ages if a > DAY)
-    head = f"  {len(ages)} open, {over} older than a day" + (" - fixes first (CLAUDE.md § 4)" if over else "")
+    head = f"  {len(ages)} open, {over} older than a day" + (" - fixes first (docs/WORK.md § 5)" if over else "")
     return [head] + [line for _, line in sorted(boxes, key=lambda x: -max(x[0]))]
 
 

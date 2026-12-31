@@ -6,7 +6,7 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 ## Where we are (2026-12-31)
 
 - **Repository** `everygraph-org/everygraph` (public). `dev` is the fast default branch;
-  `main` is the verified branch (`CLAUDE.md` § 2).
+  `main` is the verified branch (`docs/WORK.md` § 2).
 - **The plan** is in the issues, by milestones that say what a person gets, one issue for one
   theme and one pull request, in the order of `docs/ROADMAP.md`.
 - **The memory model is closed** (ADR 0035).
@@ -34,11 +34,8 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   are the same or better.
   - **The method** is `scratch/monitor-newuser/pausa/METHOD.md`: what everything stands on has one writer, elsewhere at most
     two write; a page before the code, which says what is deleted; the old form goes in the same change.
-  - **The rules become one file.** The owner said yes on 31 December, in this session: after the baseline, `docs/WORK.md` takes the
-    place of `CLAUDE.md` (which stays as a few lines that load it), of the roles in `.claude/agents/` (two stay, `writer` and
-    `reviewer`), of `docs/WORKER.md`, `docs/checks.md` and `docs/close.md`. The reviewer may repair what is small, only on the
-    branch under review. The text is `scratch/window/rules/WORK.md`; `MISSING.md` beside it says what moves where. No permission
-    changes. Until then the rules of today are in force.
+  - **The rules are one file,** `docs/WORK.md`, by the owner's word of 31 December: it took the place of the pages of before
+    and of three roles. No permission changed.
   - **The order after the baseline** (`scratch/window/reading/decisions.md`): the two repairs of #1131 (the commit that a failed
     sync can lose; one `Output` for all that writes a file); one way for the tests to call the product, on `everygraph-host`;
     the format and the opening of a graph; the ledger and the planner, with the boxes of #298; the one driver of an ingest, a
@@ -56,7 +53,7 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   In the runs of time nobody compiles or tests; readers stay on the cores 0-7 and 16-23, and stop when the rounds of a run
   differ more than on a quiet host. A fault that is found is a bug box, not a repair: the commit stays. Its part 3 is left
   out: it stays written in #1134 and #455, with the jobs of `scratch/longrun/after-the-pause`.
-- **Nothing provisional** (the owner's word, `CLAUDE.md` § 4): what a pull request adds or changes has its final
+- **Nothing provisional** (the owner's word): what a pull request adds or changes has its final
   form and no known defect or weakness when it enters.
 - **No limit on the length of a function,** by a lint or by a list (the owner's word). `CONTRIBUTING.md` has the
   two rules: "One function, one step" and "The best form known today".
@@ -111,7 +108,7 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 
 ## What a session must know
 
-- **`CLAUDE.md` § 4 changed in #1235:** a session that began before it ends at the next quiet point (`CLAUDE.md` § 9).
+- **The rules changed on 31 December:** a session that began before ends at its next quiet point.
 - **Memory of a lane:** 12G for a build, 16G for its gate, 20G for the merge gate. When the compile
   cache holds nothing of a change, `everygraph-community` takes 3.4 GB in each of three forms at once.
   The cache's server is the unit `everygraph-sccache`: when a command has started it, it compiles inside
@@ -119,7 +116,7 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   takes 4.7 GB for one compile, and nextest makes two at once. All that runs is under one cap
   (`tools/bound.sh`); on Linux 7.0 the kernel often ends two processes for one (the header of the
   script): look there before this host changes its kernel.
-- **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): a trial works on a
+- **The graph files of `data/` are read-only** (`docs/WORK.md` § 7): a trial works on a
   copy.
 - **`main`** follows a CI run on `dev` with a green `ci-ok` at the next merge (`tools/promote.sh`).
   A macOS job that finds no machine is cancelled and leaves `ci-ok` green. Run it again

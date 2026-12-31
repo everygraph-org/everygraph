@@ -13,8 +13,8 @@ What the project asks of every change:
 - **Few strong tests,** on small graphs of several families.
 - **Only the present.** Git history is the archive.
 
-This page has the rules of the product, its code and its numbers. How each check works is in
-[docs/checks.md](docs/checks.md); why the engine has this shape, in
+This page has the rules of the product, its code and its numbers. How the work is done is in
+[docs/WORK.md](docs/WORK.md); why the engine has this shape, in
 [docs/DESIGN.md](docs/DESIGN.md); who decides, in [GOVERNANCE.md](GOVERNANCE.md).
 
 ## Checks
@@ -31,7 +31,7 @@ tools/gate.sh list      # each step, its CI job and its command; --only NAME run
 
 `git config core.hooksPath tools/hooks` makes `git push` run `fast`. Run a gate under a
 hard memory limit: `tools/bound.sh 16G tools/gate.sh changed`. When each check runs:
-`docs/checks.md`.
+`docs/WORK.md` § 6. What each one proves and how to run it: the header of its script.
 
 ### Tests
 
@@ -59,8 +59,8 @@ hard memory limit: `tools/bound.sh 16G tools/gate.sh changed`. When each check r
 
 Code that parses bytes has a fuzz target in its crate's `fuzz/` package, with its corpus
 under `fuzz/corpus/TARGET`. The fix of a crash commits its input to the corpus. Code that
-writes has a fault-injection sweep (`everygraph_io::faults`). How to run them:
-`docs/checks.md`, "Fuzzing".
+writes has a fault-injection sweep (`everygraph_io::faults`). How to run them: the
+header of `tools/fuzz.sh`.
 
 ### Mutation testing
 
@@ -69,7 +69,7 @@ an argument for correctness:** the oracle and its metamorphic relations catch th
 that no mutant stands for. Capacity arithmetic is mutated: a survivor that makes a
 reservation smaller than what it covers is a test gap. Code that needs no test is
 excluded by a pattern with its reason in `.cargo/mutants.toml`, never by
-`#[mutants::skip]`. How to run it: `docs/checks.md`, "Mutation testing".
+`#[mutants::skip]`. How to run it: the header of `tools/mutants.sh`.
 
 ## Clean code and honest numbers
 
@@ -178,8 +178,7 @@ Python and the command line pick it up. It lands `experimental`.
 `everygraph-core` does not open files, map memory, start threads, read the clock or the
 environment, or call the operating system (ADR 0002). Code above it reaches bytes
 through `ByteSource` and threads through `everygraph_core::par`; `everygraph-io` is the
-one crate for the system's I/O. The checks and their gaps: `docs/checks.md`, "The
-portability rule".
+one crate for the system's I/O.
 
 - The lint lists (portability, allocation, numerics) are in `tools/lints.toml`;
   `tools/lints.py` writes each `clippy.toml` from it. A new crate is one line there.
@@ -192,6 +191,24 @@ portability rule".
 - **Code in the core must not block** (`Mutex::lock`, `Condvar::wait`, `recv`): a
   browser's main thread may not wait. Nothing checks it.
 
+No single tool can check the rule. Each piece covers what stands beside it and no more:
+
+| What is checked | By | What it does not cover |
+|---|---|---|
+| Named items of `std` that reach the file system (`std::fs`, the querying methods of `Path`), threads, the clock (`now` and `elapsed`), the environment, the process, the network (sockets, name resolution) and the standard streams (including `println!` and friends) | The portability list of `tools/lints.toml`, written into the `clippy.toml` of each crate that takes it, through `disallowed_types`, `disallowed_methods` and `disallowed_macros` | An item that is not on the list. Clippy cannot disallow a module, so the list is kept by hand |
+| That those lints cannot be switched off | `#![forbid(…)]` at the crate root: an inner `#[allow]` or `#[expect]`, also of a group such as `clippy::all`, is error E0453 under clippy | Removing the `forbid` line — next row |
+| That the `forbid` line is present in every crate root of the core, that every entry of `clippy.toml` names something (clippy only warns about an entry it cannot resolve, and `-D warnings` does not make that an error), that code is compiled only under conditions the lint runs cover (`test`, `feature = "parallel"`, `target_pointer_width`), and that every dependency, direct or transitive, normal or build, is on an allow-list | `tools/check_core_portability.py` | Code pulled in from outside the crate directory with `include!` or `#[path]` |
+| Anything under `std::os`, and dependencies that do not compile for the target | `cargo build -p everygraph-core --target wasm32-unknown-unknown --no-default-features` | Everything that compiles for wasm32 and fails when called: all of the rows above |
+| System calls and foreign functions declared in the crate itself | `#![deny(unsafe_code)]` at the crate root (an `unsafe extern` block is rejected too); `tools/check_core_portability.py` checks that the line stays, that only `src/node_array/fill.rs` allows `unsafe` (`CONTRIBUTING.md`, "`unsafe`") and that no file declares or exports a foreign function | A foreign declaration the script's pattern does not match |
+
+The rule is enforced in full for `everygraph-core` only. Every other crate that builds for
+wasm32 (format, ingest, kernels, engine, community, map, query) takes the same lint list,
+which its root forbids to allow, except ingest's module `native`; its dependencies are
+checked only by the wasm32 builds and by review.
+
+CI builds the core, format, ingest, kernels, engine, community, map and query for wasm32, without
+threads (#108).
+
 ## The allocation rule
 
 Every large buffer is reserved against the user's memory budget before it is allocated
@@ -200,7 +217,21 @@ core's types that own the buffer and its reservation: `NodeArray` (fixed length)
 (grows), `ScratchPool` (per thread), and as the last resort a `Reservation` beside
 anything else. A refusal is a typed error (`MemoryError::Budget`), never an abort. A plan
 adds up the sizes first (`bytes_for`, in `u64`), so that a kernel is refused before it
-allocates. What the lints miss: `docs/checks.md`, "The allocation rule".
+allocates.
+
+On 64-bit targets a `NodeArray` is one segment; on wasm32 a segment of it, or of a
+`SegVec`, is at most 1 GiB. A `ScratchPool` holds one buffer per chunk that can run at
+once.
+
+The allocation list of `tools/lints.toml` refuses the ways to size a buffer directly
+(`Vec::with_capacity`, `reserve`, `resize`, `vec![x; n]`, …) in the kernel crates
+(kernels, engine, community, map, query), whose roots forbid to allow them, and in
+`everygraph-io`, which allows them in its fault injection and in one function that copies
+a result column. `everygraph-ingest` and `everygraph-format` do not take the list yet.
+
+No lint sees growth by `push`, `extend`, `collect` and `clone`. Small vectors use them; a
+large one is a review finding, and what catches it is the counting allocator of the heap
+tests, which keeps the heap within `Budget::used()` plus a fixed slack.
 
 ## The numerics rule
 
@@ -209,6 +240,14 @@ of `docs/spec/numerics.md`; the docs of `everygraph_core::math` and
 `everygraph_core::rng` say how. No lint sees these: `Iterator::sum` on floats (use
 `math::sum`), `f64::max` where signed zeros or NaN can tie (use `total_cmp`), and a float
 sum whose order depends on the schedule (use `ExactSum`, or integers).
+
+| What is checked | By |
+|---|---|
+| No std transcendental (`sin`, `exp`, `ln`, `powf`, `powi`, … on `f64` and `f32`), no `libm::pow`, and no `rand`, `getrandom` or `fastrand` generator in a crate that produces results; use `everygraph_core::math` and `everygraph_core::rng` | The numerics list of `tools/lints.toml`, in the `clippy.toml` of every product crate that has one and in the root `clippy.toml`, which every other crate without a `clippy.toml` of its own reads. `tools/lints.py` writes the copies, and its `--check` (in the lint job) fails if one differs. The canary probes every product crate. The harness has its own `clippy.toml` without lists: its statistics are not results |
+| No `rand` except through proptest, no `getrandom` except through `rand_core` and TLS, no `fastrand` | `deny.toml` |
+| No float reduced by the edge-map framework's blocks: no `impl Reduce for` a type that holds `f32` or `f64` in a product crate; a float total goes through `ExactSum` | `tools/lints.py --check`, by a scan of the sources (the rule is in `everygraph_kernels::edge_map`, "Determinism") |
+| A result does not depend on the thread count, chunking, source or repetition; the edge-map reduction and `par::map_ranges` add in their specified order | `crates/everygraph-determinism` (weighted graphs with weights over 2^-20 to 2^21; order probes), sampled on every pull request, in full in `determinism.yml` |
+| The pinned functions, `sqrt`, `mul_add`, `ExactSum` and the generator give the same bits on x86-64, i686, aarch64, macOS, Windows and wasm32 | `crates/everygraph-core/tests/all/numerics_golden.rs` in every test run of the core, and in Node through `tools/check_wasm_toy.py` |
 
 ## Integers
 

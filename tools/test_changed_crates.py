@@ -46,7 +46,7 @@ OTHERS = {
     **dict.fromkeys(("tools/test_changed_crates.py", "tools/test_gate.sh", "tools/test_merge.sh"),
                     (None, "names of documents that the test makes up or makes")),
     "tools/test_status.py":
-        ({"docs/checks.md", "docs/a.md"}, "a step of the job `docs`, which a change of documents runs; one made up"),
+        ({"docs/a.md"}, "a name that the test makes up"),
     "viewer/scripts/build.ts": ({"design/system"}, "a change of it runs the steps of the viewer"),
     "viewer/tests/browser/colours.spec.ts": ({"design/system/tokens.css", "design/system/tools/color.mjs"}, "the same"),
     "viewer/tests/unit/hues.test.ts":

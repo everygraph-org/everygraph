@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Starts a worker on one issue, only when its pieces are free (CLAUDE.md § 6). A lock of
+# Starts a worker on one issue, only when its pieces are free (docs/WORK.md § 1). A lock of
 # tools/locks.txt has one owner at a time. A crate is building from its start to an open
 # pull request that is not a draft, then in review. A building crate has one owner; a
 # crate in review takes one more lane, started with --paths, whose paths meet no file of

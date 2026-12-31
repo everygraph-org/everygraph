@@ -59,7 +59,7 @@ def open_boxes(body: str) -> list[str]:
 
 
 def bug_boxes(body: str) -> list[str]:
-    """The open boxes that are bugs (CLAUDE.md § 2): their text starts with "A bug"."""
+    """The open boxes that are bugs (docs/WORK.md § 5): their text starts with "A bug"."""
     return [box for box in open_boxes(body) if re.match(r"\W*A bug\b", box)]
 
 

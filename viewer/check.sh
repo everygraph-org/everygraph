@@ -6,8 +6,9 @@
 #   viewer/check.sh           types, the borders between modules, unit tests, the build and
 #                             what is built, and the browser tests in Chromium
 #   viewer/check.sh firefox   the browser tests in Firefox, with a display from Xvfb
-#   viewer/check.sh page      builds the page and writes it where the program embeds it: the check
-#                             above fails when that one is not what is built here
+#   viewer/check.sh page      builds the page and writes it where the program embeds it, so that
+#                             `cargo build` needs no Node: the check above fails when that one is
+#                             not what is built here
 #   viewer/check.sh install   only what the two need from the network, which each of them
 #                             does too: the development packages and the browsers
 #   viewer/check.sh xvfb      the path of the Xvfb that `firefox` starts; fails without one
@@ -20,7 +21,9 @@
 #
 # The maps are the fixtures of crates/everygraph-map, written by its example `egmap_sample`
 # to viewer/out/maps/; the tests in Chromium also run `everygraph` itself. A failed browser test
-# leaves its trace in viewer/out/browser/.
+# leaves its trace in viewer/out/browser/: `cd viewer && npx playwright show-trace FILE`. The unit
+# tests hold the reader to tools/egmap.py, item by item, on those fixtures and on copies with damage
+# drawn from fixed seeds (viewer/tests/unit/expected.py). It needs Node 24.12 or later.
 set -euo pipefail
 cd "$(dirname "$0")"
 if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then

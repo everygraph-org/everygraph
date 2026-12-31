@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
 # Takes the lines that credit an assistant (tools/assistant_credit.txt) out of a commit
-# message (docs/WORKER.md § 6). Those of a person stay.
+# message (docs/WORK.md § 9). Those of a person stay.
 # Enabled for every worktree by `git config core.hooksPath tools/hooks`.
 set -euo pipefail
 if grep -qiEf tools/assistant_credit.txt "$1"; then
