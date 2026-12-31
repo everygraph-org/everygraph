@@ -140,9 +140,9 @@ A row with a null or an empty identifier is rejected, as in step 1.
 
 **A file of nodes** for a calculation is a list of one's own or what a pipe wrote (`docs/api-sketch.md`
 § 2.2). A known limit: no sign tells the two apart in a table of more than one column between tabs, each
-of whose backslashes begins `\\`, `\t`, `\n` or `\r`. It is read as what a pipe wrote: `e\\f` is the node
-`e\f`, with nothing said, where the graph has no node `e\\f`. With both in the graph the call stops. A CSV
-file names each node as it is written.
+of whose backslashes begins `\\`, `\t`, `\n`, `\r` or `\x80` to `\xff`, which is a byte that is not UTF-8.
+It is read as what a pipe wrote: `e\\f` is the node `e\f`, with nothing said, where the graph has no node
+`e\\f`. With both in the graph the call stops. A CSV file names each node as it is written.
 
 **Graph order** is the order of the dense node ids at the build, and of `g.nodes()`
 (`docs/api-sketch.md` § 2.2, ADR 0008). Integers are in the order of their values (`sorted-key`).

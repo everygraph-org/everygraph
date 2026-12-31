@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use everygraph_core::{
-    Budget, ByteSource, FileBytes, InsufficientBudget, Memory, MemoryKind, NodeId, ReadError, widen,
+    Budget, ByteSource, FileBytes, InsufficientBudget, Memory, MemoryKind, ReadError, widen,
 };
 use everygraph_engine::planner::{Before, Fixed};
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, DecodeError, FormatError};
@@ -25,7 +25,7 @@ use everygraph_host::message;
 use everygraph_host::render::{MadeReport, left_out};
 use everygraph_host::text::{command, option};
 use everygraph_ingest::graph::{Graph, OpenError, Recorded, stated};
-use everygraph_ingest::ids::{Dictionary, IdColumnType, KeyKind, Named};
+use everygraph_ingest::ids::{Dictionary, IdColumnType};
 use everygraph_ingest::text::{IdType, TextOptions, TextReader};
 use everygraph_io::table::{FileSize, Format, TableError, TableWriter, Type};
 use everygraph_io::{FileSource, MmapSource};
@@ -290,47 +290,25 @@ fn past_plan(limits: Limits, e: &InsufficientBudget) -> Failure {
     failure::overrun("export", limits, e, false).on_existing_file()
 }
 
-/// Refuses, before the work, a graph with names that the file cannot give back. A table holds
-/// text in UTF-8, and two names that are not could be written as one; a CSV file with a NUL
-/// byte is read as no text. The names are read unless the `record` counts none that is not
-/// UTF-8 and the `format` holds a NUL byte: a graph built before that count has none.
-fn names_come_back<S: ByteSource + Sync>(
-    nodes: &Nodes<'_, Section<'_, S>>,
+/// Refuses, before the work, a graph with names that the file cannot give back: those that are not
+/// UTF-8 and, in a CSV file, which is then read as no text, those with a NUL byte.
+fn names_come_back<S: ByteSource>(
+    nodes: &Nodes<'_, S>,
     record: &Provenance,
     (path, format, limits): (&Path, Format, Limits),
 ) -> Result<(), Failure> {
-    let dictionary = nodes.dictionary();
-    // The names of the other kinds are written in digits and letters.
-    let of_bytes = (dictionary.sets().iter())
-        .map(Named::set)
-        .filter(|set| matches!(set.kind(), KeyKind::Bytes | KeyKind::Fixed { .. }));
-    let are_text = (record.parameters.get("counts.not_utf8")).is_some_and(|n| n == "0");
-    let csv = matches!(format, Format::Csv);
-    if are_text && !csv {
-        return Ok(());
-    }
-    let (mut name, mut not_text, mut with_nul) = (Vec::new(), (0, None), (0, None));
-    for (set, id) in of_bytes.flat_map(|set| (0..set.len()).map(move |id| (set, id))) {
-        (set.normalized_key(NodeId::new(id), &mut name))
-            .map_err(|e| graph::unread(path, limits, e))?;
-        let (count, first) = if !are_text && std::str::from_utf8(&name).is_err() {
-            &mut not_text
-        } else if csv && name.contains(&0) {
-            &mut with_nul
-        } else {
-            continue;
-        };
-        *count += 1;
-        first.get_or_insert_with(|| name.clone());
-    }
+    let unread = |e| graph::unread(path, limits, e);
     let file = path.display().to_string();
-    let message = match (not_text, with_nul) {
-        ((count, Some(first)), _) => {
-            let input = record.inputs.first().map_or("FILE", |input| &input.name);
-            message::names_not_utf8(&file, input, &first, count)
-        }
-        (_, (count, Some(first))) => message::names_with_nul(&file, &first, count),
-        _ => return Ok(()),
+    let message = if let Some((first, count)) = nodes.not_utf8(record).map_err(unread)? {
+        let of = ("export", &*file);
+        message::names_not_utf8(of, &record.inputs, (&first, count), None)
+    } else if matches!(format, Format::Csv)
+        && let Some((first, count)) =
+            (nodes.names_that(|name| name.contains(&0))).map_err(unread)?
+    {
+        message::names_with_nul(&file, &first, count)
+    } else {
+        return Ok(());
     };
     Err((Failure::of_class(message).about(path)).on_existing_file())
 }

@@ -14,7 +14,7 @@ use everygraph_core::{ByteSource, Memory, MemoryError, SegVec};
 use everygraph_host::message;
 use everygraph_host::table::Nodes;
 use everygraph_host::text::python_string;
-use everygraph_ingest::ids::{Dictionary, DictionaryError, Found, Key};
+use everygraph_ingest::ids::{Dictionary, DictionaryError, Found, Key, shown};
 use everygraph_ingest::text::{ProblemKind, fields, record_end};
 use everygraph_kernels::operation::{Asked, NodeList, NodeSetBuilder};
 
@@ -162,9 +162,9 @@ pub(crate) fn read<S: ByteSource>(
         let (of_type, name) = (node.of_type.as_deref(), &*node.name);
         all_escapes &= node.is_whole;
         let text = |name: &[u8]| {
-            let name = String::from_utf8_lossy(name);
+            let name = shown(name);
             match of_type {
-                Some(of_type) => format!("{}:{name}", String::from_utf8_lossy(of_type)),
+                Some(of_type) => format!("{}:{name}", shown(of_type)),
                 None => name.into_owned(),
             }
         };
@@ -288,17 +288,20 @@ pub(crate) fn python(path: &Path, names: &Names) -> (String, Option<&'static str
     };
     let rows = format!("csv.DictReader({}{tabs})", open(", newline=\"\""));
     let escaped = table.turns_back() && !integers && has_escapes(path);
+    // As bytes, which Python takes for a node too: its name may not be UTF-8.
     let turned = |cell: &str| {
-        let back = r#"lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\")"#;
-        format!(r#"re.sub(r"\\([\\tnr])", {back}, {cell})"#)
+        let back = r#"dict(t=b"\t", n=b"\n", r=b"\r").get(m[1].decode(), bytes.fromhex(m[1][1:].decode()) or b"\\")"#;
+        format!(
+            r#"re.sub(rb"\\(x[89a-f][0-9a-f]|[\\tnr])", lambda m: {back}, row["{cell}"].encode())"#
+        )
     };
     let node = match escaped {
-        true => turned("row[\"node\"]"),
+        true => turned("node"),
         false => of("row[\"node\"]"),
     };
     let escaped_types = table.turns_back() && names.types().any(|name| name.contains('\\'));
     let of_type = match escaped_types {
-        true => turned("row[\"node_type\"]"),
+        true => turned("node_type") + ".decode()",
         false => "row[\"node_type\"]".to_owned(),
     };
     let node = match has_types && table.types_at.is_some() {
@@ -440,22 +443,34 @@ struct Escaped {
     is_as_written: bool,
 }
 
-/// `name` with what a piped table writes for a tab, a line end and a backslash turned back
-/// (`table::escape`): `\t`, `\n`, `\r` and `\\`. Any other backslash is one, and then a piped
-/// table did not write the name: `false`.
+/// `name` with what a piped table writes for a tab, a line end, a backslash and a byte that is not
+/// UTF-8 turned back ([`escaped`](everygraph_host::table::escaped)): `\t`, `\n`, `\r`, `\\` and
+/// `\xff`. Any other backslash is one, and then a piped table did not write the name: `false`.
 fn unescaped(name: &[u8]) -> (Vec<u8>, bool) {
+    let digit = |c: u8| if c < b'a' { c - b'0' } else { c - b'a' + 10 };
     let (mut turned, mut from, mut is_whole) = (Vec::with_capacity(name.len()), 0, true);
     while from < name.len() {
-        let escaped = match name.get(from..from + 2) {
-            Some(b"\\t") => Some(b'\t'),
-            Some(b"\\n") => Some(b'\n'),
-            Some(b"\\r") => Some(b'\r'),
-            Some(b"\\\\") => Some(b'\\'),
-            _ => None,
+        let (byte, length) = match name[from..] {
+            [b'\\', b't', ..] => (b'\t', 2),
+            [b'\\', b'n', ..] => (b'\n', 2),
+            [b'\\', b'r', ..] => (b'\r', 2),
+            [b'\\', b'\\', ..] => (b'\\', 2),
+            // No byte below 0x80 is written so: it is UTF-8.
+            [
+                b'\\',
+                b'x',
+                high @ (b'8'..=b'9' | b'a'..=b'f'),
+                low @ (b'0'..=b'9' | b'a'..=b'f'),
+                ..,
+            ] => (digit(high) << 4 | digit(low), 4),
+            [byte, ..] => {
+                is_whole &= byte != b'\\';
+                (byte, 1)
+            }
+            [] => break,
         };
-        is_whole &= escaped.is_some() || name[from] != b'\\';
-        turned.push(escaped.unwrap_or(name[from]));
-        from += if escaped.is_some() { 2 } else { 1 };
+        turned.push(byte);
+        from += length;
     }
     (turned, is_whole)
 }
@@ -675,7 +690,7 @@ mod tests {
             (
                 "node\tscore\nc\\\\d\t1\n",
                 false,
-                r#"[re.sub(r"\\([\\tnr])", lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\"), row["node"]) for row in csv.DictReader(open(FILE, encoding="utf-8-sig", newline=""), delimiter="\t")]"#,
+                r#"[re.sub(rb"\\(x[89a-f][0-9a-f]|[\\tnr])", lambda m: dict(t=b"\t", n=b"\n", r=b"\r").get(m[1].decode(), bytes.fromhex(m[1][1:].decode()) or b"\\"), row["node"].encode()) for row in csv.DictReader(open(FILE, encoding="utf-8-sig", newline=""), delimiter="\t")]"#,
                 Some("csv, re"),
             ),
         ] {
@@ -700,7 +715,7 @@ mod tests {
         let types = Names(types.into());
         let lines = r#"[(a, c) if b and a in ("the \"best\"", "a\\b") else line for line in"#;
         assert!(read("a\\b:1\n", &types).0.starts_with(lines));
-        let table = r#"[(re.sub(r"\\([\\tnr])", lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\"), row["node_type"]), "#;
+        let table = r#"[(re.sub(rb"\\(x[89a-f][0-9a-f]|[\\tnr])", lambda m: dict(t=b"\t", n=b"\n", r=b"\r").get(m[1].decode(), bytes.fromhex(m[1][1:].decode()) or b"\\"), row["node_type"].encode()).decode(), "#;
         let (python, module) = read("node_type\tnode\na\\\\b\t1\n", &types);
         assert!(python.starts_with(table), "{python}");
         assert_eq!(module, Some("csv, re"));

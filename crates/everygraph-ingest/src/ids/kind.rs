@@ -3,6 +3,7 @@
 //! Key typing: what the identifiers of a column look like, decided from a sample, and
 //! the normalized bytes each key is stored, hashed and compared as.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -213,8 +214,24 @@ pub enum OwnedKey {
     /// From a text column: hexadecimal and UUIDs in lowercase, hexadecimal with `0x`
     /// when the input had a prefix.
     Text(String),
+    /// From a text column, one that is not UTF-8.
+    NotUtf8(Vec<u8>),
     /// From a binary column.
     Bytes(Vec<u8>),
+}
+
+/// The text `name` for a person to read: each byte that is not UTF-8 is written `\xff`.
+#[must_use]
+pub fn shown(name: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(name) {
+        return text.into();
+    }
+    let mut text = String::with_capacity(name.len() + 3);
+    for chunk in name.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|byte| format!("\\x{byte:02x}")));
+    }
+    text.into()
 }
 
 impl fmt::Display for OwnedKey {
@@ -223,6 +240,7 @@ impl fmt::Display for OwnedKey {
             Self::Int(v) => v.fmt(f),
             Self::UInt(v) => v.fmt(f),
             Self::Text(t) => t.fmt(f),
+            Self::NotUtf8(name) => shown(name).fmt(f),
             Self::Bytes(b) => {
                 for byte in b {
                     write!(f, "{byte:02x}")?;
@@ -584,9 +602,9 @@ impl KeyKind {
                 _ => OwnedKey::Text(code.to_string()),
             };
         }
-        let mut out = Vec::with_capacity(bytes.len() * 2 + 2);
-        match self {
+        let out = match self {
             Self::Hex { prefixed, digits } => {
+                let mut out = Vec::with_capacity(bytes.len() * 2 + 2);
                 if prefixed {
                     out.extend_from_slice(b"0x");
                 }
@@ -596,16 +614,19 @@ impl KeyKind {
                         out.push(HEX_DIGITS[usize::from(nibble)]);
                     }
                 }
+                out
             }
-            Self::Uuid => write_uuid(bytes, &mut out),
-            Self::Base58 { .. } => out = base58_encode(bytes),
-            _ => out.extend_from_slice(bytes),
-        }
+            Self::Uuid => {
+                let mut out = Vec::with_capacity(bytes.len() * 2 + 4);
+                write_uuid(bytes, &mut out);
+                out
+            }
+            Self::Base58 { .. } => base58_encode(bytes),
+            _ => bytes.to_vec(),
+        };
         match column {
-            IdColumnType::Utf8 => OwnedKey::Text(
-                String::from_utf8(out)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
-            ),
+            IdColumnType::Utf8 => String::from_utf8(out)
+                .map_or_else(|e| OwnedKey::NotUtf8(e.into_bytes()), OwnedKey::Text),
             _ => OwnedKey::Bytes(out),
         }
     }

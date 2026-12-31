@@ -360,7 +360,7 @@ fn answer(
             OwnedKey::Int(v) => ids.find(Key::Int(*v)),
             OwnedKey::UInt(v) => ids.find(Key::UInt(*v)),
             OwnedKey::Text(v) => ids.find(Key::from(v.as_str())),
-            OwnedKey::Bytes(v) => ids.find(Key::Bytes(v)),
+            OwnedKey::Bytes(v) | OwnedKey::NotUtf8(v) => ids.find(Key::Bytes(v)),
         };
         writeln!(text, "{id} {key} {:?}", again.map_err(Failure::Key)?).unwrap();
     }

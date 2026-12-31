@@ -9,9 +9,9 @@ use std::path::Path;
 
 use everygraph_core::ReadError;
 use everygraph_core::math::ln;
-use everygraph_format::container::{ContainerError, FormatVersion};
+use everygraph_format::container::{ContainerError, FormatVersion, Input};
 use everygraph_ingest::build::{BuildError, Duplicates};
-use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES};
+use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES, shown};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
     self as file, ColumnNames, Compression, Decimal, Delimiter, Failed, FirstLine, Format, IdType,
@@ -1900,8 +1900,8 @@ pub fn no_node_type(asked: &str, types: Option<&[&str]>) -> Message {
     Message::new("UsageError", what).ways(ways)
 }
 
-/// What an identifier of a file with `\\`, `\t`, `\n` or `\r` in it is, where the file is read by
-/// the other rule.
+/// What an identifier of a file with `\\`, `\t`, `\n`, `\r` or `\xff` in it is, where the file is
+/// read by the other rule.
 #[derive(Clone, Debug)]
 pub struct OtherName {
     /// The name.
@@ -1912,15 +1912,16 @@ pub struct OtherName {
 }
 
 /// What the escapes of a piped table are.
-const ESCAPES: &str = "A table that a pipe gets has \\\\ for a backslash, and \\t, \\n and \\r for a tab \
-                       and the ends of a line.";
+const ESCAPES: &str = "A table that a pipe gets has \\\\ for a backslash, \\t, \\n and \\r for a tab and \
+                       the ends of a line, and \\xff for a byte that is not UTF-8.";
 
-/// The way that names each node as it is.
-fn a_table_as_csv() -> Way {
-    Way::phrase(
-        "give a CSV table, as --out FILE.csv writes it: a name is there as it is",
-        "",
-    )
+/// The ways that name each node by one rule; of a list that is read as it is `written`, whose names
+/// may be the first column of a piped table, also the one that keeps the rule of that.
+fn by_one_rule(written: bool) -> Vec<Way> {
+    let piped = "keep two columns of a piped table (cut -f 1,2): its escapes are turned back";
+    let csv = "give a CSV table, as --out FILE.csv writes it: a name is there as it is";
+    let ways = [written.then_some(piped), Some(csv)];
+    (ways.into_iter().flatten().map(|way| Way::phrase(way, ""))).collect()
 }
 
 /// An identifier on `line` of the file `file` that may be two nodes of `graph`, `node` and
@@ -1944,7 +1945,7 @@ pub fn two_names_in_file(
     Message::new("InvalidInput", headline)
         .key("node", node)
         .why(vec![ESCAPES.to_owned()])
-        .ways(vec![a_table_as_csv()])
+        .ways(by_one_rule(!other.is_as_written))
 }
 
 /// Identifiers of the file `file` that are not nodes of `graph`: `unknown` of the `given`
@@ -1985,7 +1986,8 @@ pub fn unknown_in_file(
                 format!("With its escapes turned back it is {}.", printable(name))
             };
             let why = [message.why.clone(), vec![read, ESCAPES.to_owned()]].concat();
-            message.why(why).ways(vec![check, a_table_as_csv()])
+            let ways = [vec![check], by_one_rule(!is_as_written)].concat();
+            message.why(why).ways(ways)
         }
         None => message.ways(vec![check]),
     }
@@ -2033,19 +2035,60 @@ pub fn nodes_of_text(nodes: &Path) -> Message {
         )])
 }
 
-/// An export of `graph`, read from `input`, with `count` names that are not UTF-8, the `first`
-/// of them among them: no format of a table holds them.
+/// A table of `operation` that leaves as data, of a `graph` built of these `inputs`, where `count`
+/// nodes have a name that is not UTF-8, the `first` of them among them. `piped` is the command whose
+/// output has all the rows.
 #[must_use]
-pub fn names_not_utf8(graph: &str, input: &str, first: &[u8], count: u64) -> Message {
-    let first = cut(&first.escape_ascii().to_string(), 40);
+pub fn names_not_utf8(
+    (operation, graph): (&str, &str),
+    inputs: &[Input],
+    (first, count): (&[u8], u64),
+    piped: Option<&str>,
+) -> Message {
+    let first = cut(&printable(&shown(first)), 40);
     let nodes = counted(count, "node has", "nodes have");
     let reason = format!(
         "{nodes} a name that is not UTF-8, the first {first}. A table holds text in UTF-8, \
          and two such names could become one"
     );
-    let convert = format!("convert {input} to UTF-8, then read it again");
-    let way = Way::phrase(&convert, "");
-    super::unsupported(Surface::Command, "export", graph, &reason, vec![way])
+    let file = match inputs {
+        [one] => &*one.name,
+        _ => "FILE",
+    };
+    let is_a = |ending: &str| {
+        let extension = Path::new(file).extension();
+        extension.is_some_and(|written| written.eq_ignore_ascii_case(ending))
+    };
+    let compression = if is_a("gz") {
+        Compression::Gzip
+    } else if is_a("zst") {
+        Compression::Zstd
+    } else {
+        Compression::None
+    };
+    let convert = if is_a("parquet") {
+        Way::phrase(
+            &format!("write the names in {file} as text, then read it again"),
+            "",
+        )
+    } else if cfg!(windows) {
+        Way::phrase(&format!("convert {file} to UTF-8, then read it again"), "")
+    } else {
+        Way::phrase(
+            &converted(file, compression, "iconv -f CP1252 -t UTF-8", ""),
+            "if they are in CP1252, as most are; then ingest NEW",
+        )
+    };
+    let note = format!("all the rows, between tabs, with {first} for that name");
+    let piped = piped.map(|command| Way::phrase(&format!("{command} > FILE"), &note));
+    Message::new(
+        "Unsupported",
+        format!("A table cannot hold the names of {graph}."),
+    )
+    .why(vec![format!("{reason}.")])
+    .key("operation", operation)
+    .key("reason", reason)
+    .ways(piped.into_iter().chain([convert]).collect())
 }
 
 /// A CSV export of `graph`, with `count` names that hold a NUL byte, the `first` of them among
@@ -2059,7 +2102,14 @@ pub fn names_with_nul(graph: &str, first: &[u8], count: u64) -> Message {
          read as text"
     );
     let way = Way::new("--out FILE.parquet", "", "a format that holds such a name");
-    super::unsupported(Surface::Command, "export", graph, &reason, vec![way])
+    Message::new(
+        "Unsupported",
+        format!("A CSV file cannot hold the names of {graph}."),
+    )
+    .why(vec![format!("{reason}.")])
+    .key("operation", "export")
+    .key("reason", reason)
+    .ways(vec![way])
 }
 
 /// Another run of the same job holds its scratch directory.
