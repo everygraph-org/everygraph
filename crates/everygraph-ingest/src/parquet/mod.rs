@@ -41,7 +41,7 @@
 //! Only columns at the top of the schema, neither nested nor repeated, are read. Ids are
 //! integers (`INT32`, `INT64`, signed or unsigned) or bytes (`BYTE_ARRAY`,
 //! `FIXED_LEN_BYTE_ARRAY`). A weight is any integer or floating-point column, read as a 64-bit
-//! float; the integers that one does not hold are counted ([`Summary::rounded_weights`]). A
+//! float; those with more digits than it keeps are counted ([`Summary::rounded_weights`]). A
 //! time is a `TIMESTAMP`, a `DATE`, an `INT96` timestamp (truncated to microseconds, and
 //! counted then: [`Summary::truncated_times`]), an integer in a unit of its own, or a number in
 //! [`ParquetOptions::time_unit`], one with a fraction read as the text of it. A null in a
@@ -82,7 +82,7 @@ use crate::text::{
     IdType, Layout, Missing, OnInvalid, ReaderBytes, Remarks, TimeUnit, Times, add_cells,
     grow_within, problems_bytes, type_of_node,
 };
-use cells::{Absent, time, weight};
+use cells::{Absent, is_rounded, time, weight};
 use column::Column;
 #[cfg(feature = "native")]
 pub use dataset::{Dataset, FindError, Place};
@@ -258,10 +258,11 @@ struct File {
     blocks: Vec<Block>,
     /// Where each block starts in each column that it reads, block after block.
     starts: Vec<Start>,
-    /// The weight and the time that the names of its folders give; or, where the value of one stands
-    /// for none, its place in [`ParquetOptions::missing`].
-    weight: Result<f64, usize>,
-    time: Result<i64, usize>,
+    /// The weight and the time that the names of its folders give, and whether each has more digits
+    /// than are kept; or, where the value of one stands for none, its place in
+    /// [`ParquetOptions::missing`].
+    weight: Result<(f64, bool), usize>,
+    time: Result<(i64, bool), usize>,
 }
 
 /// Consecutive rows of a row group.
@@ -651,24 +652,28 @@ impl<F: Files> ParquetTable<F> {
         match plan.weight {
             None => {}
             Some(Value::Folder(())) => {
-                weights.resize(n, self.kept[file].weight.unwrap_or_default());
+                let (w, rounded) = self.kept[file].weight.unwrap_or_default();
+                remarks[0] = rounded;
+                weights.resize(n, w);
             }
             Some(Value::Column(slot, ())) => {
                 let mut row = 0;
                 columns[slot].each(n, |cell| {
-                    let read = cell.ok_or(ProblemKind::Null).map(weight);
-                    valid[row] &= read.is_ok();
+                    valid[row] &= cell.is_some();
                     row += 1;
-                    let (w, rounded) = read.unwrap_or_default();
-                    remarks[0] |= rounded;
-                    weights.push(w);
+                    remarks[0] |= say.remarks() && cell.is_some_and(is_rounded);
+                    weights.push(cell.map_or(0.0, weight));
                 });
             }
         }
         times.clear();
         match plan.time {
             None => {}
-            Some(Value::Folder(_)) => times.resize(n, self.kept[file].time.unwrap_or_default()),
+            Some(Value::Folder(_)) => {
+                let (t, truncated) = self.kept[file].time.unwrap_or_default();
+                remarks[1] = truncated;
+                times.resize(n, t);
+            }
             Some(Value::Column(slot, how)) => {
                 let mut row = 0;
                 columns[slot].each(n, |cell| {
@@ -699,15 +704,20 @@ impl<F: Files> ParquetTable<F> {
                 })
             };
             for row in (0..n).filter(|&row| valid[row] && fits(row)) {
-                if let Some(Value::Column(slot, ())) = plan.weight {
-                    let rounded = columns[slot].cell(row).is_some_and(|cell| weight(cell).1);
-                    tally.rounded_weights += u64::from(rounded);
-                }
-                if let Some(Value::Column(slot, how)) = plan.time {
-                    let read = columns[slot].cell(row).map(|cell| time(cell, how));
-                    let cut = matches!(read, Some(Ok((_, true))));
-                    tally.truncated_times += u64::from(cut);
-                }
+                // Of a value that a folder has, each row is the same.
+                tally.rounded_weights += u64::from(match plan.weight {
+                    Some(Value::Column(slot, ())) => {
+                        columns[slot].cell(row).is_some_and(is_rounded)
+                    }
+                    _ => remarks[0],
+                });
+                tally.truncated_times += u64::from(match plan.time {
+                    Some(Value::Column(slot, how)) => {
+                        let read = columns[slot].cell(row).map(|cell| time(cell, how));
+                        matches!(read, Some(Ok((_, true))))
+                    }
+                    _ => remarks[1],
+                });
                 let not_utf8 = ids.iter().filter(|&&slot| {
                     let cell = columns[slot].cell(row);
                     matches!(cell, Some(column::Cell::Bytes(id)) if std::str::from_utf8(id).is_err())

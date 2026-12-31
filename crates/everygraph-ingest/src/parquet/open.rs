@@ -561,8 +561,8 @@ impl<S: ByteSource + Sync> Read<S> {
             first_block: 0,
             blocks: Vec::new(),
             starts: Vec::new(),
-            weight: Ok(0.0),
-            time: Ok(0),
+            weight: Ok((0.0, false)),
+            time: Ok((0, false)),
         };
         if let (Some(Value::Folder(())), Some((name, value))) =
             (plan.weight, of_folder(self.picked.weight))

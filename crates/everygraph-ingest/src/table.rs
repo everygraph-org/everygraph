@@ -217,6 +217,11 @@ impl Say {
         }
     }
 
+    /// Whether the read remarks on its rows.
+    pub(crate) fn remarks(self) -> bool {
+        matches!(self, Self::All(_))
+    }
+
     /// The kinds whose rows alone are remarked on.
     pub(crate) fn only(self) -> Option<[KeyKind; 2]> {
         match self {

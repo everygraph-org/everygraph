@@ -73,8 +73,8 @@ pub struct Summary {
     pub invalid_rows: u64,
     /// Of these, those of nodes.
     pub invalid_nodes: u64,
-    /// Weights of the valid rows that are integers a 64-bit float does not hold, given as
-    /// the nearest one.
+    /// Weights of the valid rows with more digits than a 64-bit float keeps, given as the nearest
+    /// one.
     pub rounded_weights: u64,
     /// Times of the valid rows with a digit beyond a microsecond, or beyond a nanosecond in
     /// the unit of these, given without it.

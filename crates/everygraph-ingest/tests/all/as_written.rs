@@ -8,6 +8,7 @@ use std::path::Path;
 use everygraph_core::{Memory, MemorySource, widen};
 use everygraph_ingest::hooks::{TEXT_TUNING, open_tuned};
 use everygraph_ingest::text::*;
+use everygraph_oracle::rng::SplitMix64;
 
 use crate::support::gzip;
 use crate::text::{assert_same_everywhere, read, read_with, tunings, zstd_frames};
@@ -789,53 +790,124 @@ fn identifiers_that_are_not_utf_8_are_counted() {
     }
 }
 
-/// A weight that is an integer which a 64-bit float does not hold is counted, whatever its
-/// length; one that a float holds, a decimal and an infinity are not.
+/// A weight that has more digits than a 64-bit float keeps is counted, whatever its length and its
+/// form: written again with as many, the float is another number. One that comes back is not, though
+/// the float is another number than it, nor is one for its zeros at the end. The numbers are those that
+/// Python writes for them, `f"{float(weight):.{digits - 1}e}"`, and the other of two that are as near.
 #[test]
 fn a_weight_that_is_rounded_is_counted() {
-    let options = with(|o| o.weight = Some("3".into()));
+    let options = with(|o| (o.weight, o.ids) = (Some("3".into()), IdType::Integer));
     let power = |zeros: usize| format!("1{}", "0".repeat(zeros));
-    for (weight, rounded) in [
-        ("9007199254740992".to_owned(), false),
-        ("9007199254740993".to_owned(), true),
-        ("-9007199254740993".to_owned(), true),
-        ("+9007199254740993".to_owned(), true),
-        ("9007199254740994".to_owned(), false),
-        ("0009007199254740993".to_owned(), true),
-        (power(22), false),
-        (power(23), true),
-        // 2^127, 2^127 + 1, and above what 128 bits hold: 2^200, 2^200 + 1.
-        (2_u128.pow(127).to_string(), false),
-        ((2_u128.pow(127) + 1).to_string(), true),
+    for (weight, is_rounded) in [
+        ("9007199254740992", false),
+        ("9007199254740993", true),
+        ("-9007199254740993", true),
+        ("+9007199254740993", true),
+        ("9007199254740994", false),
+        ("0009007199254740993", true),
+        ("9007199254740993.0", true),
+        ("9007199254740993.5", true),
+        ("9.007199254740993e15", true),
+        ("9.007199254740993E+15", true),
+        ("900719925474099300e-2", true),
+        (&power(22), false),
+        (&power(23), false),
+        (&format!("{}1", power(22)), true),
+        // 2^127, 2^127 + 1, and above what 128 bits hold: 2^129, 2^200, 2^200 + 1.
+        (&2_u128.pow(127).to_string(), false),
+        (&(2_u128.pow(127) + 1).to_string(), true),
+        ("680564733841876926926749214863536422912", false),
         (
-            "1606938044258990275541962092341162602522202993782792835301376".to_owned(),
+            "1606938044258990275541962092341162602522202993782792835301376",
             false,
         ),
         (
-            "01606938044258990275541962092341162602522202993782792835301376".to_owned(),
+            "01606938044258990275541962092341162602522202993782792835301376",
             false,
         ),
         (
-            "1606938044258990275541962092341162602522202993782792835301377".to_owned(),
+            "1606938044258990275541962092341162602522202993782792835301377",
             true,
         ),
-        ("0.1".to_owned(), false),
-        ("9007199254740993.5".to_owned(), false),
-        ("1e300".to_owned(), false),
-        ("inf".to_owned(), false),
+        ("0.1", false),
+        ("0.10000000000000001", false),
+        ("0.10000000000000004", true),
+        ("0.1000000000000000055511151231257827", false),
+        ("0.1000000000000000055511151231257828", true),
+        ("1.100000000000000000", false),
+        ("12345678901234567.25", true),
+        ("0.1234567890123456789", true),
+        // 2^-25 is 2.98023223876953125e-8, and 2^-52 has 37 digits. Programs write either of the two
+        // numbers that are as near.
+        ("2.9802322387695312e-8", false),
+        ("2.9802322387695313e-8", false),
+        ("2.9802322387695314e-8", true),
+        ("2.22044604925031308084726333618164062e-16", false),
+        ("2.22044604925031308084726333618164063e-16", false),
+        ("2.22044604925031308084726333618164064e-16", true),
+        ("1e300", false),
+        ("1.2345678901234568e-300", false),
+        ("1.2345678901234567e-300", true),
+        // Near 0 a float has fewer digits, and then none.
+        ("5e-324", false),
+        ("4e-324", true),
+        ("1.5e-323", false),
+        ("1.2345e-320", true),
+        ("1e-400", true),
+        ("0", false),
+        ("-0.000000000000000000", false),
+        ("0e-400", false),
+        (&format!("0.{}1", "0".repeat(400)), true),
+        // More digits than a program may ask a float to be written with.
+        (&format!("1.{}1", "0".repeat(66_000)), true),
+        (&format!("1.5{}", "0".repeat(66_000)), false),
+        ("inf", false),
     ] {
+        // Of an invalid row nothing is counted.
         let text = format!("1,2,{weight}\n1,2,5\n1,x,{weight}\n");
-        let options = TextOptions {
-            ids: IdType::Integer,
-            ..options.clone()
-        };
         let (_, _, summary) = edges(text.as_bytes(), &options);
-        assert_eq!(
-            summary.remarks.rounded_weights,
-            u64::from(rounded),
-            "{weight}"
-        );
+        let count = summary.remarks.rounded_weights;
+        assert_eq!(count, u64::from(is_rounded), "{weight}");
     }
+}
+
+/// A float written with any number of digits comes back as it was, so none is counted; a number that is
+/// read as the same float is, with a last digit that is two or more from the one written.
+#[test]
+fn a_float_that_is_written_is_a_weight_that_comes_back() {
+    let options = with(|o| o.weight = Some("3".into()));
+    let rounded = |weight: &str| {
+        let (_, _, summary) = read(format!("1,2,{weight}\n").as_bytes(), &options);
+        summary.remarks.rounded_weights
+    };
+    let mut rng = SplitMix64::new(839);
+    let mut others = 0;
+    for case in 0..4_000 {
+        let bits = rng.next_u64();
+        // Any float, and one of the size that weights have, from 2^-40 to 2^87.
+        let value = match case % 2 {
+            0 => f64::from_bits(bits),
+            _ => f64::from_bits((983 + (bits >> 57)) << 52 | bits & ((1 << 52) - 1)),
+        };
+        if !value.is_finite() {
+            continue;
+        }
+        let digits = 16 + usize::try_from(rng.next_u64() % 30).unwrap();
+        let written = format!("{value:.*e}", digits - 1);
+        let (number, exponent) = written.split_once('e').unwrap();
+        let with_zeros = format!("{number}000E{exponent}");
+        for form in [&written, &with_zeros, &value.to_string()] {
+            assert_eq!(rounded(form), 0, "{form} is {value:e}");
+        }
+        let (rest, last) = number.split_at(number.len() - 1);
+        let last = last.parse::<u8>().unwrap();
+        let other = format!("{rest}{}e{exponent}", (last + 1) % 9 + 1);
+        if other.parse() == Ok(value) {
+            others += 1;
+            assert_eq!(rounded(&other), 1, "{other} is {value:e}");
+        }
+    }
+    assert!(others > 2_000, "{others}");
 }
 
 /// Two columns whose names say no direction may be two types of node read as one set, when

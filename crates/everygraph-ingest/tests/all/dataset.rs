@@ -165,6 +165,29 @@ fn the_folders_of_a_file_are_columns_of_it_wherever_the_path_starts() {
     assert!(!same(&["w".into(), "day".into()]));
 }
 
+/// A weight and a time of a folder with more digits than are kept are counted in each row of its files,
+/// as those of a column are.
+#[test]
+fn a_value_of_a_folder_that_loses_digits_is_counted_in_each_row() {
+    let held = folder("digits");
+    let dir = held.path();
+    let schema = "message t { required int64 a; required int64 b; }";
+    for (folders, rows) in [
+        ("w=9007199254740993/day=2026-03-01T00%3A00%3A00.1234567", 3),
+        ("w=9007199254740994/day=2026-03-01T00%3A00%3A00.1234567", 5),
+        ("w=1.10/day=2026-03-01T00%3A00%3A00.1234560", 7),
+    ] {
+        let of = |id| Values::Int64(vec![id; rows]);
+        write(
+            &dir.join("in").join(folders).join("a.parquet"),
+            &columns(schema, &[of(1), of(2)]),
+        );
+    }
+    let (_, summary) = rows_of_blocks(&table(&dir.join("in"), true, None).unwrap()).unwrap();
+    let counts = (summary.rounded_weights, summary.truncated_times);
+    assert_eq!((summary.rows, counts), (15, (3, 8)));
+}
+
 /// A weight may be a column of the files or the name of their folders. Where both have the name that
 /// is asked for, the table is refused with the position of each, and a position reads the one or the
 /// other in every file: the source of truth is the values, which are of 10 and more in the files. In

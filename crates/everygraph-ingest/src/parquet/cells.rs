@@ -8,7 +8,7 @@ use std::str::FromStr;
 use super::column::Cell;
 use super::meta::{Leaf, Logical, Physical, Unit};
 use super::{ProblemKind, Time};
-use crate::text::{is_rounded, moment, of_float};
+use crate::text::{is_rounded_integer, moment, of_float};
 
 /// How a column has a value that the caller gave for none: as a value of its own type.
 #[derive(Clone, Copy, Debug)]
@@ -76,18 +76,27 @@ fn integer<T: FromStr + Display>(value: &str) -> Option<T> {
     (number.to_string() == value).then_some(number)
 }
 
-/// The weight, and whether it is an integer that a float does not hold.
+/// The weight that a cell holds.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a weight is a 64-bit float, as in a text file"
 )]
-pub(super) fn weight(cell: Cell<'_>) -> (f64, bool) {
+pub(super) fn weight(cell: Cell<'_>) -> f64 {
     match cell {
-        Cell::Int(v) => (v as f64, is_rounded(v.unsigned_abs().into())),
-        Cell::Unsigned(v) => (v as f64, is_rounded(v.into())),
-        Cell::Float(v) => (v.into(), false),
-        Cell::Double(v) => (v, false),
+        Cell::Int(v) => v as f64,
+        Cell::Unsigned(v) => v as f64,
+        Cell::Float(v) => v.into(),
+        Cell::Double(v) => v,
         Cell::Int96(_) | Cell::Bytes(_) => unreachable!("refused at open"),
+    }
+}
+
+/// Whether a cell has more digits than its weight keeps.
+pub(super) fn is_rounded(cell: Cell<'_>) -> bool {
+    match cell {
+        Cell::Int(v) => is_rounded_integer(v.unsigned_abs()),
+        Cell::Unsigned(v) => is_rounded_integer(v),
+        _ => false,
     }
 }
 

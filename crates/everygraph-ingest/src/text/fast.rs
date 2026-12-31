@@ -5,15 +5,17 @@
 //! [`FastRow`] reads a row in one pass over its bytes, with no search for the end of its line
 //! first. It takes a row only where the general parser (module `parse`) gives the same values
 //! and has nothing to say of them, and it refuses every other: a field that starts with a
-//! quote, an identifier that starts with a zero, a word for no value,
-//! a weight that a float does not hold, a wrong number of fields, and any value that is not valid. The general parser then reads that line,
-//! so what a row of text means, and what is said of it, is written there alone.
+//! quote, an identifier that starts with a zero, a word for no value, a wrong number of fields, any
+//! value that is not valid and, in a read that remarks on its rows, a weight or a time with more
+//! digits than it keeps. The general parser then reads that line, so what a row of text means, and
+//! what is said of it, is written there alone.
 
 use std::ops::Range;
 
 use super::missing::is_none;
 use super::output::type_of_node;
-use super::parse::{float, hex, is_blank, rounds, signed_of};
+use super::parse::{float, hex, is_blank, signed_of};
+use super::rounded::is_rounded;
 use super::{Batch, Decimal, Delimiter, IdType, Ids, Layout, Strings, Times, time};
 
 /// A byte in each of the 8 places of a word.
@@ -149,6 +151,8 @@ struct Values<'b> {
     time: &'b mut Option<Vec<i64>>,
     types: &'b mut Option<[Strings; 2]>,
     extra: &'b mut [Strings],
+    /// Whether the read remarks on its rows.
+    remarks: bool,
 }
 
 /// The most columns of a [`FastRow`], whose memory no ledger holds.
@@ -220,12 +224,13 @@ impl FastRow {
 
     /// Appends to `batch` the rows of the lines at the start of `text`, `most` at the most and
     /// of `longest` bytes each, up to the first line that the general parser is to read: a part
-    /// of that row may then be in `batch`, where no column of strings grows. Returns the rows,
-    /// and the bytes of their lines.
+    /// of that row may then be in `batch`, where no column of strings grows. `remarks` says whether
+    /// the read remarks on its rows. Returns the rows, and the bytes of their lines.
     pub(super) fn rows(
         &self,
         text: &[u8],
         (most, longest): (usize, usize),
+        remarks: bool,
         batch: &mut Batch,
     ) -> (usize, usize) {
         let Batch {
@@ -241,6 +246,7 @@ impl FastRow {
             time,
             types,
             extra,
+            remarks,
         };
         let ids = if self.target_first {
             (target, source)
@@ -360,10 +366,16 @@ impl FastRow {
         let field = self.field(text, at)?;
         let written = &text[field.clone()];
         match role {
-            Role::Weight => values.weight.as_mut()?.push(self.weight(written)?),
+            Role::Weight => {
+                let weight = self.weight(written)?;
+                if values.remarks && is_rounded(written, weight) {
+                    return None;
+                }
+                values.weight.as_mut()?.push(weight);
+            }
             Role::Time => {
                 let time = time::parse(written, self.times).ok()?;
-                if time::is_truncated(written, self.times) {
+                if values.remarks && time::is_truncated(written, self.times) {
                     return None;
                 }
                 values.time.as_mut()?.push(time);
@@ -384,7 +396,7 @@ impl FastRow {
         if self.unmarked && written.contains(&b'.') {
             return None;
         }
-        float(written).ok().filter(|&w| !rounds(written, w))
+        float(written).ok()
     }
 
     /// The field at `at`, without the blanks after it, when no quote starts it.
@@ -539,7 +551,7 @@ mod tests {
         let take = |line: &&str| {
             let mut batch = reader.plan.empty_batch(1, 100);
             let text = format!("{line}\n1 2\n       ");
-            fast.rows(text.as_bytes(), (1, 100), &mut batch) == (1, line.len() + 1)
+            fast.rows(text.as_bytes(), (1, 100), true, &mut batch) == (1, line.len() + 1)
         };
         Some(rest.iter().map(take).collect())
     }

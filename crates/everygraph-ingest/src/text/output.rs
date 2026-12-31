@@ -385,7 +385,7 @@ pub struct Remarks {
     pub not_utf8: u64,
     /// The line of the first of those, from 1.
     pub not_utf8_line: Option<u64>,
-    /// Weights that are integers a 64-bit float does not hold, given as the nearest one.
+    /// Weights with more digits than a 64-bit float keeps, given as the nearest one.
     pub rounded_weights: u64,
     /// Times with a digit beyond a microsecond, or beyond a nanosecond in the unit of
     /// these, given without it.
