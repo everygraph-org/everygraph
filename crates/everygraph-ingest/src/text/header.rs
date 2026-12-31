@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use super::names::ColumnNames;
+use super::names::{ColumnNames, NameTwice, only};
 use crate::ids::are_types;
 
 /// The names, in any case, of a source and a target column that say a direction. Those of the
@@ -50,6 +50,17 @@ enum Role {
     Node,
 }
 
+impl Role {
+    /// How the name of its column ends.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Start => ":START_ID",
+            Self::End => ":END_ID",
+            Self::Node => ":ID",
+        }
+    }
+}
+
 /// What the column `name` has, and the group of its identifiers where it has one: those of two
 /// groups are nodes of two types.
 fn role_of(name: &str) -> Option<(Role, Option<&str>)> {
@@ -69,14 +80,46 @@ fn role_of(name: &str) -> Option<(Role, Option<&str>)> {
     }
 }
 
-/// The source and the target among the columns of these `names`, by their roles.
-fn ends_by_role<'n>(names: impl Iterator<Item = &'n str> + Clone) -> Option<[usize; 2]> {
+/// The place of the first of the `columns` whose name `is` one that is looked for.
+fn first_named<'n>(
+    mut columns: impl Iterator<Item = (usize, &'n str)>,
+    is: impl Fn(&str) -> bool,
+) -> Option<usize> {
+    columns.find(|(_, name)| is(name)).map(|(at, _)| at)
+}
+
+/// The source and the target among the `columns`, by the roles in their names.
+fn ends_by_role<'n>(columns: impl Iterator<Item = (usize, &'n str)> + Clone) -> Option<[usize; 2]> {
     let of = |role| {
-        names
-            .clone()
-            .position(|name| role_of(name).is_some_and(|(is, _)| is == role))
+        first_named(columns.clone(), |name| {
+            role_of(name).is_some_and(|(is, _)| is == role)
+        })
     };
     Some([of(Role::Start)?, of(Role::End)?])
+}
+
+/// Refuses the column `at`, taken for its name as what `option` asks for, where another of the
+/// `columns` has the same name, in any case, or the same role in it. `names` are those of all.
+pub(crate) fn check_only<'n>(
+    (at, option): (usize, &'static str),
+    columns: impl Iterator<Item = (usize, &'n str)> + Clone,
+    names: impl Iterator<Item = &'n str>,
+) -> Result<(), Box<NameTwice>> {
+    let Some((_, own)) = columns.clone().find(|&(place, _)| place == at) else {
+        return Ok(());
+    };
+    let role = |name: &str| role_of(name).map(|(role, _)| role);
+    let of_role = role(own);
+    let same = |name: &str| match of_role {
+        Some(_) => role(name) == of_role,
+        None => name.eq_ignore_ascii_case(own),
+    };
+    let name = match of_role {
+        Some(role) => role.name(),
+        None => own,
+    };
+    let found = columns.filter(|(_, name)| same(name)).map(|(at, _)| at);
+    only(found, (name, Some(option)), names).map(drop)
 }
 
 /// The types of node of two columns of these names, where the header gives their identifiers two
@@ -112,15 +155,12 @@ pub(super) fn is_type_of(name: &str, nodes: &str) -> bool {
 /// edge.
 pub(crate) fn of_nodes<'n>(names: impl Iterator<Item = &'n str> + Clone) -> Option<&'n str> {
     let is_node = |name: &&str| role_of(name).is_some_and(|(role, _)| role == Role::Node);
-    names
-        .clone()
-        .find(is_node)
-        .filter(|_| pairs(names).next().is_none())
+    names.clone().find(is_node).filter(|_| !says_pair(names))
 }
 
 /// Whether two columns of these names say a direction, from the source to the target.
 pub(crate) fn say_direction(source: &str, target: &str) -> bool {
-    if ends_by_role([source, target].into_iter()) == Some([0, 1]) {
+    if ends_by_role([source, target].into_iter().enumerate()) == Some([0, 1]) {
         return true;
     }
     DIRECTIONS.iter().enumerate().any(|(k, &(from, to))| {
@@ -129,17 +169,17 @@ pub(crate) fn say_direction(source: &str, target: &str) -> bool {
     })
 }
 
-/// The pairs of columns of these `names` that say a direction: by their [`Role`]s, then in the order
-/// of [`DIRECTIONS`], the exact names first.
+/// The pairs of the `columns` whose names say a direction, the first of each name: by their
+/// [`Role`]s, then in the order of [`DIRECTIONS`], the exact names first.
 fn pairs<'n>(
-    names: impl Iterator<Item = &'n str> + Clone,
+    columns: impl Iterator<Item = (usize, &'n str)> + Clone,
 ) -> impl Iterator<Item = [usize; 2]> + Clone {
-    let by_role = ends_by_role(names.clone());
-    let named = names.clone();
-    let named = move |name: &str| named.clone().position(|n| n.eq_ignore_ascii_case(name));
+    let by_role = ends_by_role(columns.clone());
+    let all = columns.clone();
+    let named = move |name: &str| first_named(all.clone(), |n| n.eq_ignore_ascii_case(name));
     let longer = move |(from, to): (&'static str, &'static str)| {
-        let columns = names.clone();
-        (names.clone().enumerate())
+        let all = columns.clone();
+        (columns.clone())
             .filter_map(move |(at, name)| {
                 Some((at, rest_of(name, from).filter(|r| !r.is_empty())?))
             })
@@ -147,7 +187,7 @@ fn pairs<'n>(
             .filter_map(move |(at, rest)| {
                 let same =
                     |name: &str| rest_of(name, to).is_some_and(|r| r.eq_ignore_ascii_case(rest));
-                Some([at, columns.clone().position(same)?])
+                Some([at, first_named(all.clone(), same)?])
             })
     };
     let named_pairs = (DIRECTIONS.into_iter())
@@ -156,72 +196,103 @@ fn pairs<'n>(
     by_role.into_iter().chain(named_pairs)
 }
 
-/// The pair of columns of these `names` that says a direction and has the column `at`.
-fn pair_of<'n>(names: impl Iterator<Item = &'n str> + Clone, at: usize) -> Option<[usize; 2]> {
-    if let Some(ends) = ends_by_role(names.clone()).filter(|ends| ends.contains(&at)) {
+/// The pair of the `columns` whose names say a direction and that has the column `at`.
+fn pair_of<'n>(
+    columns: impl Iterator<Item = (usize, &'n str)> + Clone,
+    at: usize,
+) -> Option<[usize; 2]> {
+    if let Some(ends) = ends_by_role(columns.clone()).filter(|ends| ends.contains(&at)) {
         return Some(ends);
     }
-    let name = names.clone().nth(at)?;
+    let (_, name) = columns.clone().find(|&(place, _)| place == at)?;
     DIRECTIONS.iter().enumerate().find_map(|(k, &(from, to))| {
         let other = |own: &str, other: &str| {
             let rest = rest_of(name, own).filter(|rest| rest.is_empty() || k < PREFIXES)?;
             let same = |n: &str| rest_of(n, other).is_some_and(|r| r.eq_ignore_ascii_case(rest));
-            names.clone().position(same)
+            first_named(columns.clone(), same)
         };
         let target = other(from, to).map(|target| [at, target]);
         target.or_else(|| other(to, from).map(|source| [source, at]))
     })
 }
 
+/// The parameters of a read that ask for the two ends.
+const ENDS: [&str; 2] = ["source", "target"];
+
 /// Where the source and the target columns are, `asked` being those asked for: at a pair of
 /// columns whose `names` say a direction, the one that holds a column asked for before another,
-/// else the first two that are not `passed` over. A column that was not asked for is never the one
-/// that was: it is then the other of the pair. Nor is it one that `has_other_role`. An end for
-/// which no column is left is past the last column, and the opening is refused.
+/// else [by their place](ends_by_place). A column that `has_other_role` is none of the pair.
+///
+/// # Errors
+///
+/// [`NameTwice`] where an end is that column of the pair for its name, and another has the same.
 pub(crate) fn source_and_target<'n>(
     asked: [Option<usize>; 2],
     has_other_role: impl Fn(usize) -> bool,
     passed: &[usize],
     names: impl Iterator<Item = &'n str> + Clone,
-) -> [usize; 2] {
-    let is_asked = |at: &usize| asked.contains(&Some(*at));
-    let free = |at: &usize| is_asked(at) || !has_other_role(*at);
-    let is_free = |pair: &[usize; 2]| pair.iter().all(free);
-    let of_asked = (asked.into_iter().flatten()).filter_map(|at| pair_of(names.clone(), at));
-    let [source, target] = (of_asked.chain(pairs(names.clone())))
-        .find(is_free)
-        .unwrap_or_else(|| {
-            let mut columns = (0..).filter(|at| is_asked(at) || !passed.contains(at) && free(at));
-            std::array::from_fn(|_| columns.next().expect("the columns are without end"))
-        });
-    let or = |asked: Option<usize>, own, other, taken| {
-        asked.unwrap_or(if taken == Some(own) { other } else { own })
+) -> Result<[usize; 2], Box<NameTwice>> {
+    let is_asked = |at: usize| asked.contains(&Some(at));
+    let columns =
+        (names.clone().enumerate()).filter(|&(at, _)| is_asked(at) || !has_other_role(at));
+    let of_asked = (asked.into_iter().flatten()).filter_map(|at| pair_of(columns.clone(), at));
+    let Some(pair) = of_asked.chain(pairs(columns.clone())).next() else {
+        return Ok(ends_by_place(asked, has_other_role, passed));
     };
-    [
-        or(asked[0], source, target, asked[1]),
-        or(asked[1], target, source, asked[0]),
-    ]
+    let ends = with_asked(asked, pair);
+    for end in [0, 1].into_iter().filter(|&end| asked[end].is_none()) {
+        let columns = columns.clone().filter(|&(at, _)| !is_asked(at));
+        check_only((ends[end], ENDS[end]), columns, names.clone())?;
+    }
+    Ok(ends)
 }
 
-/// The columns of these `names` that two `types` of node are called after, each the only one of its
-/// name: the source and the target in the order of the types, but where the names say the opposite
-/// direction. `None` where one of the two is not there, or is not free.
+/// The source and the target where no names say them, `asked` being those asked for: the first two
+/// columns that have no other role and are not `passed` over. An end for which no column is left is
+/// past the last column, and the opening is refused.
+pub(crate) fn ends_by_place(
+    asked: [Option<usize>; 2],
+    has_other_role: impl Fn(usize) -> bool,
+    passed: &[usize],
+) -> [usize; 2] {
+    let is_left = |at: &usize| !passed.contains(at) && !has_other_role(*at);
+    let mut columns = (0..).filter(|at| asked.contains(&Some(*at)) || is_left(at));
+    let first = std::array::from_fn(|_| columns.next().expect("the columns are without end"));
+    with_asked(asked, first)
+}
+
+/// The two ends: those `asked` for, and for one that was not, its own of the `pair`, or the other
+/// where its own was asked for as the other end.
+fn with_asked(asked: [Option<usize>; 2], pair: [usize; 2]) -> [usize; 2] {
+    let is_taken = |end: usize| asked[1 - end] == Some(pair[end]);
+    [0, 1].map(|end| asked[end].unwrap_or(pair[if is_taken(end) { 1 - end } else { end }]))
+}
+
+/// The columns of these `names` that two `types` of node are called after: the source and the target
+/// in the order of the types, but where the names say the opposite direction. `None` where one of
+/// the two is not there, or has another role.
+///
+/// # Errors
+///
+/// [`NameTwice`] where both are there, and one name is that of two columns.
 pub(crate) fn ends_of_types<'n>(
     types: &[String; 2],
     has_other_role: impl Fn(usize) -> bool,
     names: impl Iterator<Item = &'n str> + Clone,
-) -> Option<[usize; 2]> {
-    let named = |of_type: &String| {
-        let same = |(_, name): &(usize, &str)| name.eq_ignore_ascii_case(of_type);
-        let mut found = names.clone().enumerate().filter(same);
-        let one = found.next()?;
-        (found.next().is_none() && !has_other_role(one.0)).then_some(one)
+) -> Result<Option<[usize; 2]>, Box<NameTwice>> {
+    let columns = (names.clone().enumerate()).filter(|&(at, _)| !has_other_role(at));
+    let of_type = |of: &String| first_named(columns.clone(), |name| name.eq_ignore_ascii_case(of));
+    let (Some(source), Some(target)) = (of_type(&types[0]), of_type(&types[1])) else {
+        return Ok(None);
     };
-    let [(source, of_source), (target, of_target)] = [named(&types[0])?, named(&types[1])?];
-    (source != target).then(|| match say_direction(of_target, of_source) {
+    let ends = match say_direction(&types[1], &types[0]) {
         true => [target, source],
         false => [source, target],
-    })
+    };
+    for (at, option) in ends.into_iter().zip(ENDS) {
+        check_only((at, option), columns.clone(), names.clone())?;
+    }
+    Ok((source != target).then_some(ends))
 }
 
 /// A type of node for one end of the edges that has the name of another column.
@@ -339,7 +410,7 @@ pub(crate) fn types_in_order<'n>(
 
 /// Whether two of these `names` are a pair that says a direction.
 pub(super) fn says_pair<'n>(names: impl Iterator<Item = &'n str> + Clone) -> bool {
-    pairs(names).next().is_some()
+    pairs(names.enumerate()).next().is_some()
 }
 
 /// Whether `name` says a role in the header of a file for `neo4j-admin`.
@@ -373,7 +444,7 @@ mod tests {
                 let looked_at = Cell::new(0);
                 let read = names.iter().map(String::as_str);
                 let read = read.inspect(|_| looked_at.set(looked_at.get() + 1));
-                let ends = source_and_target(asked, |_| false, &[], read);
+                let ends = source_and_target(asked, |_| false, &[], read).unwrap();
                 let expected = if asked[0].is_some() {
                     [columns / 2, 1]
                 } else {

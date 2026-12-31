@@ -62,8 +62,9 @@ impl<F: Files> ParquetTable<F> {
     /// is not valid Parquet or declares sizes its bytes do not justify;
     /// [`ParquetError::Unsupported`] for what this reader does not read;
     /// [`ParquetError::UnknownColumn`] or [`ParquetError::BeyondColumns`] for a column
-    /// asked for that does not exist; [`ParquetError::NameTwice`] for one asked for by a name that
-    /// two have; [`ParquetError::SameColumn`] for one asked for as both
+    /// asked for that does not exist; [`ParquetError::NameTwice`] for one found by a name that
+    /// two have; [`ParquetError::NotAsFirst`] or [`ParquetError::OtherName`] for one of the first
+    /// file that another does not have; [`ParquetError::SameColumn`] for one asked for as both
     /// ends, and [`ParquetError::NoColumnLeft`] if other roles leave fewer than two;
     /// [`ParquetError::Budget`] if what it keeps does not fit. Where there are several files,
     /// each but the last is the cause of an [`ParquetError::InFile`].

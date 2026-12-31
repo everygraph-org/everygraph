@@ -571,7 +571,8 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
         (
             &["twice.parquet", "--source", "x"],
             "it has more than one column named x",
-            "Columns 2 and 3 have that name. Ways forward: give the position of the one to read, from 1",
+            "Columns 2 and 3 have that name. Ways forward: --source 2 the first of them \
+             --source 3 the second",
         ),
         (
             &["ints.parquet", "--nodes", "names.parquet", "--node-id", "5"],

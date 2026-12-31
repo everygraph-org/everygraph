@@ -4,9 +4,10 @@
 //! columns that are kept.
 
 use crate::text::header::{
-    ends_of_types, say_direction, source_and_target, types_before, types_by_role, types_in_order,
+    ends_by_place, ends_of_types, say_direction, source_and_target, types_before, types_by_role,
+    types_in_order,
 };
-use crate::text::options::{column_at, position};
+use crate::text::options::{NoColumn, column_at, position};
 use crate::text::{TextError, TextOptions, UnknownColumn};
 
 /// Where the columns that are asked for are, and the two ends.
@@ -31,31 +32,43 @@ impl Roles {
     ///
     /// # Errors
     ///
-    /// The refusal of a column that is not there, or of a table with fewer than two for the ends.
+    /// The refusal of a column that is not there, of a name that two columns have, or of a table with
+    /// fewer than two for the ends.
     pub(super) fn of<'n>(
         options: &TextOptions,
         names: Option<impl Iterator<Item = &'n str> + Clone>,
         columns: usize,
         passed: &[usize],
     ) -> Result<Self, TextError> {
-        let resolve = |asked: &String| resolve(asked, names.clone(), columns);
-        let optional = |asked: &Option<String>| asked.as_ref().map(resolve).transpose();
-        let mut asked = [optional(&options.source)?, optional(&options.target)?];
-        let (weight, time) = (optional(&options.weight)?, optional(&options.time)?);
-        let types = options.types.as_ref();
-        let types =
-            types.map(|[source, target]| Ok::<_, TextError>([resolve(source)?, resolve(target)?]));
+        let resolve = |option, asked: &String| resolve((option, asked), names.clone(), columns);
+        let optional = |option, asked: &Option<String>| {
+            let found = asked.as_ref().map(|asked| resolve(option, asked));
+            found.transpose()
+        };
+        let mut asked = [
+            optional("source", &options.source)?,
+            optional("target", &options.target)?,
+        ];
+        let weight = optional("weight", &options.weight)?;
+        let time = optional("time", &options.time)?;
+        let types = options.types.as_ref().map(|[source, target]| {
+            let source = resolve("source_type", source)?;
+            Ok::<_, TextError>([source, resolve("target_type", target)?])
+        });
         let types = types.transpose()?;
-        let extra = (options.extra.iter().map(resolve)).collect::<Result<Vec<_>, _>>()?;
+        let extra = options.extra.iter().map(|asked| resolve("extra", asked));
+        let extra = extra.collect::<Result<Vec<_>, _>>()?;
         let given = names.into_iter().flatten();
         let is_other = |at| [weight, time].contains(&Some(at)) || extra.contains(&at);
         let has_other_role = |at| is_other(at) || types.is_some_and(|types| types.contains(&at));
         if let Some(types) = options.node_types.as_ref().filter(|_| asked == [None; 2])
-            && let Some(ends) = ends_of_types(types, has_other_role, given.clone())
+            && let Some(ends) =
+                ends_of_types(types, has_other_role, given.clone()).map_err(TextError::NameTwice)?
         {
             asked = ends.map(Some);
         }
-        let ends = source_and_target(asked, has_other_role, passed, given.clone());
+        let ends = source_and_target(asked, has_other_role, passed, given.clone())
+            .map_err(TextError::NameTwice)?;
         if let Some(at) = ends.into_iter().find(|&at| at >= columns) {
             return Err(match columns {
                 0 | 1 => TextError::BeyondColumns {
@@ -118,19 +131,22 @@ impl Roles {
     }
 }
 
-/// The column that `asked` names, in a text of `columns` columns with these `names`, where it has a
-/// header.
+/// The column that an option asks for, `asked` being its name and its value, in a text of `columns`
+/// columns with these `names`, where it has a header.
 fn resolve<'n>(
-    asked: &str,
+    asked: (&'static str, &str),
     names: Option<impl Iterator<Item = &'n str> + Clone>,
     columns: usize,
 ) -> Result<usize, TextError> {
     let given = names.clone().into_iter().flatten();
-    column_at(asked, given, columns).map_err(|beyond| match (beyond, names) {
-        (Some(position), _) => TextError::BeyondColumns { position, columns },
-        (None, Some(names)) => TextError::UnknownColumn(UnknownColumn::of(asked, names)),
-        (None, None) => TextError::NoHeader {
-            name: asked.to_owned(),
+    column_at(asked, given, columns).map_err(|none| match (none, names) {
+        (NoColumn::Twice(twice), _) => TextError::NameTwice(twice),
+        (NoColumn::Beyond(position), _) => TextError::BeyondColumns { position, columns },
+        (NoColumn::Unknown, Some(names)) => {
+            TextError::UnknownColumn(UnknownColumn::of(asked.1, names))
+        }
+        (NoColumn::Unknown, None) => TextError::NoHeader {
+            name: asked.1.to_owned(),
         },
     })
 }
@@ -162,11 +178,10 @@ impl<'o> AskedFor<'o> {
             named: (columns_of(options).filter(|name| at(name).is_none()))
                 .map(String::as_str)
                 .collect(),
-            ends: source_and_target(
+            ends: ends_by_place(
                 [place(&options.source), place(&options.target)],
                 of_others,
                 &[],
-                std::iter::empty(),
             ),
         }
     }

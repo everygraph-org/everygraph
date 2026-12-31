@@ -137,8 +137,8 @@ use everygraph_core::{
 pub use format::Format;
 pub use header::CrossedType;
 pub(crate) use header::{
-    ends_of_types, of_nodes as column_of_nodes, say_direction, source_and_target, types_before,
-    types_by_role, types_in_order, types_of_ends,
+    check_only, ends_of_types, of_nodes as column_of_nodes, say_direction, source_and_target,
+    types_before, types_by_role, types_in_order, types_of_ends,
 };
 pub(crate) use layout::{Answer, Answers, Has, Passed, SHOWN, answers, is_of_no_nodes};
 pub use layout::{
@@ -146,14 +146,14 @@ pub use layout::{
 };
 pub(crate) use missing::add_cells;
 pub use missing::{Codes, Missing, Word};
-pub(crate) use names::name_bytes;
-pub use names::{ColumnNames, UnknownColumn};
+pub use names::{ColumnNames, NameTwice, UnknownColumn};
+pub(crate) use names::{name_bytes, only};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{
     Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout,
     NodeTypes, NodesLayout, OnInvalid, TextOptions, TimeUnit, Times, TypesFrom,
 };
-pub(crate) use options::{column_at, column_name, has_no_name};
+pub(crate) use options::{NoColumn, column_at, column_name, has_no_name};
 pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };

@@ -15,7 +15,7 @@ use everygraph_ingest::text::TimeUnit;
 use everygraph_oracle::scratch::Dir;
 
 use crate::parquet::rows_of_blocks;
-use crate::support::parquet::{Values, columns};
+use crate::support::parquet::{Values, columns, integers};
 
 /// A folder of this name, removed on drop.
 fn folder(name: &str) -> Dir {
@@ -163,6 +163,28 @@ fn the_folders_of_a_file_are_columns_of_it_wherever_the_path_starts() {
     let same = |read: &[String]| identity(days[0], read) == identity(days[1], read);
     assert!(same(&[]) && same(&["w".into()]));
     assert!(!same(&["w".into(), "day".into()]));
+}
+
+/// The name of a folder is the identifier of no node: a table of nodes in a folder `id=5` has them
+/// in its own columns, by the names of these.
+#[test]
+fn a_folder_called_id_is_no_identifier_of_its_nodes() {
+    let held = folder("nodes");
+    let dir = held.path();
+    write(&dir.join("edges.parquet"), &integers(&[("a", 1), ("b", 2)]));
+    for (names, id) in [(["x", "node"], 1), (["x", "y"], 0)] {
+        let nodes = dir.join(format!("{}/id=5/a.parquet", names[1]));
+        write(&nodes, &integers(&names.map(|name| (name, 1))));
+        let memory = Memory::unlimited();
+        let edges = dir.join("edges.parquet");
+        let (found, _held) = Dataset::find(&edges, Some(&nodes), &memory).unwrap();
+        let options = ParquetOptions {
+            node_files: 1,
+            ..ParquetOptions::default()
+        };
+        let table = ParquetTable::open(found, &options, &memory).unwrap();
+        assert_eq!(table.layout().nodes.as_ref().unwrap().id, id, "{names:?}");
+    }
 }
 
 /// A weight or a time that is of one type in a file and of another in the next is refused, with

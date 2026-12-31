@@ -28,9 +28,9 @@ use everygraph_ingest::ids::{DictionaryError, InvalidKeys};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
     Call as TableCall, Claim, ColumnNames, Comments, Compression, CrossedType, Decimal, Delimiter,
-    Edit, FirstLine, Header, IdType, Layout, LeadingZeros, NoEnd, OnInvalid, Open, Problem,
-    ProblemKind, Question, Reading, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Times,
-    Top, Unclear, UnknownColumn,
+    Edit, FirstLine, Header, IdType, Layout, LeadingZeros, NameTwice, NoEnd, OnInvalid, Open,
+    Problem, ProblemKind, Question, Reading, Summary, TextError, TextOptions, TimeFormat, TimeUnit,
+    Times, Top, Unclear, UnknownColumn,
 };
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::{Value, json};
@@ -227,6 +227,16 @@ fn unknown(name: &str) -> Box<UnknownColumn> {
     })
 }
 
+/// The refusal of a name that so many `columns` have.
+fn name_twice(columns: usize, option: Option<&'static str>) -> Box<NameTwice> {
+    Box::new(NameTwice {
+        name: "when".to_owned(),
+        columns,
+        positions: [3, 4, 9][..columns.min(3)].to_vec(),
+        option,
+    })
+}
+
 /// Each way in which an input in Parquet is refused, of one file and of many.
 fn refused_parquet() -> Vec<BuildError> {
     let named = |i| format!("day=2026-01-0{i}/it's \u{1b}[31m.parquet");
@@ -274,9 +284,11 @@ fn refused_parquet() -> Vec<BuildError> {
             wrong("a time"),
             ParquetError::TwoTypes([(column.clone(), of.clone()), (of.clone(), column.clone())]),
             ParquetError::UnknownColumn(unknown(&column)),
-            ParquetError::NameTwice {
-                name: column.clone(),
-                positions: vec![2, 5],
+            ParquetError::NotAsFirst(unknown(&column)),
+            ParquetError::OtherName {
+                position: 5,
+                name: String::new(),
+                first: column.clone(),
             },
             ParquetError::BeyondColumns {
                 position: 7,
@@ -446,6 +458,8 @@ fn refused_inputs() -> Vec<BuildError> {
             readings: Vec::new(),
         },
         TextError::UnknownColumn(unknown(&name)),
+        TextError::NameTwice(name_twice(2, Some("source"))),
+        TextError::NameTwice(name_twice(1_204, None)),
         TextError::NoHeader { name: name.clone() },
         TextError::BeyondColumns {
             position: 7,
@@ -829,6 +843,60 @@ fn a_refused_input_has_a_way_forward_that_can_be_typed() {
     ] {
         assert!(message::invalid_input(&not_of_the_input, &asked, u64::MAX).is_none());
     }
+}
+
+/// A name that two columns have is refused as `design/preview/own-data.md` D14 shows it, and each
+/// way, on both surfaces, is the call that reads the column at that position. Where no position tells
+/// them apart, the way is to name them.
+#[test]
+fn a_name_of_two_columns_is_refused_with_the_call_for_each() {
+    let ways = |option, asked: &Asked| {
+        let error = BuildError::Text(TextError::NameTwice(name_twice(2, option)));
+        let message = message::invalid_input(&error, asked, u64::MAX).unwrap();
+        (plain(&message, Surface::Command, 80), message.ways)
+    };
+    let two = Asked {
+        path: "two.csv".into(),
+        text: TextOptions {
+            weight: Some("x".to_owned()),
+            types: Some(["kind", "kind"].map(str::to_owned)),
+            ..TextOptions::default()
+        },
+        ..Asked::default()
+    };
+    let (text, _) = ways(Some("source"), &two);
+    assert!(
+        text.contains(
+            "Cannot read two.csv: it has more than one column named when.\n\n  \
+             Columns 3 and 4 have that name.\n\n  Ways forward:\n    \
+             --source 3              the first of them\n    \
+             --source 4              the second\n"
+        ),
+        "{text}"
+    );
+    let types = "source_type=\"kind\", target_type=\"kind\"";
+    for (option, call) in [
+        ("node_id", format!("node_id=4, weight=\"x\", {types}")),
+        ("source", format!("source=4, weight=\"x\", {types}")),
+        ("target", format!("target=4, weight=\"x\", {types}")),
+        ("weight", format!("weight=4, {types}")),
+        ("time", format!("weight=\"x\", time=4, {types}")),
+        (
+            "source_type",
+            "weight=\"x\", source_type=4, target_type=\"kind\"".to_owned(),
+        ),
+        (
+            "target_type",
+            "weight=\"x\", source_type=\"kind\", target_type=4".to_owned(),
+        ),
+    ] {
+        let (_, ways) = ways(Some(option), &two);
+        assert_eq!(ways[1].python, format!("eg.read(\"two.csv\", {call})"));
+        assert_eq!(ways[1].command, format!("--{} 4", option.replace('_', "-")));
+    }
+    let (_, ways) = ways(None, &two);
+    let commands: Vec<&str> = ways.iter().map(|way| way.command.as_str()).collect();
+    assert_eq!(commands, ["give each of them a name of its own"]);
 }
 
 /// Each option that is not the default, once as the command takes it and once as Python does:

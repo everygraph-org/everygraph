@@ -8,10 +8,10 @@ use everygraph_format::columns::MAX_NAME_BYTES;
 use super::meta::{Columns, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
-    Answer, Answers, Call, Claim, ColumnNames, Has, IdType, NoEnd, Open, Passed, Question, Reading,
-    SHOWN, TimeUnit, Times, UnknownColumn, answers, column_at, column_of_nodes, ends_of_types,
-    has_no_name, is_of_no_nodes, say_direction, source_and_target, types_before, types_by_role,
-    types_in_order,
+    Answer, Answers, Call, Claim, ColumnNames, Has, IdType, NoColumn, NoEnd, Open, Passed,
+    Question, Reading, SHOWN, TimeUnit, Times, UnknownColumn, answers, check_only, column_at,
+    column_of_nodes, ends_of_types, has_no_name, is_of_no_nodes, only, say_direction,
+    source_and_target, types_before, types_by_role, types_in_order,
 };
 
 /// What was picked in the columns of a file: how they are read, and where each one is among
@@ -33,9 +33,14 @@ pub(super) enum Ask {
     /// As a user does: by its name in any case, or by its position from 1.
     Given(String),
     /// By the very name that it has in the first file.
-    Named(String),
-    /// By its position, from 0.
-    At(usize),
+    Named {
+        /// The name.
+        name: String,
+        /// Whether another column of the first file has it too, so that a position tells them apart.
+        is_twice: bool,
+    },
+    /// By its position in the first file, from 0, where it must have the same name.
+    At(usize, String),
 }
 
 /// What the columns that are read are asked for by; `None` for one that no one asked for.
@@ -69,15 +74,20 @@ impl Asked {
 }
 
 /// How the files after the first are asked for the column that this one, whose columns are
-/// `names`, has at `at`, where it was `asked` for: by its position where that was what was asked,
-/// else by its name, which a file with two columns of it does not settle.
+/// `names`, has at `at`, where it was `asked` for: by its name, also where a position was what was
+/// asked, for another file may have its columns in another order. Where the name does not tell the
+/// column that a position gave, being blank or that of two, it is at the same position in each.
 pub(super) fn again(asked: Option<&String>, at: usize, names: &[String]) -> Ask {
     let name = &names[at];
+    let is_twice = is_twice(names.iter().map(String::as_str), name);
     let by_position = asked.is_some_and(|asked| !name.eq_ignore_ascii_case(asked));
-    if by_position {
-        Ask::At(at)
+    if by_position && (is_twice || name.trim().is_empty()) {
+        Ask::At(at, name.clone())
     } else {
-        Ask::Named(name.clone())
+        Ask::Named {
+            name: name.clone(),
+            is_twice,
+        }
     }
 }
 
@@ -128,38 +138,35 @@ impl<'a> Table<'a> {
         }
     }
 
-    fn find(self, asked: &Ask) -> Result<usize, ParquetError> {
-        let columns = self.columns.names.len();
-        let (name, found) = match asked {
-            Ask::Given(name) => (name, column_at(name, self.names(), columns)),
-            Ask::Named(name) => {
-                let found = self.names().position(|other| other == name);
-                (name, found.ok_or(None))
+    /// The column that `asked` says, for the parameter `option` of the read.
+    fn find(self, option: &'static str, asked: &Ask) -> Result<usize, ParquetError> {
+        let unknown = |name| UnknownColumn::of(name, self.names());
+        match asked {
+            Ask::Given(name) => {
+                let found = column_at((option, name), self.names(), self.columns.names.len());
+                found.map_err(|none| match none {
+                    NoColumn::Unknown => ParquetError::UnknownColumn(unknown(name)),
+                    NoColumn::Beyond(position) => self.beyond(position),
+                    NoColumn::Twice(twice) => ParquetError::NameTwice(twice),
+                })
             }
-            &Ask::At(at) if at < columns => return Ok(at),
-            &Ask::At(at) => {
-                return Err(self.beyond(at + 1));
+            Ask::Named { name, is_twice } => {
+                let found = self.names().enumerate().filter(|(_, other)| other == name);
+                let option = is_twice.then_some(option);
+                let found = only(found.map(|(at, _)| at), (name, option), self.names());
+                (found.map_err(ParquetError::NameTwice)?)
+                    .ok_or_else(|| ParquetError::NotAsFirst(unknown(name)))
             }
-        };
-        let at = found.map_err(|position| match position {
-            Some(position) => self.beyond(position),
-            None => ParquetError::UnknownColumn(UnknownColumn::of(name, self.names())),
-        })?;
-        // The columns that the name may mean: none, where it is a position.
-        let exact = self.names().any(|other| other == name);
-        let is_named = |other: &str| match exact {
-            true => other == name,
-            false => other.eq_ignore_ascii_case(name),
-        };
-        let named = (1..).zip(self.names()).filter(|(_, other)| is_named(other));
-        let positions: Vec<usize> = named.map(|(position, _)| position).take(3).collect();
-        if positions.len() > 1 {
-            return Err(ParquetError::NameTwice {
-                name: name.clone(),
-                positions,
-            });
+            Ask::At(at, first) => match self.names().nth(*at) {
+                None => Err(self.beyond(at + 1)),
+                Some(name) if name == first => Ok(*at),
+                Some(name) => Err(ParquetError::OtherName {
+                    position: at + 1,
+                    name: name.to_owned(),
+                    first: first.clone(),
+                }),
+            },
         }
-        Ok(at)
     }
 
     fn leaf(self, at: usize, role: &'static str) -> Result<Leaf, ParquetError> {
@@ -295,7 +302,7 @@ impl Table<'_> {
             others.contains(&Some(at)) || of_types.is_some_and(|types| types.contains(&at))
         };
         let ends = |passed: &[usize]| source_and_target(asked, has_role, passed, names.clone());
-        let by_place = ends(&[]);
+        let by_place = ends(&[]).map_err(ParquetError::NameTwice)?;
         let name = |at: usize| names.clone().nth(at).unwrap_or_default();
         let is_said = say_direction(name(by_place[0]), name(by_place[1]))
             || asked.iter().all(Option::is_some);
@@ -312,7 +319,7 @@ impl Table<'_> {
             _ => Has::Nodes,
         };
         let passing = |passed: &[usize]| {
-            let ends = ends(passed);
+            let ends = ends(passed).map_err(drop)?;
             let are_there = ends.iter().all(|&at| at < columns);
             are_there.then_some(ends).ok_or(())
         };
@@ -430,36 +437,43 @@ pub(super) fn edges(
     asked: &Asked,
     options: &ParquetOptions,
 ) -> Result<(Picked, Vec<usize>), ParquetError> {
-    let find = |asked: &Option<Ask>| asked.as_ref().map(|asked| table.find(asked)).transpose();
-    let dates = &asked.dates;
-    let weight = find(&asked.weight)?;
-    let time = find(&asked.time)?;
-    let types = asked.types.as_ref();
-    let types = types
-        .map(|[source, target]| Ok::<_, ParquetError>([table.find(source)?, table.find(target)?]));
+    let find = |option, asked: &Option<Ask>| {
+        let found = asked.as_ref().map(|asked| table.find(option, asked));
+        found.transpose()
+    };
+    let mut ends = [
+        find("source", &asked.source)?,
+        find("target", &asked.target)?,
+    ];
+    let weight = find("weight", &asked.weight)?;
+    let time = find("time", &asked.time)?;
+    let types = asked.types.as_ref().map(|[source, target]| {
+        let source = table.find("source_type", source)?;
+        Ok::<_, ParquetError>([source, table.find("target_type", target)?])
+    });
     let types = types.transpose()?;
     let of_fields = table.columns.leaves.len();
-    let mut asked = [find(&asked.source)?, find(&asked.target)?];
-    if let Some(names) = options.node_types.as_ref().filter(|_| asked == [None; 2])
-        && let Some(ends) = ends_of_types(
+    if let Some(names) = options.node_types.as_ref().filter(|_| ends == [None; 2])
+        && let Some(named) = ends_of_types(
             names,
             |at| {
                 [weight, time].contains(&Some(at)) || types.is_some_and(|types| types.contains(&at))
             },
             table.names().take(of_fields),
         )
+        .map_err(ParquetError::NameTwice)?
     {
-        asked = ends.map(Some);
+        ends = named.map(Some);
     }
-    if asked == [None; 2]
+    if ends == [None; 2]
         && let Some(column) = column_of_nodes(table.names().take(of_fields))
     {
         return Err(ParquetError::OfNodes(column.to_owned()));
     }
-    let [source, target] = table.ends(asked, ([weight, time], types), options)?;
+    let [source, target] = table.ends(ends, ([weight, time], types), options)?;
     if let Some(at) = [source, target]
         .into_iter()
-        .find(|at| *at >= of_fields && !asked.contains(&Some(*at)))
+        .find(|at| *at >= of_fields && !ends.contains(&Some(*at)))
     {
         return Err(match of_fields {
             0 | 1 => ParquetError::BeyondColumns {
@@ -515,7 +529,9 @@ pub(super) fn edges(
             }
         })
         .transpose()?;
-    let timed = time.map(|at| table.time(at, options, dates)).transpose()?;
+    let timed = time
+        .map(|at| table.time(at, options, &asked.dates))
+        .transpose()?;
 
     let mut read: Vec<usize> = Vec::new();
     let mut slot = |field: usize| {
@@ -558,18 +574,25 @@ pub(super) fn edges(
 const IDENTIFIERS: [&str; 2] = ["id", "node"];
 
 /// The column of `table`, of nodes, that has their identifiers: the one `asked` for, else the
-/// one named for them, or `:ID`, else the first.
+/// one named for them, or `:ID`, else the first. A name of two columns is refused.
 pub(super) fn nodes(
     table: Table<'_>,
     asked: Option<&Ask>,
 ) -> Result<(Picked, Vec<usize>), ParquetError> {
-    let named = |name: &&str| table.names().position(|n| n.eq_ignore_ascii_case(name));
-    let of_role = || column_of_nodes(table.names()).as_ref().and_then(named);
-    let at = match asked {
-        Some(asked) => table.find(asked)?,
-        None => (IDENTIFIERS.iter().find_map(named))
-            .or_else(of_role)
-            .unwrap_or(0),
+    const ID: &str = "node_id";
+    // The name of a folder is no identifier.
+    let names = || table.names().take(table.columns.leaves.len());
+    let named = |name: &&str| names().position(|n| n.eq_ignore_ascii_case(name));
+    let of_role = || column_of_nodes(names()).as_ref().and_then(named);
+    let found = IDENTIFIERS.iter().find_map(named).or_else(of_role);
+    let at = match (asked, found) {
+        (Some(asked), _) => table.find(ID, asked)?,
+        (None, Some(at)) => {
+            let only = check_only((at, ID), names().enumerate(), names());
+            only.map_err(ParquetError::NameTwice)?;
+            at
+        }
+        (None, None) => 0,
     };
     let role = table.id(at, "the identifier of a node")?;
     let picked = Picked {

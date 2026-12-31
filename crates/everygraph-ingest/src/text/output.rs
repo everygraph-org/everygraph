@@ -10,7 +10,7 @@ use everygraph_core::{InsufficientBudget, ReadError};
 
 use super::header::CrossedType;
 use super::missing::Word;
-use super::names::UnknownColumn;
+use super::names::{NameTwice, UnknownColumn};
 use super::parse::EXCERPT;
 use super::{
     Comments, Compression, Format, Ids, Layout, NoEnd, OnInvalid, Open, Question, Reading, Strings,
@@ -547,6 +547,8 @@ pub enum TextError {
     },
     /// A column was asked for by a name the header does not have.
     UnknownColumn(Box<UnknownColumn>),
+    /// More than one column has the name of one that is read.
+    NameTwice(Box<NameTwice>),
     /// A column was asked for by name, and the input has no header.
     NoHeader {
         /// The name asked for.
@@ -628,6 +630,7 @@ impl fmt::Display for TextError {
             }
             Self::LostDigits { column, .. } => f.write_str(&lost_digits(column)),
             Self::UnknownColumn(unknown) => unknown.fmt(f),
+            Self::NameTwice(twice) => twice.fmt(f),
             Self::NoHeader { name } => {
                 write!(f, "it has no header, so there is no column named {name}")
             }

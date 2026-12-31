@@ -1736,7 +1736,7 @@ fn the_parameters_name_each_rule_that_makes_another_graph() {
     }
     // Of two columns with one name, each is another graph in each role; however a column is
     // asked for, it is the same one.
-    let column = |role: usize, asked: &str| {
+    let column = |header: &str, role: usize, asked: &str| {
         let mut options = TextOptions::default();
         let TextOptions {
             source,
@@ -1746,11 +1746,13 @@ fn the_parameters_name_each_rule_that_makes_another_graph() {
             ..
         } = &mut options;
         *[source, target, weight, time][role] = Some(asked.to_owned());
-        of_text(b"a,b,c,c\nx,y,1,2\n", &options)
+        of_text(format!("{header}\nx,y,1,2\n").as_bytes(), &options)
     };
     for role in 0..4 {
-        assert_ne!(column(role, "3"), column(role, "4"), "{role}");
-        assert_eq!(column(role, "3"), column(role, "c"), "{role}");
+        let [third, fourth] = ["3", "4"].map(|asked| column("a,b,c,c", role, asked));
+        assert_ne!(third, fourth, "{role}");
+        let [third, named] = ["3", "c"].map(|asked| column("a,b,c,d", role, asked));
+        assert_eq!(third, named, "{role}");
     }
     // Nor are the types of the ends another graph's, though two columns have one name.
     let types = |columns: [&str; 2]| {

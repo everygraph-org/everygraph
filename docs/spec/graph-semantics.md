@@ -47,6 +47,18 @@ enumerations of `docs/ux-contract.md` § 3.6 (`detected.edges`).
 is asked for by its name in the header, or by its position from 1; a name that is a number
 wins. A column without a name is `column 3`, and so is one whose name has more than 512 bytes.
 
+**A name that may mean two columns is none of them.** A name is that of the column that has it
+letter by letter, else of the one that has it in another case. Where two have it, the table is refused
+with their positions, and a position says which one is read. This holds also for a name that no one
+asked for: that of the ends (§ 2.3) and that of the identifiers in a table of nodes. Two columns of one
+name that nothing looks for are no reason to refuse.
+
+**In a table of several files** a column is found once, in the first file, and in each other file it
+is the column of that very name, wherever it is there: also where it was asked for by its position. A
+file without that name is refused. Where the first file has no name for the column at a position, or has
+two of that name, the column is at the same position in each file, and a file with another name there is
+refused.
+
 The options are not in the graph's identity, which keys the stored results; what they make of
 the input is (`eg-container.md` § 6): the number of nodes, the direction, the pairs with the
 kept loops, and the multiplicity of each pair. So the same rows read with `"events"` and with
@@ -137,7 +149,8 @@ Every other kind of identifier is in the order in which the input first names it
 
 - When neither is asked for, they are the first pair of the list of § 2.2 that the names hold, the
   whole names before those that go on; else the first two, as § 2.3 says where one has no name ("A column
-  without a name"). In a table without a header every column counts.
+  without a name"). In a table without a header every column counts. An end that is found by its name,
+  where another column has the same, is refused (§ 2.1): `from,to,to` does not say its target.
 - A column asked for in another role (the weight, the time, the edge type, one to keep) is left
   out of these: with `user,time,item`, `--time time` reads `user` and `item`.
 - When only one of the two is asked for, the other is its counterpart in the pair of names that

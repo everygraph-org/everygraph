@@ -15,8 +15,8 @@ use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
     self as file, ColumnNames, Compression, Decimal, Delimiter, Failed, FirstLine, Format, IdType,
-    Layout, OnInvalid, Open, Problem, ProblemKind, Question, Summary, TextError, TextOptions,
-    TimeFormat, TimeUnit, Top, Unclear, UnknownColumn, integer_of,
+    Layout, NameTwice, OnInvalid, Open, Problem, ProblemKind, Question, Summary, TextError,
+    TextOptions, TimeFormat, TimeUnit, Top, Unclear, UnknownColumn, integer_of,
 };
 use everygraph_kernels::operation::{Call, Literal, Value as Arg};
 use everygraph_kernels::result::{Fact, FactSpec};
@@ -680,6 +680,7 @@ impl<'a> Read<'a> {
                     .ways(left.into_iter().collect())
             }
             TextError::UnknownColumn(unknown) => self.unknown(unknown, "The header has"),
+            TextError::NameTwice(twice) => self.name_twice(twice),
             TextError::NoHeader { name } => {
                 let mut ways = self.others(Failed::First);
                 ways.extend([
@@ -767,25 +768,45 @@ impl<'a> Read<'a> {
     /// No column has the name that was asked for: the first of those that there `are`.
     fn unknown(&self, unknown: &UnknownColumn, are: &str) -> Message {
         let UnknownColumn {
-            name,
-            first,
-            columns,
-            is_several,
+            name, is_several, ..
         } = unknown;
         if *is_several {
             return self.key_of_columns(name);
         }
-        let shown: Vec<String> = first.iter().map(|n| cut(&printable(n), 40)).collect();
-        let more = match columns - first.len() {
-            0 => String::new(),
-            more => format!(", and {more} more"),
-        };
         let ways = self.others(Failed::First);
         let one = Way::phrase("name one of them, or give its position, from 1", "");
         self.cannot(unknown)
-            .why(vec![format!("{are}: {}{more}.", shown.join(", "))])
+            .why(vec![names_of(unknown, are)])
             .key("column", name.as_str())
             .ways(or(ways, one))
+    }
+
+    /// More than one column has the name of one that is read: the way is the position of each.
+    fn name_twice(&self, twice: &NameTwice) -> Message {
+        const WHICH: [&str; 3] = ["the first of them", "the second", "the third"];
+        let mut columns: Vec<String> = twice.positions.iter().map(usize::to_string).collect();
+        let ways = columns.iter().zip(WHICH).filter_map(|(position, which)| {
+            let option = twice.option?;
+            let mut asked = self.asked.clone();
+            ask_for(&mut asked, option, position);
+            let (_, command) = column_option(option, position);
+            Some(Way::new(&command, &asked.again(), which))
+        });
+        let ways = or(
+            ways.collect(),
+            Way::phrase("give each of them a name of its own", ""),
+        );
+        match twice.columns - columns.len() {
+            0 => {}
+            more => columns.push(format!("{} more", count(more as u64))),
+        }
+        self.cannot(twice)
+            .key("column", twice.name.as_str())
+            .why(vec![format!(
+                "Columns {} have that name.",
+                listed(&columns)
+            )])
+            .ways(ways)
     }
 
     /// The columns `names` that together name a node, as a chain and an address do: an end of an
@@ -831,6 +852,7 @@ impl<'a> Read<'a> {
             ParquetError::UnknownColumn(unknown) => {
                 return self.unknown(unknown, "Its columns are");
             }
+            ParquetError::NameTwice(twice) => TextError::NameTwice(twice.clone()),
             _ => return self.of_parquet(e),
         };
         self.text(&same)
@@ -841,14 +863,14 @@ impl<'a> Read<'a> {
         let again = Way::phrase("write it again, with DuckDB, pandas or Polars", "");
         let ways =
             match e {
-                ParquetError::NameTwice { name, positions } => {
-                    let [first, next] = [positions[0], positions[1]];
-                    return (self.cannot(e).key("column", name.as_str()))
-                        .why(vec![format!("Columns {first} and {next} have that name.")])
-                        .ways(vec![Way::phrase(
-                            "give the position of the one to read, from 1",
-                            "",
-                        )]);
+                ParquetError::NotAsFirst(unknown) => {
+                    return (self.cannot(e).key("column", unknown.name.as_str()))
+                        .why(vec![names_of(unknown, "Its columns are")])
+                        .ways(vec![one_name()]);
+                }
+                ParquetError::OtherName { position, .. } => {
+                    return (self.cannot(e).key("column", format!("column {position}")))
+                        .ways(vec![one_name()]);
                 }
                 ParquetError::InvalidRows(rows) => return self.invalid_parquet_rows(rows),
                 ParquetError::Changed => return self.changed(),
@@ -1496,6 +1518,38 @@ pub(super) fn have(
         [] => format!("{column}{last} has {what}"),
         _ => format!("{columns}{} and {last} have {what}", before.join(", ")),
     })
+}
+
+/// The first names that a table has, where `unknown` is none: those that there `are`.
+fn names_of(unknown: &UnknownColumn, are: &str) -> String {
+    let UnknownColumn { first, columns, .. } = unknown;
+    let shown: Vec<String> = first.iter().map(|n| cut(&printable(n), 40)).collect();
+    let more = match columns - first.len() {
+        0 => String::new(),
+        more => format!(", and {more} more"),
+    };
+    format!("{are}: {}{more}.", shown.join(", "))
+}
+
+/// Makes `asked` ask for the column at the `position`, from 1, by the parameter `option` of a read.
+fn ask_for(asked: &mut Asked, option: &str, position: &str) {
+    let text = &mut asked.text;
+    let place = Some(position.to_owned());
+    match (option, &mut text.types) {
+        ("node_id", _) => asked.node_id = place,
+        ("source", _) => text.source = place,
+        ("target", _) => text.target = place,
+        ("weight", _) => text.weight = place,
+        ("time", _) => text.time = place,
+        ("source_type", Some([source, _])) => position.clone_into(source),
+        ("target_type", Some([_, target])) => position.clone_into(target),
+        _ => {}
+    }
+}
+
+/// The way of a column that not every file of a table has under one name.
+fn one_name() -> Way {
+    Way::phrase("give that column one name in all the files", "")
 }
 
 /// The way of a column of integers that a program wrote as decimals.

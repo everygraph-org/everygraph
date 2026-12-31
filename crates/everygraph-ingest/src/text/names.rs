@@ -9,7 +9,7 @@ use std::fmt;
 use everygraph_core::widen;
 use everygraph_format::columns::MAX_NAME_BYTES;
 
-use super::options::{Layout, has_no_name};
+use super::options::{Layout, has_no_name, position};
 
 /// The first names of a table that a refusal keeps.
 const FIRST: usize = 20;
@@ -105,6 +105,55 @@ impl fmt::Display for UnknownColumn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "it has no column named {}", self.name)
     }
+}
+
+/// The places that a [`NameTwice`] keeps.
+const PLACES: usize = 3;
+
+/// More than one column has the name by which one is looked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameTwice {
+    /// The name.
+    pub name: String,
+    /// How many columns have it.
+    pub columns: usize,
+    /// The positions of the first three of them, from 1.
+    pub positions: Vec<usize>,
+    /// The parameter of a read that asks for one of them by its position; `None` where none does.
+    pub option: Option<&'static str>,
+}
+
+impl fmt::Display for NameTwice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "it has more than one column named {}", self.name)
+    }
+}
+
+/// The only one of the columns at the places `found`, from 0, those of the `name` that `option`
+/// looks for in a table whose columns have these `names`; `None` without one.
+///
+/// # Errors
+///
+/// [`NameTwice`] where there are more: a name that may mean two columns is never one of them.
+pub(crate) fn only<'n>(
+    found: impl Iterator<Item = usize> + Clone,
+    (name, option): (&str, Option<&'static str>),
+    mut names: impl Iterator<Item = &'n str>,
+) -> Result<Option<usize>, Box<NameTwice>> {
+    let mut places = found.clone();
+    let first = places.next();
+    if places.next().is_none() {
+        return Ok(first);
+    }
+    let positions: Vec<usize> = found.clone().take(PLACES).map(|at| at + 1).collect();
+    // A number that is a name asks for the column of that name.
+    let is_name = names.any(|name| position(name).is_some_and(|at| positions.contains(&at)));
+    Err(Box::new(NameTwice {
+        name: start(name),
+        columns: found.count(),
+        positions,
+        option: option.filter(|_| !is_name),
+    }))
 }
 
 /// The first of `names`, or the start of each.
