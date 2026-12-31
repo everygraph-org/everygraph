@@ -100,9 +100,11 @@ The rank of a key is the number of bits set before its own, and its id where the
 renumbered.
 
 A reader refuses a set with a section that its header does not name, without one that it names, or
-of another size; an unknown code or version; a byte that is not zero where the header has zeros; an
-id, a slot or a rank that is not below `n`; and two consecutive offsets that decrease or are more
-than 65,536 apart. `ids.slot_to_id` may still be wrong within these bounds: a look-up compares the
+of another size; an unknown code or version; a kind that the column cannot have (integers are of any
+column, binary of `w` bytes of a column of that width, bytes of text or binary, the others of text);
+a dense form of other keys than integers in their order; a byte that is not zero where the header
+has zeros; an id, a slot or a rank that is not below `n`; and two consecutive offsets that decrease
+or are more than 65,536 apart. `ids.slot_to_id` may still be wrong within these bounds: a look-up compares the
 key, and finds nothing. `everygraph verify --deep` looks up the key of every id.
 
 ## 3. Keys

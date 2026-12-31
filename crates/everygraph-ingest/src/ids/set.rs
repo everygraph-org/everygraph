@@ -158,6 +158,14 @@ impl Header {
             parts: u32_at(h, 44),
             lowercase: Lowercase::decode(&h[48..]).ok_or(bad("unknown form in lowercase"))?,
         };
+        if !header.kind.fits_column(header.column) {
+            return Err(bad("a kind of keys that the column cannot have"));
+        }
+        if header.repr == Repr::Dense
+            && (header.kind, header.order) != (KeyKind::Integers, IdOrder::SortedKey)
+        {
+            return Err(bad("a dense form of keys that are no integers in order"));
+        }
         if !header.lowercase.is_empty()
             && (header.kind, header.column) != (KeyKind::Bytes, IdColumnType::Utf8)
         {

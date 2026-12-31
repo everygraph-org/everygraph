@@ -1205,6 +1205,18 @@ fn hostile_sections_are_refused_without_aborting() {
     refused(&big, &[], &|b| {
         fill_u32(b.get_mut("ids.remap").unwrap(), u32::MAX);
     });
+    // A kind that the column cannot have, and a dense form of what is no integers in order: the
+    // look-up of a key that the set gives would not find it.
+    let says = |at: usize, code: Vec<u8>| {
+        move |b: &mut Sections| {
+            b.get_mut("ids.header").unwrap()[at..at + code.len()].copy_from_slice(&code);
+        }
+    };
+    let uint = IdColumnType::UInt { bits: 64 };
+    refused(&split, &[], &says(16, uint.encode().to_vec()));
+    let uuids = [&KeyKind::Uuid.encode()[..], &utf8.encode()].concat();
+    refused(&dense, &[], &says(12, uuids));
+    refused(&dense, &[], &says(18, vec![1]));
     // A header of 64 MiB is refused by its length, before it is read.
     refused(&split, &keys, &|b| {
         b.get_mut("ids.header").unwrap().resize(64 << 20, 0);
