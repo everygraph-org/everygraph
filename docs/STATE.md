@@ -22,9 +22,8 @@ The owner's word of 30 December in the evening, by the monitor session: the deve
 pauses. There is no date any more. Each theme below is finished in its final form, with its review and its
 merge; a lane that ends takes no next theme, and no new agent takes its place.
 
-- **To finish:** #1216 (the layout of a text, #1248), #722 (the map from the command line, #1249 and #1250), and one
-  bug of #1226: a budget that is named and then fails. Both halves of its repair come in one small pull request; they
-  need no table of the stages.
+- **To finish:** one bug of #1226 (a budget that is named and then fails, #1256), #1216 (the layout of a text, #1248), and
+  #722 (the map from the command line, #1249 and #1250).
 - **Then one theme more: no wrong result with nothing said.** One lane, one pull request, after #1216 and #722, on the same
   files: of #839 two columns of one name, a position read by name in the other files of a Parquet folder, and the
   weight 9007199254740993; of #837 `run --out` that writes U+FFFD, and the weights that round to 0 in communities when
@@ -52,18 +51,18 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 
 ## In flight
 
-- **`dev` was red** in `gate (fuzz)` since #1247 and in `gate (tests)` since #1242; #1252, #1253 and #1255 repair it.
-  `main` moves with the first green run after them, and then #1251 closes.
-- **A budget that is named and then fails** (#1226, its bug box): written and under test, not yet pushed. It starts when
-  #1248 leaves draft, on files that #1248 does not touch, and should enter before it.
-- **The layout of a text in one form** (#1216, the draft #1248): the code is written in new files (`text/layout/`), and is
-  compared with `dev` on 180,000 tables. Its last points are the option `--missing` in every column, more than once.
+- **`dev` was red** in `gate (fuzz)` since #1247 and in `gate (tests)` since #1242; #1252, #1253, #1255 and #1257 repair it.
+  `main` moves with the first green run after them.
+- **#1256** (a budget that is named and then fails) is in its first review and enters first, then #1248 joins it.
+- **#1248** (the layout of a text in one form, `text/layout/`) is in its first review. Two commits for its fix round are in
+  its worktree only: a graph file given as a table is named as one, and a limit on the words of `--missing`.
+- **The last theme** (no wrong result with nothing said) is on the branch `839-every-column-of-the-table-reaches`, on top of
+  #1248: the ambiguous column name is done there; the rest waits for #1249 and #1250.
 - **#450:** its first part is in (#1232), and the licences are in the wheels of every system.
 - **The previews** of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
-- **#722**, the map from the command line, comes in two pull requests. The engine side (#1249: a run of communities kept
-  with its levels, the room of a leaf) is in its fix round: such a run declared less memory than it holds. Then the
-  commands `map` and `open`, the server on 127.0.0.1 with a secret in its address, and the page inside the program
-  (the draft #1250).
+- **#722**, the map from the command line, comes in two pull requests. The fixes of the engine side (#1249: a run of
+  communities kept with its levels, the room of a leaf) are in their check. Then the commands `map` and `open`, the server
+  on 127.0.0.1 with a secret in its address, and the page inside the program (the draft #1250).
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
   as the first run of the baseline (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until
   then a trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
